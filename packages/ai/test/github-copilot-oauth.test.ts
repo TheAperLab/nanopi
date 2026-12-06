@@ -260,6 +260,54 @@ describe("GitHub Copilot OAuth device flow", () => {
 		expect(catalogRequestCount).toBe(1);
 	});
 
+	it("keeps enabling explicit policies on enterprise accounts without picker models", async () => {
+		vi.useFakeTimers();
+
+		const modelId = requireModelId(githubCopilotProvider().getModels(), 0);
+		const policyModelIds: string[] = [];
+		const fetchMock = vi.fn(async (input: unknown): Promise<Response> => {
+			const url = getUrl(input);
+			if (url.endsWith("/login/device/code")) {
+				return jsonResponse({
+					device_code: "device-code",
+					user_code: "ABCD-EFGH",
+					verification_uri: "https://github.com/login/device",
+					interval: 1,
+					expires_in: 900,
+				});
+			}
+			if (url.endsWith("/login/oauth/access_token")) {
+				return jsonResponse({ access_token: "ghu_refresh_token" });
+			}
+			if (url.includes("/copilot_internal/v2/token")) {
+				return jsonResponse({
+					token: "tid=test;exp=9999999999;proxy-ep=proxy.business.githubcopilot.com;",
+					expires_at: 9999999999,
+				});
+			}
+			if (url === "https://api.business.githubcopilot.com/models") {
+				return jsonResponse({
+					data: [{ id: modelId, model_picker_enabled: false, policy: { state: "unconfigured" } }],
+				});
+			}
+			if (url.startsWith("https://api.business.githubcopilot.com/models/") && url.endsWith("/policy")) {
+				policyModelIds.push(url.slice("https://api.business.githubcopilot.com/models/".length, -"/policy".length));
+				return new Response("", { status: 200 });
+			}
+			throw new Error(`Unexpected fetch URL: ${url}`);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const loginPromise = loginGitHubCopilotForTest({
+			onDeviceCode: () => {},
+			onPrompt: async () => "company.ghe.com",
+		});
+		await vi.advanceTimersByTimeAsync(1000);
+		await loginPromise;
+
+		expect(policyModelIds).toEqual([modelId]);
+	});
+
 	it("reports device-code details through onDeviceCode", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-03-09T00:00:00Z"));
@@ -375,6 +423,52 @@ describe("GitHub Copilot OAuth device flow", () => {
 
 		expect(catalogRequestCount).toBe(1);
 		expect(policyModelIds).toEqual([unconfiguredModelId]);
+	});
+
+	it("does not enable individual model policies when the account uses Auto selection", async () => {
+		vi.useFakeTimers();
+
+		const providerModels = githubCopilotProvider().getModels();
+		const autoPoolModelId = requireModelId(providerModels, 0);
+		let catalogRequestCount = 0;
+		const policyModelIds: string[] = [];
+		stubGitHubCopilotLoginFetch({
+			models: () => {
+				catalogRequestCount += 1;
+				return jsonResponse({
+					data: [
+						{
+							id: autoPoolModelId,
+							model_picker_enabled: false,
+							policy: { state: "enabled" },
+							capabilities: { supports: { tool_calls: true } },
+						},
+					],
+				});
+			},
+			policy: (modelId) => {
+				policyModelIds.push(modelId);
+				return new Response("", { status: 200 });
+			},
+		});
+
+		const store = new InMemoryCredentialStore();
+		const models = createModels({ credentials: store });
+		models.setProvider(githubCopilotProvider());
+		const loginPromise = models.login("github-copilot", "oauth", {
+			signal: neverAbortedSignal,
+			prompt: async () => "",
+			notify: () => {},
+		});
+		await vi.advanceTimersByTimeAsync(1000);
+		await loginPromise;
+
+		expect(catalogRequestCount).toBe(1);
+		expect(policyModelIds).toEqual([]);
+		expect(await store.read("github-copilot")).toMatchObject({
+			type: "oauth",
+			availableModelIds: [autoPoolModelId],
+		});
 	});
 
 	it("retries a throttled policy update after Retry-After", async () => {
