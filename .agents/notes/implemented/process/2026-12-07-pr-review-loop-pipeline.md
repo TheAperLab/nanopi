@@ -31,7 +31,12 @@ slash command 用的，保持原样不动；另建 `.agents/prompts/pr-cnb.md` �
   全部写在提示词文件里，避免两份提示词漂移。
 - 审查口径沿用 `.agents/prompts/pr-cnb.md` 与 `cnb-code-review` skill：只读 diff 的 `+` 行，
   只报事实性错误；结论用 `cnb pulls submit-review` 提交（`request_changes` / `approve`），
-  写进评论区不算完成。没有实据的问题不发。
+  写进评论区不算完成。没有实据的问题不发。`request_changes` 的 `--body` 以 `@<作者>，` 开头，
+  作者取 `cnb pulls get` 的 `author.username`，让评审直接点名作者；不用 skill 里的通用版
+  （那版没 @ 人，作者收不到提醒）。
+- `pull_request` 是不可信事件，`CNB_TOKEN` 默认只有 `repo-pr:r`；`submit-review` 底层
+  `post-pull-review` 要写 PR，必须给 `review pr` stage 显式声明 `CNB_TOKEN_SCOPE: repo-pr:rw`，
+  否则每轮审查走到提交评审时权限不足，结论落不到 PR 上。
 - 循环由事件关闭：作者推新提交 → 新的 `pull_request` 事件 → 新一轮审查。配置里不设
   「最多 N 轮」的计数器，避免把状态存在第三方系统里；恶意 PR 的烧钱风险由平台的
   `maxCredits` 和评论数上限兜底，这里显式设一个 `maxCredits` 让成本有上界。
@@ -51,4 +56,5 @@ slash command 用的，保持原样不动；另建 `.agents/prompts/pr-cnb.md` �
 - 每条 PR 事件都消耗一次 NPC 会话（按云原生开发-CPU 核时 + AI Credits 计费）。
   `maxCredits` 限制单次会话的积分；反复 push 会反复触发，这是循环审查的代价。
 - 流水线用的提示词只维护 `.agents/prompts/pr-cnb.md` 一处；要改审查口径改那个文件，
-  不动 `.cnb.yml`，也不影响 `pr.md` 对应的 slash command。
+  不影响 `pr.md` 对应的 slash command。但令牌权限 (`CNB_TOKEN_SCOPE`) 属于流水线配置，
+  在 `.cnb.yml` 的 `review pr` stage 上，改审查动作涉及新的写权限时要同步改这里。

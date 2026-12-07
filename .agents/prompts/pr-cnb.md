@@ -37,9 +37,14 @@ Open questions for you:
 没有就整段删掉。
 
 7. **提交评审**（本轮最后一个动作）：按 `cnb-code-review` skill 的「提交评审」口径，
-   用 `cnb pulls submit-review` 交结论：
-   - 有事实性错误 → `--event request_changes --body '有几点要改，麻烦看一眼。 PTAL'`，
-     问题用行级评论（`--comments-path` / `--comments-start-line` / `--comments-end-line`
-     / `--comments-start-side right` / `--comments-end-side right` / `--comments-body`）一次请求带上。
+   用 `cnb pulls submit-review` 交结论；`--body` 以本文件的写法为准（skill 里是通用版，
+   没有 `@` 作者）：
+   - 有事实性错误 → `--event request_changes`，`--body` 写成
+     `@<作者>，有几点要改，麻烦看一眼。`，其中 `<作者>` 取 PR 作者的 username（见第 1 步
+     `cnb pulls get` 结果里的 `author.username`；输入里给的「作者」仅作参考，它可能是昵称）。
+     例如作者 username 是 `yast`，则 `--body '@yast，有几点要改，麻烦看一眼。'`；
+     username 取不到时写 `@PR作者，有几点要改，麻烦看一眼。`。问题用行级评论（`--comments-path` /
+     `--comments-start-line` / `--comments-end-line` / `--comments-start-side right` /
+     `--comments-end-side right` / `--comments-body`）一次请求带上。
    - 没有事实性错误 → `--event approve --body '看过了，没问题。 LGTM'`。
    只把意见写进普通评论不算完成；结论与行级评论一次请求发出，发出即收工，不再有后续动作。
