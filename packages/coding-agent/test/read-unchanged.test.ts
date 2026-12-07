@@ -35,12 +35,12 @@ async function readText(
 	cwd: string,
 	path: string,
 	extra: Record<string, unknown> = {},
-	options: { sessionId?: string; generation?: string } = {},
+	options: { sessionId?: string; generation?: string; signal?: AbortSignal } = {},
 ): Promise<string> {
 	const result = await createReadToolDefinition(cwd).execute(
 		"call",
 		{ path, ...extra },
-		undefined,
+		options.signal,
 		undefined,
 		toolContext(cwd, options),
 	);
@@ -82,6 +82,28 @@ describe("read unchanged-file short-circuit", () => {
 		expect(current.size).toBe(original.size);
 		expect(current.mtimeMs).toBe(original.mtimeMs);
 		expect(await readText(dir, "g.txt")).toBe("bbbb\n");
+	});
+
+	it("removes the abort listener on the unchanged short-circuit path", async () => {
+		const dir = await createTempDir();
+		await writeFile(join(dir, "h.txt"), "content\n");
+		await readText(dir, "h.txt");
+
+		const listeners = new Set<() => void>();
+		let removed = 0;
+		const signal = {
+			aborted: false,
+			addEventListener: (_type: string, cb: () => void) => listeners.add(cb),
+			removeEventListener: (_type: string, cb: () => void) => {
+				removed++;
+				listeners.delete(cb);
+			},
+		} as unknown as AbortSignal;
+
+		const text = await readText(dir, "h.txt", {}, { signal });
+		expect(text).toContain("[Unchanged:");
+		expect(removed).toBe(1);
+		expect(listeners.size).toBe(0);
 	});
 
 	it("forces the full text with full=true", async () => {

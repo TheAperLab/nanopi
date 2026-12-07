@@ -175,6 +175,7 @@ export function createReadToolDefinition(
 								unchanged = contentHash(await ops.readFile(absolutePath)) === view.contentHash;
 							}
 							if (unchanged) {
+								signal?.removeEventListener("abort", onAbort);
 								resolve({
 									content: [
 										{
