@@ -8,7 +8,9 @@ Four prompt-level "save token" rules were discussed in shinytale/nanopi#1010: me
 
 ## Decision
 
-`read` records a view when it delivers a full, non-truncated file in a context generation. A later full read of the same file, in the same session, whose `mtimeMs` and `size` still match returns a short `[Unchanged: ...]` notice instead of the full text. `full=true` bypasses the notice. Paged reads (`offset`/`limit`) neither hit nor record views, so a partial read never hides a later full read.
+`read` records a view when it delivers a full, non-truncated file in a context generation. A later full read of the same file, in the same session and context generation, compares the file's SHA-256 with the recorded view: equal hashes return a short `[Unchanged: ...]` notice instead of the full text, different hashes return the full text. `full=true` bypasses the notice. Paged reads (`offset`/`limit`) neither hit nor record views, so a partial read never hides a later full read.
+
+Content hashing is the change detector, not `mtimeMs`+`size`. Metadata can be restored after a same-size edit, which makes it an unsound way to decide that the bytes still match. A hash reads the file from disk but spends no model tokens; it only runs for a candidate full re-read, and full reads are already bounded by the read limit. The recorded `mtimeMs` and `size` stay in the view as metadata about the read; they do not decide suppression.
 
 Views are keyed by session id and absolute path in `packages/coding-agent/src/core/tools/read-snapshot.ts`. The context generation is the id of the latest compaction entry on the active branch: it stays stable across ordinary turns but changes when compaction drops earlier messages from context, so a compacted conversation cannot be denied content it no longer holds. `edit` and `write` invalidate all views for the file they change, so the model never gets `[Unchanged]` for a file it just modified. The advisory stale-read snapshot is unchanged; only the new output-suppressing view has these guards.
 
@@ -22,11 +24,11 @@ Views are keyed by session id and absolute path in `packages/coding-agent/src/co
 ## Consequences
 
 - A model that calls `read` twice on an unchanged file now sees a notice instead of text. `full=true` is the explicit escape; with structured tool calls this is a one-field change, not a re-prompt.
-- The suppression depends on `mtimeMs` + `size`, the same heuristic the advisory stale-read check uses. A change that preserves both (same size, restored timestamp) is not detected; `full=true` remains available. Content hashing was not chosen because it would require reading the whole file, defeating the saving.
+- Detecting an unchanged file costs one disk read and one hash on each candidate full re-read. This is deliberate: the guard suppresses context tokens, and the file is already small enough to be read in full. The advisory stale-read check still uses `mtimeMs` + `size`; it is a warning, not a suppression, so the cheaper heuristic is fine there.
 - Views live in memory for the process lifetime and are keyed by session id so two sessions do not share a view. No persistence across restarts, which is correct: a new process has no context to dedup against.
 - Branch navigation that keeps the same latest-compaction id can leave a view valid while the newly selected branch's context no longer carries the file text. This is a low-frequency explicit operation; `full=true` is the escape hatch. Tying generation to the branch leaf was rejected because `toolResult` messages append on every turn and would make dedup never hit.
 - #1 and #2 need no new code from this change. Cross-turn auto-merging of independent calls is not safe to automate without understanding dependencies, so `execute_many` remains the opt-in mechanism.
 
 ## Testing
 
-`packages/coding-agent/test/read-unchanged.test.ts` covers unchanged re-read, disk change, `full=true`, compaction generation change, session isolation, edit invalidation, and paged-read safety. Existing `packages/coding-agent/test/read-edit-stale.test.ts` still passes.
+`packages/coding-agent/test/read-unchanged.test.ts` covers unchanged re-read, disk change, a same-size edit with the timestamp restored, `full=true`, compaction generation change, session isolation, edit invalidation, and paged-read safety. The restored-timestamp case is the regression test for the metadata heuristic's blind spot. Existing `packages/coding-agent/test/read-edit-stale.test.ts` still covers the advisory snapshot.

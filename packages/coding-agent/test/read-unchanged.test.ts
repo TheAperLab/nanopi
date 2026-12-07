@@ -1,4 +1,4 @@
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -64,6 +64,24 @@ describe("read unchanged-file short-circuit", () => {
 		await writeFile(file, "after\n");
 		await utimes(file, future, future);
 		expect(await readText(dir, "b.txt")).toBe("after\n");
+	});
+
+	it("detects a same-size edit even when the timestamp is restored", async () => {
+		const dir = await createTempDir();
+		const file = join(dir, "g.txt");
+		await writeFile(file, "aaaa\n");
+		// Pin mtime to a whole second so utimes can restore it exactly.
+		const pinned = new Date(1_700_000_000_000);
+		await utimes(file, pinned, pinned);
+		const original = await stat(file);
+		await readText(dir, "g.txt");
+		// Same byte count, and mtime put back to the exact value the view recorded.
+		await writeFile(file, "bbbb\n");
+		await utimes(file, original.atime, original.mtime);
+		const current = await stat(file);
+		expect(current.size).toBe(original.size);
+		expect(current.mtimeMs).toBe(original.mtimeMs);
+		expect(await readText(dir, "g.txt")).toBe("bbbb\n");
 	});
 
 	it("forces the full text with full=true", async () => {

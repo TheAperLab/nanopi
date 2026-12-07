@@ -52,6 +52,8 @@ export function describeStaleRead(absolutePath: string, current: ReadSnapshot): 
 export interface ReadView {
 	mtimeMs: number;
 	size: number;
+	/** Hash of the bytes that produced this view; compared against the file on every candidate re-read. */
+	contentHash: string;
 	/** Id of the latest compaction entry on the branch when the view was recorded. */
 	generation: string;
 }

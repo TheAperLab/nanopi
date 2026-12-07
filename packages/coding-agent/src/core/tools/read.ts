@@ -1,5 +1,6 @@
 import type { AgentTool } from "@nanopi/pi-agent-core";
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@nanopi/pi-ai";
+import { createHash } from "crypto";
 import { constants, type Stats } from "fs";
 import { access as fsAccess, readFile as fsReadFile, stat as fsStat } from "fs/promises";
 import { type Static, Type } from "typebox";
@@ -88,6 +89,11 @@ function toReadOutput(content: (TextContent | ImageContent)[]): ReadToolOutput {
 	return image ? { type: "image", data: image.data, mimeType: image.mimeType, note: text } : text;
 }
 
+/** Content fingerprint for the unchanged-read guard; only full reads allocate it. */
+function contentHash(buffer: Buffer): string {
+	return createHash("sha256").update(buffer).digest("hex");
+}
+
 /** What the path is, for the guard's error message. */
 function describeKind(stats: Stats): string {
 	if (stats.isDirectory()) return "a directory";
@@ -161,15 +167,14 @@ export function createReadToolDefinition(
 								ctx?.sessionManager?.getBranch().findLast((entry) => entry.type === "compaction")?.id ?? "";
 							const view = sessionId ? getReadView(sessionId, absolutePath) : undefined;
 							const isFullFileRead = offset === undefined && limit === undefined;
-							if (
-								view &&
-								!full &&
-								isFullFileRead &&
-								sessionId &&
-								view.generation === generation &&
-								view.mtimeMs === stats.mtimeMs &&
-								view.size === stats.size
-							) {
+							// mtime and size alone miss a same-size edit with the timestamp restored.
+							// Hash the bytes instead. This only runs for a candidate full re-read, which
+							// is already bounded by the read limit, so no extra text reaches the context.
+							let unchanged = false;
+							if (view && !full && isFullFileRead && sessionId && view.generation === generation) {
+								unchanged = contentHash(await ops.readFile(absolutePath)) === view.contentHash;
+							}
+							if (unchanged) {
 								resolve({
 									content: [
 										{
@@ -208,6 +213,7 @@ export function createReadToolDefinition(
 							} else {
 								// Snapshot the state this text came from, so a later edit can say
 								// whether the model is working from an outdated view of the file.
+								const fileBuffer = isFullFileRead ? await ops.readFile(absolutePath) : undefined;
 								recordRead(absolutePath, { mtimeMs: stats.mtimeMs, size: stats.size });
 								// Stream the file: only the page that will be shown is held in memory,
 								// so offset/limit on a huge log no longer reads the whole log first.
@@ -261,10 +267,17 @@ export function createReadToolDefinition(
 									// No truncation and no remaining user-limited content.
 									outputText = truncation.content;
 								}
-								if (sessionId && isFullFileRead && !truncation.truncated && !truncation.firstLineExceedsLimit) {
+								if (
+									sessionId &&
+									isFullFileRead &&
+									fileBuffer &&
+									!truncation.truncated &&
+									!truncation.firstLineExceedsLimit
+								) {
 									recordReadView(sessionId, absolutePath, {
 										mtimeMs: stats.mtimeMs,
 										size: stats.size,
+										contentHash: contentHash(fileBuffer),
 										generation,
 									});
 								}
