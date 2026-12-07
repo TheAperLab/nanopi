@@ -10,7 +10,7 @@ import { storeToolResult } from "../../utils/tool-result-store.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
 import { readLinePage } from "./line-reader.ts";
 import { resolveReadPathAsync } from "./path-utils.ts";
-import { recordRead } from "./read-snapshot.ts";
+import { getReadView, recordRead, recordReadView } from "./read-snapshot.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
@@ -19,6 +19,9 @@ const readSchema = Type.Object({
 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
 	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
 	limit: Type.Optional(Type.Number({ description: "Maximum number of lines to read" })),
+	full: Type.Optional(
+		Type.Boolean({ description: "Force the full text even if this file was already read unchanged." }),
+	),
 });
 
 export const readToolSystemPromptContribution = {
@@ -126,7 +129,7 @@ export function createReadToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
 			_toolCallId,
-			{ path, offset, limit }: { path: string; offset?: number; limit?: number },
+			{ path, offset, limit, full }: { path: string; offset?: number; limit?: number; full?: boolean },
 			signal?: AbortSignal,
 			_onUpdate?,
 			ctx?: ModuleContext,
@@ -153,6 +156,31 @@ export function createReadToolDefinition(
 							if (aborted) return;
 							const stats = await fsStat(absolutePath);
 							assertRegularFile(absolutePath, stats);
+							const sessionId = ctx?.sessionManager?.getSessionId();
+							const generation =
+								ctx?.sessionManager?.getBranch().findLast((entry) => entry.type === "compaction")?.id ?? "";
+							const view = sessionId ? getReadView(sessionId, absolutePath) : undefined;
+							const isFullFileRead = offset === undefined && limit === undefined;
+							if (
+								view &&
+								!full &&
+								isFullFileRead &&
+								sessionId &&
+								view.generation === generation &&
+								view.mtimeMs === stats.mtimeMs &&
+								view.size === stats.size
+							) {
+								resolve({
+									content: [
+										{
+											type: "text",
+											text: `[Unchanged: ${path} was already read in this context and has not changed. Pass full=true to see the text again.]`,
+										},
+									],
+									details: undefined,
+								});
+								return;
+							}
 							const mimeType = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;
@@ -232,6 +260,13 @@ export function createReadToolDefinition(
 								} else {
 									// No truncation and no remaining user-limited content.
 									outputText = truncation.content;
+								}
+								if (sessionId && isFullFileRead && !truncation.truncated && !truncation.firstLineExceedsLimit) {
+									recordReadView(sessionId, absolutePath, {
+										mtimeMs: stats.mtimeMs,
+										size: stats.size,
+										generation,
+									});
 								}
 								content = [{ type: "text", text: outputText }];
 							}
