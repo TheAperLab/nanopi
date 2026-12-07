@@ -163,13 +163,18 @@ describe("cache warming", () => {
 			"cache_warm",
 			adaptiveModel.provider,
 			adaptiveModel.id,
-			warmUsage,
+			expect.objectContaining({
+				...warmUsage,
+				cache: expect.objectContaining({ cacheReported: true, thinkingLevel: "high" }),
+			}),
 			undefined,
 		);
 		expect(warmedEntries).toEqual([appendUsage.mock.results[0]?.value]);
 
 		await vi.advanceTimersByTimeAsync(270_000);
 		expect(calls).toHaveLength(2);
+		expect(warmedEntries[1]?.usage.cache?.previousEntryId).toBe(warmedEntries[0]?.id);
+		expect(warmedEntries[1]?.usage.cost).toEqual(warmUsage.cost);
 		warmer.cancel();
 	});
 

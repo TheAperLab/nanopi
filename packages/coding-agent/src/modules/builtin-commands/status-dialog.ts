@@ -95,6 +95,7 @@ export type StatusDialogHandle = {
 export async function showStatusDialog(
 	ctx: Pick<ModuleCommandContext, "ui">,
 	data: StatusDialogData,
+	subscribe?: (refresh: (data: StatusDialogData) => void) => () => void,
 ): Promise<StatusDialogHandle> {
 	let scrollOffset = 0;
 	// Rows the last render could show. Key handling runs before the next render, so
@@ -112,80 +113,88 @@ export async function showStatusDialog(
 		requestRender();
 	};
 
-	await ctx.ui.custom(
-		(tui, theme, _keybindings, done) => {
-			requestRender = () => tui.requestRender();
-			return {
-				invalidate() {},
-				handleInput(input: string) {
-					if (matchesKey(input, Key.escape) || matchesKey(input, Key.ctrl("c"))) {
-						done(undefined);
-						return;
-					}
-					if (matchesKey(input, Key.up)) {
-						scrollOffset = clampScrollOffset(scrollOffset - 1, totalRows, pageRows);
-						tui.requestRender();
-						return;
-					}
-					if (matchesKey(input, Key.down)) {
-						scrollOffset = clampScrollOffset(scrollOffset + 1, totalRows, pageRows);
-						tui.requestRender();
-						return;
-					}
-					if (matchesKey(input, "pageUp")) {
-						scrollOffset = pageScrollOffset(scrollOffset, totalRows, pageRows, -1);
-						tui.requestRender();
-						return;
-					}
-					if (matchesKey(input, "pageDown")) {
-						scrollOffset = pageScrollOffset(scrollOffset, totalRows, pageRows, 1);
-						tui.requestRender();
-						return;
-					}
-				},
-				render(width: number) {
-					const contentWidth = Math.max(1, width - 2);
-					const title = theme.bold(data.title);
-					const labelWidth = Math.min(16, Math.max(...data.rows.map((row) => row.label.length), 8));
-					const rowLines = data.rows.map((row) =>
-						padStatusLine(` ${row.label.padEnd(labelWidth)}  ${row.value}`, contentWidth),
-					);
+	const unsubscribe = subscribe?.((next) => {
+		data.sections = next.sections;
+		refresh(next.rows);
+	});
+	try {
+		await ctx.ui.custom(
+			(tui, theme, _keybindings, done) => {
+				requestRender = () => tui.requestRender();
+				return {
+					invalidate() {},
+					handleInput(input: string) {
+						if (matchesKey(input, Key.escape) || matchesKey(input, Key.ctrl("c"))) {
+							done(undefined);
+							return;
+						}
+						if (matchesKey(input, Key.up)) {
+							scrollOffset = clampScrollOffset(scrollOffset - 1, totalRows, pageRows);
+							tui.requestRender();
+							return;
+						}
+						if (matchesKey(input, Key.down)) {
+							scrollOffset = clampScrollOffset(scrollOffset + 1, totalRows, pageRows);
+							tui.requestRender();
+							return;
+						}
+						if (matchesKey(input, "pageUp")) {
+							scrollOffset = pageScrollOffset(scrollOffset, totalRows, pageRows, -1);
+							tui.requestRender();
+							return;
+						}
+						if (matchesKey(input, "pageDown")) {
+							scrollOffset = pageScrollOffset(scrollOffset, totalRows, pageRows, 1);
+							tui.requestRender();
+							return;
+						}
+					},
+					render(width: number) {
+						const contentWidth = Math.max(1, width - 2);
+						const title = theme.bold(data.title);
+						const labelWidth = Math.min(16, Math.max(...data.rows.map((row) => row.label.length), 8));
+						const rowLines = data.rows.map((row) =>
+							padStatusLine(` ${row.label.padEnd(labelWidth)}  ${row.value}`, contentWidth),
+						);
 
-					const sectionEntries = data.sections.filter((section) => section.items.length > 0);
-					const sectionBlocks = sectionEntries.map((section) => sectionLines(theme, section, contentWidth));
-					const body: string[] = [];
-					for (const [index, block] of sectionBlocks.entries()) {
-						if (index === 0) body.push(padStatusLine("", contentWidth));
-						body.push(...block);
-					}
-					const allRows = [...rowLines, ...body];
+						const sectionEntries = data.sections.filter((section) => section.items.length > 0);
+						const sectionBlocks = sectionEntries.map((section) => sectionLines(theme, section, contentWidth));
+						const body: string[] = [];
+						for (const [index, block] of sectionBlocks.entries()) {
+							if (index === 0) body.push(padStatusLine("", contentWidth));
+							body.push(...block);
+						}
+						const allRows = [...rowLines, ...body];
 
-					// Chrome the dialog draws around the body: rule + title + blank above, blank +
-					// rule + hint below. The body never grows past what the overlay can show.
-					const rows = Math.max(1, tui.terminal.rows);
-					const pageLimit = Math.max(1, rows - STATUS_CHROME_ROWS);
-					pageRows = Math.max(1, Math.min(pageLimit, allRows.length));
-					totalRows = allRows.length;
-					scrollOffset = clampScrollOffset(scrollOffset, allRows.length, pageRows);
-					const visible = allRows.slice(scrollOffset, scrollOffset + pageRows);
-					if (scrollOffset > 0 && visible.length > 0) visible[0] = theme.fg("dim", "↑");
-					if (scrollOffset + pageRows < allRows.length && visible.length > 0) {
-						visible[visible.length - 1] = theme.fg("dim", "↓");
-					}
+						// Chrome the dialog draws around the body: rule + title + blank above, blank +
+						// rule + hint below. The body never grows past what the overlay can show.
+						const rows = Math.max(1, tui.terminal.rows);
+						const pageLimit = Math.max(1, rows - STATUS_CHROME_ROWS);
+						pageRows = Math.max(1, Math.min(pageLimit, allRows.length));
+						totalRows = allRows.length;
+						scrollOffset = clampScrollOffset(scrollOffset, allRows.length, pageRows);
+						const visible = allRows.slice(scrollOffset, scrollOffset + pageRows);
+						if (scrollOffset > 0 && visible.length > 0) visible[0] = theme.fg("dim", "↑");
+						if (scrollOffset + pageRows < allRows.length && visible.length > 0) {
+							visible[visible.length - 1] = theme.fg("dim", "↓");
+						}
 
-					return [
-						rule(theme, width),
-						padStatusLine(` ${title}`, contentWidth),
-						"",
-						...visible,
-						"",
-						rule(theme, width),
-						hintRow(theme, "↑/↓ PgUp/PgDn to scroll · Esc to close", width),
-					];
-				},
-			};
-		},
-		{ overlay: true, overlayOptions: OVERLAY_OPTIONS },
-	);
+						return [
+							rule(theme, width),
+							padStatusLine(` ${title}`, contentWidth),
+							"",
+							...visible,
+							"",
+							rule(theme, width),
+							hintRow(theme, "↑/↓ PgUp/PgDn to scroll · Esc to close", width),
+						];
+					},
+				};
+			},
+			{ overlay: true, overlayOptions: OVERLAY_OPTIONS },
+		);
+	} finally {
+		unsubscribe?.();
+	}
 	return { refresh };
 }

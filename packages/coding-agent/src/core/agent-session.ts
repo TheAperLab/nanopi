@@ -64,6 +64,7 @@ import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
+import { CacheProbe, getCacheComparison, getObservedCacheUsage } from "./cache-probe.ts";
 import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
 import {
 	type CompactionDetails,
@@ -632,6 +633,8 @@ export class AgentSession {
 	private _runtimeReloadError?: RuntimeReloadError;
 
 	private _modelRuntime: ModelRuntime;
+	private readonly _cacheProbe = new CacheProbe();
+	private _cacheRewound = false;
 	private _cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 
 	// Tool registry for extension getTools/setTools
@@ -688,6 +691,19 @@ export class AgentSession {
 		this._excludedTools = config.excludedToolNames ? createToolNameMatcher(config.excludedToolNames) : undefined;
 		this._baseToolsOverride = config.baseToolsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
+		this._cacheRewound = this._sessionStartEvent.reason === "fork";
+		const previousObserver = this.agent.observeRequest;
+		this.agent.observeRequest = (model, context, options) => {
+			const previousResponse = previousObserver?.(model, context, options);
+			const probe = this._cacheProbe.observe(model, context, options, {
+				...getCacheComparison(this.sessionManager.getBranch(), this._cacheRewound),
+				unverifiedPayload: this._moduleRegistry.hasHandlers("before_provider_request"),
+			});
+			return (message) => {
+				previousResponse?.(message);
+				message.usage = getObservedCacheUsage(message, probe, model);
+			};
+		};
 
 		// Always subscribe to agent events for internal handling
 		// (session persistence, extensions, auto-compaction, retry logic)
@@ -1622,7 +1638,16 @@ export class AgentSession {
 			}
 			if (entryId) {
 				this._entryIdsByMessage.set(event.message, entryId);
-				if (event.message.role === "assistant") this._lastAssistantEntryId = entryId;
+				if (event.message.role === "assistant") {
+					this._lastAssistantEntryId = entryId;
+					if (
+						event.message.usage.cache &&
+						event.message.stopReason !== "error" &&
+						event.message.stopReason !== "aborted"
+					) {
+						this._cacheRewound = false;
+					}
+				}
 				if (event.message.role === "toolResult" && this._runRecordFirstEntryId === undefined) {
 					this._runRecordFirstEntryId = entryId;
 				}
@@ -3540,6 +3565,12 @@ export class AgentSession {
 		// Keep the attempt visible in the entry, and bill a rejected in-context response with the summary.
 		const usage = attempt.usage && result.usage ? combineUsage(attempt.usage, result.usage) : result.usage;
 		const details: CompactionDetails = { ...(result.details as CompactionDetails), inContext: attempt.outcome };
+		if (attempt.usage && result.usage) {
+			const cacheAttempts = [attempt.usage.cache, ...(details.cacheAttempts ?? [result.usage.cache])].filter(
+				(cache) => cache !== undefined,
+			);
+			if (cacheAttempts.length > 0) details.cacheAttempts = cacheAttempts;
+		}
 		return { ...result, usage, details };
 	}
 
@@ -3563,11 +3594,12 @@ export class AgentSession {
 		// A virtual model routes each request, so the next turn may not use the cached model.
 		if (isVirtualModel(model)) return skip("virtual model");
 		const projection = this.sessionManager.buildSessionProjection();
+		const branchEntries = this.sessionManager.getBranch();
 		const thinkingLevel = this.agent.state.thinkingLevel;
 		const decision = evaluateInContextCompaction({
 			model,
 			projection,
-			branchEntries: this.sessionManager.getBranch(),
+			branchEntries,
 			preparation,
 			thinkingLevel,
 		});
@@ -3589,15 +3621,15 @@ export class AgentSession {
 		let messages: Message[];
 		let captured: Awaited<ReturnType<Agent["captureNextRequestConfig"]>>;
 		try {
-			const transformed = this.agent.transformContext
-				? await this.agent.transformContext(projection.messages, signal)
+			captured = await this.agent.captureNextRequestConfig();
+			const transformed = captured.config.transformContext
+				? await captured.config.transformContext(projection.messages, signal)
 				: projection.messages;
 			// Between runs the forced prompt projection is off, but the cached requests used it.
 			const forced = this._runSystemPromptOptions ? undefined : this._lastRunForcedSystemPrompt;
-			messages = await this.agent.convertToLlm(
+			messages = await captured.config.convertToLlm(
 				forced === undefined ? transformed : withForcedSystemPrompt(transformed, forced),
 			);
-			captured = await this.agent.captureNextRequestConfig();
 		} catch (error) {
 			return fail("rebuild", error);
 		}
@@ -3612,8 +3644,9 @@ export class AgentSession {
 				customInstructions,
 				this.settingsManager.getRetrySettings(),
 				this._summarizationRetryCallbacks({ source: "compaction", reason }),
+				getCacheComparison(branchEntries, false).previous?.usage.cache?.prefixHash,
 			);
-			return { result, outcome: { status: "used" } };
+			return { result, outcome: (result.details as CompactionDetails).inContext ?? { status: "used" } };
 		} catch (error) {
 			return fail("request", error);
 		}
@@ -5110,6 +5143,7 @@ export class AgentSession {
 			}
 
 			// Update finalized context from the canonical session projection.
+			if (newLeafId !== oldLeafId) this._cacheRewound = !summaryText;
 			this._refreshFinalizedContext();
 			this._restoreToolsFromTranscript();
 

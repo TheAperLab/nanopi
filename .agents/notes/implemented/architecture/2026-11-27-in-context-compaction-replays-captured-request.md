@@ -14,7 +14,7 @@ pi-arcweld's `cache-preserving-compaction` avoids this by replaying a captured n
 
 The pair is necessary rather than a single config: the loop takes tools from `AgentContext.tools` and builds the provider's leading system message from them, while stream options come from `AgentLoopConfig`. Returning either alone still leaves a cache-key field out.
 
-The captured config is a snapshot, not a live loop handle. Tool calls in the in-context response are still rejected, and a rejected response still falls back to `compact()` with the reason recorded in `CompactionEntry.details`.
+The captured config is a snapshot, not a live loop handle. Tool calls in the in-context response are still rejected, and a rejected response still falls back to `compact()` with the reason recorded in `CompactionEntry.details`. [Request cache diagnostics](../feature/2026-12-07-request-cache-diagnostics.md#decision) compare the replayed prefix and distinguish a reported zero read from an unknown split.
 
 ## Alternatives considered
 

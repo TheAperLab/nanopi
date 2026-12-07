@@ -1,5 +1,5 @@
-import type { Usage } from "@nanopi/pi-ai";
-import { Container } from "@nanopi/pi-tui";
+import { type CacheTelemetry, fauxAssistantMessage, type Usage } from "@nanopi/pi-ai";
+import { Container, visibleWidth } from "@nanopi/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
@@ -16,9 +16,18 @@ const unreported: Usage = {
 	cost: { input: 0.375, output: 0.125, cacheRead: 0, cacheWrite: 0, total: 0.5 },
 };
 
-function renderSessionCommand(usage: Usage, warmingUsage?: Usage): string {
+function renderSessionCommand(usage: Usage, warmingUsage?: Usage, previous?: Usage, width = 80): string {
 	const model = { provider: "anthropic", id: "test-model" };
 	const sessionManager = SessionManager.inMemory();
+	if (previous) {
+		const previousEntryId = sessionManager.appendMessage({
+			...fauxAssistantMessage("previous"),
+			provider: model.provider,
+			model: model.id,
+			usage: previous,
+		});
+		if (usage.cache) usage = { ...usage, cache: { ...usage.cache, previousEntryId } };
+	}
 	sessionManager.appendMessage({
 		role: "assistant",
 		api: "anthropic-messages",
@@ -48,10 +57,9 @@ function renderSessionCommand(usage: Usage, warmingUsage?: Usage): string {
 	};
 	const prototype = InteractiveMode.prototype as unknown as { handleSessionCommand(this: typeof context): void };
 	prototype.handleSessionCommand.call(context);
-	return context.chatContainer
-		.render(80)
-		.map((line) => stripAnsi(line).trim())
-		.join("\n");
+	const lines = context.chatContainer.render(width);
+	expect(lines.every((line) => visibleWidth(line) <= width)).toBe(true);
+	return lines.map((line) => stripAnsi(line).trim()).join("\n");
 }
 
 describe("InteractiveMode /session", () => {
@@ -85,6 +93,57 @@ describe("InteractiveMode /session", () => {
 		const output = renderSessionCommand({ ...unreported, cacheReported: true });
 		expect(output).toContain("Tokens\nInput: 50\nCached: 0 (0.0%)\nUncached: 50\nOutput: 10\nTotal: 60");
 		expect(output).toContain("Cost\nTotal: $0.500");
+	});
+
+	it.each([44, 80])("renders observed reasons and historical cost at %i columns", (width) => {
+		const cache: CacheTelemetry = {
+			version: 1,
+			prefixHash: "base",
+			systemHash: "sys",
+			toolsHash: "tools",
+			toolSchemaTokens: 20,
+			bodyHash: "body",
+			bodyMessages: 1,
+			carriedMessages: 0,
+			bodyChanged: false,
+			modelKey: "anthropic/test-model",
+			cacheRetention: "short",
+			scopeHash: "stable",
+			thinkingLevel: "off",
+			primaryReason: "cold_start",
+			reasons: ["cold_start"],
+			expected: true,
+			coldStart: true,
+			modelChanged: false,
+			cacheReported: true,
+		};
+		const previous: Usage = { ...unreported, input: 0, cacheWrite: 100, cacheReported: true, cache };
+		const output = renderSessionCommand(
+			{
+				...unreported,
+				input: 80,
+				cacheRead: 20,
+				cacheReported: true,
+				cacheUnknown: 0,
+				cost: { input: 0.08, output: 0.01, cacheRead: 0.002, cacheWrite: 0, total: 0.092 },
+				cache: {
+					...cache,
+					prefixHash: "changed",
+					primaryReason: "tools_changed",
+					reasons: ["tools_changed"],
+					coldStart: false,
+					expected: false,
+					carriedMessages: 1,
+				},
+			},
+			undefined,
+			previous,
+			width,
+		);
+		expect(output).toContain("Warm hit: 20.0% (after cold start)");
+		expect(output).toContain("tokens / $0.072");
+		expect(output).toContain("tools_changed 1 request");
+		expect(output).toContain("Prefix changes: 1");
 	});
 
 	it("does not show a cache split when only unreported prompt tokens were billed", () => {

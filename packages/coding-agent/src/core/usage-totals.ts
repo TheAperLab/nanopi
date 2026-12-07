@@ -22,12 +22,12 @@ export function createUsageTotals(): UsageTotals {
 	};
 }
 
-function hasReportedCache(usage: Usage): boolean {
+export function hasReportedCache(usage: Usage): boolean {
 	// Legacy zeroes did not distinguish a reported miss from a missing cache split.
 	return usage.cacheReported ?? usage.cacheRead + usage.cacheWrite > 0;
 }
 
-function cacheUnknownTokens(usage: Usage): number {
+export function cacheUnknownTokens(usage: Usage): number {
 	return usage.cacheUnknown ?? (hasReportedCache(usage) ? 0 : usage.input);
 }
 

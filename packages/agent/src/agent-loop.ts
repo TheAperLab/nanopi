@@ -522,13 +522,16 @@ async function streamAssistantResponse(
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
-	const response = await streamFunction(config.model, llmContext, {
-		...config,
-		apiKey: resolvedApiKey,
-		signal,
-	});
+	const { observeRequest, ...streamConfig } = config;
+	const options = { ...streamConfig, apiKey: resolvedApiKey, signal };
+	const observeResponse = observeRequest?.(config.model, llmContext, options);
+	const response = await streamFunction(config.model, llmContext, options);
 	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const result = async () => {
+		const message = Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+		observeResponse?.(message);
+		return message;
+	};
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;

@@ -391,11 +391,12 @@ describe("AgentSession compaction characterization", () => {
 		const result = await harness.session.compact();
 
 		const compactionEntries = harness.sessionManager.getEntries().filter((entry) => entry.type === "compaction");
-		expect(result.usage).toEqual(createUsage(10));
+		expect(result.usage).toMatchObject({
+			...createUsage(10),
+			cache: { expected: true, cacheRetention: "none", reasons: ["unknown_split", "context_reset"] },
+		});
 		expect(compactionEntries).toHaveLength(1);
-		expect(compactionEntries[0]?.type === "compaction" ? compactionEntries[0].usage : undefined).toEqual(
-			createUsage(10),
-		);
+		expect(compactionEntries[0]?.usage).toEqual(result.usage);
 	});
 
 	it("auto-compacts with a custom streamFn when registry auth is absent", async () => {

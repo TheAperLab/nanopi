@@ -487,8 +487,11 @@ export type CacheChangeReason =
 	| "body_rewrite"
 	| "model_changed"
 	| "thinking_changed"
+	| "retention_changed"
 	| "cache_expired"
-	| "provider_unattributed";
+	| "provider_unattributed"
+	| "legacy_unattributed"
+	| "none";
 
 /** Host-side cache diagnostics for a single request. Not part of the provider protocol. */
 export interface CacheTelemetry {
@@ -499,13 +502,21 @@ export interface CacheTelemetry {
 	toolSchemaTokens: number;
 
 	bodyHash: string;
+	/** Body length at request time; with bodyHash this can verify an append after resume. */
+	bodyMessages?: number;
 	carriedMessages: number;
 	bodyChanged: boolean;
 	firstChangedMessage?: number;
+	bodyChange?: "context_edit" | "rewind" | "body_unreported";
 
 	modelKey: string;
 	thinkingLevel?: string;
 	cacheRetention?: CacheRetention;
+	/** Hash of request routing and cache policy, not of credentials or request content. */
+	scopeHash?: string;
+	/** Persisted predecessor in the same request lane; absent when no comparison is safe. */
+	previousEntryId?: string;
+	requestStartedAt?: number;
 
 	reasons: CacheChangeReason[];
 	primaryReason: CacheChangeReason;

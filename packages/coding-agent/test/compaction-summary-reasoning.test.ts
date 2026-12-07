@@ -94,7 +94,10 @@ describe("generateSummary reasoning options", () => {
 		);
 
 		expect(result.text).toBe("## Goal\nTest summary");
-		expect(result.usage).toEqual(mockSummaryResponse.usage);
+		expect(result.usage).toMatchObject({
+			...mockSummaryResponse.usage,
+			cache: { cacheRetention: "none", expected: true },
+		});
 
 		expect(completeSimpleMock).toHaveBeenCalledTimes(1);
 		expect(completeSimpleMock.mock.calls[0][2]).toMatchObject({
@@ -401,6 +404,12 @@ describe("generateSummary reasoning options", () => {
 			cacheUnknown: 20,
 			totalTokens: 40,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		});
+		expect(result.details).toMatchObject({
+			cacheAttempts: [
+				expect.objectContaining({ bodyHash: expect.any(String) }),
+				expect.objectContaining({ bodyHash: expect.any(String) }),
+			],
 		});
 		// A fixed cap tied to reserveTokens made summaries hit the output limit once reasoning
 		// used most of it (#9512, #9075). The provider layer sizes output from the request.

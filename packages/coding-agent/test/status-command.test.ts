@@ -1,5 +1,6 @@
 import { visibleWidth } from "@nanopi/pi-tui";
 import { describe, expect, it } from "vitest";
+import { createCacheStats } from "../src/core/cache-stats.ts";
 import type { ModuleCommandContext } from "../src/index.ts";
 import { initTheme } from "../src/index.ts";
 import { renderWelcomeBox, renderWelcomeTip, WelcomeHeader } from "../src/modes/interactive/components/welcome-box.ts";
@@ -245,6 +246,35 @@ describe("collectStatusRows", () => {
 		expect(byLabel.get("Usage totals:")).toBe("indexing...");
 		expect(byLabel.get("Memory:")).toContain("rss ");
 		expect(labels.some((label) => label.toLowerCase().includes("visit"))).toBe(false);
+	});
+});
+
+describe("/status cache diagnostics", () => {
+	it("separates the all-time hit rate and coverage from this month's estimates", () => {
+		const ctx = {
+			...createStatusCtx(),
+			getLoadedResources: () => ({ contextFiles: [], skills: [], prompts: [], extensions: [] }),
+		} as ModuleCommandContext;
+		const cache = { ...createCacheStats(), input: 150, cacheRead: 300, cacheUnknown: 50 };
+		const ledger = {
+			updatedAt: null,
+			files: 1,
+			cache,
+			totals: { ...cache, models: 1, responses: 3, reportedCacheFiles: 1 },
+			monthCache: {
+				...createCacheStats(),
+				observedRequests: 3,
+				missedTokens: 8000,
+				missedCost: 0.034,
+				reasonCounts: { tools_changed: 2, provider_unattributed: 1 },
+			},
+		};
+		const rows = collectStatusRows(ctx, [], ledger);
+		expect(rows).toContainEqual({ label: "Prompt cache:", value: "75.0% hit · 88.9% known" });
+		expect(rows.find(({ label }) => label === "Cache waste:")?.value).toContain("$0.034 this month");
+		expect(collectStatusSections(ctx, ledger)).toEqual([
+			{ title: "Cache reasons this month", items: ["tools_changed 67%", "provider_unattributed 33%"] },
+		]);
 	});
 });
 

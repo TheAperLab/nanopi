@@ -106,11 +106,45 @@ describe("AgentSession in-context compaction", () => {
 		expect(result.usage?.cacheRead).toBeGreaterThanOrEqual(fauxPromptTokens(lastResponse.usage));
 
 		expect(result.summary).toContain("## Goal\nAnswer three questions.");
-		expect(getInContextCompactionOutcome(result.details)).toEqual({ status: "used" });
+		expect(getInContextCompactionOutcome(result.details)).toEqual({ status: "used", prefixMatch: true });
+		expect(result.usage?.cache?.prefixHash).toBe(lastResponse.usage.cache?.prefixHash);
 		const userTexts = harness.session.messages.filter((message) => message.role === "user").map(text);
 		expect(userTexts.at(-1)).toBe("Third question.");
 		expect(userTexts.some((value) => value.startsWith("First question."))).toBe(false);
 	});
+
+	it.each([true, false])(
+		"records prefix_mismatch for a zero read only when the split is reported (%s)",
+		async (reported) => {
+			const harness = await createInContextHarness();
+			harnesses.push(harness);
+			await runConversation(harness);
+			const inner = harness.session.agent.streamFunction;
+			harness.session.agent.streamFunction = async (model, context, options) => {
+				const stream = await inner(model, context, options);
+				if (options?.toolChoice === "none") {
+					const response = await stream.result();
+					const usage = response.usage;
+					usage.input += usage.cacheRead + usage.cacheWrite;
+					usage.cacheRead = 0;
+					usage.cacheWrite = 0;
+					usage.cacheReported = reported;
+					usage.cacheUnknown = reported ? 0 : usage.input;
+				}
+				return stream;
+			};
+			harness.appendResponses([fauxAssistantMessage("usable summary")]);
+			const result = await harness.session.compact();
+			expect(result.summary).toContain("usable summary");
+			expect(getInContextCompactionOutcome(result.details)).toEqual({
+				status: "used",
+				prefixMatch: true,
+				...(reported ? { cache: "prefix_mismatch" } : {}),
+			});
+			const entry = harness.sessionManager.getEntries().findLast((item) => item.type === "compaction");
+			expect(entry?.usage?.cache?.primaryReason).toBe(reported ? "context_reset" : "unknown_split");
+		},
+	);
 
 	it("repeats the forced system prompt of the last run after the run ends", async () => {
 		const forced = "Forced prompt from before_agent_start.";
@@ -217,6 +251,13 @@ describe("AgentSession in-context compaction", () => {
 		});
 		// The standalone request disables caching; cache reads come from the rejected attempt it also bills.
 		expect(result.usage?.cacheRead).toBeGreaterThan(0);
+		expect(result.usage?.cache).toBeUndefined();
+		expect(result.details).toMatchObject({
+			cacheAttempts: [
+				expect.objectContaining({ prefixHash: expect.any(String) }),
+				expect.objectContaining({ cacheRetention: "none" }),
+			],
+		});
 		// The rejected response never reaches the agent loop or the session.
 		expect(executions).toBe(0);
 		expect(harness.session.messages.some((message) => message.role === "toolResult")).toBe(false);

@@ -4,10 +4,12 @@ import {
 	calculateCost,
 	type Model,
 	type ModelsSimpleStreamOptions,
+	normalizeContext,
 	type SimpleStreamOptions,
 	type Usage,
 } from "@nanopi/pi-ai";
 import { getProviderEnvValue } from "@nanopi/pi-ai/utils/provider-env";
+import { CacheProbe, getObservedCacheUsage } from "./cache-probe.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import type { SessionEntry, SessionManager, UsageEntry } from "./session-manager.ts";
 import type { CacheWarmingMode } from "./settings-manager.ts";
@@ -152,6 +154,8 @@ interface ActiveRun extends CacheWarmRequest {
 	nextWarmAt: number;
 	/** Set while a refresh that an extension forced is in flight. */
 	extensionOverride: boolean;
+	probe: CacheProbe;
+	previous?: UsageEntry;
 	timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -239,6 +243,7 @@ export class CacheWarmer {
 			phase: "streaming",
 			nextWarmAt: 0,
 			extensionOverride: false,
+			probe: new CacheProbe(),
 		};
 		this.schedule(this.run);
 	}
@@ -330,23 +335,24 @@ export class CacheWarmer {
 
 		run.extensionOverride = extensionOverride;
 		try {
-			const message = await this.models
-				.streamSimple(run.model, run.context, {
-					...run.options,
-					maxTokens: 1,
-					maxRetries: 0,
-					signal: run.controller.signal,
-				})
-				.result();
+			const options = { ...run.options, maxTokens: 1, maxRetries: 0, signal: run.controller.signal };
+			const previous = run.previous;
+			const probe = run.probe.observe(run.model, normalizeContext(run.context), options, {
+				previous: previous
+					? { usage: previous.usage, entryId: previous.id, finishedAt: Date.parse(previous.timestamp) }
+					: undefined,
+			});
+			const message = await this.models.streamSimple(run.model, run.context, options).result();
 			if (!this.validateRun(run)) return;
 			if (message.stopReason !== "error" && message.stopReason !== "aborted") {
 				const entry = this.sessionManager.appendUsage(
 					"cache_warm",
 					message.provider,
 					message.responseModel ?? message.model,
-					message.usage,
+					getObservedCacheUsage(message, probe, run.model),
 					extensionOverride ? "extension override" : undefined,
 				);
+				run.previous = entry;
 				this.onWarmed?.(entry);
 			}
 		} catch {

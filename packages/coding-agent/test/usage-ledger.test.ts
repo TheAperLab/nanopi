@@ -1,10 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CacheTelemetry } from "@nanopi/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { UsageLedgerIndex } from "../src/core/usage-ledger.ts";
 import { combineUsage } from "../src/core/usage-totals.ts";
-import { formatUsageLedgerRow } from "../src/modules/builtin-commands/status.ts";
+import {
+	formatUsageLedgerRow,
+	getUsageLedger,
+	startUsageLedger,
+	startUsageLedgerRefresh,
+} from "../src/modules/builtin-commands/status.ts";
 
 const dirs: string[] = [];
 
@@ -25,6 +31,7 @@ type UsageLines = {
 	cacheWrite?: number;
 	cacheReported?: boolean;
 	cacheUnknown?: number;
+	cache?: CacheTelemetry;
 	total: number;
 };
 
@@ -46,6 +53,7 @@ function assistantEntry(timestamp: number, usage: UsageLines, model = "claude-so
 				cacheWrite: usage.cacheWrite ?? 0,
 				cacheReported: usage.cacheReported,
 				cacheUnknown: usage.cacheUnknown,
+				cache: usage.cache,
 				totalTokens: usage.input + usage.output,
 				cost: { input: usage.total, output: 0, cacheRead: 0, cacheWrite: 0, total: usage.total },
 			},
@@ -176,6 +184,102 @@ describe("UsageLedgerIndex", () => {
 		expect(ledger).toEqual(rebuilt.totals());
 	});
 
+	it("buckets by entry's local month and resolves predecessor links across months, not files", async () => {
+		const root = makeSessionsRoot();
+		const december = new Date(2025, 11, 31, 23, 59, 59);
+		const january = new Date(2026, 0, 1);
+		const cold: CacheTelemetry = {
+			version: 1,
+			prefixHash: "prefix",
+			systemHash: "system",
+			toolsHash: "tools",
+			toolSchemaTokens: 100,
+			bodyHash: "body",
+			bodyMessages: 2,
+			carriedMessages: 0,
+			bodyChanged: false,
+			modelKey: "anthropic/claude-sonnet",
+			cacheRetention: "short",
+			scopeHash: "scope",
+			primaryReason: "cold_start",
+			reasons: ["cold_start"],
+			expected: true,
+			coldStart: true,
+			modelChanged: false,
+			cacheReported: true,
+		};
+		const prior = assistantEntry(december.getTime(), {
+			input: 1_000,
+			output: 20,
+			cacheWrite: 9_000,
+			cacheReported: true,
+			cache: cold,
+			total: 0.02,
+		});
+		const path = writeSession(root, "--repo--", "2025-12-01T00-00-00-000Z_a.jsonl", [prior]);
+		const index = new UsageLedgerIndex();
+		await index.refresh(root);
+		expect(index.totals(january)).not.toHaveProperty("monthCache");
+
+		const miss = {
+			...assistantEntry(january.getTime(), {
+				input: 9_000,
+				output: 20,
+				cacheRead: 1_000,
+				cacheReported: true,
+				cache: {
+					...cold,
+					toolsHash: "changed-tools",
+					carriedMessages: 2,
+					expected: false,
+					coldStart: false,
+					previousEntryId: prior.id,
+					primaryReason: "tools_changed",
+					reasons: ["tools_changed"],
+					requestStartedAt: december.getTime(),
+				},
+				total: 0.082,
+			}),
+			parentId: prior.id,
+		};
+		miss.message.usage.cost.input = 0.081;
+		miss.message.usage.cost.cacheRead = 0.001;
+		writeFileSync(path, `${JSON.stringify(miss)}\n`, { flag: "a" });
+		writeSession(root, "--other--", "2026-01-01T00-00-00-000Z_b.jsonl", [miss]);
+		await index.refresh(root);
+
+		const ledger = index.totals(january);
+		expect(ledger.totals).toMatchObject({
+			input: 19_000,
+			output: 60,
+			responses: 3,
+			models: 1,
+			reportedCacheFiles: 2,
+		});
+		// 9k tokens were cached in December and 1k were read back in January. The previously uncached 1k is not lost reuse.
+		expect(ledger.cache).toMatchObject({ observedRequests: 3, missCount: 1, missedTokens: 8_000 });
+		expect(ledger.monthCache).toMatchObject({
+			input: 18_000,
+			observedRequests: 2,
+			missCount: 1,
+			missedTokens: 8_000,
+			reasonCounts: { tools_changed: 2 },
+		});
+		expect(ledger.monthCache?.missedCost).toBeCloseTo(0.064);
+		expect(ledger.monthCache?.perReason.tools_changed?.missedCost).toBeCloseTo(0.064);
+		expect(index.totals(december.getTime()).monthCache).toMatchObject({
+			input: 1_000,
+			observedRequests: 1,
+			missCount: 0,
+			reasonCounts: { cold_start: 1 },
+		});
+		expect(index.totals(new Date(2025, 0, 1))).not.toHaveProperty("monthCache");
+
+		const rebuilt = new UsageLedgerIndex();
+		await rebuilt.refresh(root);
+		expect(ledger).toEqual(rebuilt.totals(january));
+	});
+
 	it("drops files that disappeared", async () => {
 		const root = makeSessionsRoot();
 		const file = writeSession(root, "--repo--", "2026-11-01T00-00-00-000Z_a.jsonl", [
@@ -213,6 +317,27 @@ describe("UsageLedgerIndex", () => {
 				responses: 0,
 			},
 		});
+	});
+});
+
+describe("/status ledger refresh", () => {
+	it("refreshes an already-opened directory and notifies subscribers after an append", async () => {
+		const root = makeSessionsRoot();
+		const file = writeSession(root, "--repo--", "2026-11-01T00-00-00-000Z_a.jsonl", [
+			assistantEntry(1, { input: 100, output: 20, total: 0.5 }),
+		]);
+		expect((await getUsageLedger(root))?.totals.input).toBe(100);
+		writeFileSync(file, `${JSON.stringify(assistantEntry(2, { input: 60, output: 10, total: 0.2 }))}\n`, {
+			flag: "a",
+		});
+		startUsageLedger(root);
+		let updates = 0;
+		const unsubscribe = startUsageLedgerRefresh(() => {
+			updates++;
+		});
+		expect((await getUsageLedger(root))?.totals.input).toBe(160);
+		expect(updates).toBe(1);
+		unsubscribe();
 	});
 });
 

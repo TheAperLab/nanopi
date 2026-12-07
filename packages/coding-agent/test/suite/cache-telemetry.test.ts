@@ -1,0 +1,176 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentTool } from "@nanopi/pi-agent-core";
+import { fauxAssistantMessage, fauxToolCall } from "@nanopi/pi-ai";
+import { Container } from "@nanopi/pi-tui";
+import { Type } from "typebox";
+import { afterEach, describe, expect, it } from "vitest";
+import { computeCacheStats } from "../../src/core/cache-stats.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
+import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../../src/utils/ansi.ts";
+import { createHarness, type Harness } from "./harness.ts";
+
+const directories: string[] = [];
+const harnesses: Harness[] = [];
+
+afterEach(() => {
+	for (const harness of harnesses.splice(0)) harness.cleanup();
+	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+const tool: AgentTool = {
+	name: "next",
+	label: "Next",
+	description: "Return the next item",
+	parameters: Type.Object({ index: Type.Number() }),
+	execute: async () => ({ content: [{ type: "text", text: "next item" }], details: {} }),
+};
+
+function assistantEntries(manager: SessionManager) {
+	return manager
+		.getEntries()
+		.flatMap((entry) =>
+			entry.type === "message" && entry.message.role === "assistant"
+				? [{ id: entry.id, usage: entry.message.usage }]
+				: [],
+		);
+}
+
+describe("request cache telemetry", () => {
+	it("persists actual tool, system and context-edit observations and rebuilds from JSONL", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "nanopi-cache-probe-"));
+		directories.push(dir);
+		const manager = SessionManager.create(dir, dir);
+		let system = "system-sentinel-one";
+		const harness = await createHarness({
+			sessionManager: manager,
+			settings: { compaction: { enabled: false } },
+			tools: [tool],
+			initialActiveToolNames: [tool.name],
+			modules: [
+				(api) => {
+					api.on("before_agent_start", () => ({ systemPrompt: system }));
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.session.agent.sessionId = manager.getSessionId();
+		const stream = harness.session.agent.streamFunction;
+		harness.session.agent.streamFunction = async (model, context, options) => {
+			const result = await stream(model, context, options);
+			// Faux knows its split even for a zero read and zero write.
+			const response = await result.result();
+			response.usage.cacheReported = true;
+			response.usage.cacheUnknown = 0;
+			return result;
+		};
+		harness.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("reply")));
+		await harness.session.prompt("body-sentinel-first");
+		const target = manager.getEntries().find((entry) => entry.type === "message" && entry.message.role === "user")!;
+		harness.session.setActiveToolsByName([]);
+		await harness.session.prompt("changed tools");
+		system = "system-sentinel-two";
+		await harness.session.prompt("changed system");
+		manager.appendContextEdit(target.id, { content: "body-sentinel-edited" });
+		await harness.session.prompt("edited prior message");
+
+		const responses = assistantEntries(manager);
+		const caches = responses.map(({ usage }) => usage.cache!);
+		expect(caches[0]).toMatchObject({ primaryReason: "cold_start", expected: true });
+		expect(caches[1].reasons).toContain("tools_changed");
+		expect(caches[1].toolsHash).not.toBe(caches[0].toolsHash);
+		expect(caches[2].reasons).toContain("system_changed");
+		expect(caches[2].systemHash).not.toBe(caches[1].systemHash);
+		expect(caches[3]).toMatchObject({
+			primaryReason: "body_rewrite",
+			bodyChange: "context_edit",
+			firstChangedMessage: 0,
+			expected: true,
+			previousEntryId: responses[2].id,
+		});
+		expect(JSON.stringify(caches)).not.toMatch(/(?:body|system)-sentinel|faux-key|Return the next item/);
+		initTheme();
+		const view = {
+			session: harness.session,
+			sessionManager: manager,
+			settingsManager: harness.settingsManager,
+			chatContainer: new Container(),
+			ui: { requestRender() {} },
+		};
+		const mode = InteractiveMode.prototype as unknown as { handleSessionCommand(this: typeof view): void };
+		mode.handleSessionCommand.call(view);
+		const text = stripAnsi(view.chatContainer.render(80).join("\n"));
+		for (const reason of ["tools_changed", "system_changed", "body_rewrite"]) expect(text).toContain(reason);
+
+		const read = SessionManager.open(manager.getSessionFile()!);
+		expect(assistantEntries(read).map(({ usage }) => usage.cache)).toEqual(caches);
+		expect(computeCacheStats(read.getEntries())).toEqual(computeCacheStats(manager.getEntries()));
+	});
+
+	it("marks the next request after a rewind or reparented compaction as expected", async () => {
+		const harness = await createHarness({ settings: { compaction: { enabled: false } } });
+		harnesses.push(harness);
+		const { session, sessionManager: manager } = harness;
+		session.agent.sessionId = manager.getSessionId();
+		harness.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("reply")));
+		await session.prompt("first");
+		await session.prompt("second");
+		const [first] = assistantEntries(manager);
+		await session.navigateTree(first.id);
+		await session.prompt("new branch");
+		const branch = assistantEntries(manager).at(-1)!;
+		expect(branch.usage.cache).toMatchObject({ primaryReason: "body_rewrite", bodyChange: "rewind", expected: true });
+		expect(branch.usage.cache?.previousEntryId).toBeUndefined();
+		manager.appendCompaction("summary", branch.id, 200);
+		await session.prompt("after compaction");
+		expect(assistantEntries(manager).at(-1)?.usage.cache).toMatchObject({
+			primaryReason: "context_reset",
+			expected: true,
+			coldStart: false,
+		});
+		expect(computeCacheStats(manager.getEntries())).toMatchObject({ compactions: 1, missedTokens: 0 });
+	});
+
+	it("guards cache stability at the tail of a long tool loop", async () => {
+		const harness = await createHarness({
+			tools: [tool],
+			initialActiveToolNames: [tool.name],
+			settings: { compaction: { enabled: false } },
+			appendSystemPrompt: ["Stable prefix. ".repeat(256)],
+		});
+		harnesses.push(harness);
+		const { session, sessionManager } = harness;
+		session.agent.sessionId = sessionManager.getSessionId();
+		harness.setResponses([
+			...Array.from({ length: 40 }, (_, index) =>
+				fauxAssistantMessage(fauxToolCall("next", { index }, { id: `next-${index}` }), { stopReason: "toolUse" }),
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await session.prompt("Run the loop.");
+
+		const responses = assistantEntries(sessionManager);
+		expect(responses).toHaveLength(41);
+		expect(harness.getPendingResponseCount()).toBe(0);
+		expect(
+			sessionManager.getEntries().filter((entry) => entry.type === "message" && entry.message.role === "toolResult"),
+		).toHaveLength(40);
+		expect(responses.every(({ usage }) => usage.cache?.cacheReported)).toBe(true);
+		const prefixChanges = responses
+			.slice(1)
+			.filter(({ usage }, index) => usage.cache!.prefixHash !== responses[index].usage.cache!.prefixHash).length;
+		expect(prefixChanges).toBe(0);
+		const tail = responses
+			.slice(-10)
+			.map(({ usage }) => usage.cacheRead / (usage.input + usage.cacheRead + usage.cacheWrite));
+		expect(tail.reduce((sum, rate) => sum + rate, 0) / tail.length).toBeGreaterThanOrEqual(0.9);
+		expect(computeCacheStats(sessionManager.getEntries())).toMatchObject({
+			prefixChanges: 0,
+			compactions: 0,
+			missedTokens: 0,
+		});
+	});
+});

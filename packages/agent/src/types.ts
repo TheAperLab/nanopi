@@ -237,6 +237,13 @@ export type PrepareInput = (
 export interface AgentLoopConfig extends SimpleStreamOptions {
 	model: Model<any>;
 
+	/** Host-only observation of the normalized request and its single terminal response. */
+	observeRequest?: (
+		model: Model<Api>,
+		context: TranscriptContext,
+		options: SimpleStreamOptions,
+	) => ((message: AssistantMessage) => void) | undefined;
+
 	/**
 	 * Converts AgentMessage[] to LLM-compatible Message[] before each LLM call.
 	 *

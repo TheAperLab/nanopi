@@ -12,7 +12,7 @@ Related: [`/status` 显示跨会话累计用量](../feature/2026-11-11-status-cr
 
 `packages/ai/src/types.ts` 的 `Usage` 用可选的 `cacheReported` 区分明确上报和未知，用 `cacheUnknown` 记录未知的输入 token 数。适配器在给缺失计数补零之前读取这个区别；Chat 仅上报写入、Anthropic 缺失计数的规则见[部分缓存计数与代理边界](2026-12-05-report-partial-prompt-cache-usage.md#decision)。只有写入计数，没有读命中计数时，已知写入照计，剩余输入保留为未知。分类器仍按原规则对全部输入计费；只有读写都明确为零才记为已知拆分，未纳入计费桶的正数不能当作零命中。
 
-`packages/coding-agent/src/core/usage-totals.ts` 的 `combineUsage` 先分别推断并加总未知 token，再合并用量。仅当每一笔都上报拆分时，合并结果的 `cacheReported` 才为 true；账本仍按 `cacheUnknown` 保留其中的已知部分。旧记录没有标记时，才用正数的缓存读写计数推断曾上报拆分。`Usage.cache` 定义单请求诊断的类型，不由适配器填充，也不随多笔用量合并。
+`packages/coding-agent/src/core/usage-totals.ts` 的 `combineUsage` 先分别推断并加总未知 token，再合并用量。仅当每一笔都上报拆分时，合并结果的 `cacheReported` 才为 true；账本仍按 `cacheUnknown` 保留其中的已知部分。旧记录没有标记时，才用正数的缓存读写计数推断曾上报拆分。`Usage.cache` 由[宿主请求诊断](../feature/2026-12-07-request-cache-diagnostics.md#decision)填充，不由适配器填充，也不随多笔用量合并。
 
 `/status`、`/session` 和 `/token-usage` 用 `cacheRead / (input + cacheRead + cacheWrite - cacheUnknown)`。分母没有已知 prompt 时不显示百分比；明确上报零读命中且分母为正时显示 `0.0%`。`/session` 在现有命令内加总未知量，不改 RPC；`/token-usage` 的跨会话统计和 `/status` 都读标准 sessions 目录，不加日期过滤。
 

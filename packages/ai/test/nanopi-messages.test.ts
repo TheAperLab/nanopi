@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { type NanoPiMessagesOptions, stream, streamSimple } from "../src/api/nanopi-messages.ts";
-import type { Api, AssistantMessageEvent, Context, Model, StopReason } from "../src/types.ts";
+import type { Api, AssistantMessageEvent, CacheTelemetry, Context, Model, StopReason } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 type RecordedRequest = {
@@ -164,6 +164,67 @@ describe("nanopi-messages", () => {
 			context,
 			options: { maxTokens: 100, sessionId: "session-1", toolChoice: "auto" },
 		});
+	});
+
+	it("does not forward host cache diagnostics in transcript usage", async () => {
+		const { baseUrl, requests } = await startServer({ events: [{ type: "done", reason: "stop", usage }] });
+		const cache: CacheTelemetry = {
+			version: 1,
+			prefixHash: "diagnostic-only",
+			systemHash: "system",
+			toolsHash: "tools",
+			toolSchemaTokens: 0,
+			bodyHash: "body",
+			carriedMessages: 0,
+			bodyChanged: false,
+			modelKey: "gateway/auto",
+			reasons: ["cold_start"],
+			primaryReason: "cold_start",
+			expected: true,
+			coldStart: true,
+			modelChanged: false,
+			cacheReported: true,
+		};
+		const historicUsage = { ...usage, cache, cacheReported: true, cacheUnknown: 0 };
+		await stream(
+			createModel(baseUrl),
+			normalizeContext({
+				messages: [
+					{
+						role: "assistant",
+						api: "nanopi-messages",
+						provider: "custom-gateway",
+						model: "auto",
+						stopReason: "stop",
+						content: [],
+						timestamp: 1,
+						usage: historicUsage,
+					},
+					{
+						role: "toolResult",
+						toolName: "read",
+						toolCallId: "call",
+						content: [],
+						isError: false,
+						timestamp: 2,
+						usage: historicUsage,
+					},
+					...context.messages,
+				],
+			}),
+			{ apiKey: "test-key" },
+		).result();
+		expect(JSON.stringify(requests[0].body)).not.toContain("diagnostic-only");
+		expect(requests[0].body).toMatchObject({
+			context: {
+				messages: [
+					{ usage: { ...usage, cacheReported: true, cacheUnknown: 0 } },
+					{ usage: { ...usage, cacheReported: true, cacheUnknown: 0 } },
+					context.messages[0],
+				],
+			},
+		});
+		expect(historicUsage.cache).toBe(cache);
 	});
 
 	it("marks truncated tool-call arguments at toolcall_end instead of keeping the parsed prefix", async () => {
