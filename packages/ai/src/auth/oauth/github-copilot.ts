@@ -116,7 +116,6 @@ function parseGitHubCopilotModelCatalog(raw: unknown, allowPolicyFallback: boole
 	const pickerModelIds = accountModels
 		.filter((model) => model.pickerEnabled && model.policyState !== "disabled")
 		.map((model) => model.id);
-	const usePolicyFallback = allowPolicyFallback && pickerModelIds.length === 0;
 	const availableModelIds =
 		pickerModelIds.length > 0 || !allowPolicyFallback
 			? pickerModelIds
@@ -126,9 +125,11 @@ function parseGitHubCopilotModelCatalog(raw: unknown, allowPolicyFallback: boole
 			(model) =>
 				model.policyState === "unconfigured" &&
 				Object.hasOwn(GITHUB_COPILOT_MODELS, model.id) &&
-				(model.pickerEnabled || usePolicyFallback),
+				(model.pickerEnabled || !allowPolicyFallback),
 		)
 		.map((model) => model.id);
+	// Never enable policies from the all-hidden fallback list: a catalog with no picker-enabled
+	// models means Auto selection, and the built-in Auto model uses Copilot's own session pool.
 	return { availableModelIds, policyModelIds };
 }
 
