@@ -202,6 +202,8 @@ export class ModelRuntime implements Models {
 	private readonly extensionProviders = new Map<string, ProviderConfigInput>();
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
+	/** Physical models discovered at runtime from a virtual-model router's live pool. */
+	private readonly discoveredModels = new Map<string, Map<string, Model<Api>>>();
 	private readonly compositionErrors = new Map<string, string>();
 	/** models.json models this build cannot serve, reported as warnings instead of errors. */
 	private readonly skippedModels = createSkippedApiModels();
@@ -249,13 +251,33 @@ export class ModelRuntime implements Models {
 	 * and id replace them.
 	 */
 	private registerBuiltinVirtualModels(): void {
-		const definition = copilotAutoVirtualModel(this);
+		const definition = copilotAutoVirtualModel({
+			getAuth: (providerId, options) => this.getAuth(providerId, options),
+			getModel: (provider, id) => this.getModel(provider, id),
+			registerDiscoveredModel: (model) => this.registerDiscoveredModel(model),
+		});
 		const models = this.virtualModels.get(definition.provider) ?? new Map<string, RegisteredVirtualModel>();
 		models.set(definition.id, {
 			model: createVirtualModel(definition),
 			route: (request) => definition.route(request as ModelRouteRequest<CopilotAutoState>),
 		});
 		this.virtualModels.set(definition.provider, models);
+	}
+
+	/**
+	 * Publish a physical model that a virtual-model router discovered from the account's own
+	 * endpoint. The model stays in memory for this process; a packaged catalog entry with the
+	 * same id always wins because `getModel` checks it first.
+	 */
+	private registerDiscoveredModel(model: Model<Api>): void {
+		const existing = this.models.getModel(model.provider, model.id);
+		if (existing && !isVirtualModel(existing)) return;
+		let models = this.discoveredModels.get(model.provider);
+		if (!models) {
+			models = new Map<string, Model<Api>>();
+			this.discoveredModels.set(model.provider, models);
+		}
+		models.set(model.id, model);
 	}
 
 	static async create(options: CreateModelRuntimeOptions = {}): Promise<ModelRuntime> {
@@ -496,7 +518,9 @@ export class ModelRuntime implements Models {
 	}
 
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
-		return this.models.getModel(providerId, modelId);
+		const catalogModel = this.models.getModel(providerId, modelId);
+		if (catalogModel) return catalogModel;
+		return this.discoveredModels.get(providerId)?.get(modelId);
 	}
 
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {
@@ -1140,7 +1164,7 @@ export class ModelRuntime implements Models {
 
 	/** A catalog chat model that is not virtual. */
 	getPhysicalModel(providerId: string, modelId: string): Model<Api> | undefined {
-		const model = this.models.getModel(providerId, modelId);
+		const model = this.getModel(providerId, modelId);
 		return model && !isVirtualModel(model) ? model : undefined;
 	}
 }
