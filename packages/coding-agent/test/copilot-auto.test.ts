@@ -5,19 +5,19 @@ import { ModelRuntime } from "../src/core/model-runtime.ts";
 
 const copilotAccess = "tid=test;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;";
 
-function oauthCredential(availableModelIds: string[], access: string): Credential {
+function oauthCredential(availableModelIds: string[]): Credential {
 	return {
 		type: "oauth",
 		refresh: "ghu_refresh",
-		access,
+		access: copilotAccess,
 		expires: Date.now() + 60 * 60_000,
 		availableModelIds,
 	};
 }
 
-async function createRuntimeWithCredential(availableModelIds: string[], access = copilotAccess): Promise<ModelRuntime> {
+async function createRuntimeWithCredential(availableModelIds: string[]): Promise<ModelRuntime> {
 	const credentials = new InMemoryCredentialStore();
-	await credentials.modify("github-copilot", async () => oauthCredential(availableModelIds, access));
+	await credentials.modify("github-copilot", async () => oauthCredential(availableModelIds));
 	const runtime = await ModelRuntime.create({
 		credentials,
 		modelsStore: new InMemoryModelsStore(),
@@ -109,27 +109,6 @@ describe("github-copilot/auto availability", () => {
 		const runtime = await createRuntimeWithCredential(["gpt-5.6-luna", "claude-haiku-4.5"]);
 		const available = await runtime.getAvailable("github-copilot");
 		expect(available.map((model) => model.id).sort()).toEqual(["auto", "claude-haiku-4.5", "gpt-5.6-luna"]);
-	});
-
-	it("routes Auto pool models the packaged catalog does not know yet", async () => {
-		const runtime = await createRuntimeWithCredential([], "discovered-models-token");
-		stubAutoFetch((url, init) => {
-			expect(new Headers(init.headers).get("Authorization")).toBe("Bearer discovered-models-token");
-			if (url.endsWith("/models/session")) return sessionResponse(["mai-code-2-flash"]);
-			throw new Error(`Unexpected URL: ${url}`);
-		});
-		const auto = runtime.getModel("github-copilot", "auto");
-		const route = await runtime.resolveModel(auto!, [userMessage("hello")], {
-			reason: "user",
-			thinkingLevel: "off",
-		});
-		expect(route.model).toMatchObject({
-			id: "mai-code-2-flash",
-			provider: "github-copilot",
-			api: "openai-responses",
-		});
-		expect(runtime.getModel("github-copilot", "mai-code-2-flash")?.id).toBe("mai-code-2-flash");
-		expect(route.headers).toEqual({ "Copilot-Session-Token": "session-token" });
 	});
 
 	it("resolves through ModelRuntime with the session token headers", async () => {
@@ -260,20 +239,14 @@ describe("github-copilot/auto routing", () => {
 		expect(route.model.input).toContain("image");
 	});
 
-	it("registers pool models that the host catalog does not know", async () => {
-		const registered: string[] = [];
-		const host = {
-			...testHost({ apiKey: "discovery-test-token", models: {} }),
-			registerDiscoveredModel: (model: Model<string>) => registered.push(model.id),
-		};
+	it("fails with an actionable error when the pool has no known models", async () => {
+		const host = testHost({ models: {} });
 		stubAutoFetch((url) => {
 			if (url.endsWith("/models/session")) return sessionResponse(["mystery-model"]);
 			throw new Error(`Unexpected URL: ${url}`);
 		});
 		const definition = copilotAutoVirtualModel(host);
-		const route = await definition.route(routeRequest());
-		expect(route.model.id).toBe("mystery-model");
-		expect(registered).toEqual(["mystery-model"]);
+		await expect(definition.route(routeRequest())).rejects.toThrow(/no models known to this catalog/);
 	});
 
 	it("fails when the provider has no credential", async () => {

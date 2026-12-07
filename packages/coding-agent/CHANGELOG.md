@@ -34,7 +34,6 @@
 
 ### Fixed
 
-- Copilot Auto routes models the packaged catalog does not know yet, using the account's live Auto pool so new models such as `mai-code-2-flash` work without a catalog rebuild ([#1008](https://cnb.cool/shinytale/agent/nanopi/-/issues/1008))
 - A custom `--session-dir` is now carried through `/new`, `/fork`, resume, and import, so a session started with an explicit directory keeps writing new transcripts there (issue [#1000](https://cnb.cool/shinytale/agent/nanopi/-/issues/1000))
 - Forks from compacted sessions read inherited message bodies from the new transcript after the first save, even if the source transcript is removed ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - Key Facts and region recalls return the original text, and updating the recall index after compaction does not ask the model to summarize again ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
