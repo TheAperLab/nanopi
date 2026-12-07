@@ -144,6 +144,49 @@ main:
 $:
   push:
     - endStages: *notify-failure
+
+  # PR 自动循环审查（#1012）：PR 创建或源分支 push 后跑一次审查，结论以 CNB 评审
+  # 落到 PR 上。作者推新提交会再触发一轮，直到 approve；这就是循环，不需要计数器。
+  #
+  # 选 pull_request 而不是 pull_request.comment@npc：后者要人每次 @ 一次，且默认跑在
+  # 目标分支上，装不了本仓库的 hooks。选 pull_request 而不是 pull_request.update：
+  # 后者连改标题、描述都会触发，徒增会话。配置挂在 `$` 下，所有目标分支都生效。
+  #
+  # 这是非评论事件，提示词由 userPrompt 提供（role / systemPrompt 在这里不管用）。
+  # 审查口径全写在 .agents/prompts/pr-cnb.md 一处，改审查规则不动这份配置。
+  pull_request:
+    - runner:
+        tags: cnb:arch:amd64
+        cpus: 2
+      endStages: *notify-failure
+      docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: install git hooks
+          script: |
+            # 工作区文件所有者可能与当前用户不一致，git 会以 "dubious ownership" 拒绝。
+            git config --global --add safe.directory "${CNB_BUILD_WORKSPACE:-/workspace}"
+            pnpm install --frozen-lockfile
+            pnpm prepare
+        - name: review pr
+          # pull_request 是不可信事件，CNB_TOKEN 默认只有 repo-pr:r；提交评审
+          # (post-pull-review) 要写 PR，必须显式申请 repo-pr:rw。
+          env:
+            CNB_TOKEN_SCOPE: repo-pr:rw
+          type: npc:go
+          options:
+            # 单次上限，防止反复 push 或卡住的会话把积分烧穿；按优惠前积分计。
+            maxCredits: 50
+            userPrompt: |
+              按 .agents/prompts/pr-cnb.md 的完整流程审查当前 PR。
+              PR 编号：${CNB_PULL_REQUEST_IID}
+              源分支：${CNB_PULL_REQUEST_BRANCH}
+              源提交：${CNB_PULL_REQUEST_SHA}
+              目标分支：${CNB_BRANCH}
+              目标提交：${CNB_PULL_REQUEST_TARGET_SHA}
+              作者：${CNB_PULL_REQUEST_PROPOSER}
+              仓库：${CNB_REPO_SLUG}
+              评审结论必须用 cnb pulls submit-review 提交；仅发评论不算完成。
   pull_request.target:
     - endStages: *notify-failure
   pull_request.merged:
