@@ -5,6 +5,7 @@ import { type Static, Type } from "typebox";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
+import { clearReadViewsForPath } from "./read-snapshot.ts";
 import { writeRenderers } from "./renderers/write.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
@@ -80,6 +81,7 @@ export function createWriteToolDefinition(
 				// Write the file contents.
 				await ops.writeFile(absolutePath, content);
 				throwIfAborted();
+				clearReadViewsForPath(absolutePath);
 
 				return {
 					content: [{ type: "text", text: `Successfully wrote to ${path}` }],

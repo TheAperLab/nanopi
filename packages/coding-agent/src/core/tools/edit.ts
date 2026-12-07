@@ -15,7 +15,7 @@ import {
 } from "./edit-diff.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
-import { describeStaleRead, recordRead } from "./read-snapshot.ts";
+import { clearReadViewsForPath, describeStaleRead, recordRead } from "./read-snapshot.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
@@ -209,6 +209,7 @@ export function createEditToolDefinition(
 				// `edit` in the same session should not compare against the stale state.
 				const written = await ops.stat?.(absolutePath).catch(() => undefined);
 				if (written) recordRead(absolutePath, written);
+				clearReadViewsForPath(absolutePath);
 
 				const diffResult = generateDiffString(baseContent, newContent);
 				const patch = generateUnifiedPatch(path, baseContent, newContent);
