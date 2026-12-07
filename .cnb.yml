@@ -153,7 +153,7 @@ $:
   # 后者连改标题、描述都会触发，徒增会话。配置挂在 `$` 下，所有目标分支都生效。
   #
   # 这是非评论事件，提示词由 userPrompt 提供（role / systemPrompt 在这里不管用）。
-  # 审查口径全写在 .agents/prompts/pr.md 一处，改审查规则不动这份配置。
+  # 审查口径全写在 .agents/prompts/pr-cnb.md 一处，改审查规则不动这份配置。
   pull_request:
     - runner:
         tags: cnb:arch:amd64
@@ -174,7 +174,7 @@ $:
             # 单次上限，防止反复 push 或卡住的会话把积分烧穿；按优惠前积分计。
             maxCredits: 50
             userPrompt: |
-              按 .agents/prompts/pr.md 的完整流程审查当前 PR。
+              按 .agents/prompts/pr-cnb.md 的完整流程审查当前 PR。
               PR 编号：${CNB_PULL_REQUEST_IID}
               源分支：${CNB_PULL_REQUEST_BRANCH}
               源提交：${CNB_PULL_REQUEST_SHA}

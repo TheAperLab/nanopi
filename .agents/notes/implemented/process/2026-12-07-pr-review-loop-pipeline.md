@@ -17,10 +17,11 @@ Issue #1012 要求 PR 新建后有循环审查：发现属实问题就点名作�
 
 ## Decision
 
-在 `$` 下新增 `pull_request` 流水线，`npc:go` 的 `userPrompt` 指向 `.agents/prompts/pr.md`，
-并传入 `$CNB_PULL_REQUEST_IID` 等内置变量。提示词文件同期从 GitHub `gh` CLI 口径改成
-CNB `cnb pulls ...` 口径，仍保留 What it does / Good / Bad / Ugly / Tests 的结构化输出。
-关键取舍：
+在 `$` 下新增 `pull_request` 流水线，`npc:go` 的 `userPrompt` 指向 `.agents/prompts/pr-cnb.md`，
+并传入 `$CNB_PULL_REQUEST_IID` 等内置变量。已有的 `.agents/prompts/pr.md` 是给 GitHub
+slash command 用的，保持原样不动；另建 `.agents/prompts/pr-cnb.md` 承载 CNB 口径的审查流程
+（用 `cnb pulls ...`，保留 What it does / Good / Bad / Ugly / Tests 的结构化输出），流水线
+只读 `pr-cnb.md`。关键取舍：
 
 - 事件取 `pull_request`（PR 创建 / 重新打开 / 源分支 push），不取 `pull_request.update`：
   后者连改标题和描述都会触发，会多跑一次 nil review，白烧核时。
@@ -28,7 +29,7 @@ CNB `cnb pulls ...` 口径，仍保留 What it does / Good / Bad / Ugly / Tests 
 - `npc:go` 不配 `role`/`systemPrompt`：这是非评论事件，提示词由 `userPrompt` 提供；
   `role` 只是人格段，替代不了 `userPrompt`。`systemPrompt` 省略走平台默认值，任务约束
   全部写在提示词文件里，避免两份提示词漂移。
-- 审查口径沿用 `.agents/prompts/pr.md` 与 `cnb-code-review` skill：只读 diff 的 `+` 行，
+- 审查口径沿用 `.agents/prompts/pr-cnb.md` 与 `cnb-code-review` skill：只读 diff 的 `+` 行，
   只报事实性错误；结论用 `cnb pulls submit-review` 提交（`request_changes` / `approve`），
   写进评论区不算完成。没有实据的问题不发。
 - 循环由事件关闭：作者推新提交 → 新的 `pull_request` 事件 → 新一轮审查。配置里不设
@@ -49,4 +50,5 @@ CNB `cnb pulls ...` 口径，仍保留 What it does / Good / Bad / Ugly / Tests 
 - PR 创建或源分支 push 后会自动出现一条 `npc:go` 构建，结果以 CNB 评审结论落到 PR 上。
 - 每条 PR 事件都消耗一次 NPC 会话（按云原生开发-CPU 核时 + AI Credits 计费）。
   `maxCredits` 限制单次会话的积分；反复 push 会反复触发，这是循环审查的代价。
-- 提示词只维护 `.agents/prompts/pr.md` 一处；要改审查口径改那个文件，不动 `.cnb.yml`。
+- 流水线用的提示词只维护 `.agents/prompts/pr-cnb.md` 一处；要改审查口径改那个文件，
+  不动 `.cnb.yml`，也不影响 `pr.md` 对应的 slash command。
