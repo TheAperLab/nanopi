@@ -44,6 +44,42 @@ const SESSION_CACHE_MAX_ENTRIES = 8;
 
 const DEFAULT_COPILOT_BASE_URL = "https://api.individual.githubcopilot.com";
 
+/** Identity headers Copilot requires on every CAPI request. */
+const COPILOT_STATIC_HEADERS: Record<string, string> = {
+	"User-Agent": "GitHubCopilotChat/0.35.0",
+	"Editor-Version": "vscode/1.107.0",
+	"Editor-Plugin-Version": "copilot-chat/0.35.0",
+	"Copilot-Integration-Id": "vscode-chat",
+};
+
+/**
+ * Conservative shape for a pool model that the packaged catalog does not know yet.
+ *
+ * The Auto session is the authority for membership: the id is one Copilot just told us it can
+ * route. The physical protocol is inferred the same way the catalog generator infers it for
+ * Copilot models. Limits are deliberately small so compaction and overflow recovery stay safe;
+ * once the catalog catches up, its metadata wins and this entry is never used.
+ */
+function discoveredCopilotModel(id: string, needsVision: boolean, baseUrl: string): Model<Api> {
+	const isClaude = /^claude-(haiku|sonnet|opus|fable)-[45]([.-]|$)/.test(id);
+	const isResponses =
+		id.startsWith("gpt-") || id.startsWith("grok-") || id.startsWith("oswe") || id.startsWith("mai-");
+	return {
+		id,
+		name: id,
+		api: isClaude ? "anthropic-messages" : isResponses ? "openai-responses" : "openai-completions",
+		provider: COPILOT_AUTO_PROVIDER_ID,
+		baseUrl,
+		reasoning: false,
+		thinkingLevelMap: { off: "none", low: null, medium: null, high: null, xhigh: null, max: null },
+		input: needsVision ? ["text", "image"] : ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128_000,
+		maxTokens: 32_000,
+		headers: { ...COPILOT_STATIC_HEADERS },
+	};
+}
+
 /** Router state persisted on the session branch: the model Auto last selected. */
 export interface CopilotAutoState {
 	modelId?: string;
@@ -53,6 +89,11 @@ export interface CopilotAutoState {
 interface CopilotAutoHost {
 	getAuth(providerId: string, overrides?: { signal?: AbortSignal }): Promise<AuthResult | undefined>;
 	getModel(provider: string, id: string): Model<Api> | undefined;
+	/**
+	 * Publish a model the Auto session pool advertised but the packaged catalog does not have.
+	 * The host keeps it in-memory so `ModelRuntime.resolveModel` can route to it immediately.
+	 */
+	registerDiscoveredModel?(model: Model<Api>): void;
 }
 
 interface CachedAutoSession {
@@ -146,11 +187,18 @@ export function copilotAutoVirtualModel(host: CopilotAutoHost): VirtualModelDefi
 				if (needsVision && !model.input.includes("image")) continue;
 				eligible.set(modelId, model);
 			}
+			// A new Copilot model can appear in the session pool before the packaged catalog
+			// knows it. Register a conservative entry so this build can route it today.
+			for (const modelId of session.availableModelIds) {
+				if (eligible.has(modelId)) continue;
+				const model = discoveredCopilotModel(modelId, needsVision, baseUrl);
+				host.registerDiscoveredModel?.(model);
+				eligible.set(modelId, model);
+			}
 			if (eligible.size === 0) {
-				const detail = needsVision ? "no vision-capable models" : "no models known to this catalog";
+				const detail = needsVision ? "no vision-capable models" : "no models in the Auto session pool";
 				throw new Error(
-					`Copilot Auto returned ${detail} (received: ${session.availableModelIds.join(", ") || "none"}). ` +
-						"Update nanopi so its Copilot catalog recognizes the account's Auto pool.",
+					`Copilot Auto returned ${detail} (received: ${session.availableModelIds.join(", ") || "none"}).`,
 				);
 			}
 
