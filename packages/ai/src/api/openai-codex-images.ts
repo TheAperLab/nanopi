@@ -237,17 +237,22 @@ async function* readSseEvents(body: ReadableStream<Uint8Array>, signal?: AbortSi
 	let buffer = "";
 	const flush = (): unknown[] => {
 		const events: unknown[] = [];
-		const separator = buffer.indexOf("\n");
-		if (separator === -1) return events;
-		const line = buffer.slice(0, separator).replace(/\r$/, "");
-		buffer = buffer.slice(separator + 1);
-		if (!line.startsWith("data:")) return events;
-		const data = line.slice("data:".length).trim();
-		if (data.length === 0 || data === "[DONE]") return events;
-		try {
-			events.push(JSON.parse(data));
-		} catch {
-			// Ignore malformed frames; a usable completion still decides the result.
+		// Drain every complete line in one pass. A single network chunk can carry
+		// several SSE frames; stopping at the first blank line would strand the
+		// rest in the buffer and lose `response.completed`.
+		for (;;) {
+			const separator = buffer.indexOf("\n");
+			if (separator === -1) break;
+			const line = buffer.slice(0, separator).replace(/\r$/, "");
+			buffer = buffer.slice(separator + 1);
+			if (!line.startsWith("data:")) continue;
+			const data = line.slice("data:".length).trim();
+			if (data.length === 0 || data === "[DONE]") continue;
+			try {
+				events.push(JSON.parse(data));
+			} catch {
+				// Ignore malformed frames; a usable completion still decides the result.
+			}
 		}
 		return events;
 	};

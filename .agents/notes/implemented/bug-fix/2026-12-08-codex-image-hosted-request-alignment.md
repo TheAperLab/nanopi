@@ -57,6 +57,10 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
   内稳定（来自 sessionManager）；与 chat 请求共享同一份 requestIdentity 时完全一致。
 - 流式解析只覆盖 hosted 图片需要的事件（`response.output_item.done` / `response.completed`）；
   后端若发其他事件会被忽略，不会误报失败。
+- SSE 分帧不变量：`readSseEvents` 的 `flush()` 每次调用必须扫完 buffer 中所有完整行，空行与
+  `[DONE]` 只跳过、不提前返回。一次 `reader.read()` 常把多个事件塞进同一 chunk
+  （`response.output_item.done` 与 `response.completed` 尤其常见），逐行返回会让后续事件
+  残留 buffer 而丢失完成事件；调用方对 `flush()` 返回的事件数组全部 `yield`。
 
 ## Testing
 
@@ -64,4 +68,5 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
   `tools[0].action` / `output_format` / `size`，以及 SSE 响应的图片收集、错误体透传与 4xx 不重试。
 - `packages/coding-agent/test/pi-image-tool.test.ts`：断言工具把会话 id 作为 `codexRequestIdentity`
   传给 provider；跨 provider 不受影响。
+- 单 chunk 多事件回归用例：3 张图 + completion 塞进同一个 Response body，确保分帧不丢事件。
 - `pnpm run check`、`node ./test.mjs` 与包级相关测试全绿。

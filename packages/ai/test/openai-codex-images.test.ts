@@ -256,6 +256,29 @@ describe("Codex hosted image generation", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
+	it("parses all SSE events delivered in a single chunk", async () => {
+		const results = ["YT==", "Yg==", "Yw=="];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				sse([
+					...results.map((result) => ({
+						type: "response.output_item.done",
+						item: { type: "image_generation_call", result },
+					})),
+					{
+						type: "response.completed",
+						response: { id: "resp-multi", status: "completed", output: [] },
+					},
+				]),
+			),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("stop");
+		expect(output.responseId).toBe("resp-multi");
+		expect(output.output).toEqual(results.map((result) => ({ type: "image", mimeType: "image/webp", data: result })));
+	});
+
 	it("collects images from output_item.done when completed has none", async () => {
 		vi.stubGlobal(
 			"fetch",
