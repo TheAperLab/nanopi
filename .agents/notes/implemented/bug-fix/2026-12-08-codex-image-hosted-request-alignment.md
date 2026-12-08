@@ -35,6 +35,9 @@ Codex 会话头（`session-id` / `thread-id` / `x-openai-internal-codex-response
   最终报 `no image` 并丢掉 `responseId`。
 - 错误：`!ok` 时读原始响应文本，提取 `detail` / `error.message` 后拼进 `Codex image generation
   failed with HTTP <status>: <body>`；4xx 不重试，直接进入错误分支。这样下次 400 能直接看到 body。
+  `HTTP <status>` 前缀**只**用于非 2xx：带内 SSE 错误（`error` / `response.failed`）随 HTTP 200 返回，
+  此时 `failureMessage` 只输出后端纯文案（`Codex image generation failed with <detail>`）。评审指出
+  无条件拼前缀会把带内失败误报成 `HTTP 200`，与「`HTTP <status>` 仅用于 Non-2xx 响应体」的语义冲突。
 
 公共契约上，`ImagesOptions` 新增 `codexRequestIdentity?: { sessionId, threadId }`，`generate_image`
 工具从 `ctx.sessionManager.getSessionId()` 传入；直接调用图片 API 且没传身份时，API 自己生成一份
@@ -76,3 +79,5 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
 - JSON 降级回归用例：`content-type: application/json` 的合法 `CodexImageResponse`（带
   `image_generation_call.result` 与 `id`）必须原样带回图片与 `responseId`，防止 `getReader`
   兜底把代理降级响应误判成 SSE。
+- 带内错误回归用例：`error` 与 `response.failed` 两种 SSE 事件在 HTTP 200 下必须输出纯后端文案，
+  断言不含 `HTTP 200`；非 2xx 用例继续断言 `HTTP 400` 与响应体同时出现。

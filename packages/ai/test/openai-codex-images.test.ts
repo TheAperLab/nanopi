@@ -248,14 +248,28 @@ describe("Codex hosted image generation", () => {
 		expect(output.errorMessage).toMatch(/no image/i);
 	});
 
-	it("surfaces the backend error message on a failed request", async () => {
+	it("surfaces an in-band SSE error as the backend message without an HTTP prefix", async () => {
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async () => sse([{ type: "error", error: { message: "quota reached" } }])),
 		);
 		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
 		expect(output.stopReason).toBe("error");
-		expect(output.errorMessage).toMatch(/quota reached/);
+		expect(output.errorMessage).toBe("Codex image generation failed with quota reached");
+		expect(output.errorMessage).not.toMatch(/HTTP 200/);
+	});
+
+	it("surfaces a response.failed error without an HTTP prefix", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				sse([{ type: "response.failed", response: { status: "failed", error: { message: "tool rejected" } } }]),
+			),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("error");
+		expect(output.errorMessage).toBe("Codex image generation failed with tool rejected");
+		expect(output.errorMessage).not.toMatch(/HTTP 200/);
 	});
 
 	it("surfaces the raw body of an HTTP 400 without retrying", async () => {

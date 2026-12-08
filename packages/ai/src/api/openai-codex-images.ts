@@ -220,14 +220,20 @@ function errorMessage(text: string): string {
 	}
 }
 
-function failureMessage(response: CodexImageResponse, status: number, body?: string): string {
+function failureMessage(response: CodexImageResponse, status: number, ok: boolean, body?: string): string {
 	const raw = response.error?.message;
 	const message = typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : undefined;
+	// In-band SSE errors (`error` / `response.failed`) travel with HTTP 200; the
+	// status is transport metadata, not the failure reason. Only HTTP failures
+	// get the `HTTP <status>` prefix, matching the Non-2xx body contract.
 	const detail =
 		message ?? (response.status === "incomplete" || response.status === "failed" ? response.status : "failed");
-	const base = `Codex image generation failed with HTTP ${status}: ${detail}`;
-	if (body && !base.includes(body)) return `${base}: ${truncateErrorText(body, MAX_ERROR_BODY_CHARS)}`;
-	return base;
+	if (!ok) {
+		const base = `Codex image generation failed with HTTP ${status}: ${detail}`;
+		if (body && !base.includes(body)) return `${base}: ${truncateErrorText(body, MAX_ERROR_BODY_CHARS)}`;
+		return base;
+	}
+	return `Codex image generation failed with ${detail}`;
 }
 
 /** Minimal SSE framing: split `data:` lines into JSON events. */
@@ -407,7 +413,7 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 
 		if (!rawResponse.ok || data.error) {
 			output.stopReason = "error";
-			output.errorMessage = failureMessage(data, rawResponse.status, data.body);
+			output.errorMessage = failureMessage(data, rawResponse.status, rawResponse.ok, data.body);
 			return output;
 		}
 
