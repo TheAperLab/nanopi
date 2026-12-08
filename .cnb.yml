@@ -233,6 +233,9 @@ $:
             pnpm install --frozen-lockfile
             pnpm prepare
         - name: npc go
+          # Issue 里的「替我上班」要推分支/提交，CNB_TOKEN 需要代码写权限。
+          env:
+            CNB_TOKEN_SCOPE: repo-code:rw
           type: npc:go
   pull_request.comment@npc:
     - runner:
@@ -248,4 +251,7 @@ $:
             pnpm install --frozen-lockfile
             pnpm prepare
         - name: npc go
+          # 评审意见改代码要推源分支，CNB_TOKEN 需要代码写权限。
+          env:
+            CNB_TOKEN_SCOPE: repo-code:rw
           type: npc:go

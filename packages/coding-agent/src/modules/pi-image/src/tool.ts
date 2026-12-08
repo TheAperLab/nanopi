@@ -108,6 +108,10 @@ export function registerImageTool(pi: ModuleToolsSurface): void {
 				{ input: [{ type: "text", text: params.prompt }] },
 				{
 					signal,
+					codexRequestIdentity: (() => {
+						const sessionId = ctx.sessionManager?.getSessionId?.();
+						return sessionId ? { sessionId, threadId: sessionId } : undefined;
+					})(),
 					...(carrierModel ? { carrierModel } : {}),
 					...(params.aspectRatio ? { aspectRatio: params.aspectRatio } : {}),
 					...(params.size ? { size: params.size } : {}),

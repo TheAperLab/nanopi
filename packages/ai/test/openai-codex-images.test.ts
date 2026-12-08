@@ -2,8 +2,8 @@
  * Codex hosted image generation through the Responses `image_generation` tool.
  *
  * Drives the image API with a stubbed fetch so the tests cover the request
- * shape (auth, account header, hosted tool) and the response decoding without
- * a live ChatGPT OAuth session.
+ * shape (auth, session headers, hosted tool) and the streaming response
+ * decoding without a live ChatGPT OAuth session.
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ const model: ImageModel<"openai-codex-images"> = {
 };
 
 const context: ImagesContext = { input: [{ type: "text", text: "a red fox" }] };
+const identity = { sessionId: "session-1", threadId: "thread-1" };
 
 function token(accountId = "acct-1"): string {
 	const payload = Buffer.from(
@@ -31,31 +32,35 @@ function token(accountId = "acct-1"): string {
 	return `header.${payload}.signature`;
 }
 
+function sse(events: unknown[], status = 200): Response {
+	const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+	return new Response(body, { status, headers: { "content-type": "text/event-stream" } });
+}
+
 const done = (
 	result = "ZmFrZS1wbmc=",
 	details: { cached_tokens?: number | null; cache_write_tokens?: number } = { cached_tokens: 2 },
+	id = "resp-1",
 ) =>
-	new Response(
-		JSON.stringify({
-			id: "resp-1",
-			status: "completed",
-			output: [{ type: "image_generation_call", status: "completed", result }],
-			usage: {
-				input_tokens: 10,
-				output_tokens: 20,
-				total_tokens: 30,
-				input_tokens_details: details,
+	sse([
+		{ type: "response.output_item.done", item: { type: "image_generation_call", status: "completed", result } },
+		{
+			type: "response.completed",
+			response: {
+				id,
+				status: "completed",
+				output: [{ type: "image_generation_call", status: "completed", result }],
+				usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30, input_tokens_details: details },
 			},
-		}),
-		{ status: 200, headers: { "content-type": "application/json" } },
-	);
+		},
+	]);
 
 afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
 describe("Codex hosted image generation", () => {
-	it("posts a hosted image_generation tool request with account auth and a chat model", async () => {
+	it("posts a streaming hosted image request with Codex session headers", async () => {
 		let url = "";
 		let init: RequestInit | undefined;
 		vi.stubGlobal(
@@ -67,7 +72,7 @@ describe("Codex hosted image generation", () => {
 			}),
 		);
 
-		const output = await generateImages(model, context, { apiKey: token() });
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
 
 		expect(output.stopReason).toBe("stop");
 		expect(output.responseId).toBe("resp-1");
@@ -75,14 +80,36 @@ describe("Codex hosted image generation", () => {
 		const headers = new Headers(init?.headers);
 		expect(headers.get("authorization")).toBe(`Bearer ${token()}`);
 		expect(headers.get("chatgpt-account-id")).toBe("acct-1");
-		expect(headers.get("OpenAI-Beta")).toBe("responses=experimental");
+		expect(headers.get("session-id")).toBe("session-1");
+		expect(headers.get("thread-id")).toBe("thread-1");
+		expect(headers.get("x-openai-internal-codex-responses-lite")).toBe("true");
+		expect(headers.get("accept")).toBe("text/event-stream");
+		expect(headers.get("OpenAI-Beta")).toBeNull();
 		const body = JSON.parse(String(init?.body));
 		expect(body.model).toBe("gpt-6.1-sol");
 		expect(body.model).not.toBe("gpt-image-1");
-		expect(body.tools).toEqual([{ type: "image_generation" }]);
+		expect(body.stream).toBe(true);
+		expect(body.instructions).toMatch(/image generator/);
+		expect(body.tools).toEqual([{ type: "image_generation", action: "generate", output_format: "webp" }]);
 		expect(body.tool_choice).toEqual({ type: "image_generation" });
-		expect(body.stream).toBe(false);
 		expect(body.input).toEqual([{ role: "user", content: [{ type: "input_text", text: "a red fox" }] }]);
+		expect(output.output).toEqual([{ type: "image", mimeType: "image/webp", data: "ZmFrZS1wbmc=" }]);
+	});
+
+	it("generates a session identity when none is supplied", async () => {
+		let init: RequestInit | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_input: string | URL, options?: RequestInit) => {
+				init = options;
+				return done();
+			}),
+		);
+		const output = await generateImages(model, context, { apiKey: token() });
+		expect(output.stopReason).toBe("stop");
+		const headers = new Headers(init?.headers);
+		expect(headers.get("session-id")).toMatch(/^[0-9a-f-]{36}$/);
+		expect(headers.get("thread-id")).toBe(headers.get("session-id"));
 	});
 
 	it("uses the caller's chat model as the hosted tool carrier", async () => {
@@ -97,6 +124,7 @@ describe("Codex hosted image generation", () => {
 
 		const output = await generateImages(model, context, {
 			apiKey: token(),
+			codexRequestIdentity: identity,
 			carrierModel: { provider: "openai-codex", id: "gpt-6.1-sol" },
 		});
 
@@ -117,11 +145,35 @@ describe("Codex hosted image generation", () => {
 
 		await generateImages(model, context, {
 			apiKey: token(),
+			codexRequestIdentity: identity,
 			carrierModel: { provider: "openrouter", id: "some/image-model" },
 		});
 
 		const body = JSON.parse(String(init?.body));
 		expect(body.model).toBe("gpt-6.1-sol");
+	});
+
+	it("sends an edit action and a concrete size for image inputs", async () => {
+		let init: RequestInit | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_input: string | URL, options?: RequestInit) => {
+				init = options;
+				return done();
+			}),
+		);
+		await generateImages(
+			model,
+			{
+				input: [
+					{ type: "text", text: "change this" },
+					{ type: "image", mimeType: "image/png", data: "aGVsbG8=" },
+				],
+			},
+			{ apiKey: token(), codexRequestIdentity: identity, aspectRatio: "16:9" },
+		);
+		const body = JSON.parse(String(init?.body));
+		expect(body.tools[0]).toMatchObject({ action: "edit", output_format: "webp", size: "1536x1024" });
 	});
 
 	it.each([
@@ -151,8 +203,11 @@ describe("Codex hosted image generation", () => {
 			vi.fn(async () => done("aGVsbG8=", details)),
 		);
 		const cost = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2 };
-		const output = await generateImages({ ...model, cost }, context, { apiKey: token() });
-		expect(output.output).toEqual([{ type: "image", mimeType: "image/png", data: "aGVsbG8=" }]);
+		const output = await generateImages({ ...model, cost }, context, {
+			apiKey: token(),
+			codexRequestIdentity: identity,
+		});
+		expect(output.output).toEqual([{ type: "image", mimeType: "image/webp", data: "aGVsbG8=" }]);
 		expect(output.usage).toMatchObject({
 			input,
 			output: 20,
@@ -165,34 +220,108 @@ describe("Codex hosted image generation", () => {
 		expect(output.usage?.cost.total).toBeCloseTo((input + 40 + read * 0.1 + write * 0.2) / 1_000_000, 12);
 	});
 
+	it("falls back to a JSON body without treating it as SSE", async () => {
+		const json = JSON.stringify({
+			id: "resp-json",
+			status: "completed",
+			output: [{ type: "image_generation_call", status: "completed", result: "anNvbg==" }],
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(json, { status: 200, headers: { "content-type": "application/json" } })),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("stop");
+		expect(output.responseId).toBe("resp-json");
+		expect(output.output).toEqual([{ type: "image", mimeType: "image/webp", data: "anNvbg==" }]);
+	});
+
 	it("returns a provider error when the hosted tool returns no image", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(
-				async () =>
-					new Response(JSON.stringify({ id: "resp-2", status: "completed", output: [{ type: "message" }] }), {
-						status: 200,
-					}),
+			vi.fn(async () =>
+				sse([{ type: "response.completed", response: { status: "completed", output: [{ type: "message" }] } }]),
 			),
 		);
-		const output = await generateImages(model, context, { apiKey: token() });
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
 		expect(output.stopReason).toBe("error");
 		expect(output.errorMessage).toMatch(/no image/i);
 	});
 
-	it("surfaces the backend error message on a failed request", async () => {
+	it("surfaces an in-band SSE error as the backend message without an HTTP prefix", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(
-				async () =>
-					new Response(JSON.stringify({ error: { message: "quota reached" } }), {
-						status: 429,
-					}),
+			vi.fn(async () => sse([{ type: "error", error: { message: "quota reached" } }])),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("error");
+		expect(output.errorMessage).toBe("Codex image generation failed with quota reached");
+		expect(output.errorMessage).not.toMatch(/HTTP 200/);
+	});
+
+	it("surfaces a response.failed error without an HTTP prefix", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				sse([{ type: "response.failed", response: { status: "failed", error: { message: "tool rejected" } } }]),
 			),
 		);
-		const output = await generateImages(model, context, { apiKey: token() });
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
 		expect(output.stopReason).toBe("error");
-		expect(output.errorMessage).toMatch(/quota reached/);
+		expect(output.errorMessage).toBe("Codex image generation failed with tool rejected");
+		expect(output.errorMessage).not.toMatch(/HTTP 200/);
+	});
+
+	it("surfaces the raw body of an HTTP 400 without retrying", async () => {
+		const fetchMock = vi.fn(async () => new Response(JSON.stringify({ detail: "bad tool config" }), { status: 400 }));
+		vi.stubGlobal("fetch", fetchMock);
+		const output = await generateImages(model, context, {
+			apiKey: token(),
+			codexRequestIdentity: identity,
+			maxRetries: 3,
+		});
+		expect(output.stopReason).toBe("error");
+		expect(output.errorMessage).toMatch(/HTTP 400/);
+		expect(output.errorMessage).toMatch(/bad tool config/);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("parses all SSE events delivered in a single chunk", async () => {
+		const results = ["YT==", "Yg==", "Yw=="];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				sse([
+					...results.map((result) => ({
+						type: "response.output_item.done",
+						item: { type: "image_generation_call", result },
+					})),
+					{
+						type: "response.completed",
+						response: { id: "resp-multi", status: "completed", output: [] },
+					},
+				]),
+			),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("stop");
+		expect(output.responseId).toBe("resp-multi");
+		expect(output.output).toEqual(results.map((result) => ({ type: "image", mimeType: "image/webp", data: result })));
+	});
+
+	it("collects images from output_item.done when completed has none", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () =>
+				sse([
+					{ type: "response.output_item.done", item: { type: "image_generation_call", result: "ZmFrZQ==" } },
+					{ type: "response.completed", response: { id: "resp-fallback", status: "completed", output: [] } },
+				]),
+			),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("stop");
+		expect(output.output).toEqual([{ type: "image", mimeType: "image/webp", data: "ZmFrZQ==" }]);
 	});
 
 	it("returns an aborted result when the signal is already aborted", async () => {
@@ -205,7 +334,11 @@ describe("Codex hosted image generation", () => {
 				return done();
 			}),
 		);
-		const output = await generateImages(model, context, { apiKey: token(), signal: controller.signal });
+		const output = await generateImages(model, context, {
+			apiKey: token(),
+			codexRequestIdentity: identity,
+			signal: controller.signal,
+		});
 		expect(output.stopReason).toBe("aborted");
 	});
 });
@@ -233,6 +366,6 @@ describe("Codex provider image catalog", () => {
 		const painter = models.getModelOfType("image", "openai-codex", "gpt-image-1")!;
 		const result = await models.generateImages(painter, context);
 		expect(result.stopReason).toBe("stop");
-		expect(result.output).toEqual([{ type: "image", mimeType: "image/png", data: "cHJvdmlkZXI=" }]);
+		expect(result.output).toEqual([{ type: "image", mimeType: "image/webp", data: "cHJvdmlkZXI=" }]);
 	});
 });
