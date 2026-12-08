@@ -80,6 +80,7 @@ Unified LLM API with provider collections, automatic auth resolution, token and 
 - **OpenRouter**
 - **Vercel AI Gateway**
 - **ZAI Coding Plan (Global)** (with separate China provider)
+- **MiniMax** (with separate China provider)
 - **Together AI**
 - **Baseten**
 - **Hugging Face**
@@ -480,6 +481,8 @@ Built-in providers resolve these env vars (Node.js; in browsers pass `apiKey` ex
 | Vercel AI Gateway | `AI_GATEWAY_API_KEY` |
 | ZAI Coding Plan (Global) | `ZAI_API_KEY` |
 | ZAI Coding Plan (China) | `ZAI_CODING_CN_API_KEY` |
+| MiniMax (Global) | `MINIMAX_API_KEY` |
+| MiniMax (China) | `MINIMAX_CN_API_KEY` |
 | Google Antigravity (unofficial) | `ANTIGRAVITY_ACCESS_TOKEN` |
 | Moonshot AI (global and China) | `MOONSHOT_API_KEY` |
 | Hugging Face | `HF_TOKEN` |

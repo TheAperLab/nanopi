@@ -4,6 +4,7 @@
 
 ### Added
 
+- Restored `minimax` and `minimax-cn` as selectable built-in providers, with `MiniMax-M2.7` as the default model and `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` environment variable support (issue [#1022](https://cnb.cool/shinytale/agent/nanopi/-/issues/1022))
 - Added [`/usage`](docs/slash-commands.md#sessions-and-context), a read-only subscription report for Grok Build, OpenAI Codex, Anthropic, OpenCode Go, Antigravity, and Devin CLI. Grok Build shows monthly and, when available, on-demand usage ([#990](https://cnb.cool/shinytale/agent/nanopi/-/issues/990))
 - Added the `devin` provider for SWE models. Run `nanopi auth login --provider devin` to sign in through a local browser callback, then select a model such as `devin/swe-2`. Sign in again if you used the earlier dashboard flow ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988)) ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - Codex sessions signed in with Codex OAuth can use [`generate_image`](docs/models.md#use-image-models) with their subscription. The hosted image tool uses the selected Codex chat model ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))

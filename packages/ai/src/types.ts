@@ -99,6 +99,8 @@ export type KnownProvider =
 	| "zai"
 	| "zai-coding-cn"
 	| "zhipuai"
+	| "minimax"
+	| "minimax-cn"
 	| "moonshotai"
 	| "huggingface"
 	| "fireworks"
