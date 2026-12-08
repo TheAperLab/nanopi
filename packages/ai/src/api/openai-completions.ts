@@ -976,11 +976,6 @@ function buildParams(
 		} else if (model.thinkingLevelMap?.off !== null) {
 			openRouterParams.reasoning = { effort: model.thinkingLevelMap?.off ?? "none" };
 		}
-	} else if (compat.thinkingFormat === "ant-ling" && model.reasoning && options?.reasoningEffort) {
-		const effort = model.thinkingLevelMap?.[options.reasoningEffort];
-		if (typeof effort === "string") {
-			(params as typeof params & { reasoning?: { effort: string } }).reasoning = { effort };
-		}
 	} else if (compat.thinkingFormat === "together" && model.reasoning) {
 		const togetherParams = params as Omit<typeof params, "reasoning_effort"> & {
 			reasoning?: { enabled: boolean };
@@ -1669,7 +1664,6 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 	const isCloudflareAiGateway =
 		provider === "cloudflare-ai-gateway" || matchesHostname(baseUrl, "gateway.ai.cloudflare.com");
 	const isNvidia = provider === "nvidia" || matchesHostname(baseUrl, "integrate.api.nvidia.com");
-	const isAntLing = provider === "ant-ling" || matchesHostname(baseUrl, "api.ant-ling.com");
 	const isCerebras = provider === "cerebras" || matchesHostname(baseUrl, "cerebras.ai");
 	const isDeepSeek = provider === "deepseek" || matchesHostname(baseUrl, "deepseek.com");
 
@@ -1689,7 +1683,6 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		matchesHostname(baseUrl, "opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
-		isAntLing ||
 		isSelfHosted;
 
 	const useMaxTokens =
@@ -1699,7 +1692,6 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		isCloudflareAiGateway ||
 		isTogether ||
 		isNvidia ||
-		isAntLing ||
 		isZai ||
 		isSelfHosted;
 
@@ -1720,7 +1712,6 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 			!isCloudflareAiGateway &&
 			!isNvidia &&
 			!isCerebras &&
-			!isAntLing &&
 			!isSelfHosted,
 		// Cerebras rejects stream_options.include_usage on streaming requests.
 		supportsUsageInStreaming: !isCerebras,
@@ -1737,11 +1728,9 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 				? "zai"
 				: isTogether
 					? "together"
-					: isAntLing
-						? "ant-ling"
-						: isOpenRouter
-							? "openrouter"
-							: "openai",
+					: isOpenRouter
+						? "openrouter"
+						: "openai",
 		openRouterRouting: {},
 		vercelGatewayRouting: {},
 		chatTemplateKwargs: {},
@@ -1757,13 +1746,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		cacheControlFormat,
 		sendSessionAffinityHeaders: isOpenRouter || isGrok,
 		sessionAffinityFormat: isGrok ? "xai" : isOpenRouter ? "openrouter" : "openai",
-		supportsLongCacheRetention: !(
-			isTogether ||
-			isCloudflareWorkersAI ||
-			isCloudflareAiGateway ||
-			isNvidia ||
-			isAntLing
-		),
+		supportsLongCacheRetention: !(isTogether || isCloudflareWorkersAI || isCloudflareAiGateway || isNvidia),
 	};
 }
 
