@@ -306,14 +306,14 @@ async function abridgeChunk(
 
 	const spawned = await ctx.executeTool(
 		"subagent",
-		{ action: "spawn", task: brief, description: "git diff reading", tools: "read,grep", timeoutSec: 180 },
+		{ action: "spawn", task: brief, description: "git diff reading", tools: "read,grep", timeoutSec: 600 },
 		{ signal },
 	);
 	const spawnText = reportText(spawned.result);
 	const job = jobIdOf(spawnText);
 	if (spawned.isError || !job) throw new Error(`git: subagent failed to start: ${spawnText.slice(0, 300)}`);
 
-	const waited = await ctx.executeTool("subagent", { action: "wait", jobId: job, waitSec: 180 }, { signal });
+	const waited = await ctx.executeTool("subagent", { action: "wait", jobId: job, waitSec: 600 }, { signal });
 	const report = reportText(waited.result);
 	if (waited.isError || /still running|wait timed out/.test(report)) {
 		throw new Error(`git: subagent did not finish: ${report.slice(0, 300)}`);
