@@ -220,6 +220,22 @@ describe("Codex hosted image generation", () => {
 		expect(output.usage?.cost.total).toBeCloseTo((input + 40 + read * 0.1 + write * 0.2) / 1_000_000, 12);
 	});
 
+	it("falls back to a JSON body without treating it as SSE", async () => {
+		const json = JSON.stringify({
+			id: "resp-json",
+			status: "completed",
+			output: [{ type: "image_generation_call", status: "completed", result: "anNvbg==" }],
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(json, { status: 200, headers: { "content-type": "application/json" } })),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("stop");
+		expect(output.responseId).toBe("resp-json");
+		expect(output.output).toEqual([{ type: "image", mimeType: "image/webp", data: "anNvbg==" }]);
+	});
+
 	it("returns a provider error when the hosted tool returns no image", async () => {
 		vi.stubGlobal(
 			"fetch",

@@ -374,9 +374,9 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 							response: res,
 						};
 					}
-					const isSse =
-						res.headers.get("content-type")?.includes("text/event-stream") ||
-						typeof res.body?.getReader === "function";
+					// A JSON body also exposes getReader(), so it must not be treated as
+					// SSE: the data:-only parser would drop the image and report "no image".
+					const isSse = res.headers.get("content-type")?.includes("text/event-stream") ?? false;
 					const data: ParsedResponse =
 						isSse && res.body ? await parseStream(res.body, options?.signal) : { output: [] };
 					if (!isSse) {

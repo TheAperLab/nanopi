@@ -29,7 +29,10 @@ Codex 会话头（`session-id` / `thread-id` / `x-openai-internal-codex-response
   等具体尺寸后再带。底层仍由 chat 模型作 carrier（`model` 字段语义不变）。
 - 响应：走 SSE，收集 `response.output_item.done` 的 `image_generation_call` 与
   `response.completed` 的 `output`；`response.failed` / `error` 事件当作失败。保留原有 JSON 响应
-  兼容分支，以兼容代理把流式降级成 JSON 的情况。
+  兼容分支，以兼容代理把流式降级成 JSON 的情况。`isSse` **只**按 `content-type` 含
+  `text/event-stream` 判定，不再用 `body.getReader` 兜底：所有带 body 的 `Response`（包括
+  `application/json`）都有 `getReader`，把它当 SSE 会让只认 `data:` 行的解析器吞掉 JSON 响应，
+  最终报 `no image` 并丢掉 `responseId`。
 - 错误：`!ok` 时读原始响应文本，提取 `detail` / `error.message` 后拼进 `Codex image generation
   failed with HTTP <status>: <body>`；4xx 不重试，直接进入错误分支。这样下次 400 能直接看到 body。
 
@@ -70,3 +73,6 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
   传给 provider；跨 provider 不受影响。
 - 单 chunk 多事件回归用例：3 张图 + completion 塞进同一个 Response body，确保分帧不丢事件。
 - `pnpm run check`、`node ./test.mjs` 与包级相关测试全绿。
+- JSON 降级回归用例：`content-type: application/json` 的合法 `CodexImageResponse`（带
+  `image_generation_call.result` 与 `id`）必须原样带回图片与 `responseId`，防止 `getReader`
+  兜底把代理降级响应误判成 SSE。
