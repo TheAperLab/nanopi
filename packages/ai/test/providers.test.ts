@@ -191,7 +191,7 @@ describe("builtin providers", () => {
 			["anthropic", "claude-sonnet-4-6"],
 			["google", "gemini-2.5-pro"],
 			["opencode", "gpt-5.2"],
-			["opencode", "claude-sonnet-4-5"],
+			["opencode", "claude-sonnet-4-6"],
 			["github-copilot", "claude-sonnet-4.6"],
 			["github-copilot", "gpt-6.2-sol"],
 			["deepseek", "deepseek-flash"],
@@ -206,9 +206,9 @@ describe("builtin providers", () => {
 			);
 		}
 		for (const [provider, modelId] of unsupported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
-				"compat.supportsMidConvoSystemMessages",
-			);
+			const model = models.getModel(provider, modelId);
+			expect(model, `Missing built-in model ${provider}/${modelId}`).toBeDefined();
+			expect(model, `${provider}/${modelId}`).not.toHaveProperty("compat.supportsMidConvoSystemMessages");
 		}
 	});
 
