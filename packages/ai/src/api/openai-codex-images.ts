@@ -39,7 +39,7 @@ interface CodexImageResponse {
 		input_tokens?: number;
 		output_tokens?: number;
 		total_tokens?: number;
-		input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+		input_tokens_details?: { cached_tokens?: number | null; cache_write_tokens?: number | null } | null;
 		output_tokens_details?: { reasoning_tokens?: number };
 	};
 	error?: { message?: string; code?: string | number } | null;
@@ -103,13 +103,18 @@ function buildInput(context: ImagesContext): unknown[] {
 
 function parseUsage(response: CodexImageResponse, model: ImageModel<string>): Usage | undefined {
 	if (!response.usage) return undefined;
-	const cached = response.usage.input_tokens_details?.cached_tokens ?? 0;
-	const cacheWrite = response.usage.input_tokens_details?.cache_write_tokens ?? 0;
+	const details = response.usage.input_tokens_details;
+	const cacheReadReported = typeof details?.cached_tokens === "number";
+	const cached = details?.cached_tokens ?? 0;
+	const cacheWrite = details?.cache_write_tokens ?? 0;
+	const input = Math.max(0, (response.usage.input_tokens ?? 0) - cached - cacheWrite);
 	const usage: Usage = {
-		input: Math.max(0, (response.usage.input_tokens ?? 0) - cached - cacheWrite),
+		input,
 		output: response.usage.output_tokens ?? 0,
 		cacheRead: cached,
 		cacheWrite,
+		cacheReported: cacheReadReported || typeof details?.cache_write_tokens === "number",
+		cacheUnknown: cacheReadReported ? 0 : input,
 		reasoning: response.usage.output_tokens_details?.reasoning_tokens ?? 0,
 		totalTokens: response.usage.total_tokens ?? 0,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },

@@ -9,6 +9,7 @@ import type { AgentMessage, StreamFn, ThinkingLevel } from "@nanopi/pi-agent-cor
 import type {
 	Api,
 	AssistantMessage,
+	CacheTelemetry,
 	Message,
 	Model,
 	ProviderHeaders,
@@ -28,6 +29,7 @@ import {
 	retryAssistantCall,
 	uuidv7,
 } from "@nanopi/pi-ai/module-surface";
+import { CacheProbe, getObservedCacheUsage } from "../cache-probe.ts";
 import type { MessageTypeCodecMap } from "../messages/codec.ts";
 import { convertToLlm } from "../messages.ts";
 import {
@@ -40,7 +42,7 @@ import { SETTINGS_DEFAULTS } from "../settings-defaults.ts";
 // The block `shouldCompact` and `prepareCompaction` take, declared next to the schema it comes from.
 // It used to be declared here as well, under the same name but a narrower shape.
 import type { CompactionSettings } from "../settings-schema.ts";
-import { combineUsage } from "../usage-totals.ts";
+import { cacheUnknownTokens, combineUsage, hasReportedCache } from "../usage-totals.ts";
 import { getPromptCacheTtlMs, priceTokens } from "./costs-core.ts";
 import { withCompactionRequestMetadata } from "./request-metadata-core.ts";
 import {
@@ -64,6 +66,8 @@ export interface CompactionDetails {
 	modifiedFiles: string[];
 	/** Outcome of the in-context attempt. Absent when `compaction.inContext` is off. */
 	inContext?: InContextCompactionOutcome;
+	/** Separate fingerprints when more than one request contributed to combined billed usage. */
+	cacheAttempts?: CacheTelemetry[];
 }
 
 /**
@@ -72,7 +76,7 @@ export interface CompactionDetails {
  * `rebuild` failures happen while reproducing the next-turn request, before anything is sent.
  */
 export type InContextCompactionOutcome =
-	| { status: "used" }
+	| { status: "used"; cache?: "prefix_mismatch"; prefixMatch?: boolean }
 	| { status: "skipped"; reason: string }
 	| { status: "failed"; stage: "rebuild" | "request"; error: string };
 
@@ -754,7 +758,12 @@ export async function completeSummarization(
 		cacheRetention: "none",
 		sessionId: options.sessionId ?? uuidv7(),
 	};
-	const produce = async (): Promise<AssistantMessage> => (await streamFn(model, context, requestOptions)).result();
+	const probe = new CacheProbe();
+	const produce = async (): Promise<AssistantMessage> => {
+		const observation = probe.observe(model, context, requestOptions, { contextReset: true });
+		const response = await (await streamFn(model, context, requestOptions)).result();
+		return { ...response, usage: getObservedCacheUsage(response, observation, model) };
+	};
 	return retryAssistantCall(produce, retry, requestOptions.signal, callbacks);
 }
 
@@ -1114,6 +1123,7 @@ export async function compact(
 	// Generate summaries and merge into one
 	let summary: string;
 	let summaryUsage: Usage;
+	let cacheAttempts: CacheTelemetry[] | undefined;
 
 	if (isSplitTurn && turnPrefixMessages.length > 0) {
 		let historyText = previousSummary ?? "No prior history.";
@@ -1155,6 +1165,9 @@ export async function compact(
 		// Merge into single summary
 		summary = `${historyText}\n\n---\n\n**Turn Context (split turn):**\n\n${turnPrefixResult.text}`;
 		summaryUsage = historyUsage ? combineUsage(historyUsage, turnPrefixResult.usage) : turnPrefixResult.usage;
+		if (historyUsage) {
+			cacheAttempts = [historyUsage.cache, turnPrefixResult.usage.cache].filter((cache) => cache !== undefined);
+		}
 	} else {
 		// Just generate history summary
 		const result = await generateSummaryWithUsage(
@@ -1190,7 +1203,11 @@ export async function compact(
 		firstKeptEntryId,
 		tokensBefore,
 		usage: summaryUsage,
-		details: { readFiles, modifiedFiles } as CompactionDetails,
+		details: {
+			readFiles,
+			modifiedFiles,
+			...(cacheAttempts?.length ? { cacheAttempts } : {}),
+		} satisfies CompactionDetails,
 	};
 }
 
@@ -1482,11 +1499,23 @@ export async function compactInContext(
 	customInstructions?: string,
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
+	previousPrefixHash?: string,
 ): Promise<CompactionResult> {
 	const context = normalizeContext({ messages: appendInContextCompactionRequest(messages, customInstructions) });
 	const requestOptions: SimpleStreamOptions = { ...options, toolChoice: "none" };
+	// This path replays the session's request config, so a payload hook can rewrite the request
+	// after the probe saw it. Such an observation cannot prove a comparable cache scope.
+	const unverifiedPayload = requestOptions.onPayload !== undefined;
+	const probe = new CacheProbe();
+	const expectedPrefix =
+		previousPrefixHash ??
+		probe.observe(model, normalizeContext({ messages }), requestOptions, { unverifiedPayload })?.prefixHash;
 	const response = await retryAssistantCall(
-		async () => (await streamFn(model, context, requestOptions)).result(),
+		async () => {
+			const observation = probe.observe(model, context, requestOptions, { contextReset: true, unverifiedPayload });
+			const response = await (await streamFn(model, context, requestOptions)).result();
+			return { ...response, usage: getObservedCacheUsage(response, observation, model) };
+		},
 		retry,
 		requestOptions.signal,
 		callbacks,
@@ -1502,13 +1531,22 @@ export async function compactInContext(
 		throw new InContextCompactionError("In-context summarization returned no text", response.usage);
 	}
 
+	const { usage } = response;
+	const prefixMatch = expectedPrefix && usage.cache ? expectedPrefix === usage.cache.prefixHash : undefined;
+	const knownZeroRead = hasReportedCache(usage) && cacheUnknownTokens(usage) === 0 && usage.cacheRead === 0;
+	const outcome: InContextCompactionOutcome = {
+		status: "used",
+		...(prefixMatch !== undefined ? { prefixMatch } : {}),
+		// A reported miss is evidence of lost reuse, not proof of what changed at the provider.
+		...(prefixMatch === false || knownZeroRead ? { cache: "prefix_mismatch" } : {}),
+	};
 	const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
 	return {
 		summary: text + formatFileOperations(readFiles, modifiedFiles),
 		firstKeptEntryId: preparation.firstKeptEntryId,
 		tokensBefore: preparation.tokensBefore,
-		usage: response.usage,
-		details: { readFiles, modifiedFiles, inContext: { status: "used" } } satisfies CompactionDetails,
+		usage,
+		details: { readFiles, modifiedFiles, inContext: outcome } satisfies CompactionDetails,
 	};
 }
 

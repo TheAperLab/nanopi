@@ -278,6 +278,52 @@ describe("Google provider stream events", () => {
 			expect(result.content).toEqual([{ type: "text", text: "hello" }]);
 		},
 	);
+
+	const cacheCases = [
+		{ counts: "a positive count", cached: 6, input: 14, cacheUnknown: 0, cacheReported: true },
+		{ counts: "an omitted count", cached: undefined, input: 20, cacheUnknown: 20, cacheReported: false },
+		{ counts: "a null count", cached: null, input: 20, cacheUnknown: 20, cacheReported: false },
+		{ counts: "an explicit zero", cached: 0, input: 20, cacheUnknown: 0, cacheReported: true },
+		{ counts: "a count exceeding prompt tokens", cached: 25, input: -5, cacheUnknown: 0, cacheReported: true },
+	];
+
+	it.each(adapters.flatMap((adapter) => cacheCases.map((testCase) => ({ ...adapter, ...testCase }))))(
+		"reports cache usage for $name with $counts",
+		async ({ model, createStream, cached, input, cacheUnknown, cacheReported }) => {
+			googleGenAiMock.streamChunks = [
+				{
+					candidates: [{ finishReason: "STOP" }],
+					usageMetadata: {
+						promptTokenCount: 20,
+						candidatesTokenCount: 7,
+						thoughtsTokenCount: 2,
+						totalTokenCount: 29,
+						...(cached === undefined ? {} : { cachedContentTokenCount: cached }),
+					},
+				},
+			];
+
+			const result = await createStream(undefined).result();
+
+			const cacheRead = cached ?? 0;
+			expect(result.stopReason).toBe("stop");
+			expect(result.usage).toMatchObject({
+				input,
+				output: 9,
+				cacheRead,
+				cacheWrite: 0,
+				cacheReported,
+				cacheUnknown,
+				reasoning: 2,
+				totalTokens: 29,
+			});
+			const rates = model.cost;
+			expect(result.usage.cost.total).toBeCloseTo(
+				(input * rates.input + 9 * rates.output + cacheRead * rates.cacheRead) / 1_000_000,
+				12,
+			);
+		},
+	);
 });
 
 describe("Google Generative AI user agent", () => {

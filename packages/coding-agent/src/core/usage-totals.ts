@@ -6,6 +6,8 @@ export interface UsageTotals {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
+	cacheUnknown: number;
+	/** Recorded `usage.cost.total`, not today's catalog price. */
 	cost: number;
 }
 
@@ -15,8 +17,22 @@ export function createUsageTotals(): UsageTotals {
 		output: 0,
 		cacheRead: 0,
 		cacheWrite: 0,
+		cacheUnknown: 0,
 		cost: 0,
 	};
+}
+
+export function hasReportedCache(usage: Usage): boolean {
+	// Legacy zeroes did not distinguish a reported miss from a missing cache split.
+	return usage.cacheReported ?? usage.cacheRead + usage.cacheWrite > 0;
+}
+
+export function cacheUnknownTokens(usage: Usage): number {
+	return usage.cacheUnknown ?? (hasReportedCache(usage) ? 0 : usage.input);
+}
+
+export function getKnownPromptTokens(totals: UsageTotals): number {
+	return totals.input + totals.cacheRead + totals.cacheWrite - totals.cacheUnknown;
 }
 
 export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
@@ -24,6 +40,7 @@ export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
 	totals.output += usage.output;
 	totals.cacheRead += usage.cacheRead;
 	totals.cacheWrite += usage.cacheWrite;
+	totals.cacheUnknown += cacheUnknownTokens(usage);
 	totals.cost += usage.cost.total;
 }
 
@@ -36,7 +53,7 @@ export function getSessionEntryUsage(entry: SessionEntry): Usage | undefined {
 	return undefined;
 }
 
-/** Sum of two usages, keeping the optional token splits when either side reports them. */
+/** Sum of two usages. Keep the known token splits, not the per-request cache diagnostics. */
 export function combineUsage(first: Usage, second: Usage): Usage {
 	// Two usages from different price snapshots cannot share one snapshot: keep
 	// the first (the base response) and let the caller treat the merge as one
@@ -47,6 +64,8 @@ export function combineUsage(first: Usage, second: Usage): Usage {
 		output: first.output + second.output,
 		cacheRead: first.cacheRead + second.cacheRead,
 		cacheWrite: first.cacheWrite + second.cacheWrite,
+		cacheUnknown: cacheUnknownTokens(first) + cacheUnknownTokens(second),
+		cacheReported: hasReportedCache(first) && hasReportedCache(second),
 		...(pricing ? { pricing } : {}),
 		...(first.cacheWrite1h !== undefined || second.cacheWrite1h !== undefined
 			? { cacheWrite1h: (first.cacheWrite1h ?? 0) + (second.cacheWrite1h ?? 0) }

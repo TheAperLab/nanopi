@@ -65,11 +65,12 @@ import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { BUILD_VERSION } from "../../core/build-version.ts";
 import {
-	CACHE_TTL_MS,
-	type CacheMiss,
-	collectCacheMisses,
+	CacheStatsIndex,
 	computeCacheWaste,
-	detectCacheMiss,
+	type DiagnosedCacheMiss,
+	estimateCacheMiss,
+	formatCacheWasteCost,
+	getWarmHitRate,
 } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
 import { getInContextCompactionOutcome } from "../../core/compaction/index.ts";
@@ -136,7 +137,7 @@ import type { SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
-import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
+import { getKnownPromptTokens, getUsageCostBreakdown } from "../../core/usage-totals.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
@@ -245,7 +246,10 @@ type CompactionCostNotice = {
 function describeInContextOutcome(details: unknown): string | undefined {
 	const outcome = getInContextCompactionOutcome(details);
 	if (!outcome) return undefined;
-	if (outcome.status === "used") return "in-context";
+	if (outcome.status === "used") {
+		if (outcome.prefixMatch === false) return "in-context, prefix changed";
+		return outcome.cache === "prefix_mismatch" ? "in-context, no cache reads" : "in-context";
+	}
 	if (outcome.status === "skipped") return `standalone: ${outcome.reason}`;
 	return `standalone after in-context ${outcome.stage} failure`;
 }
@@ -470,6 +474,7 @@ export class InteractiveMode {
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
 	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
 	private streamingMessage: AssistantMessage | undefined = undefined;
+	private cacheStatsIndex?: CacheStatsIndex;
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
@@ -589,6 +594,8 @@ export class InteractiveMode {
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			this.resetExtensionUI();
+			// The index holds strong references to the outgoing session's entries.
+			this.cacheStatsIndex = undefined;
 		});
 		this.runtimeHost.setRebindSession(async () => {
 			await this.rebindCurrentSession({ renderBeforeBind: true });
@@ -3515,12 +3522,6 @@ export class InteractiveMode {
 	): void {
 		this.pendingTools.clear();
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
-		// Cache misses are not persisted, unlike successful cache-warming usage.
-		// Re-derive them and inject them after the assistant messages that paid for them.
-		const cacheMisses = this.settingsManager.getShowCacheMissNotices()
-			? collectCacheMisses(this.sessionManager.getEntries(), this.session.modelRuntime)
-			: new Map<AssistantMessage, CacheMiss>();
-
 		if (options.updateFooter) {
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
@@ -3581,10 +3582,8 @@ export class InteractiveMode {
 						}
 					}
 				}
-				if (message.stopReason !== "aborted" && message.stopReason !== "error") {
-					const miss = cacheMisses.get(message);
-					if (miss) this.addCacheMissNotice(miss);
-				}
+				if (message.stopReason !== "aborted" && message.stopReason !== "error")
+					this.maybeShowCacheMissNotice(message);
 			} else if (message.role === "toolResult") {
 				// Match tool results to pending tool components
 				const component = renderedPendingTools.get(message.toolCallId);
@@ -3698,32 +3697,25 @@ export class InteractiveMode {
 		);
 	}
 
-	/**
-	 * Show a transcript notice when a completed assistant message paid for a
-	 * significant cache miss. Only states observable facts: the miss itself,
-	 * a model switch, or an idle gap past the cache TTL.
-	 */
+	/** Only diagnosed, unexpected, client-controlled misses can produce a transcript notice. */
 	private maybeShowCacheMissNotice(message: AssistantMessage): void {
 		if (!this.settingsManager.getShowCacheMissNotices()) return;
-
-		// Entries don't contain `message` yet: message_end fires before persistence.
-		const miss = detectCacheMiss(this.sessionManager.getEntries(), message, this.session.modelRuntime);
+		const previousId = message.usage.cache?.previousEntryId;
+		if (!previousId) return;
+		const entry = this.sessionManager.getEntry(previousId);
+		const previous =
+			entry?.type === "message" && entry.message.role === "assistant" ? entry.message.usage : undefined;
+		const miss = estimateCacheMiss(message.usage, previous);
 		if (miss) this.addCacheMissNotice(miss);
 	}
 
-	private addCacheMissNotice(miss: CacheMiss): void {
+	private addCacheMissNotice(miss: DiagnosedCacheMiss): void {
 		if (miss.missedTokens < 20_000 && miss.missedCost < 0.1) return;
 
 		const cost = miss.missedCost >= 0.01 ? ` (~$${miss.missedCost.toFixed(2)})` : "";
-		const reBilled = `${formatTokens(miss.missedTokens)} tokens re-billed${cost}`;
-		let label = "Cache miss";
-		if (miss.modelChanged) {
-			label = "Cache miss after model switch";
-		} else if (miss.idleMs >= CACHE_TTL_MS) {
-			label = `Cache miss after ${Math.round(miss.idleMs / 60_000)}m idle`;
-		}
+		const text = `Cache miss (${miss.reason}): ${formatTokens(miss.missedTokens)} tokens estimated re-billed${cost}`;
 		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `${label}: ${reBilled}`), 1, 0));
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", text), 1, 0));
 	}
 
 	renderInitialMessages(): void {
@@ -6191,7 +6183,16 @@ export class InteractiveMode {
 		const stats = this.session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
 		const entries = this.sessionManager.getEntries();
-		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
+		this.cacheStatsIndex ??= new CacheStatsIndex();
+		const cache = this.cacheStatsIndex.refresh(entries);
+		const knownPrompt = getKnownPromptTokens(cache);
+		const warmHit = getWarmHitRate(cache);
+		const reasons = Object.entries(cache.perReason).sort((a, b) => b[1].turns - a[1].turns);
+		// Keep the old heuristic available for sessions without request observations; it is not client attribution.
+		const legacyWaste =
+			cache.observedRequests > 0 && cache.reasonCounts.legacy_unattributed === cache.observedRequests
+				? computeCacheWaste(entries, this.session.modelRuntime)
+				: undefined;
 
 		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`
 		// resolves to a concrete responseModel). Usage without model attribution is
@@ -6216,22 +6217,42 @@ export class InteractiveMode {
 			info += `${theme.fg("dim", "Assistant:")} ${stats.assistantMessages}\n`;
 			info += `${theme.fg("dim", "Tools:")} ${stats.toolCalls} calls, ${stats.toolResults} results\n\n`;
 			info += `${theme.bold("Tokens")}\n`;
-			// "Input" is the full prompt volume. With cache activity, split it into
-			// cached (served from cache) vs uncached (everything else) - the only
-			// provider-independent split. Cache writes, where reported, are a detail
-			// of the uncached portion.
+			// "Input" includes all billed prompt tokens; the cache split excludes unreported input.
 			const { input, cacheRead, cacheWrite } = stats.tokens;
 			const promptTokens = input + cacheRead + cacheWrite;
 			info += `${theme.fg("dim", "Input:")} ${promptTokens.toLocaleString()}\n`;
-			if (promptTokens > 0 && (cacheRead > 0 || cacheWrite > 0)) {
-				const hitRate = theme.fg("dim", `(${((cacheRead / promptTokens) * 100).toFixed(1)}%)`);
+			if (knownPrompt > 0) {
+				const hitRate = theme.fg("dim", `(${((cacheRead / knownPrompt) * 100).toFixed(1)}%)`);
 				info += `  ${theme.fg("dim", "Cached:")} ${cacheRead.toLocaleString()} ${hitRate}\n`;
 				const written =
 					cacheWrite > 0 ? ` ${theme.fg("dim", `(${cacheWrite.toLocaleString()} written to cache)`)}` : "";
-				info += `  ${theme.fg("dim", "Uncached:")} ${(input + cacheWrite).toLocaleString()}${written}\n`;
+				info += `  ${theme.fg("dim", "Uncached:")} ${(knownPrompt - cacheRead).toLocaleString()}${written}\n`;
+			}
+			if (cache.cacheUnknown > 0) {
+				info += `  ${theme.fg("dim", "Cache not reported:")} ${cache.cacheUnknown.toLocaleString()}\n`;
 			}
 			info += `${theme.fg("dim", "Output:")} ${stats.tokens.output.toLocaleString()}\n`;
 			info += `${theme.fg("dim", "Total:")} ${stats.tokens.total.toLocaleString()}\n`;
+
+			if (cache.observedRequests > 0 || cache.compactions > 0) {
+				info += `\n${theme.bold("Cache diagnostics")}\n`;
+				if (warmHit !== undefined)
+					info += `${theme.fg("dim", "Warm hit:")} ${(warmHit * 100).toFixed(1)}% (after cold start)\n`;
+				if (cache.observedRequests > (cache.reasonCounts.legacy_unattributed ?? 0)) {
+					info += `${theme.fg("dim", "Estimated client waste:")} ${formatTokens(cache.missedTokens)} tokens / ${formatCacheWasteCost(cache)}\n`;
+				}
+				info += `${theme.fg("dim", "Prefix changes:")} ${cache.prefixChanges} · ${cache.compactions} compactions\n`;
+				if (cache.summaryCost > 0) info += `${theme.fg("dim", "Summary cost:")} $${cache.summaryCost.toFixed(3)}\n`;
+				for (const [reason, value] of reasons) {
+					const count = `${value.turns} ${value.turns === 1 ? "request" : "requests"}`;
+					const expected = value.expectedTurns > 0 ? `, ${value.expectedTurns} expected` : "";
+					const loss =
+						value.missedTokens > 0
+							? ` · ${formatTokens(value.missedTokens)} tokens / ${formatCacheWasteCost(value)}`
+							: "";
+					info += `  ${theme.fg("dim", reason)} ${count}${expected}${loss}\n`;
+				}
+			}
 
 			info += `\n${theme.bold("Cache Warming")}\n`;
 			info += `${theme.fg("dim", "Mode:")} ${cacheWarmingMode}\n`;
@@ -6242,7 +6263,7 @@ export class InteractiveMode {
 				info += `${theme.fg("dim", "Refresh cost:")} $${decision.warmCost.toFixed(3)}\n`;
 			}
 
-			if (stats.cost > 0 || cacheWaste.missedTokens > 0) {
+			if (stats.cost > 0 || (legacyWaste?.missedTokens ?? 0) > 0) {
 				info += `\n${theme.bold("Cost")}\n`;
 				info += `${theme.fg("dim", "Total:")} $${stats.cost.toFixed(3)}`;
 				// A single entry repeats the total, unless it names a model other than the selected one.
@@ -6251,13 +6272,8 @@ export class InteractiveMode {
 						info += `\n  ${theme.fg("dim", `${entry.key}:`)} $${entry.cost.toFixed(3)} ${theme.fg("dim", `(${formatTokens(entry.tokens)} tokens)`)}`;
 					}
 				}
-				if (cacheWaste.missedTokens > 0) {
-					const missLabel = cacheWaste.missCount === 1 ? "1 miss" : `${cacheWaste.missCount} misses`;
-					const detail = `${cacheWaste.missedTokens.toLocaleString()} tokens, ${missLabel}`;
-					info +=
-						cacheWaste.missedCost >= 0.0001
-							? `\n${theme.fg("dim", "Cache Re-billed:")} $${cacheWaste.missedCost.toFixed(3)} ${theme.fg("dim", `(${detail})`)}`
-							: `\n${theme.fg("dim", "Cache Re-billed:")} ${detail}`;
+				if (legacyWaste && legacyWaste.missedTokens > 0) {
+					info += `\n${theme.fg("dim", "Cache Re-billed (legacy estimate):")} ${formatTokens(legacyWaste.missedTokens)} tokens / $${legacyWaste.missedCost.toFixed(3)}`;
 				}
 			}
 			return info;

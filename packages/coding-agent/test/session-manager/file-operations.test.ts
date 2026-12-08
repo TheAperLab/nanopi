@@ -511,6 +511,22 @@ describe("SessionManager session file creation", () => {
 		expect(readSessionFileRoles(session.getSessionFile()!)).toEqual(["session", "user", "custom", "assistant"]);
 	});
 
+	it("round-trips cache usage flags, explicit zero, and legacy omission", () => {
+		const session = SessionManager.create(tempDir, tempDir);
+		const message = assistantMsg("answer");
+		const usages = [
+			{ ...message.usage, cacheReported: false, cacheUnknown: message.usage.input },
+			{ ...message.usage, cacheReported: true, cacheUnknown: 0 },
+			message.usage,
+		];
+		session.appendMessage(userMsg("question"));
+		for (const usage of usages) session.appendMessage({ ...message, usage });
+		const loaded = loadEntriesFromFile(session.getSessionFile()!).flatMap((entry) =>
+			entry.type === "message" && entry.message.role === "assistant" ? [entry.message.usage] : [],
+		);
+		expect(loaded).toStrictEqual(usages);
+	});
+
 	it("keeps entries and the leaf unchanged when an append cannot be written", () => {
 		// A write that fails (deleted directory, full disk) must not leave the entry in memory with
 		// the leaf advanced: the model would keep building on a message the file never received.

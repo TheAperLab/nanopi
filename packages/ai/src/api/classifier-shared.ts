@@ -112,8 +112,14 @@ function tokenCount(value: unknown): number {
 /**
  * Usage from a `{ input_tokens, output_tokens }` object, priced from the model catalog like chat
  * usage. A missing or malformed usage object leaves the result without usage instead of failing it.
+ * Since this parser bills all input at the input rate, only an explicitly reported all-zero
+ * cache split can be represented without changing the accounting.
  */
-export function parseClassifierUsage(value: unknown, model: ClassifierModel<ClassifierApi>): Usage | undefined {
+export function parseClassifierUsage(
+	value: unknown,
+	model: ClassifierModel<ClassifierApi>,
+	cacheReported = false,
+): Usage | undefined {
 	if (!isRecord(value) || (value.input_tokens === undefined && value.output_tokens === undefined)) return undefined;
 	const input = tokenCount(value.input_tokens);
 	const output = tokenCount(value.output_tokens);
@@ -122,6 +128,8 @@ export function parseClassifierUsage(value: unknown, model: ClassifierModel<Clas
 		output,
 		cacheRead: 0,
 		cacheWrite: 0,
+		cacheReported,
+		cacheUnknown: cacheReported ? 0 : input,
 		totalTokens: input + output,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};

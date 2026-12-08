@@ -90,6 +90,104 @@ describe("openai-completions provider stream events", () => {
 
 		expect(message.content).toEqual([{ type: "text", text: "hello" }]);
 		expect(events).toEqual([firstChunk, finalChunk]);
+		expect(message.usage).toMatchObject({ input: 10, cacheRead: 0, cacheReported: false, cacheUnknown: 10 });
+	});
+
+	it.each([
+		[
+			"usage-only",
+			"detailed counts take precedence over both aliases",
+			{
+				prompt_tokens_details: { cached_tokens: 20, cache_write_tokens: 4 },
+				prompt_cache_hit_tokens: 30,
+				cached_tokens: 40,
+			},
+			20,
+			4,
+			"read",
+		],
+		[
+			"usage-only",
+			"a detailed zero takes precedence over both aliases",
+			{ prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 30, cached_tokens: 40 },
+			0,
+			0,
+			"read",
+		],
+		[
+			"choice.usage",
+			"prompt_cache_hit_tokens follows a null detailed count",
+			{ prompt_tokens_details: { cached_tokens: null }, prompt_cache_hit_tokens: 30, cached_tokens: 40 },
+			30,
+			0,
+			"read",
+		],
+		[
+			"choice.usage",
+			"a zero prompt_cache_hit_tokens takes precedence over the top-level count",
+			{ prompt_cache_hit_tokens: 0, cached_tokens: 40 },
+			0,
+			0,
+			"read",
+		],
+		[
+			"usage-only",
+			"top-level cached_tokens follows null earlier aliases",
+			{ prompt_tokens_details: null, prompt_cache_hit_tokens: null, cached_tokens: 40 },
+			40,
+			0,
+			"read",
+		],
+		["usage-only", "an explicit top-level zero", { cached_tokens: 0 }, 0, 0, "read"],
+		["choice.usage", "writes without reads", { prompt_tokens_details: { cache_write_tokens: 4 } }, 0, 4, "write"],
+		["usage-only", "zero writes without reads", { prompt_tokens_details: { cache_write_tokens: 0 } }, 0, 0, "write"],
+		[
+			"usage-only",
+			"null writes without reads",
+			{ prompt_tokens_details: { cache_write_tokens: null } },
+			0,
+			0,
+			"none",
+		],
+		[
+			"usage-only",
+			"writes with null reads",
+			{
+				prompt_tokens_details: { cached_tokens: null, cache_write_tokens: 4 },
+				prompt_cache_hit_tokens: null,
+				cached_tokens: null,
+			},
+			0,
+			4,
+			"write",
+		],
+	] as const)("classifies cache usage in %s: %s", async (source, _case, fields, cacheRead, cacheWrite, reported) => {
+		const usage = { prompt_tokens: 100, completion_tokens: 5, ...fields };
+		const choice = { index: 0, delta: { content: "done" }, finish_reason: "stop" };
+		mockState.chunks =
+			source === "choice.usage"
+				? [{ choices: [{ ...choice, usage }], usage: null }]
+				: [{ choices: [choice] }, { choices: [], usage }];
+
+		const model = { ...openRouterModel(), cost: { input: 3, output: 6, cacheRead: 1, cacheWrite: 4 } };
+		const message = await completeSimple(
+			model,
+			{ messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
+			{ apiKey: "test" },
+		);
+
+		const input = 100 - cacheRead - cacheWrite;
+		expect(message.stopReason).toBe("stop");
+		expect(message.usage).toMatchObject({
+			input,
+			output: 5,
+			cacheRead,
+			cacheWrite,
+			cacheReported: reported !== "none",
+			cacheUnknown: reported === "read" ? 0 : input,
+			totalTokens: 105,
+		});
+		expect(message.usage.cost.total).toBeCloseTo((3 * input + 6 * 5 + cacheRead + 4 * cacheWrite) / 1_000_000, 12);
 	});
 
 	// Regression test for #9980.

@@ -478,6 +478,58 @@ export interface UsagePricing {
 	rates: ModelCost;
 }
 
+export type CacheChangeReason =
+	| "cold_start"
+	| "unknown_split"
+	| "context_reset"
+	| "system_changed"
+	| "tools_changed"
+	| "body_rewrite"
+	| "model_changed"
+	| "thinking_changed"
+	| "retention_changed"
+	| "cache_expired"
+	| "provider_unattributed"
+	| "legacy_unattributed"
+	| "none";
+
+/** Host-side cache diagnostics for a single request. Not part of the provider protocol. */
+export interface CacheTelemetry {
+	version: 1;
+	prefixHash: string;
+	systemHash: string;
+	toolsHash: string;
+	toolSchemaTokens: number;
+
+	bodyHash: string;
+	/** Body length at request time; with bodyHash this can verify an append after resume. */
+	bodyMessages?: number;
+	carriedMessages: number;
+	bodyChanged: boolean;
+	firstChangedMessage?: number;
+	bodyChange?: "context_edit" | "rewind" | "body_unreported";
+
+	modelKey: string;
+	thinkingLevel?: string;
+	cacheRetention?: CacheRetention;
+	/** Hash of request routing and cache policy, not of credentials or request content. */
+	scopeHash?: string;
+	/** Persisted predecessor in the same request lane; absent when no comparison is safe. */
+	previousEntryId?: string;
+	requestStartedAt?: number;
+
+	reasons: CacheChangeReason[];
+	primaryReason: CacheChangeReason;
+	/** Whether the change was expected, e.g. a cold start, compaction, or user action. */
+	expected: boolean;
+
+	coldStart: boolean;
+	modelChanged: boolean;
+	idleMs?: number;
+	cacheReported: boolean;
+	cacheUnknownTokens?: number;
+}
+
 export interface Usage {
 	input: number;
 	output: number;
@@ -485,6 +537,16 @@ export interface Usage {
 	cacheWrite: number;
 	/** Subset of `cacheWrite` written with 1h retention. Only Anthropic reports this split. */
 	cacheWrite1h?: number;
+	/** Subset of `input` with no cache split. Still counted and billed as input, but excluded from cache hit rates. */
+	cacheUnknown?: number;
+	/**
+	 * Whether a reported cache split is available in this usage, even if the counts were zero. For combined
+	 * usage, true only if every part had a split. A partial split can still contain `cacheUnknown` tokens.
+	 * Undefined when the reporting status was not recorded (e.g. legacy usage).
+	 */
+	cacheReported?: boolean;
+	/** Optional diagnostics for this request; absent on combined usage. */
+	cache?: CacheTelemetry;
 	/**
 	 * Reasoning/thinking tokens, when the provider reports them. This is a subset of
 	 * `output`: `output` already includes these tokens. Set to a number (possibly 0) by

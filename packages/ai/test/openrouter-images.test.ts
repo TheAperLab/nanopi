@@ -89,6 +89,15 @@ describe("openrouter images", () => {
 		expect(output.responseId).toBe("img-1");
 		expect(output.output[0]).toMatchObject({ type: "text", text: "Here is your image." });
 		expect(output.output[1]).toMatchObject({ type: "image", mimeType: "image/png", data: "ZmFrZS1wbmc=" });
+		expect(output.usage).toMatchObject({
+			input: 12,
+			output: 34,
+			totalTokens: 46,
+			cacheRead: 0,
+			cacheWrite: 0,
+			cacheReported: true,
+			cacheUnknown: 0,
+		});
 
 		const params = mockState.lastParams as {
 			stream?: boolean;
@@ -216,6 +225,13 @@ describe("openrouter images", () => {
 		expect(output.errorMessage).toBe("Provider finish_reason: error");
 		expect(output.output).toEqual([]);
 		expect(output.responseId).toBe("gen-err-1");
+		expect(output.usage).toMatchObject({
+			input: 12,
+			cacheRead: 0,
+			cacheWrite: 0,
+			cacheReported: false,
+			cacheUnknown: 12,
+		});
 		expect(output.usage?.cost.total).toBe(0);
 		expect(output.usage?.cost.totalFromProvider).toBe(true);
 	});
@@ -290,6 +306,7 @@ describe("openrouter images", () => {
 			usage: {
 				prompt_tokens: 15,
 				completion_tokens: 1290,
+				prompt_tokens_details: { cached_tokens: 9, cache_write_tokens: 3 },
 				cost: 0.042,
 				is_byok: false,
 				cost_details: null,
@@ -322,6 +339,15 @@ describe("openrouter images", () => {
 			{ apiKey: "test" },
 		);
 		expect(output.stopReason).toBe("stop");
+		expect(output.usage).toMatchObject({
+			input: 3,
+			output: 1290,
+			totalTokens: 1305,
+			cacheRead: 9,
+			cacheWrite: 3,
+			cacheReported: true,
+			cacheUnknown: 0,
+		});
 		expect(output.usage?.cost.total).toBe(0.042);
 		expect(output.usage?.cost.totalFromProvider).toBe(true);
 		expect(output.usage?.reasoning).toBe(0);

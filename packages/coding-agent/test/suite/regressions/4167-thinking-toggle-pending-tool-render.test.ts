@@ -52,6 +52,7 @@ type RenderSessionContextThis = {
 	getRegisteredToolDefinition(toolName: string): undefined;
 	getToolRowRenderers(toolName: string): undefined;
 	maybeShowAssistantDiagnostics(message: AssistantMessage): void;
+	maybeShowCacheMissNotice(message: AssistantMessage): void;
 	addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }): void;
 	renderSessionItems: RenderSessionItems;
 };
@@ -85,6 +86,7 @@ function createFakeInteractiveModeThis(): RenderSessionContextThis {
 		getRegisteredToolDefinition: (_toolName: string) => undefined,
 		getToolRowRenderers: (_toolName: string) => undefined,
 		maybeShowAssistantDiagnostics: vi.fn(),
+		maybeShowCacheMissNotice: vi.fn(),
 		renderSessionItems: (InteractiveMode.prototype as unknown as { renderSessionItems: RenderSessionItems })
 			.renderSessionItems,
 		addMessageToChat(message: AgentMessage) {

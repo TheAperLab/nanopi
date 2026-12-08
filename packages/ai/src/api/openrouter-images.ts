@@ -227,7 +227,7 @@ function parseUsage(
 	rawUsage: {
 		prompt_tokens?: number;
 		completion_tokens?: number;
-		prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+		prompt_tokens_details?: { cached_tokens?: number | null; cache_write_tokens?: number | null } | null;
 		completion_tokens_details?: { reasoning_tokens?: number; image_tokens?: number };
 		cost?: number | null;
 		is_byok?: boolean;
@@ -241,10 +241,14 @@ function parseUsage(
 	model: ImageModel<ImageApi>,
 ): Usage {
 	const promptTokens = rawUsage.prompt_tokens || 0;
-	const reportedCachedTokens = rawUsage.prompt_tokens_details?.cached_tokens || 0;
-	const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
-	const cacheReadTokens =
-		cacheWriteTokens > 0 ? Math.max(0, reportedCachedTokens - cacheWriteTokens) : reportedCachedTokens;
+	const details = rawUsage.prompt_tokens_details;
+	const cacheReadReported = typeof details?.cached_tokens === "number";
+	const reportedCachedTokens = details?.cached_tokens || 0;
+	const cacheWriteTokens = details?.cache_write_tokens || 0;
+	// `cached_tokens` is the cache-read count and `cache_write_tokens` a separate write
+	// count, as `parseChunkUsage` documents for the chat path. Subtracting writes here
+	// under-reports reads and over-reports input.
+	const cacheReadTokens = reportedCachedTokens;
 	const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);
 	const output = rawUsage.completion_tokens || 0;
 	const usage: Usage = {
@@ -252,6 +256,8 @@ function parseUsage(
 		output,
 		cacheRead: cacheReadTokens,
 		cacheWrite: cacheWriteTokens,
+		cacheReported: cacheReadReported || typeof details?.cache_write_tokens === "number",
+		cacheUnknown: cacheReadReported ? 0 : input,
 		// completion_tokens already includes reasoning_tokens and image_tokens.
 		reasoning: rawUsage.completion_tokens_details?.reasoning_tokens ?? 0,
 		...(typeof rawUsage.completion_tokens_details?.image_tokens === "number"

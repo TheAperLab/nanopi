@@ -182,6 +182,8 @@ describe("Devin provider", () => {
 			stopReason: "stop",
 			content: [{ type: "text", text: "SWE reply" }],
 		});
+		expect(result.usage.cacheReported).toBeUndefined();
+		expect(result.usage.cacheUnknown).toBeUndefined();
 		const request = fetch.mock.calls[0];
 		expect(request?.[0]).toBe(DEVIN_CONNECT_URL);
 		expect(new Headers(request?.[1]?.headers).get("authorization")).toBe(`Basic ${token}-${token}`);
@@ -272,7 +274,15 @@ describe("Devin CLI Connect transport", () => {
 				{ type: "thinking", thinking: "reasoning" },
 				{ type: "text", text: "你好" },
 			],
-			usage: { input: 10, output: 5, cacheWrite: 4, cacheRead: 3, totalTokens: 22 },
+			usage: {
+				input: 10,
+				output: 5,
+				cacheWrite: 4,
+				cacheRead: 3,
+				cacheReported: true,
+				cacheUnknown: 0,
+				totalTokens: 22,
+			},
 		});
 		const [url, init] = fetch.mock.calls[0] ?? [];
 		expect(url).toBe(DEVIN_CONNECT_URL);
@@ -294,6 +304,40 @@ describe("Devin CLI Connect transport", () => {
 		expect(proto.get(16)).toEqual([Buffer.from("session-1")]);
 		expect(proto.get(21)).toEqual([Buffer.from("swe-2-high")]);
 	});
+
+	it.each([
+		["reads and writes", [uintField(5, 3), uintField(4, 4)], 3, 4, true, 0],
+		["absent counters", [], 0, 0, false, 10],
+		["invalid counters", [bytesField(5, ""), uintField(4, Number.MAX_SAFE_INTEGER + 1)], 0, 0, false, 10],
+		["explicit zero reads", [uintField(5, 0)], 0, 0, true, 0],
+		["only writes", [uintField(4, 4)], 0, 4, true, 10],
+		["only explicit zero writes", [uintField(4, 0)], 0, 0, true, 10],
+	] as const)(
+		"preserves cache usage across frames with %s",
+		async (_case, fields, cacheRead, cacheWrite, cacheReported, cacheUnknown) => {
+			const model = { ...sweModel(), cost: { input: 3, output: 6, cacheRead: 1, cacheWrite: 4 } };
+			const fetch = vi.fn<typeof nativeFetch>(async () =>
+				reply(
+					frame(0, messageField(7, [uintField(2, 10), ...fields])),
+					frame(0, bytesField(3, "ok"), messageField(7, [uintField(3, 5)]), uintField(5, 2)),
+					end,
+				),
+			);
+			const result = await streamSimple(model, context, { apiKey: token, fetch }).result();
+
+			expect(result.stopReason).toBe("stop");
+			expect(result.usage).toMatchObject({
+				input: 10,
+				output: 5,
+				cacheRead,
+				cacheWrite,
+				cacheReported,
+				cacheUnknown,
+				totalTokens: 15 + cacheRead + cacheWrite,
+			});
+			expect(result.usage.cost.total).toBeCloseTo((3 * 10 + 6 * 5 + cacheRead + 4 * cacheWrite) / 1_000_000, 12);
+		},
+	);
 
 	it("round-trips native tool calls and results without requiring the Devin CLI", async () => {
 		const model = sweModel();
@@ -520,7 +564,7 @@ describe("Devin CLI Connect transport", () => {
 		expect(await streamSimple(sweModel(), context, { apiKey: token, fetch }).result()).toMatchObject({
 			stopReason: "error",
 			errorMessage: "Devin Connect is temporarily unavailable",
-			usage: { input: 10, output: 5, totalTokens: 15 },
+			usage: { input: 10, output: 5, cacheReported: false, cacheUnknown: 10, totalTokens: 15 },
 		});
 	});
 

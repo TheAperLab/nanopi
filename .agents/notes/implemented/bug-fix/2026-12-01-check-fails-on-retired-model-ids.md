@@ -30,6 +30,9 @@ The retired IDs and their replacements:
   (`forceAdaptiveThinking: true`) and is replayable, so the test's "budget-based is not replayable"
   assertions broke. It now uses `claude-opus-4-5`, the current budget-based model that preserves
   the original semantics.
+- `opencode:claude-sonnet-4-5`: OpenCode no longer lists this model. The mid-conversation
+  system message test in `packages/ai/test/providers.test.ts` uses `claude-sonnet-4-6`, an
+  OpenCode Anthropic Messages model that does not carry the capability flag.
 - `google-vertex:gemini-2.5-flash` and `google:gemini-2.5-flash`: the former is gone from the
   Vertex catalog, so that Vertex E2E moves to `gemini-3.5-flash`. The Google provider still ships
   `gemini-2.5-flash`, so its E2E is unchanged.
@@ -57,7 +60,9 @@ reasoning mapping, zero-cost coding-plan model), the replacement is chosen to pr
 behavior rather than just being the nearest name. Generator overrides that name a retired ID are
 retargeted in the same change so the override continues to apply. Plain strings that are not
 catalog lookups (fixtures, literal model IDs in assertions about unrelated behavior, Bedrock ARNs)
-are left alone.
+are left alone. In the mid-conversation system message test, an unsupported entry must still
+exist in the catalog. A separate existence assertion names the missing provider and model ID
+before checking that the flag is absent.
 
 ## Testing
 

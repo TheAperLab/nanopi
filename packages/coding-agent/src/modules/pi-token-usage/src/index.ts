@@ -4,16 +4,21 @@
  * come from the prices recorded on each response, so a historical figure is a
  * historical one.
  *
- * `/token-usage` prints totals by model and by period (today, week, month,
- * year, all). The current session is always included: the on-disk index
- * refreshes stale files only, so the last turn is read from the in-memory
- * session entries.
+ * `/token-usage` reads all-session totals from the standard sessions tree.
+ * Current-session totals by model and period read the in-memory entries.
  */
 
-import { dirname } from "node:path";
+import { join } from "node:path";
 import type { ModuleApi, ModuleCommandContext } from "../../../core/modules/types.ts";
 import { UsageLedgerIndex } from "../../../core/usage-ledger.ts";
-import { addUsageToTotals, createUsageTotals, getUsageCostBreakdown, type UsageTotals, type UsageCostBreakdownEntry } from "../../../core/usage-totals.ts";
+import {
+	addUsageToTotals,
+	createUsageTotals,
+	getKnownPromptTokens,
+	getUsageCostBreakdown,
+	type UsageCostBreakdownEntry,
+	type UsageTotals,
+} from "../../../core/usage-totals.ts";
 
 type Period = "today" | "week" | "month" | "year" | "all";
 const PERIODS: readonly Period[] = ["today", "week", "month", "year", "all"];
@@ -101,19 +106,18 @@ export default function tokenUsage(pi: ModuleApi): void {
 				for (const e of current.slice(0, 12) as UsageCostBreakdownEntry[]) lines.push(`- ${e.key}: ${fmtTokens(e.tokens)} / $${e.cost.toFixed(2)}`);
 			}
 
-			// The rolling ledger reads the other session files. Its sessions live one
-			// level below the directory of the active session file.
-			const sessionFile = ctx.sessionManager.getSessionFile?.();
-			if (sessionFile) {
-				const sessionsDir = dirname(sessionFile);
+			// For file-backed sessions, scan the standard root, not the active file's directory.
+			if (ctx.sessionManager.getSessionFile()) {
 				const index = new UsageLedgerIndex();
-				await index.refresh(sessionsDir);
+				await index.refresh(join(ctx.getAgentDir(), "sessions"));
 				const totals = index.totals();
 				const all = totals.totals;
-				const prompt = all.input + all.cacheRead + all.cacheWrite;
+				const knownPrompt = getKnownPromptTokens(all);
 				lines.push(`all sessions (${totals.files}): ${line(all)}`);
-				if (prompt > 0 && all.cacheRead > 0) {
-					lines.push(`cache hit: ${((all.cacheRead / prompt) * 100).toFixed(1)}%`);
+				if (knownPrompt > 0) {
+					lines.push(`cache hit: ${((all.cacheRead / knownPrompt) * 100).toFixed(1)}%`);
+				} else if (all.cacheUnknown > 0) {
+					lines.push("cache not reported");
 				}
 				if (all.models > 0) lines.push(`models seen: ${all.models}`);
 			}

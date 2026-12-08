@@ -1,4 +1,5 @@
 import { dirname, join } from "node:path";
+import type { PreparedRequestObserver } from "@nanopi/pi-agent-core";
 import {
 	type AnyModel,
 	type Api,
@@ -67,6 +68,7 @@ import {
 	classifierErrorResult,
 	imageErrorResult,
 } from "@nanopi/pi-ai/utils/model-operations";
+import { getProviderEnvValue } from "@nanopi/pi-ai/utils/provider-env";
 import { isProviderIncluded } from "../build-components.ts";
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
@@ -832,7 +834,12 @@ export class ModelRuntime implements Models {
 		return this.stream(model, context, options).result();
 	}
 
-	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): AssistantMessageEventStream {
+	streamSimple(
+		model: Model<Api>,
+		context: Context,
+		options?: ModelsSimpleStreamOptions,
+		onRequestPrepared?: PreparedRequestObserver,
+	): AssistantMessageEventStream {
 		const transcript = normalizeContext(context);
 		if (isVirtualModel(model)) {
 			// Requests outside the agent loop are routed here. Callers sized them before routing, so
@@ -850,12 +857,29 @@ export class ModelRuntime implements Models {
 				// resolves its own, so they are not sent to the wrong vendor.
 				const { apiKey, headers, env, ...rest } = options ?? {};
 				const auth = route.model.provider === model.provider ? { apiKey, headers, env } : {};
-				return this.streamSimple(route.model, context, { ...rest, ...auth, maxTokens, reasoning });
+				return this.streamSimple(
+					route.model,
+					context,
+					{ ...rest, ...auth, maxTokens, reasoning },
+					onRequestPrepared,
+				);
 			});
 		}
 		return lazyStream(model, async () => {
 			assertChatModel(model);
 			const prepared = await this.prepareRequest(model, options);
+			if (onRequestPrepared) {
+				const { env, cacheRetention, sessionId, reasoning, thinkingBudgets, toolChoice } = prepared.options;
+				// Only the effective cache policy crosses the observation boundary, not credential env or headers.
+				onRequestPrepared(prepared.model, transcript, {
+					cacheRetention:
+						cacheRetention ?? (getProviderEnvValue("NANOPI_CACHE_RETENTION", env) === "long" ? "long" : "short"),
+					sessionId,
+					reasoning,
+					thinkingBudgets,
+					toolChoice,
+				});
+			}
 			return prepared.provider.streamSimple(prepared.model, transcript, prepared.options as SimpleStreamOptions);
 		});
 	}

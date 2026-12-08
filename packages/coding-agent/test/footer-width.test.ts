@@ -2,6 +2,7 @@ import { visibleWidth } from "@nanopi/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { AgentSession } from "../src/core/agent-session.ts";
 import type { ReadonlyFooterDataProvider } from "../src/core/footer-data-provider.ts";
+import { createUsageTotals } from "../src/core/usage-totals.ts";
 import {
 	FooterComponent,
 	formatCwdForFooter,
@@ -74,34 +75,23 @@ describe("formatCwdForFooter", () => {
 
 describe("resolveFooterUsedTokens", () => {
 	it("prefers reported tokens, then percent, then totals", () => {
+		const empty = createUsageTotals();
 		expect(
 			resolveFooterUsedTokens(
 				{ tokens: 900, percent: 50, contextWindow: 10_000 },
-				{ input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0 },
+				{ ...empty, input: 1, output: 1 },
 				10_000,
 			),
 		).toBe(900);
-		expect(
-			resolveFooterUsedTokens(
-				{ tokens: null, percent: 50, contextWindow: 10_000 },
-				{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
-				10_000,
-			),
-		).toBe(5_000);
+		expect(resolveFooterUsedTokens({ tokens: null, percent: 50, contextWindow: 10_000 }, empty, 10_000)).toBe(5_000);
 		expect(
 			resolveFooterUsedTokens(
 				{ tokens: null, percent: null, contextWindow: 10_000 },
-				{ input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0 },
+				{ ...empty, input: 10, output: 5, cacheUnknown: 10 },
 				10_000,
 			),
 		).toBe(15);
-		expect(
-			resolveFooterUsedTokens(
-				{ tokens: null, percent: null, contextWindow: 10_000 },
-				{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
-				10_000,
-			),
-		).toBe(null);
+		expect(resolveFooterUsedTokens({ tokens: null, percent: null, contextWindow: 10_000 }, empty, 10_000)).toBe(null);
 	});
 });
 

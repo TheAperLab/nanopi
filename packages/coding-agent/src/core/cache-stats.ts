@@ -1,5 +1,13 @@
-import type { AssistantMessage } from "@nanopi/pi-ai";
-import type { SessionEntry } from "./session-manager.ts";
+import type { AssistantMessage, CacheChangeReason, CacheTelemetry, Usage } from "@nanopi/pi-ai";
+import type { SessionEntry } from "./session-store.ts";
+import {
+	addUsageToTotals,
+	cacheUnknownTokens,
+	createUsageTotals,
+	getSessionEntryUsage,
+	hasReportedCache,
+	type UsageTotals,
+} from "./usage-totals.ts";
 
 /**
  * Prompt-cache TTL: idle gaps longer than this are worth mentioning as the
@@ -25,7 +33,7 @@ export interface CacheMiss {
 export interface CacheWasteTotals {
 	missedTokens: number;
 	missedCost: number;
-	/** Number of counted misses (turns above the noise floor). */
+	/** Number of counted misses. Only the legacy scan applies a noise floor. */
 	missCount: number;
 }
 
@@ -171,4 +179,318 @@ export function detectCacheMiss(
 	models: ModelPriceSource,
 ): CacheMiss | undefined {
 	return detectMiss(scan(entries, models).prev, message, models);
+}
+
+export interface DiagnosedCacheMiss extends CacheMiss {
+	reason: CacheChangeReason;
+	/** False when the historical cost differential cannot be computed. */
+	priced: boolean;
+}
+
+/**
+ * Estimate client-caused waste. The caller must resolve `usage.cache.previousEntryId`
+ * to an earlier assistant request in the same file, not the closest entry on the path.
+ */
+export function estimateCacheMiss(usage: Usage, previous?: Usage): DiagnosedCacheMiss | undefined {
+	const past = previous?.cache;
+	const cache = usage.cache;
+	if (!previous || past?.version !== 1 || cache?.version !== 1 || !cache.previousEntryId) return undefined;
+	const reason = cache.primaryReason;
+	const previousCachedTokens = previous.cacheRead + previous.cacheWrite;
+	if (
+		(reason !== "system_changed" && reason !== "tools_changed" && reason !== "body_rewrite") ||
+		cache.expected !== false ||
+		cache.coldStart ||
+		cache.modelKey !== past.modelKey ||
+		cache.thinkingLevel !== past.thinkingLevel ||
+		cache.cacheRetention !== past.cacheRetention ||
+		cache.cacheRetention === "none" ||
+		!cache.scopeHash ||
+		cache.scopeHash !== past.scopeHash ||
+		!hasReportedCache(usage) ||
+		!hasReportedCache(previous) ||
+		cacheUnknownTokens(usage) !== 0 ||
+		cacheUnknownTokens(previous) !== 0 ||
+		!(previousCachedTokens > 0) ||
+		!(cache.carriedMessages > 0) ||
+		past.bodyMessages === 0
+	) {
+		return undefined;
+	}
+
+	const paidTokens = usage.input + usage.cacheWrite;
+	// Neither prompt growth nor input that was never observed in the cache proves lost reuse.
+	const missedTokens = Math.max(0, Math.min(previousCachedTokens, paidTokens + usage.cacheRead) - usage.cacheRead);
+	if (!(missedTokens > 0)) return undefined;
+
+	// The stored write cost already includes any 1h premium. The pricing
+	// snapshot holds the effective tier, so today's catalog is never consulted.
+	const paidPerToken = (usage.cost.input + usage.cost.cacheWrite) / paidTokens;
+	const readPerToken =
+		usage.cacheRead > 0
+			? usage.cost.cacheRead / usage.cacheRead
+			: (usage.pricing?.rates.cacheRead ?? Number.NaN) / 1_000_000;
+	const priced =
+		Number.isFinite(paidPerToken) && paidPerToken >= 0 && Number.isFinite(readPerToken) && readPerToken >= 0;
+	const elapsed =
+		cache.requestStartedAt !== undefined && past.requestStartedAt !== undefined
+			? cache.requestStartedAt - past.requestStartedAt
+			: 0;
+	return {
+		reason,
+		missedTokens,
+		missedCost: priced ? missedTokens * Math.max(0, paidPerToken - readPerToken) : 0,
+		priced,
+		idleMs: Math.max(0, cache.idleMs ?? elapsed),
+		modelChanged: false,
+	};
+}
+
+type CacheReasonStats = {
+	turns: number;
+	missedTokens: number;
+	missedCost: number;
+	expectedTurns: number;
+	unpricedMissedTokens?: number;
+};
+
+export interface CacheStats extends UsageTotals, CacheWasteTotals {
+	/** Telemetry observations (including `none`) and legacy entries with prompt usage. */
+	observedRequests: number;
+	reasonCounts: Partial<Record<CacheChangeReason, number>>;
+	perReason: Partial<Record<CacheChangeReason, CacheReasonStats>>;
+	/** Cold and non-cold prompt/read counters are for assistant requests with telemetry. */
+	coldStartKnownPrompt: number;
+	coldStartCacheRead: number;
+	warmKnownPrompt: number;
+	warmCacheRead: number;
+	/** Tokens estimated re-billed for which there is no historical cache-read rate. */
+	unpricedMissedTokens: number;
+	/** Number of assistant requests with changed leading system text or tools. */
+	prefixChanges: number;
+	/** Billed costs of compaction and branch summaries, also included in `cost`. */
+	summaryCost: number;
+	compactions: number;
+}
+
+export function createCacheStats(): CacheStats {
+	return {
+		...createUsageTotals(),
+		missedTokens: 0,
+		missedCost: 0,
+		missCount: 0,
+		observedRequests: 0,
+		reasonCounts: {},
+		perReason: {},
+		coldStartKnownPrompt: 0,
+		coldStartCacheRead: 0,
+		warmKnownPrompt: 0,
+		warmCacheRead: 0,
+		unpricedMissedTokens: 0,
+		prefixChanges: 0,
+		summaryCost: 0,
+		compactions: 0,
+	};
+}
+
+export function getWarmHitRate(stats: CacheStats): number | undefined {
+	return stats.warmKnownPrompt > 0 ? stats.warmCacheRead / stats.warmKnownPrompt : undefined;
+}
+
+export function formatCacheWasteCost({
+	missedCost,
+	missedTokens,
+	unpricedMissedTokens = 0,
+}: {
+	missedCost: number;
+	missedTokens: number;
+	unpricedMissedTokens?: number;
+}): string {
+	if (unpricedMissedTokens === 0) return `$${missedCost.toFixed(3)}`;
+	return unpricedMissedTokens >= missedTokens ? "cost unavailable" : `$${missedCost.toFixed(3)} + unpriced tokens`;
+}
+
+function getReasonStats(stats: CacheStats, reason: CacheChangeReason): CacheReasonStats {
+	stats.perReason[reason] ??= { turns: 0, missedTokens: 0, missedCost: 0, expectedTurns: 0 };
+	return stats.perReason[reason];
+}
+
+/** Add the already-attributed totals in `source` to `target`, without sharing reason buckets. */
+export function mergeCacheStats(target: CacheStats, source: CacheStats): CacheStats {
+	target.input += source.input;
+	target.output += source.output;
+	target.cacheRead += source.cacheRead;
+	target.cacheWrite += source.cacheWrite;
+	target.cacheUnknown += source.cacheUnknown;
+	target.cost += source.cost;
+	target.missedTokens += source.missedTokens;
+	target.missedCost += source.missedCost;
+	target.missCount += source.missCount;
+	target.observedRequests += source.observedRequests;
+	target.coldStartKnownPrompt += source.coldStartKnownPrompt;
+	target.coldStartCacheRead += source.coldStartCacheRead;
+	target.warmKnownPrompt += source.warmKnownPrompt;
+	target.warmCacheRead += source.warmCacheRead;
+	target.unpricedMissedTokens += source.unpricedMissedTokens;
+	target.prefixChanges += source.prefixChanges;
+	target.summaryCost += source.summaryCost;
+	target.compactions += source.compactions;
+	for (const reason of Object.keys(source.perReason) as CacheChangeReason[]) {
+		const added = source.perReason[reason];
+		if (!added) continue;
+		const bucket = getReasonStats(target, reason);
+		bucket.turns += added.turns;
+		bucket.missedTokens += added.missedTokens;
+		bucket.missedCost += added.missedCost;
+		bucket.expectedTurns += added.expectedTurns;
+		if (added.unpricedMissedTokens) {
+			bucket.unpricedMissedTokens = (bucket.unpricedMissedTokens ?? 0) + added.unpricedMissedTokens;
+		}
+		target.reasonCounts[reason] = bucket.turns;
+	}
+	return target;
+}
+
+const recordedReasons = new Set<CacheChangeReason>([
+	"cold_start",
+	"unknown_split",
+	"context_reset",
+	"system_changed",
+	"tools_changed",
+	"body_rewrite",
+	"model_changed",
+	"thinking_changed",
+	"retention_changed",
+	"cache_expired",
+	"provider_unattributed",
+	"legacy_unattributed",
+]);
+
+function recordObservation(
+	stats: CacheStats,
+	reason: CacheChangeReason,
+	expected: boolean,
+	miss?: DiagnosedCacheMiss,
+): void {
+	stats.observedRequests++;
+	// Imported session files can supply arbitrary reason strings; never render them as terminal text.
+	if (!recordedReasons.has(reason)) return;
+	const bucket = getReasonStats(stats, reason);
+	bucket.turns++;
+	if (expected) bucket.expectedTurns++;
+	stats.reasonCounts[reason] = bucket.turns;
+	if (miss) {
+		bucket.missedTokens += miss.missedTokens;
+		bucket.missedCost += miss.missedCost;
+		stats.missedTokens += miss.missedTokens;
+		stats.missedCost += miss.missedCost;
+		stats.missCount++;
+		if (!miss.priced) {
+			bucket.unpricedMissedTokens = (bucket.unpricedMissedTokens ?? 0) + miss.missedTokens;
+			stats.unpricedMissedTokens += miss.missedTokens;
+		}
+	}
+}
+
+function addEntryToCacheStats(
+	stats: CacheStats,
+	entry: SessionEntry,
+	usage: Usage | undefined,
+	miss: DiagnosedCacheMiss | undefined,
+): void {
+	const summary = entry.type === "compaction" || entry.type === "branch_summary";
+	if (entry.type === "compaction") stats.compactions++;
+	if (usage) {
+		addUsageToTotals(stats, usage);
+		if (summary) stats.summaryCost += usage.cost.total;
+	}
+
+	if (summary && entry.details && typeof entry.details === "object" && "cacheAttempts" in entry.details) {
+		const attempts = entry.details.cacheAttempts;
+		if (Array.isArray(attempts)) {
+			let observed = false;
+			for (const attempt of attempts as CacheTelemetry[]) {
+				if (attempt?.version !== 1) continue;
+				recordObservation(stats, attempt.primaryReason, attempt.expected);
+				observed = true;
+			}
+			// The attempts explain the merged usage; they do not bill it again.
+			if (observed) return;
+		}
+	}
+
+	if (!usage) return;
+	const cache = usage.cache;
+	const prompt = usage.input + usage.cacheRead + usage.cacheWrite;
+	if (cache?.version !== 1) {
+		if (prompt > 0) recordObservation(stats, "legacy_unattributed", false);
+		return;
+	}
+
+	recordObservation(stats, cache.primaryReason, cache.expected, miss);
+	if (entry.type === "message" && entry.message.role === "assistant") {
+		if (
+			Array.isArray(cache.reasons) &&
+			(cache.reasons.includes("system_changed") || cache.reasons.includes("tools_changed"))
+		) {
+			stats.prefixChanges++;
+		}
+		const knownPrompt = prompt - cacheUnknownTokens(usage);
+		if (cache.coldStart) {
+			stats.coldStartKnownPrompt += knownPrompt;
+			stats.coldStartCacheRead += usage.cacheRead;
+		} else {
+			stats.warmKnownPrompt += knownPrompt;
+			stats.warmCacheRead += usage.cacheRead;
+		}
+	}
+}
+
+/** One chronological fold per session file. Attribution never infers a predecessor. */
+export class CacheStatsFold {
+	readonly totals = createCacheStats();
+	private readonly assistants = new Map<string, Usage>();
+
+	/** Optionally file this entry in a second bucket, using the same resolved miss. */
+	add(entry: SessionEntry, bucketForTimestamp?: (timestamp: string) => CacheStats | undefined): void {
+		const usage = getSessionEntryUsage(entry);
+		if (!usage && entry.type !== "compaction" && entry.type !== "branch_summary") return;
+
+		let miss: DiagnosedCacheMiss | undefined;
+		if (entry.type === "message" && entry.message.role === "assistant" && usage?.cache?.version === 1) {
+			const previousId = usage.cache.previousEntryId;
+			if (previousId && previousId !== entry.id) miss = estimateCacheMiss(usage, this.assistants.get(previousId));
+			this.assistants.set(entry.id, usage);
+		}
+		addEntryToCacheStats(this.totals, entry, usage, miss);
+		const bucket = bucketForTimestamp?.(entry.timestamp);
+		if (bucket) addEntryToCacheStats(bucket, entry, usage, miss);
+	}
+}
+
+/** Fold all branches in file order, rather than just the active branch. */
+export function computeCacheStats(entries: readonly SessionEntry[]): CacheStats {
+	const fold = new CacheStatsFold();
+	for (const entry of entries) fold.add(entry);
+	return fold.totals;
+}
+
+export class CacheStatsIndex {
+	private entries: SessionEntry[] = [];
+	private fold = new CacheStatsFold();
+
+	/** Extend a shared prefix without re-folding it. A changed prefix invalidates the fold. */
+	refresh(entries: readonly SessionEntry[]): CacheStats {
+		// SessionManager snapshots share entry objects. Compare the prefix, not just
+		// the leaf id: a reloaded path can keep the same ids and replace old records.
+		if (entries.length < this.entries.length || this.entries.some((entry, index) => entry !== entries[index])) {
+			this.entries = [];
+			this.fold = new CacheStatsFold();
+		}
+		for (let i = this.entries.length; i < entries.length; i++) {
+			this.fold.add(entries[i]);
+			this.entries.push(entries[i]);
+		}
+		return mergeCacheStats(createCacheStats(), this.fold.totals);
+	}
 }

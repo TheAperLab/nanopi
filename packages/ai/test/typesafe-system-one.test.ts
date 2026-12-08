@@ -76,7 +76,13 @@ describe("TypeSafe System One", () => {
 		expect(result.answers.category).toMatchObject({ type: "choice", choice: "success" });
 		expect(result.answers.satisfaction).toEqual({ type: "score", score: 2, confidence: 0.7 });
 		expect(result.usage).toBeUndefined();
-		expect(pricedResult.usage).toMatchObject({ input: 308, output: 23, totalTokens: 331 });
+		expect(pricedResult.usage).toMatchObject({
+			input: 308,
+			output: 23,
+			totalTokens: 331,
+			cacheReported: false,
+			cacheUnknown: 308,
+		});
 		expect(pricedResult.usage?.cost.total).toBeCloseTo(0.000012936, 12);
 	});
 

@@ -577,16 +577,21 @@ export async function processResponsesStream<TApi extends Api>(
 		}
 		if (response?.usage) {
 			const inputDetails = response.usage.input_tokens_details as
-				| { cached_tokens?: number; cache_write_tokens?: number }
+				| { cached_tokens?: number | null; cache_write_tokens?: number | null }
+				| null
 				| undefined;
+			const cacheReadReported = typeof inputDetails?.cached_tokens === "number";
 			const cachedTokens = inputDetails?.cached_tokens || 0;
 			const cacheWriteTokens = inputDetails?.cache_write_tokens || 0;
+			// OpenAI includes cached and cache-write tokens in input_tokens, so subtract both.
+			const input = Math.max(0, (response.usage.input_tokens || 0) - cachedTokens - cacheWriteTokens);
 			output.usage = {
-				// OpenAI includes cached and cache-write tokens in input_tokens, so subtract both.
-				input: Math.max(0, (response.usage.input_tokens || 0) - cachedTokens - cacheWriteTokens),
+				input,
 				output: response.usage.output_tokens || 0,
 				cacheRead: cachedTokens,
 				cacheWrite: cacheWriteTokens,
+				cacheReported: cacheReadReported || typeof inputDetails?.cache_write_tokens === "number",
+				cacheUnknown: cacheReadReported ? 0 : input,
 				reasoning: response.usage.output_tokens_details?.reasoning_tokens || 0,
 				totalTokens: response.usage.total_tokens || 0,
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },

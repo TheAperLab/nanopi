@@ -236,6 +236,17 @@ describe("openai-codex streaming", () => {
 			if (event.type === "done") {
 				sawDone = true;
 				expect(event.message.content.find((c) => c.type === "text")?.text).toBe("Hello");
+				expect(event.message.usage).toMatchObject({
+					input: 5,
+					output: 3,
+					cacheRead: 0,
+					cacheWrite: 0,
+					cacheReported: true,
+					cacheUnknown: 0,
+					totalTokens: 8,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				});
+				expect(event.message.usage).not.toHaveProperty("cache");
 			}
 		}
 
@@ -2087,6 +2098,16 @@ describe("openai-codex streaming", () => {
 		}).result();
 
 		expect(result.stopReason).toBe("stop");
+		expect(result.usage).toMatchObject({
+			input: 5,
+			output: 3,
+			cacheRead: 0,
+			cacheWrite: 0,
+			cacheReported: false,
+			cacheUnknown: 5,
+			totalTokens: 8,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		});
 		expect(connections).toBe(2);
 		expect(fetchMock).not.toHaveBeenCalled();
 	});

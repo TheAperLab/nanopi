@@ -381,9 +381,17 @@ export const stream: StreamFunction<"nanopi-messages", NanoPiMessagesOptions> = 
 				url.searchParams.set("debug", "1");
 			}
 
+			// This adapter sends the whole transcript rather than projecting provider content blocks.
+			// The diagnostic belongs to the host session, not the remote provider request.
+			const messages = context.messages.map((message) => {
+				if ((message.role !== "assistant" && message.role !== "toolResult") || !message.usage?.cache)
+					return message;
+				const { cache: _cache, ...usage } = message.usage;
+				return { ...message, usage };
+			});
 			let payload: unknown = {
 				model: model.id,
-				context,
+				context: { ...context, messages },
 				options: {
 					temperature: options?.temperature,
 					maxTokens: options?.maxTokens,

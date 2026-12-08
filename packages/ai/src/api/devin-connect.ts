@@ -199,6 +199,9 @@ async function consume(
 	const decoder = { text: new StringDecoder("utf8"), thinking: new StringDecoder("utf8") };
 	let block: TextContent | ThinkingContent | undefined;
 	let finish: number | undefined;
+	let sawUsage = false;
+	let cacheReadReported = false;
+	let cacheWriteReported = false;
 	const calls = new Map<string, PendingToolCall>();
 	let lastCall: PendingToolCall | undefined;
 	const closeBlock = () => {
@@ -225,6 +228,10 @@ async function consume(
 	};
 	const finalizeUsage = () => {
 		const usage = output.usage;
+		if (sawUsage) {
+			usage.cacheReported = cacheReadReported || cacheWriteReported;
+			usage.cacheUnknown = cacheReadReported ? 0 : usage.input;
+		}
 		usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 		calculateCost(model, usage);
 	};
@@ -273,8 +280,12 @@ async function consume(
 				[5, "cacheRead"],
 			] as const) {
 				const value = usage.get(tag)?.at(-1);
-				if (typeof value === "bigint" && value <= BigInt(Number.MAX_SAFE_INTEGER))
+				if (typeof value === "bigint" && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
 					output.usage[key] = Number(value);
+					sawUsage = true;
+					if (key === "cacheRead") cacheReadReported = true;
+					if (key === "cacheWrite") cacheWriteReported = true;
+				}
 			}
 			const responseModel = usage.get(9)?.at(-1);
 			if (Buffer.isBuffer(responseModel)) output.responseModel = responseModel.toString("utf8");

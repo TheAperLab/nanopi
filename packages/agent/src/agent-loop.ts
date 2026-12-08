@@ -29,6 +29,7 @@ import type {
 	AgentToolCallOutcome,
 	AgentToolResult,
 	InterruptingSteerQueue,
+	PreparedRequestObserver,
 	PrepareNextTurnContext,
 	SteeringPollResult,
 	StreamFn,
@@ -522,18 +523,38 @@ async function streamAssistantResponse(
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
-	const response = await streamFunction(config.model, llmContext, {
-		...config,
-		apiKey: resolvedApiKey,
-		signal,
-	});
+	const { observeRequest, ...streamConfig } = config;
+	const options = { ...streamConfig, apiKey: resolvedApiKey, signal };
+	let observeResponse: ReturnType<NonNullable<AgentLoopConfig["observeRequest"]>>;
+	let observeFallback: (() => void) | undefined;
+	let onRequestPrepared: PreparedRequestObserver | undefined;
+	if (observeRequest) {
+		const startedAt = Date.now();
+		observeFallback = () => {
+			observeFallback = undefined;
+			observeResponse = observeRequest(config.model, llmContext, options, startedAt);
+		};
+		onRequestPrepared = (model, context, preparedOptions) => {
+			if (!observeFallback) return;
+			observeFallback = undefined;
+			observeResponse = observeRequest(model, context, preparedOptions, Date.now());
+		};
+	}
+	const response = await streamFunction(config.model, llmContext, options, onRequestPrepared);
 	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const result = async () => {
+		observeFallback?.();
+		const message = Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+		observeResponse?.(message);
+		return message;
+	};
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;
 
 	for await (const event of response) {
+		// A custom stream may not report preparation. Observe before adding its reply to context.
+		observeFallback?.();
 		switch (event.type) {
 			case "start":
 				partialMessage = event.partial;

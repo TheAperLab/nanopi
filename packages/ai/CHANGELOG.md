@@ -8,6 +8,7 @@
 - Added `openai-codex-images` and its `gpt-image-1` catalog entry for image generation with a Codex subscription. The request runs the hosted image tool on the chat model supplied in `ImagesOptions.carrierModel`, or `gpt-6.1-sol` when no matching carrier is supplied ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))
 - Added OpenAI login display helpers so callers can show one Sign in with ChatGPT option without merging the two OAuth credentials ([#970](https://cnb.cool/shinytale/agent/nanopi/-/issues/970))
 - Exported `getOpenAICodexAccountId()` from `./utils/openai-codex-account-id` so clients such as `/usage` can read the account ID from a Codex OAuth token ([#73](https://github.com/TheAperLab/nanopi/pull/73) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- `Usage` can report `cacheReported` and `cacheUnknown` to distinguish a reported zero from missing cache data without changing token totals or costs. The optional `cache` field defines the type for host-side request diagnostics; providers do not populate it.
 
 ### Changed
 

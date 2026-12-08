@@ -31,7 +31,10 @@ function token(accountId = "acct-1"): string {
 	return `header.${payload}.signature`;
 }
 
-const done = (result = "ZmFrZS1wbmc=") =>
+const done = (
+	result = "ZmFrZS1wbmc=",
+	details: { cached_tokens?: number | null; cache_write_tokens?: number } = { cached_tokens: 2 },
+) =>
 	new Response(
 		JSON.stringify({
 			id: "resp-1",
@@ -41,7 +44,7 @@ const done = (result = "ZmFrZS1wbmc=") =>
 				input_tokens: 10,
 				output_tokens: 20,
 				total_tokens: 30,
-				input_tokens_details: { cached_tokens: 2 },
+				input_tokens_details: details,
 			},
 		}),
 		{ status: 200, headers: { "content-type": "application/json" } },
@@ -121,14 +124,45 @@ describe("Codex hosted image generation", () => {
 		expect(body.model).toBe("gpt-6.1-sol");
 	});
 
-	it("decodes the base64 image and parsed usage", async () => {
+	it.each([
+		{ label: "hits", details: { cached_tokens: 2 }, input: 8, read: 2, write: 0, reported: true, unknown: 0 },
+		{ label: "zero hits", details: { cached_tokens: 0 }, input: 10, read: 0, write: 0, reported: true, unknown: 0 },
+		{
+			label: "no split",
+			details: { cached_tokens: null },
+			input: 10,
+			read: 0,
+			write: 0,
+			reported: false,
+			unknown: 10,
+		},
+		{
+			label: "writes only",
+			details: { cache_write_tokens: 2 },
+			input: 8,
+			read: 0,
+			write: 2,
+			reported: true,
+			unknown: 8,
+		},
+	])("decodes the base64 image and usage with $label", async ({ details, input, read, write, reported, unknown }) => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => done("aGVsbG8=")),
+			vi.fn(async () => done("aGVsbG8=", details)),
 		);
-		const output = await generateImages(model, context, { apiKey: token() });
+		const cost = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2 };
+		const output = await generateImages({ ...model, cost }, context, { apiKey: token() });
 		expect(output.output).toEqual([{ type: "image", mimeType: "image/png", data: "aGVsbG8=" }]);
-		expect(output.usage).toMatchObject({ input: 8, output: 20, cacheRead: 2, totalTokens: 30 });
+		expect(output.usage).toMatchObject({
+			input,
+			output: 20,
+			cacheRead: read,
+			cacheWrite: write,
+			totalTokens: 30,
+			cacheReported: reported,
+			cacheUnknown: unknown,
+		});
+		expect(output.usage?.cost.total).toBeCloseTo((input + 40 + read * 0.1 + write * 0.2) / 1_000_000, 12);
 	});
 
 	it("returns a provider error when the hosted tool returns no image", async () => {

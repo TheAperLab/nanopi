@@ -15,28 +15,27 @@ Status: implemented
 
 ## Decision
 
-`/status` 多一行 `Usage totals`：
+`/status` 用 `Usage totals` 显示累计计费，`Prompt cache` 显示跨会话缓存命中率和已知覆盖率：
 
 ```
-Usage totals:   1.2M tokens, $12.34 over 143 sessions (902 responses), cache hit 61.2%
+Usage totals:   1.2M tokens, $12.34 over 143 sessions (902 responses)
+Prompt cache:   61.2% hit · 98.2% known
 ```
 
 - 数值来自 `core/usage-ledger.ts` 的 `UsageLedgerIndex`：扫 `<agentDir>/sessions/<encoded-cwd>/*.jsonl`，
-  每个文件折叠成一条 `{totals, responses, models}` 记录，`totals()` 只做累加。
+  每个文件折叠成一条含累计用量、响应数和模型的记录，`totals()` 只做累加。当前月份的缓存浪费与原因使用同一个索引，见[请求级缓存诊断](2026-12-07-request-cache-diagnostics.md#decision)。
 - 归并规则复用 `addUsageToTotals`，与 `getUsageCostBreakdown` 一致，因此模型数能与 `/session`
   的分模型视图对账。
 - **增量靠 stamp，不靠 watcher。** 每次 `refresh()` 全量 `stat`，只重新解析 size 或 mtime 变了的文件。
   会话文件几个月能长到几百 MB，每次全读会让 `/status` 变慢。
 - **不进后台进程、不落第二份数据库、不起 web server。** 索引只活在当前进程里，条目都是一个文件的汇总。
-- **对话框不等它。** handler 先 `getUsageLedger()`（首次要等一遍扫盘），TUI 下把一次后台刷新
-  留给 `startUsageLedgerRefresh`：刷新完成时用 `StatusDialogHandle.refresh()` 原地重画，行内容从
-  `indexing...` 变成真实数字。非 TUI 的一次性输出没机会重画，所以必须同步等。
+- **对话框不等它。** `startUsageLedger` 启动扫描，打开的对话框订阅当次刷新；完成后原地更新行和原因区。扫描时显示 `indexing...` 或上一次完整汇总。非 TUI 的一次性输出用 `getUsageLedger()` 等完整数据。
 - 解析按 8 个文件一批，批之间 `setImmediate`，避免一个超大会话文件把输入卡住。
 
 ## 指标取舍
 
-- **tokens / cost / 缓存命中率**：算得准。`cacheRead / (input + cacheRead + cacheWrite)`。
-  没有任何文件上报缓存时输出 `cache not reported`，而不是一个会被误读成「全 miss」的 `0.0%`。
+- **tokens / cost / 缓存命中率**：账本保留全部计费用量；命中率只统计明确知道缓存状态的 token。
+  见[缓存统计区分未上报与零命中](../bug-fix/2026-12-05-distinguish-unreported-prompt-cache.md#decision)。
 - **cost 是历史价**：`usage.cost` 是写入当天按当时目录价算的，不是今天的报价。
 - **不给错误率**：JSONL 里没有「请求发起次数」，重试和失败请求大多不进会话文件。能算的只是
   「会话最后一条 assistant 消息 `stopReason === "error"` 的占比」，和用户理解的错误率不是一回事。
@@ -62,8 +61,7 @@ Usage totals:   1.2M tokens, $12.34 over 143 sessions (902 responses), cache hit
 
 ## Consequences
 
-- 首次 `/status` 要等一遍扫盘；之后每次只 stat 一遍加解析变化的文件。会话多到一个临界点后，
-  `getUsageLedger()` 的首次等待会变得明显——那是把索引搬到后台预热的信号，不是改校验逻辑的理由。
+- 首次 `/status` 要扫一遍文件；之后每次只 stat 一遍并解析变化的文件。非 TUI 必须等这次扫描完成。
 - `updatedAt` 取会话文件名里的启动时间（`SessionManager` 用它做 header timestamp），
   拿不到时退回最新 mtime。`loadEntriesFromFile` 不保留 header，所以不从文件内容取。
 - 索引在进程内单例，按 sessions 目录区分；`agentDir` 变了会重新建。

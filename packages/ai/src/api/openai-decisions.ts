@@ -184,7 +184,10 @@ export const classify: ClassifierFunction<ClassifierOptions> = async (model, con
 		);
 		if (!isRecord(body)) throw new Error(`${LABEL} returned an unexpected response`);
 		// Set before parsing answers: a request with malformed or refused answers was still billed.
-		const usage = parseClassifierUsage(body.usage, model);
+		const rawUsage = body.usage;
+		const details = isRecord(rawUsage) ? rawUsage.input_tokens_details : undefined;
+		const zeroCacheSplit = isRecord(details) && details.cached_tokens === 0 && details.cache_write_tokens === 0;
+		const usage = parseClassifierUsage(rawUsage, model, zeroCacheSplit);
 		if (usage) output.usage = usage;
 		output.answers = parseAnswers(body.answers, context);
 		return output;

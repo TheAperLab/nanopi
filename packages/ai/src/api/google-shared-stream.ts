@@ -326,13 +326,17 @@ function streamGoogleContent<TApi extends GoogleApiType, TOptions extends Google
 				}
 
 				if (chunk.usageMetadata) {
+					const cacheReported = typeof chunk.usageMetadata.cachedContentTokenCount === "number";
+					const cacheRead = chunk.usageMetadata.cachedContentTokenCount || 0;
+					const input = (chunk.usageMetadata.promptTokenCount || 0) - cacheRead;
 					output.usage = {
-						input:
-							(chunk.usageMetadata.promptTokenCount || 0) - (chunk.usageMetadata.cachedContentTokenCount || 0),
+						input,
 						output:
 							(chunk.usageMetadata.candidatesTokenCount || 0) + (chunk.usageMetadata.thoughtsTokenCount || 0),
-						cacheRead: chunk.usageMetadata.cachedContentTokenCount || 0,
+						cacheRead,
 						cacheWrite: 0,
+						cacheReported,
+						cacheUnknown: cacheReported ? 0 : input,
 						reasoning: chunk.usageMetadata.thoughtsTokenCount || 0,
 						totalTokens: chunk.usageMetadata.totalTokenCount || 0,
 						cost: {

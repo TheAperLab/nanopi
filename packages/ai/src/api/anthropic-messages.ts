@@ -39,7 +39,7 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
-import { matchesHostname } from "../utils/endpoint.ts";
+import { hostnameOf, matchesHostname } from "../utils/endpoint.ts";
 import { deepestCause } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
@@ -719,6 +719,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			type Block = (ThinkingContent | TextContent | (ToolCall & { partialJson: string })) & { index: number };
 			const blocks = output.content as Block[];
 
+			// Compatible gateways can omit cache counts even when the cache was used.
+			const omittedCacheCountsAreZero = hostnameOf(response.url || client.baseURL) === "api.anthropic.com";
+			let cacheReadReported = false;
+			let cacheWriteReported = false;
+			const updateCacheReporting = () => {
+				const knownReads = omittedCacheCountsAreZero || cacheReadReported;
+				output.usage.cacheReported = knownReads || cacheWriteReported;
+				output.usage.cacheUnknown = knownReads ? 0 : output.usage.input;
+			};
+
 			for await (const event of iterateAnthropicEvents(response, options?.signal)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
@@ -736,11 +746,14 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
 					// Capture initial token usage from message_start event
 					// This ensures we have input token counts even if the stream is aborted early
+					cacheReadReported = typeof event.message.usage.cache_read_input_tokens === "number";
+					cacheWriteReported = typeof event.message.usage.cache_creation_input_tokens === "number";
 					output.usage.input = event.message.usage.input_tokens || 0;
 					output.usage.output = event.message.usage.output_tokens || 0;
 					output.usage.cacheRead = event.message.usage.cache_read_input_tokens || 0;
 					output.usage.cacheWrite = event.message.usage.cache_creation_input_tokens || 0;
 					output.usage.cacheWrite1h = event.message.usage.cache_creation?.ephemeral_1h_input_tokens || 0;
+					updateCacheReporting();
 					// Anthropic doesn't provide total_tokens, compute from components
 					output.usage.totalTokens =
 						output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
@@ -885,6 +898,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					// Only update usage fields if present (not null).
 					// Preserves input_tokens from message_start when proxies omit it in message_delta.
 					if (event.usage) {
+						cacheReadReported ||= typeof event.usage.cache_read_input_tokens === "number";
+						cacheWriteReported ||= typeof event.usage.cache_creation_input_tokens === "number";
 						if (event.usage.input_tokens != null) {
 							output.usage.input = event.usage.input_tokens;
 						}
@@ -909,6 +924,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						if (thinkingTokens != null) {
 							output.usage.reasoning = thinkingTokens;
 						}
+						updateCacheReporting();
 					}
 					// Anthropic doesn't provide total_tokens, compute from components
 					output.usage.totalTokens =

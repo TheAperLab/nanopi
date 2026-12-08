@@ -11,28 +11,24 @@
 
 import { readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { type CacheStats, CacheStatsFold, createCacheStats, mergeCacheStats } from "./cache-stats.ts";
 import { loadEntriesFromFile } from "./session-manager.ts";
 import type { SessionEntry } from "./session-store.ts";
-import { addUsageToTotals, createUsageTotals, type UsageTotals } from "./usage-totals.ts";
+import { getKnownPromptTokens, type UsageTotals } from "./usage-totals.ts";
 
 /** Session files parsed per batch; a parse is synchronous, so batches are what keep the TUI responsive. */
 const PARSE_BATCH_SIZE = 8;
 
 interface LedgerFileRecord {
-	totals: UsageTotals;
-	/** Assistant messages that reported usage: the denominator of the cache hit rate. */
+	cache: CacheStats;
+	cacheByMonth: Map<number, CacheStats>;
+	/** Assistant messages with usage. */
 	responses: number;
 	models: Set<string>;
 }
 
-export interface UsageLedgerTotals {
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	/** `usage.cost.total` as recorded when each response was written, i.e. the historical price. */
-	cost: number;
-	/** Files whose responses reported cache activity in either direction. */
+export interface UsageLedgerTotals extends UsageTotals {
+	/** Files with prompt tokens whose cache status is known. */
 	reportedCacheFiles: number;
 	/** Distinct `provider/model` pairs seen in any session. */
 	models: number;
@@ -45,19 +41,18 @@ export interface UsageLedger {
 	updatedAt: number | null;
 	files: number;
 	totals: UsageLedgerTotals;
+	/** Cache statistics over all session entries. */
+	cache?: CacheStats;
+	/** Cache statistics for entries in the current local calendar month. */
+	monthCache?: CacheStats;
 }
 
-function emptyTotals(): UsageLedgerTotals {
-	return {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		cost: 0,
-		reportedCacheFiles: 0,
-		models: 0,
-		responses: 0,
-	};
+function calendarMonth(date: Date): number {
+	return date.getFullYear() * 12 + date.getMonth();
+}
+
+function hasCacheActivity(stats: CacheStats): boolean {
+	return stats.observedRequests > 0 || stats.compactions > 0 || stats.output !== 0 || stats.cost !== 0;
 }
 
 /**
@@ -66,27 +61,34 @@ function emptyTotals(): UsageLedgerTotals {
  * breakdown `/session` prints.
  */
 function summarize(entries: SessionEntry[]): LedgerFileRecord {
-	const totals = createUsageTotals();
+	const fold = new CacheStatsFold();
+	const cacheByMonth = new Map<number, CacheStats>();
 	const models = new Set<string>();
 	let responses = 0;
+
+	const bucketForTimestamp = (timestamp: string): CacheStats | undefined => {
+		const month = calendarMonth(new Date(timestamp));
+		if (!Number.isFinite(month)) return undefined;
+		let bucket = cacheByMonth.get(month);
+		if (!bucket) {
+			bucket = createCacheStats();
+			cacheByMonth.set(month, bucket);
+		}
+		return bucket;
+	};
 
 	for (const entry of entries) {
 		if (entry.type === "message" && entry.message.role === "assistant") {
 			const message = entry.message;
 			models.add(`${message.provider}/${message.responseModel ?? message.model}`);
 			responses++;
-			addUsageToTotals(totals, message.usage);
 		} else if (entry.type === "usage") {
 			models.add(`${entry.provider}/${entry.model}`);
-			addUsageToTotals(totals, entry.usage);
-		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
-			addUsageToTotals(totals, entry.message.usage);
-		} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-			addUsageToTotals(totals, entry.usage);
 		}
+		fold.add(entry, bucketForTimestamp);
 	}
 
-	return { totals, responses, models };
+	return { cache: fold.totals, cacheByMonth, responses, models };
 }
 
 interface SessionFileStamp {
@@ -197,21 +199,39 @@ export class UsageLedgerIndex {
 	}
 
 	/** Totals over every indexed file: one folded record per file, no re-parse. */
-	totals(): UsageLedger {
-		const totals = emptyTotals();
+	totals(now: number | Date = Date.now()): UsageLedger {
+		const month = calendarMonth(typeof now === "number" ? new Date(now) : now);
+		const cache = createCacheStats();
+		const monthCache = createCacheStats();
 		const models = new Set<string>();
+		let responses = 0;
+		let reportedCacheFiles = 0;
 		for (const record of this.records.values()) {
-			totals.input += record.totals.input;
-			totals.output += record.totals.output;
-			totals.cacheRead += record.totals.cacheRead;
-			totals.cacheWrite += record.totals.cacheWrite;
-			totals.cost += record.totals.cost;
-			totals.responses += record.responses;
-			if (record.totals.cacheRead > 0 || record.totals.cacheWrite > 0) totals.reportedCacheFiles++;
+			mergeCacheStats(cache, record.cache);
+			const monthly = record.cacheByMonth.get(month);
+			if (monthly) mergeCacheStats(monthCache, monthly);
+			responses += record.responses;
+			if (getKnownPromptTokens(record.cache) > 0) reportedCacheFiles++;
 			for (const model of record.models) models.add(model);
 		}
-		totals.models = models.size;
 		const updatedAt = this.latestStart ?? (this.latestMtime > 0 ? this.latestMtime : null);
-		return { updatedAt, files: this.records.size, totals };
+		const { input, output, cacheRead, cacheWrite, cacheUnknown, cost } = cache;
+		return {
+			updatedAt,
+			files: this.records.size,
+			totals: {
+				input,
+				output,
+				cacheRead,
+				cacheWrite,
+				cacheUnknown,
+				cost,
+				reportedCacheFiles,
+				models: models.size,
+				responses,
+			},
+			...(hasCacheActivity(cache) ? { cache } : {}),
+			...(hasCacheActivity(monthCache) ? { monthCache } : {}),
+		};
 	}
 }
