@@ -712,9 +712,11 @@ describe("default model selection", () => {
 		expect(defaultModelPerProvider["openai-codex"]).toBe("gpt-6.1-sol");
 	});
 
-	test("zai and cerebras defaults track current models", () => {
+	test("zai, minimax, and cerebras defaults track current models", () => {
 		expect(defaultModelPerProvider.zai).toBe("glm-5.3");
 		expect(defaultModelPerProvider["zai-coding-cn"]).toBe("glm-5.3");
+		expect(defaultModelPerProvider.minimax).toBe("MiniMax-M2.7");
+		expect(defaultModelPerProvider["minimax-cn"]).toBe("MiniMax-M2.7");
 		expect(defaultModelPerProvider.cerebras).toBe("gpt-oss-120b");
 	});
 

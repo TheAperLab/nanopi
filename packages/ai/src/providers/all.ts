@@ -22,6 +22,8 @@ import { huggingfaceProvider } from "./huggingface.ts";
 import { kimiCodingProvider } from "./kimi-coding.ts";
 import { kiroProvider } from "./kiro.ts";
 import { metaProvider } from "./meta.ts";
+import { minimaxProvider } from "./minimax.ts";
+import { minimaxCnProvider } from "./minimax-cn.ts";
 import { modalProvider } from "./modal.ts";
 import { moonshotaiProvider } from "./moonshotai.ts";
 import { nvidiaProvider } from "./nvidia.ts";
@@ -158,6 +160,8 @@ export function builtinProviders(): Provider[] {
 		kimiCodingProvider(),
 		kiroProvider(),
 		metaProvider(),
+		minimaxProvider(),
+		minimaxCnProvider(),
 		modalProvider(),
 		moonshotaiProvider(),
 		nvidiaProvider(),

@@ -109,6 +109,8 @@ function getApiKeyEnvVars(provider: string): readonly string[] | undefined {
 		siliconflow: "SILICONFLOW_API_KEY",
 		"siliconflow-cn": "SILICONFLOW_CN_API_KEY",
 		"ollama-cloud-token-plan": "OLLAMA_CLOUD_TOKEN_PLAN_API_KEY",
+		minimax: "MINIMAX_API_KEY",
+		"minimax-cn": "MINIMAX_CN_API_KEY",
 		moonshotai: "MOONSHOT_API_KEY",
 		huggingface: "HF_TOKEN",
 		fireworks: "FIREWORKS_API_KEY",

@@ -30,6 +30,8 @@ const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	cerebras: "gpt-oss-120b",
 	zai: "glm-5.3",
 	"zai-coding-cn": "glm-5.3",
+	minimax: "MiniMax-M2.7",
+	"minimax-cn": "MiniMax-M2.7",
 	moonshotai: "kimi-k2.6",
 	huggingface: "moonshotai/Kimi-K2.6",
 	fireworks: "accounts/fireworks/models/kimi-k3",
