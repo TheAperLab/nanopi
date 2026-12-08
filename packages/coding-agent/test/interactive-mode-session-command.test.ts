@@ -1,11 +1,14 @@
 import { type CacheTelemetry, fauxAssistantMessage, type Usage } from "@nanopi/pi-ai";
-import { Container, visibleWidth } from "@nanopi/pi-tui";
+import { Container, ProcessTerminal, visibleWidth } from "@nanopi/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
+import { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import type { CacheStatsIndex } from "../src/core/cache-stats.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
+import { createHarness } from "./suite/harness.ts";
 
 const unreported: Usage = {
 	input: 50,
@@ -64,6 +67,46 @@ function renderSessionCommand(usage: Usage, warmingUsage?: Usage, previous?: Usa
 
 describe("InteractiveMode /session", () => {
 	beforeAll(() => initTheme());
+
+	// PR #75: no subsequent /session should be needed to release a retired transcript.
+	it("reuses the index within a session and releases it at invalidation", async () => {
+		const harness = await createHarness();
+		try {
+			const runtime = new AgentSessionRuntime(
+				harness.session,
+				{
+					cwd: harness.tempDir,
+					agentDir: harness.tempDir,
+					modelRuntime: harness.session.modelRuntime,
+					settingsManager: harness.settingsManager,
+					resourceLoader: harness.session.resourceLoader,
+					diagnostics: [],
+				},
+				async () => {
+					throw new Error("replacement not available");
+				},
+			);
+			const terminal = new ProcessTerminal();
+			for (const method of ["write", "hideCursor", "setTitle"] as const) {
+				vi.spyOn(terminal, method).mockImplementation(() => {});
+			}
+			const mode = new InteractiveMode(runtime, { terminal }) as unknown as {
+				cacheStatsIndex?: CacheStatsIndex;
+				handleSessionCommand(): void;
+			};
+			harness.sessionManager.appendMessage(fauxAssistantMessage("outgoing response"));
+			mode.handleSessionCommand();
+			const original = mode.cacheStatsIndex;
+			expect(original).toBeDefined();
+			mode.handleSessionCommand();
+			expect(mode.cacheStatsIndex).toBe(original);
+			// The failed replacement never rebinds the UI; invalidation still drops the index.
+			await expect(runtime.newSession()).rejects.toThrow("replacement not available");
+			expect(mode.cacheStatsIndex).toBeUndefined();
+		} finally {
+			harness.cleanup();
+		}
+	});
 
 	it("excludes unreported tokens from the cache split, not billed Input or Cost", () => {
 		const output = renderSessionCommand(unreported, {

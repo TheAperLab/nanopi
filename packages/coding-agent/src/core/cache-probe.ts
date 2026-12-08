@@ -47,6 +47,8 @@ interface PriorRequest {
 
 interface ObserveOptions {
 	previous?: PriorRequest;
+	/** Dispatch time when the caller observes after the request started. */
+	requestStartedAt?: number;
 	/** Equivalent to an expected context reset, e.g. a summary request. */
 	contextReset?: boolean;
 	bodyChange?: CacheTelemetry["bodyChange"];
@@ -105,7 +107,12 @@ function prefixLayout(model: Model<Api>, messages: readonly Message[]) {
 	return { mid, inlineTools: !!additional && resolveTranscriptTools(messages, true).anchorsAdditions, initial };
 }
 
-/** One probe per request lane. No message text, options, or credentials are retained by the probe. */
+/**
+ * One probe per request lane. No message text, options, or credentials are retained by the probe.
+ *
+ * Digest and prefix memoization relies on transcript messages (including nested content and
+ * tool declarations) being immutable. Supply a new message object for any changed content.
+ */
 export class CacheProbe {
 	private prefixMemo?: { key: string; refs: WeakRef<SystemMessage>[]; prefix: Prefix };
 	private readonly digests = new WeakMap<Message, string>();
@@ -118,7 +125,7 @@ export class CacheProbe {
 		options: SimpleStreamOptions | undefined,
 		comparison: ObserveOptions = {},
 	): CacheObservation | undefined {
-		const requestStartedAt = Date.now();
+		const requestStartedAt = comparison.requestStartedAt ?? Date.now();
 		try {
 			const cacheRetention =
 				options?.cacheRetention ??

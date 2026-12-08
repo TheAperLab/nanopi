@@ -1,11 +1,13 @@
 import {
 	type Api,
+	type AssistantMessage,
 	type Context,
 	calculateCost,
 	type Model,
 	type ModelsSimpleStreamOptions,
 	normalizeContext,
 	type SimpleStreamOptions,
+	type TranscriptContext,
 	type Usage,
 } from "@nanopi/pi-ai";
 import { getProviderEnvValue } from "@nanopi/pi-ai/utils/provider-env";
@@ -337,19 +339,31 @@ export class CacheWarmer {
 		try {
 			const options = { ...run.options, maxTokens: 1, maxRetries: 0, signal: run.controller.signal };
 			const previous = run.previous;
-			const probe = run.probe.observe(run.model, normalizeContext(run.context), options, {
+			const comparison = {
 				previous: previous
 					? { usage: previous.usage, entryId: previous.id, finishedAt: Date.parse(previous.timestamp) }
 					: undefined,
-			});
-			const message = await this.models.streamSimple(run.model, run.context, options).result();
+				requestStartedAt: Date.now(),
+			};
+			const observe = (model: Model<Api>, context: TranscriptContext, observedOptions: SimpleStreamOptions) => {
+				const probe = run.probe.observe(model, context, observedOptions, comparison);
+				return (message: AssistantMessage) => getObservedCacheUsage(message, probe, model);
+			};
+			let observedUsage: ReturnType<typeof observe> | undefined;
+			// A refresh must use the same prepared scope as the conversation it keeps warm.
+			const message = await this.models
+				.streamSimple(run.model, run.context, options, (model, context, preparedOptions) => {
+					observedUsage = observe(model, context, preparedOptions);
+				})
+				.result();
 			if (!this.validateRun(run)) return;
 			if (message.stopReason !== "error" && message.stopReason !== "aborted") {
+				const usage = (observedUsage ?? observe(run.model, normalizeContext(run.context), options))(message);
 				const entry = this.sessionManager.appendUsage(
 					"cache_warm",
 					message.provider,
 					message.responseModel ?? message.model,
-					getObservedCacheUsage(message, probe, run.model),
+					usage,
 					extensionOverride ? "extension override" : undefined,
 				);
 				run.previous = entry;

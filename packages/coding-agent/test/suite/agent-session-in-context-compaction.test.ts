@@ -113,6 +113,28 @@ describe("AgentSession in-context compaction", () => {
 		expect(userTexts.some((value) => value.startsWith("First question."))).toBe(false);
 	});
 
+	// PR #75: the host's initial transcript does not prove cache scope after a payload hook.
+	it("does not give a rewritten compaction request a comparable scope", async () => {
+		const harness = await createInContextHarness();
+		harnesses.push(harness);
+		await runConversation(harness);
+		harness.session.agent.onPayload = () => ({ system: "rewritten system" });
+		const stream = harness.session.agent.streamFunction;
+		let payload: unknown;
+		harness.session.agent.streamFunction = async (model, context, options) => {
+			// Faux doesn't serialize a wire payload; simulate the adapter calling the replayed hook.
+			payload = await options?.onPayload?.({ system: "original system" }, model);
+			return stream(model, context, options);
+		};
+		harness.appendResponses([fauxAssistantMessage("Summary.")]);
+
+		const result = await harness.session.compact();
+
+		expect(payload).toEqual({ system: "rewritten system" });
+		expect(result.usage?.cache?.prefixHash).toEqual(expect.any(String));
+		expect(result.usage?.cache?.scopeHash).toBeUndefined();
+	});
+
 	it.each([true, false])(
 		"records prefix_mismatch for a zero read only when the split is reported (%s)",
 		async (reported) => {

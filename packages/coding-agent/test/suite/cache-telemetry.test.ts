@@ -5,8 +5,9 @@ import type { AgentTool } from "@nanopi/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@nanopi/pi-ai";
 import { Container } from "@nanopi/pi-tui";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { computeCacheStats } from "../../src/core/cache-stats.ts";
+import { createAgentSession } from "../../src/core/sdk.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
@@ -17,6 +18,7 @@ const directories: string[] = [];
 const harnesses: Harness[] = [];
 
 afterEach(() => {
+	vi.useRealTimers();
 	for (const harness of harnesses.splice(0)) harness.cleanup();
 	for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
@@ -40,6 +42,80 @@ function assistantEntries(manager: SessionManager) {
 }
 
 describe("request cache telemetry", () => {
+	// PR #75: a credential's long retention must affect expiry unless explicitly overridden.
+	it.each([
+		{ explicit: undefined, retention: "long", reason: "provider_unattributed", expected: false },
+		{ explicit: "short" as const, retention: "short", reason: "cache_expired", expected: true },
+	])("uses the prepared model and $retention cache policy without resolving auth twice", async (testCase) => {
+		const harness = await createHarness({ settings: { compaction: { enabled: false } } });
+		harnesses.push(harness);
+		const modelRuntime = harness.session.modelRuntime;
+		const baseUrl = "https://prepared.example.test";
+		const auth = vi.spyOn(modelRuntime, "getAuth").mockResolvedValue({
+			auth: { baseUrl, apiKey: "fake-key", headers: { authorization: "fake-secret-header" } },
+			env: { NANOPI_CACHE_RETENTION: "long", PRIVATE_ENV: "fake-secret-env" },
+		});
+		const { session } = await createAgentSession({
+			cwd: harness.tempDir,
+			agentDir: harness.tempDir,
+			modelRuntime,
+			model: { ...harness.getModel(), promptCache: { short: 300, long: 3600 } },
+			settingsManager: harness.settingsManager,
+			resourceLoader: harness.session.resourceLoader,
+			sessionManager: harness.sessionManager,
+			noTools: "all",
+		});
+		try {
+			const observe = vi.spyOn(session.agent, "observeRequest");
+			const stream = session.agent.streamFunction;
+			let calls = 0;
+			session.agent.streamFunction = async (model, context, options, onRequestPrepared) => {
+				const first = calls++ === 0;
+				const response = await stream(
+					model,
+					context,
+					{ ...options, cacheRetention: testCase.explicit },
+					onRequestPrepared,
+				);
+				const message = await response.result();
+				Object.assign(message.usage, {
+					input: first ? 0 : 100,
+					cacheRead: 0,
+					cacheWrite: first ? 100 : 0,
+					cacheReported: true,
+					cacheUnknown: 0,
+				});
+				return response;
+			};
+			harness.setResponses([fauxAssistantMessage("cached"), fauxAssistantMessage("miss")]);
+			vi.useFakeTimers({ toFake: ["Date"] });
+			const start = Date.now();
+			await session.prompt("first");
+			vi.setSystemTime(start + 600_000);
+			await session.prompt("second");
+
+			expect(auth).toHaveBeenCalledTimes(2);
+			expect(observe).toHaveBeenCalledTimes(2);
+			for (const [model, , options] of observe.mock.calls) {
+				expect(model.baseUrl).toBe(baseUrl);
+				expect(options.cacheRetention).toBe(testCase.retention);
+				for (const key of ["apiKey", "env", "headers"]) expect(options).not.toHaveProperty(key);
+			}
+			const [first, second] = assistantEntries(harness.sessionManager);
+			expect(first.usage.cache?.scopeHash).toEqual(expect.any(String));
+			expect(second.usage.cache).toMatchObject({
+				cacheRetention: testCase.retention,
+				idleMs: 600_000,
+				primaryReason: testCase.reason,
+				expected: testCase.expected,
+				previousEntryId: first.id,
+				scopeHash: first.usage.cache?.scopeHash,
+			});
+		} finally {
+			session.dispose();
+		}
+	});
+
 	it("persists actual tool, system and context-edit observations and rebuilds from JSONL", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "nanopi-cache-probe-"));
 		directories.push(dir);
@@ -110,16 +186,27 @@ describe("request cache telemetry", () => {
 		expect(computeCacheStats(read.getEntries())).toEqual(computeCacheStats(manager.getEntries()));
 	});
 
-	it("marks the next request after a rewind or reparented compaction as expected", async () => {
+	it("keeps a rewind pending across a deferred response, and resets comparisons after compaction", async () => {
 		const harness = await createHarness({ settings: { compaction: { enabled: false } } });
 		harnesses.push(harness);
 		const { session, sessionManager: manager } = harness;
 		session.agent.sessionId = manager.getSessionId();
-		harness.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("reply")));
+		harness.setResponses([
+			fauxAssistantMessage("first reply"),
+			fauxAssistantMessage("second reply"),
+			fauxAssistantMessage([], { stopReason: "deferred" }),
+			fauxAssistantMessage("branch reply"),
+			fauxAssistantMessage("compacted reply"),
+		]);
 		await session.prompt("first");
 		await session.prompt("second");
 		const [first] = assistantEntries(manager);
 		await session.navigateTree(first.id);
+		// PR #75: even with billed usage, a deferred response cannot be the next comparison baseline.
+		await session.prompt("deferred request");
+		const deferred = assistantEntries(manager).at(-1)?.usage.cache;
+		expect(deferred?.bodyChange).toBe("rewind");
+		expect(deferred?.scopeHash).toBeUndefined();
 		await session.prompt("new branch");
 		const branch = assistantEntries(manager).at(-1)!;
 		expect(branch.usage.cache).toMatchObject({ primaryReason: "body_rewrite", bodyChange: "rewind", expected: true });

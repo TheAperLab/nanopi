@@ -245,8 +245,10 @@ function parseUsage(
 	const cacheReadReported = typeof details?.cached_tokens === "number";
 	const reportedCachedTokens = details?.cached_tokens || 0;
 	const cacheWriteTokens = details?.cache_write_tokens || 0;
-	const cacheReadTokens =
-		cacheWriteTokens > 0 ? Math.max(0, reportedCachedTokens - cacheWriteTokens) : reportedCachedTokens;
+	// `cached_tokens` is the cache-read count and `cache_write_tokens` a separate write
+	// count, as `parseChunkUsage` documents for the chat path. Subtracting writes here
+	// under-reports reads and over-reports input.
+	const cacheReadTokens = reportedCachedTokens;
 	const input = Math.max(0, promptTokens - cacheReadTokens - cacheWriteTokens);
 	const output = rawUsage.completion_tokens || 0;
 	const usage: Usage = {

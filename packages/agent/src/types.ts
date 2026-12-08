@@ -17,6 +17,13 @@ import type {
 } from "@nanopi/pi-ai";
 import type { Static, TSchema } from "typebox";
 
+/** A dispatcher's effective request, with only the options needed to describe cache scope. */
+export type PreparedRequestObserver = (
+	model: Model<Api>,
+	context: TranscriptContext,
+	options: Pick<SimpleStreamOptions, "cacheRetention" | "sessionId" | "reasoning" | "thinkingBudgets" | "toolChoice">,
+) => void;
+
 /**
  * Stream function used by the agent loop. `Models.streamSimple` satisfies
  * this shape.
@@ -30,11 +37,14 @@ import type { Static, TSchema } from "typebox";
  * - Must return an AssistantMessageEventStream.
  * - Failures must be encoded in the returned stream via protocol events and a
  *   final AssistantMessage with stopReason "error" or "aborted" and errorMessage.
+ * - Dispatchers that resolve request settings may notify `onRequestPrepared` once, before starting
+ *   the stream. The callback is host-only and never forwarded to a provider.
  */
 export type StreamFn = (
 	model: Model<Api>,
 	context: TranscriptContext,
 	options?: SimpleStreamOptions,
+	onRequestPrepared?: PreparedRequestObserver,
 ) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 
 /**
@@ -237,11 +247,18 @@ export type PrepareInput = (
 export interface AgentLoopConfig extends SimpleStreamOptions {
 	model: Model<any>;
 
-	/** Host-only observation of the normalized request and its single terminal response. */
+	/**
+	 * Host-only observation of the normalized request and its single terminal response.
+	 *
+	 * Uses the prepared request if the dispatcher reports it, otherwise the loop's request
+	 * before processing the first stream event. `startedAt` is the time at that dispatch boundary.
+	 * Contract: must not throw. Return undefined when nothing can be observed.
+	 */
 	observeRequest?: (
 		model: Model<Api>,
 		context: TranscriptContext,
 		options: SimpleStreamOptions,
+		startedAt: number,
 	) => ((message: AssistantMessage) => void) | undefined;
 
 	/**
@@ -249,7 +266,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 *
 	 * Each AgentMessage must be converted to a SystemMessage, UserMessage, AssistantMessage, or ToolResultMessage
 	 * that the LLM can understand. AgentMessages that cannot be converted (e.g., UI-only notifications,
-	 * status messages) should be filtered out.
+	 * status messages) should be filtered out. As in {@link AgentLoopConfig.transformContext}, keep
+	 * input messages immutable and allocate a new object for a changed message.
 	 *
 	 * Contract: must not throw or reject. Return a safe fallback value instead.
 	 * Throwing interrupts the low-level agent loop without producing a normal event sequence.
@@ -281,6 +299,10 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 *
 	 * Contract: must not throw or reject. Return the original messages or another
 	 * safe fallback value instead.
+	 *
+	 * Treat input messages and their contents as immutable. Hosts reuse derived state by
+	 * message identity across requests. To change content or tool declarations, return a
+	 * new message with the changed fields copied; unchanged messages can be reused.
 	 *
 	 * @example
 	 * ```typescript

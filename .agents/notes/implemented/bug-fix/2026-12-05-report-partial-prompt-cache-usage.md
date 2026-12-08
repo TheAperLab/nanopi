@@ -16,6 +16,8 @@ Anthropic 仅在官方 `api.anthropic.com` 将缺失计数视为零。`stream` �
 
 `message_start` 初始化本次响应的上报状态，`message_delta` 记录后续出现的计数。省略或 null 不清除此前的读写计数与上报状态；最终未知量使用最新输入总数。
 
+OpenRouter 图像的 `parseUsage` 与聊天接口使用相同口径：`cached_tokens` 是读命中，`cache_write_tokens` 是独立写入，两者各从 `prompt_tokens` 扣除一次。Bedrock 的 `handleMetadata` 优先用 provider 上报的 `totalTokens`；缺省时加总输入、输出及独立的缓存读写计数。
+
 ## Alternatives considered
 
 - 沿用 provider 名或适配器类型决定默认值。实现简单，但 Anthropic 兼容代理可以沿用相同模型名和 API，不能据此推断代理报告了缓存。
@@ -23,10 +25,11 @@ Anthropic 仅在官方 `api.anthropic.com` 将缺失计数视为零。`stream` �
 
 ## Consequences
 
-- 已上报的部分不丢失，缺报的部分也不会拉低命中率。token 与计费计算不变。
+- 已上报的部分不丢失，缺报的部分也不会拉低命中率。Bedrock 的总量回退包含实际处理的缓存 token；OpenRouter 仍以 provider 上报的 `cost` 为总价。
 - 代理必须明确上报计数才获得完整的命中率口径。会话只保存解析后的用量，不改写历史记录，也不能从历史零计数恢复代理省略的字段。
 
 ## Testing
 
 - `packages/ai/test/openai-completions-provider-stream-event.test.ts` 覆盖仅写入、显式零和 null，不改变计费。
 - `packages/ai/test/anthropic-sse-parsing.test.ts` 覆盖官方缺省、代理漏报、流中计数保留；`packages/ai/test/anthropic-cache-write-1h-cost.test.ts` 校验 1h tier 计费和仅写入的未知量。
+- `packages/ai/test/bedrock-cache-write-1h-cost.test.ts` 校验总量回退；`packages/ai/test/openrouter-images.test.ts` 校验独立读写桶和未缓存输入。

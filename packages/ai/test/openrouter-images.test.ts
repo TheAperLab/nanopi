@@ -340,10 +340,10 @@ describe("openrouter images", () => {
 		);
 		expect(output.stopReason).toBe("stop");
 		expect(output.usage).toMatchObject({
-			input: 6,
+			input: 3,
 			output: 1290,
 			totalTokens: 1305,
-			cacheRead: 6,
+			cacheRead: 9,
 			cacheWrite: 3,
 			cacheReported: true,
 			cacheUnknown: 0,

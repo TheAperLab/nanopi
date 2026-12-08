@@ -1503,12 +1503,16 @@ export async function compactInContext(
 ): Promise<CompactionResult> {
 	const context = normalizeContext({ messages: appendInContextCompactionRequest(messages, customInstructions) });
 	const requestOptions: SimpleStreamOptions = { ...options, toolChoice: "none" };
+	// This path replays the session's request config, so a payload hook can rewrite the request
+	// after the probe saw it. Such an observation cannot prove a comparable cache scope.
+	const unverifiedPayload = requestOptions.onPayload !== undefined;
 	const probe = new CacheProbe();
 	const expectedPrefix =
-		previousPrefixHash ?? probe.observe(model, normalizeContext({ messages }), requestOptions)?.prefixHash;
+		previousPrefixHash ??
+		probe.observe(model, normalizeContext({ messages }), requestOptions, { unverifiedPayload })?.prefixHash;
 	const response = await retryAssistantCall(
 		async () => {
-			const observation = probe.observe(model, context, requestOptions, { contextReset: true });
+			const observation = probe.observe(model, context, requestOptions, { contextReset: true, unverifiedPayload });
 			const response = await (await streamFn(model, context, requestOptions)).result();
 			return { ...response, usage: getObservedCacheUsage(response, observation, model) };
 		},

@@ -128,8 +128,9 @@ export interface NextRequestConfig {
 /** Options for constructing an {@link Agent}. */
 export interface AgentOptions {
 	initialState?: AgentInitialState;
-	convertToLlm?: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
-	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	convertToLlm?: AgentLoopConfig["convertToLlm"];
+	/** Transforms the transcript without mutating its messages. See {@link AgentLoopConfig.transformContext}. */
+	transformContext?: AgentLoopConfig["transformContext"];
 	streamFn: StreamFn;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	onPayload?: SimpleStreamOptions["onPayload"];
@@ -237,8 +238,9 @@ export class Agent {
 	private readonly steeringQueue: InterruptingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
 
-	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
-	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	public convertToLlm: AgentLoopConfig["convertToLlm"];
+	/** See {@link AgentOptions.transformContext}. */
+	public transformContext?: AgentLoopConfig["transformContext"];
 	public streamFunction: StreamFn;
 	public getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	public onPayload?: SimpleStreamOptions["onPayload"];

@@ -9,6 +9,7 @@ import {
 } from "@nanopi/pi-ai";
 import { getBuiltinModel } from "@nanopi/pi-ai/providers/all";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CacheProbe } from "../src/core/cache-probe.ts";
 import {
 	CacheWarmer,
 	type CacheWarmingAction,
@@ -81,6 +82,7 @@ function fakeRuntime(
 		decide?: (event: CacheWarmingDecisionEvent) => CacheWarmingAction | Promise<CacheWarmingAction>;
 		mode?: CacheWarmingMode;
 		branch?: SessionEntry[];
+		preparedModel?: Model<Api>;
 	} = {},
 ) {
 	const calls: Array<{ model: Model<Api>; options: ModelsSimpleStreamOptions | undefined }> = [];
@@ -91,8 +93,11 @@ function fakeRuntime(
 	const state = { mode: options.mode ?? "idle", branch: options.branch ?? branchWithPrompt(100_000) };
 	const warmer = new CacheWarmer(
 		{
-			streamSimple: (model, _context, streamOptions) => {
+			streamSimple: (model, context, streamOptions, onRequestPrepared) => {
 				calls.push({ model, options: streamOptions });
+				if (options.preparedModel) {
+					onRequestPrepared?.(options.preparedModel, normalizeContext(context), { cacheRetention: "long" });
+				}
 				return {
 					result: () => (options.result ?? (async (m: Model<Api>) => response(m)))(model),
 				} as unknown as AssistantMessageEventStream;
@@ -175,6 +180,25 @@ describe("cache warming", () => {
 		expect(calls).toHaveLength(2);
 		expect(warmedEntries[1]?.usage.cache?.previousEntryId).toBe(warmedEntries[0]?.id);
 		expect(warmedEntries[1]?.usage.cost).toEqual(warmUsage.cost);
+		warmer.cancel();
+	});
+
+	// PR #75: auth options must not split the conversation and refresh into different diagnostic scopes.
+	it("records the warm request in the effective cache scope", async () => {
+		vi.useFakeTimers();
+		const preparedModel = { ...adaptiveModel, baseUrl: "https://prepared.example.test" };
+		const { warmer, warmedEntries } = fakeRuntime({ preparedModel });
+		const warm = request();
+		const conversation = new CacheProbe()
+			.observe(preparedModel, normalizeContext(warm.context), { cacheRetention: "long" })!
+			.finish(warmUsage);
+		warmer.start(warm, current);
+		await vi.advanceTimersByTimeAsync(270_000);
+
+		expect(warmedEntries[0]?.usage.cache).toMatchObject({
+			cacheRetention: "long",
+			scopeHash: conversation.scopeHash,
+		});
 		warmer.cancel();
 	});
 

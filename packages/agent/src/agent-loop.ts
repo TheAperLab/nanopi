@@ -29,6 +29,7 @@ import type {
 	AgentToolCallOutcome,
 	AgentToolResult,
 	InterruptingSteerQueue,
+	PreparedRequestObserver,
 	PrepareNextTurnContext,
 	SteeringPollResult,
 	StreamFn,
@@ -524,10 +525,25 @@ async function streamAssistantResponse(
 
 	const { observeRequest, ...streamConfig } = config;
 	const options = { ...streamConfig, apiKey: resolvedApiKey, signal };
-	const observeResponse = observeRequest?.(config.model, llmContext, options);
-	const response = await streamFunction(config.model, llmContext, options);
+	let observeResponse: ReturnType<NonNullable<AgentLoopConfig["observeRequest"]>>;
+	let observeFallback: (() => void) | undefined;
+	let onRequestPrepared: PreparedRequestObserver | undefined;
+	if (observeRequest) {
+		const startedAt = Date.now();
+		observeFallback = () => {
+			observeFallback = undefined;
+			observeResponse = observeRequest(config.model, llmContext, options, startedAt);
+		};
+		onRequestPrepared = (model, context, preparedOptions) => {
+			if (!observeFallback) return;
+			observeFallback = undefined;
+			observeResponse = observeRequest(model, context, preparedOptions, Date.now());
+		};
+	}
+	const response = await streamFunction(config.model, llmContext, options, onRequestPrepared);
 	// Record the requested level, whichever stream function answered.
 	const result = async () => {
+		observeFallback?.();
 		const message = Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
 		observeResponse?.(message);
 		return message;
@@ -537,6 +553,8 @@ async function streamAssistantResponse(
 	let addedPartial = false;
 
 	for await (const event of response) {
+		// A custom stream may not report preparation. Observe before adding its reply to context.
+		observeFallback?.();
 		switch (event.type) {
 			case "start":
 				partialMessage = event.partial;

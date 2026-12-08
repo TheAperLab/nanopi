@@ -105,7 +105,7 @@ describe("Bedrock 1h cache write cost", () => {
 			cacheWrite: 0,
 			cacheReported,
 			cacheUnknown,
-			totalTokens: 105,
+			totalTokens: 105 + cacheRead,
 		});
 		const rates = model.cost;
 		expect(result.usage.cost.total).toBeCloseTo(

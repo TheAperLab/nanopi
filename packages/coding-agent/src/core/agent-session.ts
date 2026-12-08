@@ -693,11 +693,12 @@ export class AgentSession {
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
 		this._cacheRewound = this._sessionStartEvent.reason === "fork";
 		const previousObserver = this.agent.observeRequest;
-		this.agent.observeRequest = (model, context, options) => {
-			const previousResponse = previousObserver?.(model, context, options);
+		this.agent.observeRequest = (model, context, options, requestStartedAt) => {
+			const previousResponse = previousObserver?.(model, context, options, requestStartedAt);
 			const probe = this._cacheProbe.observe(model, context, options, {
 				...getCacheComparison(this.sessionManager.getBranch(), this._cacheRewound),
 				unverifiedPayload: this._moduleRegistry.hasHandlers("before_provider_request"),
+				requestStartedAt,
 			});
 			return (message) => {
 				previousResponse?.(message);
@@ -1643,7 +1644,8 @@ export class AgentSession {
 					if (
 						event.message.usage.cache &&
 						event.message.stopReason !== "error" &&
-						event.message.stopReason !== "aborted"
+						event.message.stopReason !== "aborted" &&
+						event.message.stopReason !== "deferred"
 					) {
 						this._cacheRewound = false;
 					}

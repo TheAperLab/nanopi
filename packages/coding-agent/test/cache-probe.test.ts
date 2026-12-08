@@ -136,6 +136,21 @@ describe("cache request fingerprints", () => {
 		},
 	);
 
+	// PR #75: edits replace messages so identity-based memoization cannot return stale digests.
+	it("invalidates the prefix and body when their messages are replaced", () => {
+		const probe = new CacheProbe();
+		const messages = [system("original", [tool("a")]), user("kept"), user("before")];
+		const previous = observe(probe, messages);
+		messages[0] = system("updated", [tool("b")]);
+		messages[2] = user("after");
+		const updated = observe(probe, messages, previous);
+		expect(updated.prefixHash).not.toBe(previous.prefixHash);
+		expect(updated.systemHash).not.toBe(previous.systemHash);
+		expect(updated.toolsHash).not.toBe(previous.toolsHash);
+		expect(updated.bodyHash).not.toBe(previous.bodyHash);
+		expect(updated).toMatchObject({ carriedMessages: 1, bodyChanged: true, firstChangedMessage: 1 });
+	});
+
 	it("does not call changes proven to be append-only a body rewrite, including replay without the chain", () => {
 		const body = [user("a"), user("b")];
 		const previous = observe(new CacheProbe(), body);
