@@ -350,6 +350,9 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 			model: resolveCarrierModel(model, options),
 			store: false,
 			stream: true,
+			// The Lite header makes the backend validate reasoning.context;
+			// without it the request is rejected with HTTP 400.
+			reasoning: { context: "all_turns" },
 			instructions: IMAGE_SYSTEM_INSTRUCTION,
 			input,
 			tools: [
