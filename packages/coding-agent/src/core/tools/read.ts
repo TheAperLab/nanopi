@@ -9,6 +9,7 @@ import { processImage } from "../../utils/image-process.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import { storeToolResult } from "../../utils/tool-result-store.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
+import { hashFileSha256 } from "./file-hash.ts";
 import { readLinePage } from "./line-reader.ts";
 import { resolveReadPathAsync } from "./path-utils.ts";
 import { getReadView, recordRead, recordReadView } from "./read-snapshot.ts";
@@ -66,6 +67,9 @@ export interface ReadOperations {
 	stat?: (absolutePath: string) => Promise<{ size: number; mtimeMs: number }>;
 }
 
+/** Where the unchanged-read content fingerprint comes from. */
+export type ReadHashStrategy = "ops" | "stream";
+
 const defaultReadOperations: ReadOperations = {
 	readFile: (path) => fsReadFile(path),
 	access: (path) => fsAccess(path, constants.R_OK),
@@ -80,6 +84,12 @@ export interface ReadToolOptions {
 	resizeOptions?: ModelImageResizeOptions;
 	/** Custom operations for file reading. Default: local filesystem */
 	operations?: ReadOperations;
+	/**
+	 * How the unchanged-read guard fingerprints a full file. Default: "stream" for
+	 * custom operations, "ops" for the local filesystem. Remote operations cannot
+	 * be streamed by path, and a guard that cannot hash simply does not suppress.
+	 */
+	hashStrategy?: ReadHashStrategy;
 }
 
 /** The image block and its note, or the text for text files and images that could not be processed. */
@@ -123,7 +133,17 @@ export function createReadToolDefinition(
 ): ToolDefinition<typeof readSchema, ReadToolDetails | undefined> {
 	const autoResizeImages = options?.autoResizeImages ?? true;
 	const fallbackResizeOptions = options?.resizeOptions;
+	const customOperations = options?.operations !== undefined;
 	const ops = options?.operations ?? defaultReadOperations;
+	const hashStrategy = options?.hashStrategy ?? (customOperations ? "stream" : "ops");
+	const hashFullFile = async (absolutePath: string): Promise<string | undefined> => {
+		if (hashStrategy === "ops") return contentHash(await ops.readFile(absolutePath));
+		try {
+			return await hashFileSha256(absolutePath);
+		} catch {
+			return undefined;
+		}
+	};
 	return {
 		name: "read",
 		label: "read",
@@ -172,7 +192,8 @@ export function createReadToolDefinition(
 							// is already bounded by the read limit, so no extra text reaches the context.
 							let unchanged = false;
 							if (view && !full && isFullFileRead && sessionId && view.generation === generation) {
-								unchanged = contentHash(await ops.readFile(absolutePath)) === view.contentHash;
+								const hash = await hashFullFile(absolutePath);
+								unchanged = hash !== undefined && hash === view.contentHash;
 							}
 							if (unchanged) {
 								signal?.removeEventListener("abort", onAbort);
@@ -214,7 +235,8 @@ export function createReadToolDefinition(
 							} else {
 								// Snapshot the state this text came from, so a later edit can say
 								// whether the model is working from an outdated view of the file.
-								const fileBuffer = isFullFileRead ? await ops.readFile(absolutePath) : undefined;
+								let recordedHash: string | undefined;
+								if (sessionId && isFullFileRead) recordedHash = await hashFullFile(absolutePath);
 								recordRead(absolutePath, { mtimeMs: stats.mtimeMs, size: stats.size });
 								// Stream the file: only the page that will be shown is held in memory,
 								// so offset/limit on a huge log no longer reads the whole log first.
@@ -271,14 +293,14 @@ export function createReadToolDefinition(
 								if (
 									sessionId &&
 									isFullFileRead &&
-									fileBuffer &&
+									recordedHash &&
 									!truncation.truncated &&
 									!truncation.firstLineExceedsLimit
 								) {
 									recordReadView(sessionId, absolutePath, {
 										mtimeMs: stats.mtimeMs,
 										size: stats.size,
-										contentHash: contentHash(fileBuffer),
+										contentHash: recordedHash,
 										generation,
 									});
 								}

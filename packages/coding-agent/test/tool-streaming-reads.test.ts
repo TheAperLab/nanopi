@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGrepToolDefinition, type GrepOperations } from "../src/core/tools/grep.ts";
 import { readLinePage } from "../src/core/tools/line-reader.ts";
 import { createReadToolDefinition, type ReadOperations } from "../src/core/tools/read.ts";
+import { clearReadViews } from "../src/core/tools/read-snapshot.ts";
 
 let testDir: string;
 
@@ -14,6 +15,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	clearReadViews();
 	rmSync(testDir, { recursive: true, force: true });
 });
 
@@ -77,6 +79,24 @@ describe("streaming tool reads", () => {
 			const output = getTextOutput(result);
 
 			expect(output).toMatch(/\[Showing lines 1-\d+ of 500 \(.* limit\)\. Use offset=\d+ to continue\.\]/);
+		});
+
+		it("hashes a full read by path instead of calling readFile()", async () => {
+			const testFile = join(testDir, "full.txt");
+			writeFileSync(testFile, "one\ntwo\nthree\n");
+			const ctx = {
+				cwd: testDir,
+				sessionManager: {
+					getSessionId: () => "stream-session",
+					getBranch: () => [],
+				},
+			} as any;
+
+			const tool = createReadToolDefinition(testDir, { operations: readFileMustNotBeCalled() });
+			const first = await tool.execute("read-full", { path: "full.txt" }, undefined, undefined, ctx);
+			expect(getTextOutput(first)).toBe("one\ntwo\nthree\n");
+			const second = await tool.execute("read-full-again", { path: "full.txt" }, undefined, undefined, ctx);
+			expect(getTextOutput(second)).toContain("[Unchanged:");
 		});
 
 		it("keeps the file's own trailing newline", async () => {

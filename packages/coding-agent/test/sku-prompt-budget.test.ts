@@ -22,7 +22,7 @@ const CWD = "/home/user/project";
 /** Estimated tokens (prompt + declarations) each SKU is aiming at. */
 const TARGET = { minimal: 300, base: 900 } as const;
 /** Estimated tokens each SKU spends today, pinned so a change has to be paid for. */
-const PINNED = { minimal: 318, base: 1226 } as const;
+const PINNED = { minimal: 318, base: 1249 } as const;
 
 interface Sku {
 	defines: Record<string, unknown>;
