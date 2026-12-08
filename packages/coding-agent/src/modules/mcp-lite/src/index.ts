@@ -35,8 +35,8 @@ import { commandAvailable } from "./executables.ts";
 
 const MAX_TOOL_NAME_LENGTH = 64;
 const WRAPPER_TOOL = "mcp";
-/** A subagent spawn defaults to 600s; an MCP call is usually far quicker, and a stuck server should not own the turn. */
-const DEFAULT_DELEGATE_TIMEOUT_SEC = 120;
+/** Match the subagent tool's own default: a slow server should not fail a call before the child gets its full budget. */
+const DEFAULT_DELEGATE_TIMEOUT_SEC = 600;
 /** The report is already summarized by the child; cap what the main transcript carries. */
 const MAX_REPORT_CHARS = 8000;
 
@@ -259,7 +259,7 @@ function registerWrapperTool(
 			server: Type.Optional(Type.String({ description: "server name; omit to list the configured servers" })),
 			tool: Type.Optional(Type.String({ description: "tool name exactly as the server defines it; omit to list that server's tools" })),
 			args: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "arguments for the MCP tool, passed through to the server unchanged" })),
-			timeoutSec: Type.Optional(Type.Number({ description: "subagent timeout, default 120" })),
+			timeoutSec: Type.Optional(Type.Number({ description: "subagent timeout, default 600" })),
 		}),
 		executionMode: "sequential",
 		async execute(_toolCallId, params, signal, onUpdate, ctx: ModuleToolContext) {
