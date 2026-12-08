@@ -12,6 +12,8 @@ Four prompt-level "save token" rules were discussed in shinytale/nanopi#1010: me
 
 Content hashing is the change detector, not `mtimeMs`+`size`. Metadata can be restored after a same-size edit, which makes it an unsound way to decide that the bytes still match. A hash reads the file from disk but spends no model tokens; it only runs for a candidate full re-read, and full reads are already bounded by the read limit. The recorded `mtimeMs` and `size` stay in the view as metadata about the read; they do not decide suppression.
 
+The hash reads the file by path through a stream, not through `ReadOperations.readFile()`. Custom operations may be remote and cannot be streamed by a local path, so when hashing fails the guard simply does not suppress and the model still sees the text. See [streaming the unchanged-read fingerprint](../bug-fix/2026-12-08-streaming-read-unchanged-hash.md).
+
 Views are keyed by session id and absolute path in `packages/coding-agent/src/core/tools/read-snapshot.ts`. The context generation is the id of the latest compaction entry on the active branch: it stays stable across ordinary turns but changes when compaction drops earlier messages from context, so a compacted conversation cannot be denied content it no longer holds. `edit` and `write` invalidate all views for the file they change, so the model never gets `[Unchanged]` for a file it just modified. The advisory stale-read snapshot is unchanged; only the new output-suppressing view has these guards.
 
 ## Alternatives considered
