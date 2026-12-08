@@ -4,10 +4,10 @@
  * subscription, so this is its own image api rather than a local carrier
  * smuggled into a chat model.
  *
- * The request follows the streaming Codex path that oh-my-pi uses for hosted
- * images: the same auth/account headers plus Codex session headers, a streamed
- * `/codex/responses` request with `instructions`, and a hosted tool carrying
- * `action` / `output_format`. `image_generation_call` results are collected from
+ * The provider uses standard Codex Responses, not Responses Lite, which rejects
+ * hosted tools. A streamed `/codex/responses` request carries Codex session
+ * headers, `instructions`, and `image_generation` with `action` / `output_format`.
+ * `image_generation_call` results are collected from
  * `response.output_item.done` and `response.completed` events.
  */
 
@@ -127,7 +127,6 @@ function buildHeaders(
 		"chatgpt-account-id": accountId,
 		accept: "text/event-stream",
 		"content-type": "application/json",
-		[RESPONSES_LITE_HEADER]: "true",
 		"session-id": identity.sessionId,
 		"thread-id": identity.threadId,
 		"x-client-request-id": identity.sessionId,
@@ -140,7 +139,8 @@ function buildHeaders(
 	// headers may add values but cannot swap the logical request identity.
 	headers.set("Authorization", `Bearer ${apiKey}`);
 	headers.set("chatgpt-account-id", accountId);
-	headers.set(RESPONSES_LITE_HEADER, "true");
+	// Even caller-supplied headers must keep this on the hosted-tool path.
+	headers.delete(RESPONSES_LITE_HEADER);
 	headers.set("session-id", identity.sessionId);
 	headers.set("thread-id", identity.threadId);
 	headers.set("x-client-request-id", identity.sessionId);
@@ -236,49 +236,39 @@ function failureMessage(response: CodexImageResponse, status: number, ok: boolea
 	return `Codex image generation failed with ${detail}`;
 }
 
-/** Minimal SSE framing: split `data:` lines into JSON events. */
-async function* readSseEvents(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<unknown> {
+/** One JSON event per Codex SSE `data:` line. */
+function* parseSseLines(text: string): Generator<CodexImageEvent> {
+	for (const line of text.split("\n")) {
+		if (!line.startsWith("data:")) continue;
+		const data = line.slice("data:".length).trim();
+		if (data.length === 0 || data === "[DONE]") continue;
+		try {
+			const event = JSON.parse(data) as CodexImageEvent | null;
+			if (event) yield event;
+		} catch {
+			// Ignore malformed frames; a usable completion still decides the result.
+		}
+	}
+}
+
+async function* readSseEvents(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<CodexImageEvent> {
 	const reader = body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
-	const flush = (): unknown[] => {
-		const events: unknown[] = [];
-		// Drain every complete line in one pass. A single network chunk can carry
-		// several SSE frames; stopping at the first blank line would strand the
-		// rest in the buffer and lose `response.completed`.
-		for (;;) {
-			const separator = buffer.indexOf("\n");
-			if (separator === -1) break;
-			const line = buffer.slice(0, separator).replace(/\r$/, "");
-			buffer = buffer.slice(separator + 1);
-			if (!line.startsWith("data:")) continue;
-			const data = line.slice("data:".length).trim();
-			if (data.length === 0 || data === "[DONE]") continue;
-			try {
-				events.push(JSON.parse(data));
-			} catch {
-				// Ignore malformed frames; a usable completion still decides the result.
-			}
-		}
-		return events;
-	};
 	try {
 		while (true) {
 			if (signal?.aborted) throw new Error("Request was aborted");
 			const { value, done } = await reader.read();
-			if (done) break;
-			buffer += decoder.decode(value, { stream: true });
-			for (;;) {
-				const events = flush();
-				if (events.length === 0) break;
-				for (const event of events) yield event;
+			if (done) {
+				yield* parseSseLines(buffer + decoder.decode());
+				break;
 			}
-		}
-		buffer += decoder.decode();
-		for (;;) {
-			const events = flush();
-			if (events.length === 0) break;
-			for (const event of events) yield event;
+			buffer += decoder.decode(value, { stream: true });
+			// Drain all complete lines, keeping only the unfinished line for the next chunk.
+			const lastNewline = buffer.lastIndexOf("\n");
+			if (lastNewline === -1) continue;
+			yield* parseSseLines(buffer.slice(0, lastNewline));
+			buffer = buffer.slice(lastNewline + 1);
 		}
 	} finally {
 		reader.releaseLock();
@@ -295,12 +285,13 @@ function collectResponse(response: CodexImageResponse): CodexImageResponse {
 	return { ...response, output };
 }
 
-async function parseStream(body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<CodexImageResponse> {
+async function collectSseResponse(
+	events: Iterable<CodexImageEvent> | AsyncIterable<CodexImageEvent>,
+): Promise<CodexImageResponse> {
 	const fallback: ImageGenerationCall[] = [];
 	let completed: CodexImageResponse | undefined;
 	let failed: CodexImageResponse["error"];
-	for await (const eventValue of readSseEvents(body, signal)) {
-		const event = eventValue as CodexImageEvent;
+	for await (const event of events) {
 		if (event.type === "error") {
 			const message = event.error?.message ?? event.message ?? "OpenAI image request failed";
 			failed = { message };
@@ -322,6 +313,26 @@ async function parseStream(body: ReadableStream<Uint8Array>, signal?: AbortSigna
 	const response = completed ?? { output: fallback };
 	const collected = collectResponse(response);
 	return collected.output && collected.output.length > 0 ? collected : { ...response, output: fallback };
+}
+
+async function parseResponse(response: Response, signal?: AbortSignal): Promise<ParsedResponse> {
+	if (!response.ok) {
+		const text = await response.text();
+		return { error: { message: errorMessage(text) }, body: text };
+	}
+	if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
+		return collectSseResponse(readSseEvents(response.body, signal));
+	}
+
+	// Codex can send SSE without the event-stream content type. Detect framing
+	// from the first field, not getReader(), which is also available for JSON.
+	const text = await response.text();
+	if (/^\s*(?:event|data|id|retry)?:/.test(text)) return collectSseResponse(parseSseLines(text));
+	try {
+		return (JSON.parse(text) ?? {}) as CodexImageResponse;
+	} catch {
+		return { error: { message: truncateErrorText(errorMessage(text), MAX_ERROR_BODY_CHARS) } };
+	}
 }
 
 /** Image generation over ChatGPT OAuth using the hosted Responses tool. */
@@ -350,9 +361,7 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 			model: resolveCarrierModel(model, options),
 			store: false,
 			stream: true,
-			// The Lite header makes the backend validate reasoning.context;
-			// without it the request is rejected with HTTP 400.
-			reasoning: { context: "all_turns" },
+			parallel_tool_calls: false,
 			instructions: IMAGE_SYSTEM_INSTRUCTION,
 			input,
 			tools: [
@@ -375,29 +384,7 @@ export const generateImages: ImagesFunction<ImagesOptions> = async (
 					headers: buildHeaders(model, apiKey, identity, options),
 					body: JSON.stringify(requestBody),
 					...(options?.signal ? { signal: options.signal } : {}),
-				}).then(async (res) => {
-					if (!res.ok) {
-						const text = await res.text();
-						return {
-							data: { error: { message: errorMessage(text) }, body: text } as ParsedResponse,
-							response: res,
-						};
-					}
-					// A JSON body also exposes getReader(), so it must not be treated as
-					// SSE: the data:-only parser would drop the image and report "no image".
-					const isSse = res.headers.get("content-type")?.includes("text/event-stream") ?? false;
-					const data: ParsedResponse =
-						isSse && res.body ? await parseStream(res.body, options?.signal) : { output: [] };
-					if (!isSse) {
-						const text = await res.text();
-						try {
-							Object.assign(data, JSON.parse(text) as CodexImageResponse);
-						} catch {
-							Object.assign(data, { error: { message: errorMessage(text) } });
-						}
-					}
-					return { data, response: res };
-				}),
+				}).then(async (response) => ({ data: await parseResponse(response, options?.signal), response })),
 			{
 				maxRetries: options?.maxRetries,
 				maxRetryDelayMs: options?.maxRetryDelayMs,

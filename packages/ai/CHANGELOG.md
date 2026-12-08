@@ -35,6 +35,7 @@
 - Devin Connect rejects unsupported tool choices instead of silently treating them as `auto` ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
 - Devin Connect reports unrecognized upstream error codes instead of a generic rejection, without echoing the upstream message ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
 - Fixed Devin Free sign-in leaving no selectable models. Discovery uses the Devin CLI catalog and lists enabled reasoning levels such as SWE-2 Flash Medium. A response without any selectors does not replace the cached catalog.
+- Fixed Codex image generation by using standard Responses for the hosted image tool and decoding SSE responses even when `Content-Type` is missing.
 
 ## [20261128]
 

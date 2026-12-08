@@ -82,14 +82,15 @@ describe("Codex hosted image generation", () => {
 		expect(headers.get("chatgpt-account-id")).toBe("acct-1");
 		expect(headers.get("session-id")).toBe("session-1");
 		expect(headers.get("thread-id")).toBe("thread-1");
-		expect(headers.get("x-openai-internal-codex-responses-lite")).toBe("true");
+		expect(headers.has("x-openai-internal-codex-responses-lite")).toBe(false);
 		expect(headers.get("accept")).toBe("text/event-stream");
 		expect(headers.get("OpenAI-Beta")).toBeNull();
 		const body = JSON.parse(String(init?.body));
 		expect(body.model).toBe("gpt-6.1-sol");
 		expect(body.model).not.toBe("gpt-image-1");
 		expect(body.stream).toBe(true);
-		expect(body.reasoning).toEqual({ context: "all_turns" });
+		expect(body).not.toHaveProperty("reasoning");
+		expect(body.parallel_tool_calls).toBe(false);
 		expect(body.instructions).toMatch(/image generator/);
 		expect(body.tools).toEqual([{ type: "image_generation", action: "generate", output_format: "webp" }]);
 		expect(body.tool_choice).toEqual({ type: "image_generation" });
@@ -237,6 +238,26 @@ describe("Codex hosted image generation", () => {
 		expect(output.output).toEqual([{ type: "image", mimeType: "image/webp", data: "anNvbg==" }]);
 	});
 
+	// Follow-up to #1017: Codex can return SSE without the event-stream content type.
+	it.each([
+		{ label: "no content type", headers: undefined },
+		{ label: "a JSON content type", headers: { "content-type": "application/json" } },
+	])("collects the image from an SSE response with $label", async ({ headers }) => {
+		const result = "aW1hZ2U=";
+		const events = [
+			{ type: "response.output_item.done", item: { type: "image_generation_call", result } },
+			{ type: "response.completed", response: { id: "resp-mislabeled", output: [] } },
+		];
+		const body = events.map((event) => `event: ${event.type}\r\ndata: ${JSON.stringify(event)}\r\n\r\n`).join("");
+		const output = await generateImages(model, context, {
+			apiKey: token(),
+			fetch: async () => new Response(new TextEncoder().encode(body), { headers }),
+		});
+		expect(output.stopReason).toBe("stop");
+		expect(output.responseId).toBe("resp-mislabeled");
+		expect(output.output).toEqual([{ type: "image", mimeType: "image/webp", data: result }]);
+	});
+
 	it("returns a provider error when the hosted tool returns no image", async () => {
 		vi.stubGlobal(
 			"fetch",
@@ -273,19 +294,24 @@ describe("Codex hosted image generation", () => {
 		expect(output.errorMessage).not.toMatch(/HTTP 200/);
 	});
 
-	it("sends reasoning.context=all_turns required by the Lite header", async () => {
-		let init: RequestInit | undefined;
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(async (_input: string | URL, options?: RequestInit) => {
-				init = options;
-				return done();
-			}),
-		);
-		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+	// Follow-up to #1017: Responses Lite rejects the hosted image_generation tool.
+	it.each([
+		{ source: "model", modelHeaders: { "x-openai-internal-codex-responses-lite": "true" } },
+		{ source: "caller", requestHeaders: { "X-OpenAI-Internal-Codex-Responses-Lite": "true" } },
+	])("strips the Lite header supplied by the $source on image requests", async ({ modelHeaders, requestHeaders }) => {
+		const fetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+			const headers = new Headers(init?.headers);
+			return headers.has("x-openai-internal-codex-responses-lite")
+				? Response.json({ error: { message: "Responses Lite only supports function tools" } }, { status: 400 })
+				: done();
+		});
+		const output = await generateImages({ ...model, headers: modelHeaders }, context, {
+			apiKey: token(),
+			headers: requestHeaders,
+			fetch,
+		});
 		expect(output.stopReason).toBe("stop");
-		const body = JSON.parse(String(init?.body));
-		expect(body.reasoning).toEqual({ context: "all_turns" });
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("surfaces the raw body of an HTTP 400 without retrying", async () => {

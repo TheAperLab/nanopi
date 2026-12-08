@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: shinytale/agent/nanopi#1017
 
+Lite 请求和只按 `Content-Type` 分流的决定由 [Codex 生图使用普通 Responses](2026-12-08-codex-image-standard-responses.md) 取代；会话身份、工具配置和错误处理的约束不变。
+
 ## Problem
 
 Codex 订阅会话调用 `generate_image` 仍报 `Codex image generation failed with HTTP 400`，而 oh-my-pi
@@ -69,10 +71,9 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
   内稳定（来自 sessionManager）；与 chat 请求共享同一份 requestIdentity 时完全一致。
 - 流式解析只覆盖 hosted 图片需要的事件（`response.output_item.done` / `response.completed`）；
   后端若发其他事件会被忽略，不会误报失败。
-- SSE 分帧不变量：`readSseEvents` 的 `flush()` 每次调用必须扫完 buffer 中所有完整行，空行与
-  `[DONE]` 只跳过、不提前返回。一次 `reader.read()` 常把多个事件塞进同一 chunk
-  （`response.output_item.done` 与 `response.completed` 尤其常见），逐行返回会让后续事件
-  残留 buffer 而丢失完成事件；调用方对 `flush()` 返回的事件数组全部 `yield`。
+- SSE 分帧不变量：`readSseEvents` 必须交付每个 chunk 中的所有完整行，空行与 `[DONE]` 只跳过、
+  不提前返回。一次 `reader.read()` 可以包含 `response.output_item.done` 和 `response.completed`；
+  停在第一行会把后续事件留在 buffer 里，丢掉完成事件。
 
 ## Testing
 
@@ -87,5 +88,4 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
   兜底把代理降级响应误判成 SSE。
 - 带内错误回归用例：`error` 与 `response.failed` 两种 SSE 事件在 HTTP 200 下必须输出纯后端文案，
   断言不含 `HTTP 200`；非 2xx 用例继续断言 `HTTP 400` 与响应体同时出现。
-- `reasoning.context=all_turns` 回归用例：`packages/ai/test/openai-codex-images.test.ts` 断言请求体带该
-  字段，防止补齐 Lite 头时再次漏掉配套字段。
+- 原 `reasoning.context=all_turns` 回归用例由后续普通 Responses 的请求形态断言取代。
