@@ -368,6 +368,11 @@ export interface ImagesOptions extends ProviderRequestOptions<ImageModel<ImageAp
 	 * Providers that do not need a carrier ignore it.
 	 */
 	carrierModel?: { provider: string; id: string };
+	/**
+	 * Codex session identity used for the `session-id` / `thread-id` headers on hosted image requests.
+	 * Providers that do not use Codex session headers ignore it; Codex generates one when absent.
+	 */
+	codexRequestIdentity?: { sessionId: string; threadId: string };
 	/** Desired aspect ratio, e.g. `"1:1"`, `"16:9"`, `"4:3"`, `"9:16"`. Sent to the provider unchanged; supported values depend on the model. */
 	aspectRatio?: string;
 	/** Desired resolution, e.g. `"1K"`, `"2K"`, `"4K"`. Sent to the provider unchanged; supported values depend on the model. */

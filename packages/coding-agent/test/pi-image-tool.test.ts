@@ -72,10 +72,14 @@ function context(options: {
 	cwd?: string;
 	provider?: string;
 	sessionModel?: { provider: string; id: string };
+	sessionId?: string;
 }): ModuleToolContext {
 	const generateImages = vi.fn(async () => options.result ?? imageResult());
 	return {
 		cwd: options.cwd ?? process.cwd(),
+		sessionManager: {
+			getSessionId: () => options.sessionId ?? "session-1",
+		},
 		model: options.sessionModel
 			? (options.sessionModel as ModuleToolContext["model"])
 			: options.provider
@@ -138,6 +142,17 @@ describe("generate_image tool", () => {
 
 		const registry = ctx.modelRegistry as unknown as { generateImages: ReturnType<typeof vi.fn> };
 		expect(registry.generateImages.mock.calls[0]?.[2]).toMatchObject({ aspectRatio: "16:9", size: "2K" });
+	});
+
+	it("forwards the session id as the Codex request identity", async () => {
+		const tool = registerTool();
+		const ctx = context({ imageModels: [IMAGE_MODEL], sessionId: "session-42" });
+		await tool.execute("call-1", { prompt: "a red fox" }, undefined, undefined, ctx);
+
+		const registry = ctx.modelRegistry as unknown as { generateImages: ReturnType<typeof vi.fn> };
+		expect(registry.generateImages.mock.calls[0]?.[2]).toMatchObject({
+			codexRequestIdentity: { sessionId: "session-42", threadId: "session-42" },
+		});
 	});
 
 	it("prefers an image model from the session's own provider", async () => {
