@@ -31,6 +31,7 @@
   - Past-tense fact: the `bash-bg-complete` and `bash-bg-running` custom types are states the background job reached, not things anyone asked for.
   - Exception, do not "unify": `bash_bg`'s `action=status` is a noun, and it stays one. It is a read-only snapshot, not the counterpart of `kill`; renaming it `getStatus` would make it look refusable.
 - `packages/ai/src/models.generated.ts` and the `*.models.ts` shards next to it are generated on every build and gitignored. Never edit them; change `packages/ai/scripts/generate-models.ts` instead and run `pnpm run generate:models`.
+- Never run subagents. Do the work in the current session.
 
 ## Commands
 
