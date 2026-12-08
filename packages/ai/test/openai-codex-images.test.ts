@@ -89,6 +89,7 @@ describe("Codex hosted image generation", () => {
 		expect(body.model).toBe("gpt-6.1-sol");
 		expect(body.model).not.toBe("gpt-image-1");
 		expect(body.stream).toBe(true);
+		expect(body.reasoning).toEqual({ context: "all_turns" });
 		expect(body.instructions).toMatch(/image generator/);
 		expect(body.tools).toEqual([{ type: "image_generation", action: "generate", output_format: "webp" }]);
 		expect(body.tool_choice).toEqual({ type: "image_generation" });
@@ -270,6 +271,21 @@ describe("Codex hosted image generation", () => {
 		expect(output.stopReason).toBe("error");
 		expect(output.errorMessage).toBe("Codex image generation failed with tool rejected");
 		expect(output.errorMessage).not.toMatch(/HTTP 200/);
+	});
+
+	it("sends reasoning.context=all_turns required by the Lite header", async () => {
+		let init: RequestInit | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_input: string | URL, options?: RequestInit) => {
+				init = options;
+				return done();
+			}),
+		);
+		const output = await generateImages(model, context, { apiKey: token(), codexRequestIdentity: identity });
+		expect(output.stopReason).toBe("stop");
+		const body = JSON.parse(String(init?.body));
+		expect(body.reasoning).toEqual({ context: "all_turns" });
 	});
 
 	it("surfaces the raw body of an HTTP 400 without retrying", async () => {

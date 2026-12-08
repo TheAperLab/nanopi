@@ -27,6 +27,10 @@ Codex 会话头（`session-id` / `thread-id` / `x-openai-internal-codex-response
 - 请求体：`stream: true`，带 `instructions`，`tools[0]` 带 `action: "generate" | "edit"`（按是否有
   输入图片决定）和 `output_format: "webp"`；`size` 由 `aspectRatio` 或 `size` 解析成 `1024x1024`
   等具体尺寸后再带。底层仍由 chat 模型作 carrier（`model` 字段语义不变）。
+- `reasoning.context: "all_turns"`：Lite 头启用后后端校验该字段，缺失会以 HTTP 400 拒绝并回
+  `X-OpenAI-Internal-Codex-Responses-Lite requires reasoning.context to be all_turns`。上一轮补 Lite 头
+  时漏了它，错误体透传上线后才拿到明确文案；两者必须成对出现——只带头不带头要求的 body 字段
+  等于把 400 从「不知道哪错」变成「知道哪错但仍失败」。
 - 响应：走 SSE，收集 `response.output_item.done` 的 `image_generation_call` 与
   `response.completed` 的 `output`；`response.failed` / `error` 事件当作失败。保留原有 JSON 响应
   兼容分支，以兼容代理把流式降级成 JSON 的情况。`isSse` **只**按 `content-type` 含
@@ -53,6 +57,8 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
   不改契约；把响应体拼进 `errorMessage` 既能定位又不影响调用方。
 - **硬编码会话 id 常量**：同一账号并发会话会被后端按同一 session 归并，影响缓存与配额统计；
   从会话元数据或 uuidv7 取真实身份。
+- **不发 Lite 头以绕开 reasoning 校验**： Lite 标记是 oh-my-pi 已验证路径的一部分，去掉它虽然能
+  躲过这次 400，但会偏离验证过的请求形态，把问题推到下一个未知差异；保留头并补齐它要求的字段。
 
 ## Consequences
 
@@ -81,3 +87,5 @@ uuidv7，保证头始终存在。usage、计价、`AssistantImages` 形状不变
   兜底把代理降级响应误判成 SSE。
 - 带内错误回归用例：`error` 与 `response.failed` 两种 SSE 事件在 HTTP 200 下必须输出纯后端文案，
   断言不含 `HTTP 200`；非 2xx 用例继续断言 `HTTP 400` 与响应体同时出现。
+- `reasoning.context=all_turns` 回归用例：`packages/ai/test/openai-codex-images.test.ts` 断言请求体带该
+  字段，防止补齐 Lite 头时再次漏掉配套字段。
