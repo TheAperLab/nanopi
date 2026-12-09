@@ -339,7 +339,7 @@ function makeFactoryCtx(
 	return {
 		mode: "tui" as const,
 		hasUI: true,
-		sessionManager: { getEntries: () => [] },
+		sessionManager: { getBranch: () => [], getEntries: () => [] },
 		ui: {
 			theme: stubTheme,
 			setStatus: status.setStatus,
