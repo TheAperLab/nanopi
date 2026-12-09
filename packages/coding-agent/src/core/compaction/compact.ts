@@ -34,6 +34,7 @@
  */
 
 import type { StreamFn } from "@nanopi/pi-agent-core";
+import { contentText } from "@nanopi/pi-ai/module-surface";
 import type { ModuleContext, SessionBeforeCompactEvent } from "../modules/types.ts";
 import type { SessionEntry } from "../session-manager.ts";
 import { sessionEntryToContextMessages } from "../session-manager.ts";
@@ -46,8 +47,6 @@ export const DEFAULT_USER_RETAIN_TOKENS = 20_000;
 export interface CodexCompactConfig {
 	/** Verbatim token budget for recent user messages across the cut point. */
 	userRetainTokens: number;
-	/** Ordinal of this checkpoint in the session, used to build stable fact refs. */
-	compactionIndex: number;
 }
 
 /** Request auth pieces `generateSummaryWithUsage` accepts. */
@@ -90,6 +89,52 @@ function summarizeBoundary(branchEntries: SessionEntry[]): number {
 	if (previous?.type !== "compaction" || !previous.firstKeptEntryId) return 0;
 	const index = branchEntries.findIndex((entry) => entry.id === previous.firstKeptEntryId);
 	return Math.max(index, 0);
+}
+
+/**
+ * Marker that brackets the verbatim first-user-message section we append to summaries.
+ * The section is added outside the model's text, so it is stripped before each new summary is
+ * written; otherwise rolling `previousSummary` forward would duplicate it on every compaction.
+ */
+export const PINNED_REQUEST_HEADER = "## Original Request (verbatim, pinned)";
+const PINNED_REQUEST_END = "<!-- end pinned original request -->";
+
+/** Exact text of the first user message on the branch, or undefined when none is visible. */
+export function firstUserRequest(branchEntries: readonly SessionEntry[]): string | undefined {
+	for (const entry of branchEntries) {
+		for (const message of sessionEntryToContextMessages(entry)) {
+			if (message.role === "user") {
+				const text = contentText(message.content).trim();
+				if (text) return text;
+			}
+		}
+	}
+	return undefined;
+}
+
+/** Remove a previously pinned request so a rolled-forward summary does not accumulate copies. */
+export function stripPinnedRequest(summary: string): string {
+	const start = summary.indexOf(PINNED_REQUEST_HEADER);
+	if (start < 0) return summary;
+	const end = summary.indexOf(PINNED_REQUEST_END, start);
+	return end < 0
+		? summary.slice(0, start).trimEnd()
+		: (summary.slice(0, start) + summary.slice(end + PINNED_REQUEST_END.length)).trimEnd();
+}
+
+/**
+ * Append the original first user message verbatim to a finalized summary.
+ *
+ * Keeping it outside the model-generated text guarantees the exact task statement survives every
+ * compaction, even when the cut point summarized the entry away. The compaction summary is itself
+ * replayed as a user message, so a later provider also still sees a user turn first.
+ */
+export function appendPinnedRequest(summary: string, branchEntries: readonly SessionEntry[]): string {
+	const text = firstUserRequest(branchEntries);
+	if (!text) return summary;
+	const base = stripPinnedRequest(summary);
+	const section = `\n\n${PINNED_REQUEST_HEADER}\n\n${text}\n\n${PINNED_REQUEST_END}`;
+	return `${base}${section}`;
 }
 
 export interface RetentionPlan {
@@ -231,6 +276,38 @@ export function factRef(compactionIndex: number, factIndex: number): string {
 	return `c${compactionIndex}r${factIndex}`;
 }
 
+/**
+ * Persisted checkpoint facts, read back from a compaction summary.
+ *
+ * The Key Facts rows carry the exact entry id they describe, so a later compaction can tell how
+ * many fact refs it already wrote without a process-local counter. `details.facts` is preferred
+ * when present; older sessions that only stored the text are read from the `## Key Facts` block.
+ */
+function persistedFactCount(entry: SessionEntry): number {
+	if (entry.type !== "compaction") return 0;
+	const details = entry.details as { facts?: unknown } | undefined;
+	if (Array.isArray(details?.facts)) return details.facts.length;
+	const block = /## Key Facts\s*\n([\s\S]*?)(?:\n## |$)/.exec(entry.summary);
+	if (!block) return 0;
+	return block[1].split("\n").filter((line) => /^-\s+c\d+r\d+:/.test(line)).length;
+}
+
+/**
+ * Checkpoint index for the compaction about to be written.
+ *
+ * Counting persisted summaries on the branch makes `cNrM` stable across restarts, forks and module
+ * reloads: the same checkpoint keeps the same refs no matter how many times the process starts.
+ * The count is the number of earlier checkpoints that actually emitted facts, so a compaction that
+ * wrote no facts does not consume an index.
+ */
+export function nextCheckpointIndex(branchEntries: readonly SessionEntry[]): number {
+	let index = 0;
+	for (const entry of branchEntries) {
+		if (entry.type === "compaction") index += persistedFactCount(entry) > 0 ? 1 : 0;
+	}
+	return index;
+}
+
 /** A compacted fact a later turn can ask to see verbatim again. */
 export interface CheckpointFact {
 	/** Stable reference used by the summary and by `recall_context`. */
@@ -329,9 +406,10 @@ export async function runCodexCompaction(
 	extractFileOps(messages, fileOps);
 	rollForwardFileLists(event.branchEntries, fileOps);
 	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
+	const compactionIndex = nextCheckpointIndex(event.branchEntries);
 	const facts = collectCheckpointFacts(
 		plan.summarizeEntries ?? summarizedEntriesFor(preparation, event.branchEntries),
-		config.compactionIndex,
+		compactionIndex,
 	);
 	const summary = `${text}${formatKeyFacts(facts)}${formatFileOperations(readFiles, modifiedFiles)}`;
 

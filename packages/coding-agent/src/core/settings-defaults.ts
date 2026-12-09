@@ -9,7 +9,9 @@ export const SETTINGS_DEFAULTS = {
 		enabled: true,
 		reserveTokens: 16384,
 		keepRecentTokens: 20000,
-		growthGateTokens: 0,
+		// Require the post-compaction tail to grow before auto-compaction can fire again.
+		// 0 restores the old threshold-only behavior.
+		growthGateTokens: 22_500,
 	},
 	branchSummary: {
 		reserveTokens: 16384,

@@ -200,12 +200,13 @@ describe("compaction recall hook", () => {
 					throw new Error("rewrite must not consult the model");
 				},
 			} as never,
-			{ userRetainTokens: 0, compactionIndex: 0 },
+			{ userRetainTokens: 0 },
 		);
-		strictEqual(
-			result?.compaction?.summary?.startsWith("the summary\n\n## Replaced Context (recallable)\n- E1:"),
-			true,
-		);
+		const summary = result?.compaction?.summary ?? "";
+		strictEqual(summary.startsWith("the summary"), true);
+		strictEqual(summary.includes("## Original Request (verbatim, pinned)"), true);
+		strictEqual(summary.includes("first question"), true);
+		strictEqual(summary.includes("\n\n## Replaced Context (recallable)\n- E1:"), true);
 		strictEqual(JSON.stringify(result?.compaction?.details).includes('"ref":"E1"'), true);
 		strictEqual(JSON.stringify(result?.compaction?.details).includes('"readFiles":["a.txt"]'), true);
 	});
@@ -215,7 +216,7 @@ describe("compaction recall hook", () => {
 			await compactBefore(
 				{ type: "session_before_compact", branchEntries: compactedBranch() } as never,
 				{} as never,
-				{ userRetainTokens: 0, compactionIndex: 0 },
+				{ userRetainTokens: 0 },
 			),
 			undefined,
 		);
