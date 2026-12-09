@@ -35,7 +35,7 @@ whole list, not a delta: `todo` results are self-describing (`list`/`add`/
 missed event cannot desync the display the way a delta would. Rows are
 normalized (id must be a number, status must be one of the four, text must be
 a string) and a malformed row is dropped rather than poisoning the list. A
-`clear` sends `plan: []`, which is what removes the card.
+`clear` sends `plan: []`, so clearing the plan also hides the card.
 
 Frontend: `use-chat.ts` keeps `plan` in hook state and replaces it on every
 `tool_result` carrying `plan`. It resets on `loadSession` and `newSession`,
@@ -44,12 +44,9 @@ plan-card.tsx` sits in the composer dock above `PermissionCard`/`UserInputCard`
 with the same `max-w-[840px]` gutters: `N/total 步骤` header plus the current
 step's text, one row per item (`completed` muted with a check, `in_progress`
 with a spinner, `cancelled` struck through, pending as a dot, verification
-steps labelled). A plan with nothing open collapses to the header row with a
-toggle, so a finished plan does not hold the composer down; the next
-`tool_result` that reopens work expands it again.
-
-Localization follows the existing `t()` table (`步骤`, `验证`, `展开步骤`,
-`收起步骤`).
+steps labelled). [The plan card visibility rule](../simplification/2026-12-09-hide-closed-webui-plans.md)
+defines when the card appears. Localization follows the existing `t()` table
+(`步骤`, `验证`).
 
 ## Alternatives considered
 

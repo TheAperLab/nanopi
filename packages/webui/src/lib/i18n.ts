@@ -225,8 +225,6 @@ const EN: Record<string, string> = {
 	"默认": "Default",
 	"步骤": "steps",
 	"验证": "verify",
-	"展开步骤": "Show steps",
-	"收起步骤": "Hide steps",
 	"只允许这一次": "Allow once",
 	"拒绝和只允许这一次都只针对这一次调用；本次会话允许会记住这个工具；让 AI 决定则由模型裁决这一类调用。":
 		"Reject and Allow once apply to this call only; Allow this session remembers the tool; Let the AI decide rules on this kind of call.",

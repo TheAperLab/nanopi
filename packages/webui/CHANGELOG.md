@@ -14,6 +14,7 @@
 - Updated `lucide-react` to `1.84.0` ([#65](https://github.com/TheAperLab/nanopi/pull/65) by [@renovate[bot]](https://github.com/apps/renovate))
 - Updated the Markdown renderer (`marked`) to `18.4.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
 - Updated `tailwind-merge` to `3.7.2` ([#70](https://github.com/TheAperLab/nanopi/pull/70) by [@renovate[bot]](https://github.com/apps/renovate))
+- The plan card above the composer disappears once no steps remain pending or in progress. Unfinished plans stay visible between replies.
 
 ### Fixed
 
