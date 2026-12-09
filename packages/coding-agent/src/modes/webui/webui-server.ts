@@ -1311,6 +1311,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	const host = options.host ?? "127.0.0.1";
 	const port = options.port;
 	const token = randomBytes(24).toString("hex");
+	// Headless ask_user_question checks this before parking on the broker: in
+	// print/RPC there is no server to answer the card.
+	extraBridge.webuiServerActive = true;
 	const distDir = getWebuiDistDir();
 	const distExists = existsSync(join(distDir, "index.html"));
 
@@ -1956,6 +1959,11 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// Wake `/chat/active` long polls: the snapshot they are parked on changed.
 			notifyTurnChange();
 			endTurn();
+			// The lock is gone and this turn is settled, so a prompt queued for
+			// this session can start. `runDetached` was never called by any
+			// transport; release here instead so no queue path depends on a
+			// reader existing.
+			releaseQueuedTurn();
 		};
 
 		const images: ImageContent[] | undefined = body.images?.map((image) => ({
@@ -2063,8 +2071,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				req.on("close", finishFollow);
 			},
 			runDetached() {
-				// A turn nobody reads still has to settle: wait for it, then let the queue go.
-				void cleared.then(() => releaseQueuedTurn());
+				// Kept for callers that hand a turn to no reader. `finish()` already
+				// releases the queue for every turn, attached or not.
 			},
 		};
 		return turn;

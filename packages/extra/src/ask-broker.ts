@@ -41,6 +41,8 @@ interface BrokerEntry {
 	requestId: number;
 	questions: AskBrokerQuestion[];
 	resolve: (resolution: AskBrokerResolution | undefined) => void;
+	drop: () => void;
+	signal?: AbortSignal;
 }
 
 export class AskBroker {
@@ -58,10 +60,28 @@ export class AskBroker {
 	 * Ask the webui and wait. Resolves undefined when the request is dropped
 	 * (session shutdown) or answered with a `declined` payload.
 	 */
-	ask(questions: AskBrokerQuestion[]): Promise<AskBrokerResolution | undefined> {
+	ask(questions: AskBrokerQuestion[], signal?: AbortSignal): Promise<AskBrokerResolution | undefined> {
 		if (questions.length === 0) return Promise.resolve(undefined);
+		if (signal?.aborted) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
-			this.queue.push({ requestId: this.nextRequestId++, questions, resolve });
+			const entry: BrokerEntry = {
+				requestId: this.nextRequestId++,
+				questions,
+				resolve,
+				signal,
+				drop: () => {
+					signal?.removeEventListener("abort", entry.drop);
+					this.queue = this.queue.filter((item) => item !== entry);
+					if (this.active === entry) this.active = undefined;
+					this.emit({ type: "resolved", requestId: entry.requestId });
+					resolve(undefined);
+					this.pump();
+				},
+			};
+			this.queue.push(entry);
+			if (signal) {
+				signal.addEventListener("abort", entry.drop, { once: true });
+			}
 			this.pump();
 		});
 	}
@@ -78,6 +98,7 @@ export class AskBroker {
 		const active = this.active;
 		if (!active || active.requestId !== requestId) return false;
 		this.active = undefined;
+		active.signal?.removeEventListener("abort", active.drop);
 		this.emit({ type: "resolved", requestId });
 		active.resolve(resolution);
 		this.pump();
@@ -90,6 +111,7 @@ export class AskBroker {
 		this.active = undefined;
 		this.queue = [];
 		for (const entry of all) {
+			entry.signal?.removeEventListener("abort", entry.drop);
 			this.emit({ type: "resolved", requestId: entry.requestId });
 			entry.resolve(undefined);
 		}

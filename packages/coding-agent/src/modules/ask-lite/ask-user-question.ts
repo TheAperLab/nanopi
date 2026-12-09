@@ -37,16 +37,19 @@ function emitAskUserPromptEvent(pi: ModuleToolsSurface, params: QuestionParams):
 /**
  * Route the questionnaire through the extra module's webui bridge.
  *
- * Returns undefined when the bridge is absent (build flavor without the extra
- * module) or the request was dropped, so the caller falls back to its own
- * no-UI error. The bridge answers in the webui's flat `selected`/`text` shape,
+ * Returns undefined when the bridge is absent, no webui server is listening,
+ * or the request was dropped, so the caller falls back to its own no-UI error.
+ * The bridge answers in the webui's flat `selected`/`text` shape,
  * which is mapped back onto this tool's `QuestionAnswer` contract.
  */
-async function askViaWebuiBridge(params: QuestionParams): Promise<QuestionnaireResult | undefined> {
+async function askViaWebuiBridge(
+	params: QuestionParams,
+	signal: AbortSignal | undefined,
+): Promise<QuestionnaireResult | undefined> {
 	// Lazy: packages/extra is a separate build unit, and a flavor may alias it to
 	// an inert stub that exports no bridge.
 	const { extraBridge } = await import("@nanopi/pi-extra");
-	if (!extraBridge.available) return undefined;
+	if (!extraBridge.available || !extraBridge.webuiServerActive) return undefined;
 
 	const questions = params.questions.map((q) => ({
 		header: q.header,
@@ -58,7 +61,7 @@ async function askViaWebuiBridge(params: QuestionParams): Promise<QuestionnaireR
 		options: q.options.map((o) => ({ label: o.label, description: o.description })),
 	}));
 
-	const resolution = await extraBridge.asks.ask(questions);
+	const resolution = await extraBridge.asks.ask(questions, signal);
 	if (!resolution) return undefined;
 
 	const bodies = resolution.type === "batch" ? resolution.answers : [resolution.answer];
@@ -94,6 +97,7 @@ async function askViaWebuiBridge(params: QuestionParams): Promise<QuestionnaireR
 }
 
 const ERROR_NO_UI = "Error: UI not available (running in non-interactive mode)";
+const ERROR_CANCELLED = "Error: question cancelled";
 
 export function buildItemsForQuestion(question: QuestionData): WrappingSelectItem[] {
 	const items: WrappingSelectItem[] = question.options.map((o) => ({
@@ -131,7 +135,7 @@ export function registerAskUserQuestionTool(pi: ModuleToolsSurface): void {
 		parameters: QuestionParamsSchema,
 		prepareArguments: prepareQuestionArguments,
 
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const typed = normalizeQuestionParams(params as unknown as QuestionParams);
 
 			const validation = validateQuestionnaire(typed);
@@ -146,12 +150,18 @@ export function registerAskUserQuestionTool(pi: ModuleToolsSurface): void {
 			// Emit event for external listeners (e.g., notification plugins)
 			emitAskUserPromptEvent(pi, typed);
 
-			// No dialog UI (webui, print, rpc): the webui server renders the same
-			// questionnaire as a composer card and answers through the bridge.
+			// Print/RPC have no dialog and no bridge receiver: fail now instead of
+			// parking the run on a promise nothing can settle. Webui has no dialog
+			// either, but its server may be listening on the bridge.
 			if (!ctx.hasUI || ctx.ui.custom === undefined) {
-				const bridged = await askViaWebuiBridge(typed);
+				const bridged = await askViaWebuiBridge(typed, signal);
 				if (bridged) return buildQuestionnaireResponse(bridged, typed);
-				return buildToolResult(ERROR_NO_UI, { answers: [], cancelled: true, error: "no_ui" });
+				const cancelled = signal?.aborted === true;
+				return buildToolResult(cancelled ? ERROR_CANCELLED : ERROR_NO_UI, {
+					answers: [],
+					cancelled: true,
+					error: "no_ui",
+				});
 			}
 
 			const itemsByTab: WrappingSelectItem[][] = typed.questions.map((q) => buildItemsForQuestion(q));

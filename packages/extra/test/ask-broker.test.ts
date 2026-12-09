@@ -67,6 +67,22 @@ describe("AskBroker", () => {
 		expect(events).toEqual([]);
 	});
 
+	test("an abort drops the prompt and resolves the ask", async () => {
+		const broker = new AskBroker();
+		const events: AskBrokerEvent[] = [];
+		broker.subscribe((event) => events.push(event));
+		const controller = new AbortController();
+
+		const pending = broker.ask(questions, controller.signal);
+		expect(events).toEqual([{ type: "prompt", requestId: 1, questions }]);
+		controller.abort();
+
+		await expect(pending).resolves.toBeUndefined();
+		expect(events.at(-1)).toEqual({ type: "resolved", requestId: 1 });
+		// The dropped id can no longer be answered.
+		expect(broker.answer(1, { type: "single", answer: { declined: true, selected: [], text: null } })).toBe(false);
+	});
+
 	test("cancelAll drops the queue and resolves pending asks as dropped", async () => {
 		const broker = new AskBroker();
 		const first = broker.ask(questions);
