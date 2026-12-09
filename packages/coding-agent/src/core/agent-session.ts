@@ -3716,7 +3716,7 @@ export class AgentSession {
 			const settings = this.settingsManager.getCompactionSettings(model);
 			const pathEntries = this.sessionManager.getBranch();
 
-			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes);
+			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes, model.contextWindow);
 			if (!preparation) {
 				// Check why we can't compact
 				if (getEntriesAfterLatestCompaction(pathEntries)?.length === 0) {
@@ -4060,7 +4060,7 @@ export class AgentSession {
 			}
 
 			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes);
+			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes, model.contextWindow);
 			if (!preparation) {
 				return false;
 			}

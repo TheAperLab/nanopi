@@ -305,6 +305,26 @@ export function estimateProjectedContextTokens(
 }
 
 /**
+ * The compaction budget that actually fits `contextWindow`.
+ *
+ * The defaults (`reserveTokens` 16384, `keepRecentTokens` 20000) are sized for a large window. On
+ * a small one they do not add up: the run crosses the reserve and asks to compact, but the cut
+ * point that has to keep 20000 recent tokens walks back to the first message, so
+ * `prepareCompaction` has nothing to summarize and returns undefined. The session then sits above
+ * its threshold and retries on every turn without compacting.
+ *
+ * So the reserve keeps at most half the window and the recent tail at most the rest. Settings
+ * that already fit come back untouched, and a window that is unknown (0) leaves them alone too.
+ */
+export function boundedCompactionSettings(settings: CompactionSettings, contextWindow: number): CompactionSettings {
+	if (contextWindow <= 0) return settings;
+	const reserveTokens = Math.min(settings.reserveTokens, Math.floor(contextWindow / 2));
+	const keepRecentTokens = Math.min(settings.keepRecentTokens, Math.max(0, contextWindow - reserveTokens));
+	if (reserveTokens === settings.reserveTokens && keepRecentTokens === settings.keepRecentTokens) return settings;
+	return { ...settings, reserveTokens, keepRecentTokens };
+}
+
+/**
  * Check if compaction should trigger based on context usage.
  */
 export function shouldCompact(
@@ -314,7 +334,8 @@ export function shouldCompact(
 	tokensSinceLastCompaction?: number,
 ): boolean {
 	if (!settings.enabled) return false;
-	if (contextTokens <= contextWindow - settings.reserveTokens) return false;
+	const budget = boundedCompactionSettings(settings, contextWindow);
+	if (contextTokens <= contextWindow - budget.reserveTokens) return false;
 	const growthGateTokens = settings.growthGateTokens ?? 0;
 	return (
 		growthGateTokens <= 0 || tokensSinceLastCompaction === undefined || tokensSinceLastCompaction >= growthGateTokens
@@ -989,10 +1010,14 @@ export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
 	codecs?: MessageTypeCodecMap,
+	contextWindow?: number,
 ): CompactionPreparation | undefined {
 	if (getEntriesAfterLatestCompaction(pathEntries)?.length === 0) {
 		return undefined;
 	}
+	// The same budget `shouldCompact()` judged the session against: preparing with the raw
+	// settings on a small window is what kept the recent tail larger than the whole window.
+	const budget = contextWindow === undefined ? settings : boundedCompactionSettings(settings, contextWindow);
 
 	const projection = buildSessionProjection(pathEntries);
 	const projectedEntries = projection.entries;
@@ -1016,7 +1041,7 @@ export function prepareCompaction(
 		projectedEntries,
 		boundaryStart,
 		boundaryEnd,
-		settings.keepRecentTokens,
+		budget.keepRecentTokens,
 		codecs,
 	);
 
@@ -1069,7 +1094,7 @@ export function prepareCompaction(
 		tokensBefore,
 		previousSummary,
 		fileOps,
-		settings,
+		settings: budget,
 	};
 }
 

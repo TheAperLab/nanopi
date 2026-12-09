@@ -438,13 +438,12 @@ export function createShellToolDefinition(
 				emitOutputUpdate();
 				const shortPreview =
 					exitCode === 0 && config.name === "bash" && BUILD_OR_TEST_COMMAND.test(spawnContext.command.trim());
-				const snapshot = output.snapshot({
-					persistIfTruncated: true,
-					fullText: exitCode !== 0,
-					maxBytes: shortPreview ? SUCCESSFUL_BUILD_PREVIEW_BYTES : undefined,
-				});
+				const maxBytes = shortPreview ? SUCCESSFUL_BUILD_PREVIEW_BYTES : undefined;
+				const snapshot = output.snapshot({ persistIfTruncated: true, maxBytes });
+				// Flush the log before reading it from the failure path: the accumulator writes it
+				// through a stream, and whatever the stream still buffers is missing until `end()`.
 				await output.closeTempFile();
-				return snapshot;
+				return exitCode === 0 ? snapshot : output.snapshot({ persistIfTruncated: true, fullText: true, maxBytes });
 			};
 
 			const formatOutput = (snapshot: Awaited<ReturnType<typeof finishOutput>>) => {

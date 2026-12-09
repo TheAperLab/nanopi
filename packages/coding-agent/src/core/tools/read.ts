@@ -10,7 +10,7 @@ import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import { storeToolResult } from "../../utils/tool-result-store.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
 import { hashFileSha256 } from "./file-hash.ts";
-import { readLinePage } from "./line-reader.ts";
+import { pageText as pageBackendText, readLinePage } from "./line-reader.ts";
 import { resolveReadPathAsync } from "./path-utils.ts";
 import { getReadView, recordRead, recordReadView } from "./read-snapshot.ts";
 import { readRenderers } from "./renderers/read.ts";
@@ -65,6 +65,19 @@ export interface ReadOperations {
 	detectImageMimeType?: (absolutePath: string) => Promise<string | null | undefined>;
 	/** Stat the file so `edit` can tell later whether it changed. Omitted means "no snapshot". */
 	stat?: (absolutePath: string) => Promise<{ size: number; mtimeMs: number }>;
+	/**
+	 * Refuse anything that is not a regular file, before it is opened. Defaults to the local
+	 * `stat` check. A backend whose files exist only on the far side has no local type to test,
+	 * so it omits this and owns the check itself.
+	 */
+	assertRegularFile?: (absolutePath: string) => Promise<void>;
+	/**
+	 * Set when the backend's paths are not paths of this filesystem, so `readFile` is the only
+	 * way to reach the content. Text is then paged in memory instead of streamed by path.
+	 * Defaults to false: a local backend keeps the streaming reader, which holds one page of a
+	 * huge log instead of the whole file.
+	 */
+	textOnlyThroughReadFile?: boolean;
 }
 
 /** Where the unchanged-read content fingerprint comes from. */
@@ -75,6 +88,7 @@ const defaultReadOperations: ReadOperations = {
 	access: (path) => fsAccess(path, constants.R_OK),
 	detectImageMimeType: detectSupportedImageMimeTypeFromFile,
 	stat: (path) => fsStat(path),
+	assertRegularFile: async (path) => assertRegularFile(path, await fsStat(path)),
 };
 
 export interface ReadToolOptions {
@@ -136,6 +150,9 @@ export function createReadToolDefinition(
 	const customOperations = options?.operations !== undefined;
 	const ops = options?.operations ?? defaultReadOperations;
 	const hashStrategy = options?.hashStrategy ?? (customOperations ? "stream" : "ops");
+	// A backend that serves files the local filesystem cannot see has neither a local stat nor a
+	// local stream: every local read would fail with ENOENT on a file the backend just listed.
+	const statFile = ops.stat;
 	const hashFullFile = async (absolutePath: string): Promise<string | undefined> => {
 		if (hashStrategy === "ops") return contentHash(await ops.readFile(absolutePath));
 		try {
@@ -180,8 +197,11 @@ export function createReadToolDefinition(
 							// Check if file exists and is readable.
 							await ops.access(absolutePath);
 							if (aborted) return;
-							const stats = await fsStat(absolutePath);
-							assertRegularFile(absolutePath, stats);
+							// The backend checks its own file type: a FIFO only the local shell can
+							// create still has to be refused, a regular file only the backend holds
+							// must not be refused here.
+							await ops.assertRegularFile?.(absolutePath);
+							const stats = await statFile?.(absolutePath);
 							const sessionId = ctx?.sessionManager?.getSessionId();
 							const generation =
 								ctx?.sessionManager?.getBranch().findLast((entry) => entry.type === "compaction")?.id ?? "";
@@ -237,7 +257,7 @@ export function createReadToolDefinition(
 								// whether the model is working from an outdated view of the file.
 								let recordedHash: string | undefined;
 								if (sessionId && isFullFileRead) recordedHash = await hashFullFile(absolutePath);
-								recordRead(absolutePath, { mtimeMs: stats.mtimeMs, size: stats.size });
+								if (stats) recordRead(absolutePath, { mtimeMs: stats.mtimeMs, size: stats.size });
 								// Stream the file: only the page that will be shown is held in memory,
 								// so offset/limit on a huge log no longer reads the whole log first.
 								// Apply offset if specified. Convert from 1-indexed input to 0-based.
@@ -247,7 +267,12 @@ export function createReadToolDefinition(
 								// the rest of the file. That leaves the file's line count unknowable here
 								// (`totalFileLines === undefined`), and every notice below has to read
 								// without it rather than claim a total it never counted.
-								const page = await readLinePage(absolutePath, { startLine, lineLimit: limit, signal });
+								const page = ops.textOnlyThroughReadFile
+									? pageBackendText((await ops.readFile(absolutePath)).toString("utf8"), {
+											startLine,
+											lineLimit: limit,
+										})
+									: await readLinePage(absolutePath, { startLine, lineLimit: limit, signal });
 								const totalFileLines = page.totalLines;
 								// Check if offset is out of bounds.
 								if (totalFileLines !== undefined && startLine >= totalFileLines) {
@@ -297,9 +322,12 @@ export function createReadToolDefinition(
 									!truncation.truncated &&
 									!truncation.firstLineExceedsLimit
 								) {
+									// A backend without `stat` still gets the guard: the hash is what
+									// decides an unchanged re-read, and the size/mtime pair only feeds
+									// the separate stale-read note.
 									recordReadView(sessionId, absolutePath, {
-										mtimeMs: stats.mtimeMs,
-										size: stats.size,
+										mtimeMs: stats?.mtimeMs ?? 0,
+										size: stats?.size ?? 0,
 										contentHash: recordedHash,
 										generation,
 									});
