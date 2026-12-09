@@ -96,6 +96,7 @@ beforeEach(() => {
 	});
 	vi.mocked(api.getSession).mockResolvedValue(detail);
 	vi.mocked(api.getChatActive).mockResolvedValue([]);
+	vi.mocked(api.attachChat).mockResolvedValue(true);
 	vi.mocked(api.stopChat).mockResolvedValue(undefined);
 	vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => {
 		onEvent(done);
@@ -110,6 +111,7 @@ describe("chat usage refresh", () => {
 		await renderChat().send("hello");
 		const chat = renderChat();
 		expect(api.getSession).not.toHaveBeenCalled();
+		expect(window.history.replaceState).toHaveBeenLastCalledWith(null, "", `http://localhost/?session=${detail.id}`);
 		expect(chat.stats).toEqual(stats);
 		expect(chat.lastCost?.usage.context).toBe(2500);
 		expect(chat.messages.at(-1)?.usage).toEqual(chat.lastCost?.usage);
@@ -178,5 +180,61 @@ describe("chat usage refresh", () => {
 		await renderChat().send("continue");
 		expect(renderChat().stats).toEqual(stats);
 		expect(renderChat().error).toBeNull();
+	});
+});
+
+describe("following a running session", () => {
+	it("shows history and streamed text before the follow request settles (#938)", async () => {
+		const attached = Promise.withResolvers<void>();
+		const settled = Promise.withResolvers<void>();
+		const refreshed = Promise.withResolvers<api.SessionDetail>();
+		const refreshing = Promise.withResolvers<void>();
+		vi.mocked(api.getSession)
+			.mockResolvedValueOnce({ ...detail, messages: [{ role: "user", content: "hello" }] })
+			.mockImplementationOnce(() => {
+				refreshing.resolve();
+				return refreshed.promise;
+			});
+		vi.mocked(api.getChatActive).mockResolvedValue([{ session_id: detail.id, turn_id: "turn-a", started_at: 1 }]);
+		vi.mocked(api.attachChat).mockImplementation(async (_id, onEvent) => {
+			onEvent({ type: "text", content: "live reply" });
+			attached.resolve();
+			await settled.promise;
+			onEvent(done);
+			return true;
+		});
+
+		const loading = renderChat().loadSession(detail.id);
+		expect(renderChat().loading).toBe(true);
+		await attached.promise;
+		const following = renderChat();
+		expect(following.loading).toBe(false);
+		expect(following.streaming).toBe(true);
+		expect(following.messages.map((message) => message.blocks)).toEqual([
+			[{ kind: "text", text: "hello" }],
+			[{ kind: "text", text: "live reply" }],
+		]);
+
+		settled.resolve();
+		await refreshing.promise;
+		expect(renderChat().loading).toBe(false);
+		refreshed.resolve({ ...detail, messages: [{ role: "assistant", content: "complete reply" }] });
+		await loading;
+		expect(renderChat().streaming).toBe(false);
+		expect(renderChat().messages[0]?.blocks).toEqual([{ kind: "text", text: "complete reply" }]);
+	});
+
+	it("leaves loading and ignores stale history when the user starts a new chat", async () => {
+		const pending = Promise.withResolvers<api.SessionDetail>();
+		vi.mocked(api.getSession).mockReturnValueOnce(pending.promise);
+		const loading = renderChat().loadSession(detail.id);
+		expect(renderChat().loading).toBe(true);
+		renderChat().newSession();
+		pending.resolve({ ...detail, messages: [{ role: "user", content: "old chat" }] });
+		await loading;
+		const fresh = renderChat();
+		expect(fresh.loading).toBe(false);
+		expect(fresh.sessionId).toBeNull();
+		expect(fresh.messages).toEqual([]);
 	});
 });

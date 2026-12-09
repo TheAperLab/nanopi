@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fauxAssistantMessage, registerFauxProvider } from "@nanopi/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
@@ -19,6 +21,7 @@ import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 // endpoints over HTTP because the defects lived in the wiring.
 
 let runtime: AgentSessionRuntime | undefined;
+let faux: ReturnType<typeof registerFauxProvider>;
 let root = "";
 let agentDir = "";
 let cwd = "";
@@ -31,8 +34,8 @@ async function writeAgentConfig(): Promise<void> {
 	const models = {
 		providers: {
 			faux: {
-				api: "openai-completions",
-				baseUrl: "http://127.0.0.1:1/v1",
+				api: faux.api,
+				baseUrl: faux.getModel().baseUrl,
 				apiKey: "test",
 				models: [{ id: "alpha", reasoning: false, input: ["text"] }],
 			},
@@ -44,7 +47,7 @@ async function writeAgentConfig(): Promise<void> {
 }
 
 async function startWebui(): Promise<void> {
-	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
+	const sessionManager = SessionManager.create(cwd);
 	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
 	const services = await createAgentSessionServices({ cwd, agentDir, settingsManager });
 	const model = services.modelRuntime.getModel("faux", "alpha");
@@ -103,19 +106,14 @@ async function api(path: string, init?: RequestInit): Promise<{ status: number; 
 	}
 }
 
-/** Open a `/chat` stream and stop reading at the SSE head, so the turn keeps running. */
-async function openTurn(body: Record<string, unknown>): Promise<{ status: number; abort: () => void }> {
-	const controller = new AbortController();
-	const response = await fetch(`${base}/chat`, {
+/** Read the SSE head without closing the owning request or waiting for its answer. */
+async function openTurn(body: Record<string, unknown>): Promise<Response> {
+	return fetch(`${base}/chat`, {
 		method: "POST",
 		headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
 		body: JSON.stringify(body),
-		signal: controller.signal,
+		signal: AbortSignal.timeout(20_000),
 	});
-	const status = response.status;
-	// Do not drain the body: the turn settles on the server, not on the client.
-	controller.abort();
-	return { status, abort: () => controller.abort() };
 }
 
 /** Poll `/chat/active` until it satisfies `done`, or fail after a few seconds. */
@@ -130,15 +128,8 @@ async function untilActive(done: (turns: any[]) => boolean, timeoutMs = 5000): P
 	}
 }
 
-/**
- * Create a second session with one message already written, and return its id.
- *
- * `/chat` resolves a session id through `SessionManager.listAll()`, which reads
- * session files; a manager that never wrote one (nothing to flush yet) is not on
- * that list, so the file has to exist before the endpoint can be asked about it.
- */
-async function createSession(): Promise<string> {
-	const id = randomUUID();
+/** Put an unopened session into history, as if a previous process had written it. */
+async function createSession(id: string = randomUUID()): Promise<string> {
 	const sessionDir = join(agentDir, "sessions", "project");
 	await mkdir(sessionDir, { recursive: true });
 	const header = { type: "session", version: CURRENT_SESSION_VERSION, id, timestamp: new Date().toISOString(), cwd };
@@ -173,12 +164,22 @@ beforeEach(async () => {
 	previousOffline = process.env.NANOPI_OFFLINE;
 	process.env.NANOPI_CODING_AGENT_DIR = agentDir;
 	process.env.NANOPI_OFFLINE = "1";
+	faux = registerFauxProvider();
+	// Each run waits for the test to stop it; no dependency on socket failure or retry timing.
+	faux.setResponses(
+		Array.from({ length: 4 }, () => async (_context, options) => {
+			await delay(25_000, undefined, { signal: options?.signal });
+			return fauxAssistantMessage("reply");
+		}),
+	);
 	await writeAgentConfig();
 	await startWebui();
 });
 
-afterEach(() => {
+afterEach(async () => {
+	if (runtime) await api("/chat/stop-all", { method: "POST" });
 	vi.restoreAllMocks();
+	faux.unregister();
 	runtime = undefined;
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
@@ -194,6 +195,8 @@ describe("webui per-session turn lock (#601)", () => {
 		const created = await api("/sessions", { method: "POST", body: "{}" });
 		expect(created.status).toBe(200);
 		const session = (created.body as { id: string }).id;
+		expect((await api("/sessions", { method: "POST", body: "{}" })).status).toBe(200);
+		expect((await api("/sessions")).body).toEqual([]);
 
 		const started = await openTurn({ message: "hello", session_id: session, request_id: "turn-new" });
 		expect(started.status).toBe(200);
@@ -202,6 +205,39 @@ describe("webui per-session turn lock (#601)", () => {
 
 		await api("/chat/stop-all", { method: "POST" });
 		await untilActive((turns) => turns.length === 0);
+	});
+
+	it("starts a second new browser session without stopping the first (#601)", async () => {
+		const mainId = runtime?.session.sessionId;
+		const first = await api("/sessions", { method: "POST" });
+		expect(first.status).toBe(200);
+		const owner = await openTurn({ message: "first chat", session_id: first.body.id, request_id: "turn-a" });
+		expect(owner.status).toBe(200);
+		await untilActive((turns) => turns.some((turn) => turn.session_id === first.body.id));
+
+		const second = await api("/sessions", { method: "POST" });
+		expect(second.status).toBe(200);
+		const parallel = await openTurn({ message: "second chat", session_id: second.body.id, request_id: "turn-b" });
+		expect(parallel.status).toBe(200);
+		const active = await untilActive((turns) => turns.length === 2);
+		expect(active.map((turn) => turn.session_id)).toEqual([first.body.id, second.body.id]);
+		expect(runtime?.session.sessionId).toBe(mainId);
+
+		const stopped = await api("/chat/stop", {
+			method: "POST",
+			body: JSON.stringify({ session_id: second.body.id, request_id: "turn-b" }),
+		});
+		expect(stopped.body).toEqual({ stopped: true, turns: ["turn-b"] });
+		expect((await api("/chat/active")).body).toMatchObject([{ session_id: first.body.id, turn_id: "turn-a" }]);
+	});
+
+	it("resolves full ids when two session links would have the same old prefix", async () => {
+		const first = await createSession();
+		const prefix = first.slice(0, 8);
+		const second = await createSession(`${prefix}${randomUUID().slice(8)}`);
+		expect((await api(`/sessions/resolve/${first}`)).body.id).toBe(first);
+		expect((await api(`/sessions/resolve/${second}`)).body.id).toBe(second);
+		expect((await api(`/sessions/resolve/${prefix}`)).body).toBeNull();
 	});
 
 	it("reports an idle daemon with an empty turn list", async () => {
@@ -358,6 +394,30 @@ describe("webui per-session turn lock (#601)", () => {
 		const detail = await api(`/projects/fixture/sessions/${sessionId}`);
 		expect(detail.status).toBe(200);
 		expect(detail.body.stats.context_usage.tokens).toBe(4321);
+		expect(runtime?.session.sessionId).toBe(mainId);
+	});
+
+	it.each(["saved", "pooled"])("renames a %s session without replacing the launch session", async (kind) => {
+		const id = await createSession();
+		const mainId = runtime?.session.sessionId;
+		if (kind === "pooled") {
+			const turn = await openTurn({ message: "resume", session_id: id });
+			expect(turn.status).toBe(200);
+			await untilActive((turns) => turns.some((holder) => holder.session_id === id));
+		}
+		const bindModules = vi.spyOn(AgentSession.prototype, "bindModules");
+		const renameWriter = vi.spyOn(AgentSession.prototype, "setSessionName");
+		const project = (await api("/project")).body.project_hash;
+		const detailUrl = `/projects/${project}/sessions/${id.slice(0, 8)}`;
+		const renamed = await api(`${detailUrl}/rename`, {
+			method: "PATCH",
+			body: JSON.stringify({ name: "New title" }),
+		});
+		expect(renamed.status).toBe(200);
+		expect((await api(detailUrl)).body.name).toBe("New title");
+		expect(bindModules).not.toHaveBeenCalled();
+		expect(renameWriter).toHaveBeenCalledTimes(kind === "pooled" ? 1 : 0);
+		if (kind === "pooled") expect((await api("/chat/active")).body).toMatchObject([{ session_id: id }]);
 		expect(runtime?.session.sessionId).toBe(mainId);
 	});
 

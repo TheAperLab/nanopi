@@ -341,11 +341,6 @@ function turnErrorFrom(cause: unknown): TurnError {
 	return { message, code, retrying: false };
 }
 
-/** Whether a session id from the daemon names the session a tab holds (full or short id). */
-function sessionIdMatches(known: string, held: string): boolean {
-	return known === held || known.startsWith(held) || held.startsWith(known);
-}
-
 export function useChat({
 	projectHash,
 	workingDir,
@@ -415,12 +410,13 @@ export function useChat({
 			setError(null);
 			setLastCost(null);
 			artifactRef.current = null;
-			setLoading(true);
+			// A settlement refresh already has a transcript on screen.
+			setLoading(followRunning);
 			setCurrentSession(id);
 			try {
 				const [detail, entries] = await Promise.all([
 					getSession(projectHash, id),
-					getChatActive(),
+					followRunning ? getChatActive() : [],
 				]);
 				if (generationRef.current !== generation) return;
 				setMessages(fromSessionMessages(detail.messages));
@@ -434,12 +430,15 @@ export function useChat({
 				// resumed session will actually use instead of the previous model's.
 				onThinkingLevel?.(detail.thinking_level);
 				const url = new URL(window.location.href);
-				url.searchParams.set("session", id.slice(0, 8));
+				url.searchParams.set("session", detail.id);
 				window.history.replaceState(null, "", url.toString());
+				// History is ready. Following SSE is streaming, not loading; the
+				// loading placeholder would cover both history and new deltas.
+				setLoading(false);
 				// A turn that outlived the tab is running on the daemon now. Stream it
 				// into a fresh bubble instead of leaving a stopped-looking transcript.
 				const running = followRunning
-					? activeTurns(entries).find((item) => sessionIdMatches(item.session_id, id))
+					? activeTurns(entries).find((item) => item.session_id === detail.id)
 					: undefined;
 				if (running) {
 					const controller = new AbortController();
@@ -482,6 +481,7 @@ export function useChat({
 	const newSession = useCallback(() => {
 		generationRef.current += 1;
 		detachStream();
+		setLoading(false);
 		setStreaming(false);
 		setPermission(null);
 		setUserInput(null);
@@ -514,7 +514,7 @@ export function useChat({
 				setCurrentSession(event.session_id);
 				try {
 					const url = new URL(window.location.href);
-					url.searchParams.set("session", event.session_id.slice(0, 8));
+					url.searchParams.set("session", event.session_id);
 					window.history.replaceState(null, "", url.toString());
 				} catch {
 					/* ignore */
@@ -747,7 +747,7 @@ export function useChat({
 					targetSession = created.id;
 					setCurrentSession(created.id);
 					const url = new URL(window.location.href);
-					url.searchParams.set("session", created.id.slice(0, 8));
+					url.searchParams.set("session", created.id);
 					window.history.replaceState(null, "", url.toString());
 					onSessionsChanged();
 				} catch (cause) {
@@ -859,7 +859,7 @@ export function useChat({
 					// sessions in parallel, so only what happens *here* may reload the view.
 					const mine = sessionIdRef.current;
 					const turns = activeTurns(entries);
-					const active = mine !== null && turns.some((turn) => sessionIdMatches(turn.session_id, mine));
+					const active = mine !== null && turns.some((turn) => turn.session_id === mine);
 					const previous = backgroundWatchRef.current;
 					if (previous.busy && !active && previous.generation === generationRef.current) {
 						// The background turn just settled: reload the transcript it wrote.
@@ -871,7 +871,7 @@ export function useChat({
 						generation: active ? generationRef.current : backgroundWatchRef.current.generation,
 					};
 					const asked = pendingUserInput(entries);
-					const here = asked && (!asked.session_id || mine === null || sessionIdMatches(asked.session_id, mine));
+					const here = asked && (!asked.session_id || mine === null || asked.session_id === mine);
 					setUserInput((current) => {
 						if (!here || !asked) return current?.request_id === undefined ? current : null;
 						// The same request polled twice must not restart the card (it would drop

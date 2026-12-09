@@ -41,9 +41,11 @@ Both ends of the wire change together:
   settled between the caller's `/chat/active` snapshot and the attach call.
 
 - On `loadSession()`, the tab fetches the transcript and `/chat/active` in
-  parallel. If a turn for this session is listed, it seeds one empty assistant
-  bubble, sets `streaming` true (so the composer shows Stop, not Send) and
-  streams the run via `attachChat()`. The follow uses its own `attachAbortRef`,
+  parallel. Once the transcript is available, it clears `loading` so the
+  placeholder can't cover new text. If a turn for this session is listed, it
+  seeds an empty assistant bubble, sets `streaming` true (so the composer
+  shows Stop, not Send) and streams the run via `attachChat()`. The follow
+  uses its own `attachAbortRef`,
   separate from the owning tab's `abortRef`/`requestIdRef`, so Stop or
   navigation in the follower detaches its view without killing the run. When
   the stream ends the tab reloads the transcript to pick up final text, plan
@@ -82,5 +84,8 @@ and the post-turn session refresh stay consistent.
 - A follower that disconnects leaves the run to its owner; only `stop` /
   `stop-all` with the owning request id actually ends it.
 - Regression tests: `packages/webui/test/session-restore.test.ts`,
-  `packages/coding-agent/test/webui-reasoning-history.test.ts`, and new cases
-  in `packages/coding-agent/test/webui-session-lock.test.ts`.
+  `packages/webui/test/chat-usage-refresh.test.ts`,
+  `packages/coding-agent/test/webui-reasoning-history.test.ts`, and
+  `packages/coding-agent/test/webui-session-lock.test.ts`.
+- [New chat isolation](./2026-12-09-webui-new-chats-keep-other-tabs-running.md)
+  covers the first-send route and the full IDs used by restored links.

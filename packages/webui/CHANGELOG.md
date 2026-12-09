@@ -19,7 +19,9 @@
 
 - The browser permission prompt covers subagent calls and LSP edits that apply changes when approval is required. Read-only LSP previews do not prompt ([#965](https://cnb.cool/shinytale/agent/nanopi/-/issues/965))
 - Context usage refreshes after a reply without reloading the page; historical sessions also report an estimate when their recorded model is available
-- Opening an existing session shows its thinking blocks again, and a tab reopened while a turn is running now follows that turn live instead of looking stopped and refusing to send (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
+- Opening an existing session shows its thinking blocks again. A tab that opens a running session shows the history and displays new text as it arrives (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938)).
+- Starting a chat in another tab no longer stops the session that was already replying. Session links use full IDs to distinguish chats created moments apart.
+- Saved sessions can be renamed without resuming them. Selecting a skill inserts its `/skill:name` command, and the code block copy button shows its translated label.
 
 ## [20261128]
 

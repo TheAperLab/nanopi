@@ -208,15 +208,15 @@ export function AppClient() {
 		[effort, provider],
 	);
 
-	// Restore a session from the short id in the URL, inside the current project.
+	// Restore the session id in the URL, resolving older short links too.
 	useEffect(() => {
 		if (!projectHash || restoredRef.current) return;
 		restoredRef.current = true;
 		let cancelled = false;
 		try {
-			const short = new URLSearchParams(window.location.search).get("session");
-			if (!short) return;
-			void resolveSession(short).then((meta) => {
+			const id = new URLSearchParams(window.location.search).get("session");
+			if (!id) return;
+			void resolveSession(id).then((meta) => {
 				if (cancelled || !meta) return;
 				if (meta.project_hash === projectHash) {
 					void chat.loadSession(meta.id);
@@ -464,7 +464,7 @@ export function AppClient() {
 	}, [notifications]);
 
 	const useSkill = useCallback((name: string) => {
-		setComposer(`/${name} `);
+		setComposer(`/skill:${name} `);
 		setSettingsOpen(false);
 	}, []);
 

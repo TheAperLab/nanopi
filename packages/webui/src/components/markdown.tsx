@@ -91,7 +91,7 @@ renderer.code = function code({ text, lang }: Tokens.Code) {
 	return (
 		`<div class="code-block" data-language="${language}">` +
 		`<div class="code-block-head"><span>${language || "code"}</span>` +
-		`<button type="button" data-copy="${encodeURIComponent(text)}">{t('复制')}</button></div>` +
+		`<button type="button" data-copy="${encodeURIComponent(text)}">${t("复制")}</button></div>` +
 		body +
 		`</div>`
 	);

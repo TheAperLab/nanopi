@@ -2,6 +2,9 @@
 
 Status: implemented
 
+[独立 WebUI 会话](./2026-12-09-webui-new-chats-keep-other-tabs-running.md)接手了首轮路由：
+新会话不再替换启动 runtime，仍然到第一条消息才写转录文件。
+
 ## Problem
 
 webui 新会话输入第一条消息后出现：

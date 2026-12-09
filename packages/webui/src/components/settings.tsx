@@ -330,7 +330,7 @@ export function SettingsOverlay({
 												</span>
 												<span className="min-w-0 flex-1">
 													<span className="block truncate font-mono text-[12px] text-foreground">
-														/{skill.name}
+														/skill:{skill.name}
 													</span>
 													{skill.description ? (
 														<span className="mt-0.5 block line-clamp-2 text-[11px] text-muted-foreground">

@@ -35,10 +35,9 @@ changing the delivery model.
 
 ## Backend contract
 
-The app uses nanopi's existing endpoints and does not change the backend. Every
-route below lives in `packages/coding-agent/src/modes/webui/webui-server.ts`.
-All of them require the bearer token from the launch URL except `/health` and
-the static assets, which the SPA needs before it can read `?token=`.
+The routes live in `packages/coding-agent/src/modes/webui/webui-server.ts`.
+They require the bearer token from the launch URL except `/health` and the
+static assets, which the SPA needs before it can read `?token=`.
 
 Sessions are addressed flat for listing and nested for everything that needs a
 project: `/sessions` lists all of them with a `project_hash` on each row, and
@@ -48,15 +47,15 @@ a client may use either.
 - Project and model state: `GET /project`, `GET /projects`, `GET /models`,
   `POST /models/reasoning-effort`, `GET /config`, `POST /config/reload`,
   `GET /skills`
-- Sessions: `GET /sessions`, `POST /sessions`, `GET /sessions/search`,
-  `GET /sessions/resolve/:short`
+- Sessions: `GET /sessions`, `POST /sessions` (reserve an ID for the first
+  `/chat`; no transcript until the first message), `GET /sessions/search`,
+  `GET /sessions/resolve/:id` (full ID or an unambiguous saved prefix)
 - One project's sessions: `GET /projects/:hash/sessions`,
   `GET /projects/:hash/sessions/:id`,
-  `PATCH /projects/:hash/sessions/:id/rename` (active session only),
-  `DELETE /projects/:hash/sessions/:id`
-- Chat: `POST /chat` (SSE), `POST /chat/stop`, `POST /chat/stop-all`,
-  `GET /chat/active` (`wait_s` turns it into a long poll),
-  `POST /chat/permission`, `POST /chat/user-input`
+  `PATCH /projects/:hash/sessions/:id/rename`, `DELETE /projects/:hash/sessions/:id`
+- Chat: `POST /chat` (SSE), `GET /chat/attach?session_id=:id` (follow SSE),
+  `POST /chat/stop`, `POST /chat/stop-all`, `GET /chat/active` (`wait_s` turns
+  it into a long poll), `POST /chat/permission`, `POST /chat/user-input`
 - Run mode: `GET|POST /approval_mode`, `GET /mode/stream` (SSE)
 - Workspace: `GET /fs/list`, `GET /fs/read`, `POST /fs/write`, `POST /fs/mkdir`,
   `POST /cd`, `GET /mcp/status`
@@ -104,10 +103,10 @@ work otherwise:
   `/chat` takes a `session_id` per request), and `/chat/active` lets a second tab
   see who holds a turn. What is missing is the group layer: no room, no
   membership, no `@`-routing, no budget split.
-- One HTTP request per turn, answered as SSE, and plain JSON for everything
-  else. The `?sync=1` WebSocket transport was removed with its last caller
-  (#595); `/terminal` is a shell, not a second chat channel. A shared live view
-  across tabs would mean reintroducing a hub, which is its own design.
+- One owning SSE request per turn. A second tab can follow an existing turn's
+  subsequent events without owning or stopping it. The `?sync=1` WebSocket
+  transport was removed with its last caller (#595); `/terminal` is a shell,
+  not a second chat channel.
 - Chat plus a read-only file viewer and a scratch terminal. There is no editor
   workbench, and `plan-card` displays a plan the agent wrote through `todo`; it
   is not a task graph with dependencies.

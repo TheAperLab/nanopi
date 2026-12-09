@@ -85,6 +85,9 @@ import {
 /** Default port for `nanopi webui`. */
 export const DEFAULT_WEBUI_PORT = 5335;
 
+/** Bound the ids reserved by clients that never submit a first message. */
+const MAX_SESSION_DRAFTS = 128;
+
 /**
  * Version of the running build, read once for `/health`.
  *
@@ -1321,20 +1324,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		await target.session.bindModules({ mode: "webui" });
 	};
 	await bindSession(runtime);
-	// The runtime factory closes over the launch directory's services, so every
-	// session replacement rebuilds them there and the runtime's fixed `cwd` can
-	// never move. This hop rebuilds them for the directory the incoming session
-	// manager points at and then creates the session on top of them; it is the
-	// platform's own two-step replace (`createAgentSessionServices` +
-	// `createAgentSessionFromServices`), just rooted somewhere the caller chose.
+	// The hop opens cwd-bound services without replacing the launch runtime. In
+	// the same workspace share its settings, so model/effort picks from the web
+	// settings routes reach pooled sessions as well as the launch session.
 	const servicesHop: CreateAgentSessionRuntimeFactory = async (next) => {
 		const cwd = next.sessionManager.getCwd();
+		const current = runtime.services;
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir: next.agentDir,
-			modelRuntime: runtime.services.modelRuntime,
-			settingsManager: SettingsManager.create(cwd, next.agentDir),
-			extensionFlagValues: runtime.services.extensionFlagValues,
+			modelRuntime: current.modelRuntime,
+			settingsManager: cwd === current.cwd ? current.settingsManager : SettingsManager.create(cwd, next.agentDir),
+			extensionFlagValues: current.extensionFlagValues,
 		});
 		const created = await createAgentSessionFromServices({
 			services,
@@ -1346,30 +1347,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	runtime.setServicesHop(servicesHop);
 	runtime.setRebindSession(() => bindSession(runtime));
 
-	/**
-	 * A runtime beside the process's own, for a session a tab is running on.
-	 *
-	 * One `AgentSession` holds one open session, and replacing it (`switchSession`)
-	 * aborts the run it takes over, so "two tabs on two sessions, both streaming"
-	 * cannot be served by the runtime the process started with: whichever tab
-	 * switches would kill the other's turn. A session that needs its own turn gets
-	 * its own runtime object instead, built through the same hop (so its
-	 * cwd-bound services are rooted at that session's directory) over the shared
-	 * model catalog and settings path, which are per-path maps and safe to share.
-	 */
-	async function openRuntimeAt(
-		sessionPath: string,
-		cache: Map<string, Promise<AgentSessionRuntime>>,
+	/** Open one runtime per browser session, without taking over the launch runtime. */
+	async function openSessionRuntime(
+		sessionManager: SessionManager,
+		reason: "new" | "resume",
 	): Promise<AgentSessionRuntime> {
-		const existing = cache.get(sessionPath);
-		if (existing) return existing;
+		const id = sessionManager.getSessionId();
 		const pending = (async () => {
-			const sessionManager = SessionManager.open(sessionPath);
 			const created = await servicesHop({
 				cwd: sessionManager.getCwd(),
 				agentDir: runtime.services.agentDir,
 				sessionManager,
-				sessionStartEvent: { type: "session_start", reason: "resume" },
+				sessionStartEvent: { type: "session_start", reason },
 			});
 			const opened = new AgentSessionRuntime(created.session, created.services, servicesHop, created.diagnostics);
 			opened.setServicesHop(servicesHop);
@@ -1377,11 +1366,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			await bindSession(opened);
 			return opened;
 		})();
-		cache.set(sessionPath, pending);
+		// Cache the promise before awaiting it so two tabs cannot open two writers.
+		sessionRuntimes.set(id, pending);
 		try {
 			return await pending;
 		} catch (error) {
-			cache.delete(sessionPath);
+			sessionRuntimes.delete(id);
 			throw error;
 		}
 	}
@@ -1461,9 +1451,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// The turn objects behind the holders above, so a tab reopening a session can
 	// attach a read-only stream to a turn it did not start. Removed at settle.
 	const runningTurnObjects = new Map<string, WebuiTurn>();
-	// Runtimes opened for sessions other than the process's own (see
-	// openRuntimeAt). Keyed by session file path, so two tabs on the same session
-	// share one object instead of opening it twice.
+	// A draft needs an id for the first /chat, but creating it must neither start
+	// a runtime nor put an empty transcript in history. Both maps use the session
+	// id, so a newly opened runtime is reachable before its first write.
+	const sessionDrafts = new Map<string, SessionManager>();
 	const sessionRuntimes = new Map<string, Promise<AgentSessionRuntime>>();
 	// Prompts parked behind a running turn (`/chat` with `queue: true`). Only the
 	// producer that cannot retry later asks for this; see ChatRequestBody.queue.
@@ -1689,7 +1680,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 	async function findSessionFile(id: string): Promise<SessionInfo | undefined> {
 		const infos = await SessionManager.listAll();
-		return infos.find((info) => info.id === id || info.id.startsWith(id));
+		const exact = infos.find((info) => info.id === id);
+		if (exact) return exact;
+		// Old links used an eight-character prefix; recent UUIDv7 sessions
+		// share it. Never guess which transcript an ambiguous prefix names.
+		const matches = infos.filter((info) => info.id.startsWith(id));
+		return matches.length === 1 ? matches[0] : undefined;
 	}
 
 	function currentSession(): AgentSession {
@@ -2098,20 +2094,21 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		});
 	}
 
-	/**
-	 * Resolve the runtime a turn should run on, and whether it has to be opened.
-	 *
-	 * The runtime the process started with serves the session it already holds.
-	 * Any other session gets its own runtime from the pool, so opening a second tab
-	 * on a different session never replaces (and therefore never aborts) the run
-	 * the first tab is streaming.
-	 */
-	async function runtimeFor(sessionId: string | undefined): Promise<{ target: AgentSessionRuntime; key: string }> {
-		const info = sessionId ? await findSessionFile(sessionId) : undefined;
-		if (!info) return { target: runtime, key: runtime.session.sessionId };
-		if (info.id === runtime.session.sessionId) return { target: runtime, key: info.id };
-		if (!info.path) throw new Error(`session ${sessionId} has no file to open`);
-		return { target: await openRuntimeAt(info.path, sessionRuntimes), key: info.id };
+	/** Resolve the launch session, a reserved first turn, or a saved session. */
+	async function runtimeFor(id: string): Promise<AgentSessionRuntime | undefined> {
+		if (id === runtime.session.sessionId) return runtime;
+		const existing = sessionRuntimes.get(id);
+		if (existing) return existing;
+		const draft = sessionDrafts.get(id);
+		if (draft) {
+			const opened = await openSessionRuntime(draft, "new");
+			sessionDrafts.delete(id);
+			return opened;
+		}
+		const info = await findSessionFile(id);
+		if (!info) return undefined;
+		if (info.id === runtime.session.sessionId) return runtime;
+		return sessionRuntimes.get(info.id) ?? openSessionRuntime(SessionManager.open(info.path), "resume");
 	}
 
 	/**
@@ -2168,30 +2165,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		return turn;
 	}
 
-	/**
-	 * Send one prompt as a new turn on the session named by `body.session_id`
-	 * (`undefined` means the process's own session). Resolves the runtime the turn
-	 * has to run on, which is what keeps two tabs on two sessions apart.
-	 */
-	async function startTurnFor(
-		sessionId: string | undefined,
-		body: ChatRequestBody,
-	): Promise<{ turn: WebuiTurn; target: AgentSessionRuntime }> {
-		const { target, key } = await runtimeFor(sessionId);
+	/** Send a queued prompt only to the session it was queued for. */
+	async function startTurnFor(sessionId: string, body: ChatRequestBody): Promise<void> {
+		const target = await runtimeFor(sessionId);
+		if (!target) return;
 		await applyTurnSettings(target, body);
-		return { turn: startTurnOn(target, key, body), target };
+		startTurnOn(target, target.session.sessionId, body);
 	}
 
-	/**
-	 * The runtime that currently holds a running turn for `sessionId`. Used by the
-	 * stop endpoints, which must reach the session's own runtime instead of the
-	 * process's: aborting the wrong one would leave the turn running.
-	 */
+	/** Stop lookup must not depend on the first user message having flushed to disk. */
 	async function runtimeForRunningTurn(sessionId: string): Promise<AgentSessionRuntime | undefined> {
 		if (sessionId === runtime.session.sessionId) return runtime;
-		const info = await findSessionFile(sessionId);
-		if (!info) return undefined;
-		return sessionRuntimes.get(info.path)?.catch(() => undefined);
+		return sessionRuntimes.get(sessionId)?.catch(() => undefined);
 	}
 
 	/** Whether two session ids name the same session, allowing the short id a tab keeps. */
@@ -2491,14 +2476,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return;
 		}
 		if (path === "/sessions" && req.method === "POST") {
-			await runtime.newSession();
-			json(res, 200, {
-				id: runtime.session.sessionId,
-				name: "",
-				working_dir: sessionCwdOf(runtime),
-				project_hash: projectHash(sessionCwdOf(runtime)),
-				created_at: Date.now(),
-			});
+			const cwd = sessionCwdOf(runtime);
+			const current = session.sessionManager;
+			const draft = current.isPersisted()
+				? SessionManager.create(cwd, current.getCustomSessionDir())
+				: SessionManager.inMemory(cwd);
+			const id = draft.getSessionId();
+			if (sessionDrafts.size >= MAX_SESSION_DRAFTS) {
+				const oldest = sessionDrafts.keys().next().value;
+				if (oldest !== undefined) sessionDrafts.delete(oldest);
+			}
+			sessionDrafts.set(id, draft);
+			json(res, 200, { id, name: "", working_dir: cwd, project_hash: projectHash(cwd), created_at: Date.now() });
 			return;
 		}
 		if (path === "/sessions/search" && req.method === "GET") {
@@ -2539,9 +2528,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				const content = await readFile(info.path, "utf8");
 				const liveSession =
-					runtime.session.sessionId === info.id
-						? runtime.session
-						: (await sessionRuntimes.get(info.path))?.session;
+					runtime.session.sessionId === info.id ? runtime.session : (await sessionRuntimes.get(info.id))?.session;
 				const detail = readSessionMessages(
 					content,
 					liveSession
@@ -2581,12 +2568,22 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			if (sessionId && action === "rename" && req.method === "PATCH") {
 				const body = await readBody(req);
 				const name = typeof body.name === "string" ? body.name : "";
-				if (runtime.session.sessionId === sessionId || runtime.session.sessionId.startsWith(sessionId)) {
-					session.setSessionName(name);
-					json(res, 200, {});
-					return;
+				const current = runtime.session;
+				if (current.sessionId === sessionId && projectHash(current.sessionManager.getCwd()) === hash) {
+					current.setSessionName(name);
+				} else {
+					const info = await findSessionFile(sessionId);
+					if (!info || projectHash(info.cwd) !== hash) {
+						json(res, 404, { error: "session not found in this project" });
+						return;
+					}
+					// Append on the live writer when there is one; a second manager
+					// would append from a different leaf while that turn persists.
+					const opened = info.id === runtime.session.sessionId ? runtime : await sessionRuntimes.get(info.id);
+					if (opened) opened.session.setSessionName(name);
+					else SessionManager.open(info.path).appendSessionInfo(name);
 				}
-				json(res, 400, { error: "only the active session can be renamed from the webui" });
+				json(res, 200, {});
 				return;
 			}
 			if (sessionId && !action && req.method === "DELETE") {
@@ -2604,9 +2601,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				if (info.id === runtime.session.sessionId) {
 					await runtime.newSession();
+				} else {
+					const opened = await sessionRuntimes.get(info.id);
+					await opened?.dispose();
 				}
-				sessionRuntimes.delete(info.path);
 				await rm(info.path, { force: true });
+				sessionRuntimes.delete(info.id);
 				json(res, 200, {});
 				return;
 			}
@@ -2626,38 +2626,27 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			if (Array.isArray(body.images)) {
 				chatBody.images = body.images as { media_type: string; data: string }[];
 			}
-			// Which session the turn belongs to. An explicit id wins; without one the
-			// process's own session answers, and a `working_dir` the SPA believes it is
-			// in (it survives a `/cd`) may re-root that session first.
+			// Explicit ids address their own runtimes. Only a send without an id
+			// uses the launch session and can move its working directory.
 			let target = runtime;
-			let targetId = runtime.session.sessionId;
 			if (chatBody.session_id) {
-				// A session created by POST /sessions lives only in memory until its
-				// first message. The SPA echoes that id on the first turn, so match
-				// the active session before looking for a transcript on disk.
-				const activeId = runtime.session.sessionId;
-				if (chatBody.session_id !== activeId && !activeId.startsWith(chatBody.session_id)) {
-					const info = await findSessionFile(chatBody.session_id);
-					if (!info) {
-						json(res, 404, { error: `session ${chatBody.session_id} not found` });
-						return;
-					}
-					targetId = info.id;
-					if (info.id !== activeId) {
-						target = await openRuntimeAt(info.path, sessionRuntimes);
-					}
+				const opened = await runtimeFor(chatBody.session_id);
+				if (!opened) {
+					json(res, 404, { error: `session ${chatBody.session_id} not found` });
+					return;
 				}
+				target = opened;
 			} else if (typeof body.working_dir === "string" && body.working_dir) {
 				const wanted = resolveWorkspacePath(body.working_dir, runtime.cwd);
 				if (wanted && wanted !== sessionCwdOf(runtime) && (await isDirectory(wanted))) {
 					try {
 						await replaceSessionCwd(runtime, wanted, bindSession);
-						targetId = runtime.session.sessionId;
 					} catch {
 						// Keep serving the current directory.
 					}
 				}
 			}
+			const targetId = target.session.sessionId;
 			// The lock is per session: another tab on another session is not busy here.
 			if (runningTurns.has(targetId)) {
 				// A producer that cannot ask again later (a background job reporting in)

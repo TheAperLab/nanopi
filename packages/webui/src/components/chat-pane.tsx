@@ -255,7 +255,7 @@ export function ChatPane({
 							files={files}
 							onFiles={onFiles}
 							onNotice={onNotice}
-							disabled={models.length === 0}
+							disabled={loading || models.length === 0}
 							modelLabel={modelLabel}
 							sheetOpen={modelSheetOpen}
 							onSheetOpen={() => onModelSheet(!modelSheetOpen)}
