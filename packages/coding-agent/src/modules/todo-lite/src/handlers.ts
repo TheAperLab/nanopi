@@ -64,35 +64,26 @@ export function reconstructState(state: TodoSessionState, ctx: ModuleContext): v
 	state.completionSteered = false;
 	state.pendingSteerMessage = null;
 
-	const entries = ctx.sessionManager.getEntries();
-	let latestIdx = -1;
+	// getEntries() 返回的是整棵 session 的 filter-copy：splice 改不到真实数据，
+	// 且 rewind 后非活跃分支里的 todo 快照仍会被回放。只走当前活跃分支。
+	const entries = ctx.sessionManager.getBranch();
 
-	for (let i = 0; i < entries.length; i++) {
-		const entry = entries[i];
+	for (const entry of entries) {
 		if (entry.type !== "message") continue;
 		const msg = entry.message;
 		if (msg.role !== "toolResult" || msg.toolName !== "todo") continue;
 
 		const details = msg.details as TodoDetails | undefined;
 		if (details?.todos && Array.isArray(details.todos)) {
-			state.todos = details.todos.map((t) => migrateTodo(t));
-			state.nextId = details.nextId ?? (state.todos.length > 0 ? Math.max(...state.todos.map((t) => t.id)) + 1 : 1);
-			latestIdx = i;
-		}
-	}
-
-	if (latestIdx >= 0) {
-		const staleIndices: number[] = [];
-		for (let i = 0; i < latestIdx; i++) {
-			const entry = entries[i];
-			if (entry.type !== "message") continue;
-			const msg = entry.message;
-			if (msg.role === "toolResult" && msg.toolName === "todo") {
-				staleIndices.push(i);
-			}
-		}
-		for (let j = staleIndices.length - 1; j >= 0; j--) {
-			entries.splice(staleIndices[j], 1);
+			state.todos = details.todos
+				.map((t) => migrateTodo(t))
+				.filter((t): t is NonNullable<typeof t> => t !== undefined);
+			const maxId = state.todos.reduce((max, t) => Math.max(max, t.id), 0);
+			const rawNextId = details.nextId;
+			state.nextId =
+				typeof rawNextId === "number" && Number.isFinite(rawNextId) && rawNextId > maxId
+					? rawNextId
+					: maxId + 1;
 		}
 	}
 }

@@ -1,4 +1,4 @@
-import { getKeybindings } from "@nanopi/pi-tui";
+import { getKeybindings, setKittyProtocolActive } from "@nanopi/pi-tui";
 import { describe, expect, test } from "vitest";
 import { routeKey } from "../src/modules/ask-lite/state/key-router.ts";
 import type { QuestionnaireRuntime, QuestionnaireState } from "../src/modules/ask-lite/state/state.ts";
@@ -71,5 +71,58 @@ describe("ask-lite option list paging", () => {
 		const chat = { ...state(0), chatFocused: true };
 		expect(routeKey(PAGE_DOWN, chat, runtime(5))).toEqual({ kind: "focus_options", optionIndex: 0 });
 		expect(routeKey(PAGE_UP, chat, runtime(5))).toEqual({ kind: "focus_options", optionIndex: 11 });
+	});
+});
+
+// Upstream rpiv-ask #287: CSI-u / Kitty keyboard protocol encodes plain keys
+// as CSI sequences ("n" -> ESC[110u, Space -> ESC[32u). The router used to compare
+// `data` literally, so Space and "n" stopped working under CSI-u terminals.
+describe("ask-lite CSI-u key matching", () => {
+	const CSI_U_N = "\u001b[110u";
+	const CSI_U_SHIFT_N = "\u001b[110;2u";
+	const CSI_U_SPACE = "\u001b[32u";
+
+	function previewState(): QuestionnaireState {
+		return { ...state(0), focusedOptionHasPreview: true };
+	}
+
+	function multiRuntime(): QuestionnaireRuntime {
+		return {
+			...runtime(5),
+			currentItem: { kind: "option", label: "option-0" } as WrappingSelectItem,
+			questions: [{ ...question, multiSelect: true }],
+		};
+	}
+
+	test("Space toggles a multi-select option via CSI-u encoding", () => {
+		setKittyProtocolActive(true);
+		try {
+			expect(routeKey(CSI_U_SPACE, state(0), multiRuntime())).toEqual({ kind: "toggle", index: 0 });
+		} finally {
+			setKittyProtocolActive(false);
+		}
+	});
+
+	test("n enters notes on a previewable option via CSI-u encoding", () => {
+		setKittyProtocolActive(true);
+		try {
+			expect(routeKey(CSI_U_N, previewState(), runtime(5))).toEqual({ kind: "notes_enter" });
+		} finally {
+			setKittyProtocolActive(false);
+		}
+	});
+
+	test("plain Space and n still activate after the switch to matchesKey", () => {
+		expect(routeKey(" ", state(0), multiRuntime())).toEqual({ kind: "toggle", index: 0 });
+		expect(routeKey("n", previewState(), runtime(5))).toEqual({ kind: "notes_enter" });
+	});
+
+	test("shift+n is not treated as the notes key", () => {
+		setKittyProtocolActive(true);
+		try {
+			expect(routeKey(CSI_U_SHIFT_N, previewState(), runtime(5))).not.toEqual({ kind: "notes_enter" });
+		} finally {
+			setKittyProtocolActive(false);
+		}
 	});
 });

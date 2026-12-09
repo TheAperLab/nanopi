@@ -29,9 +29,15 @@ export type ValidStatus = (typeof VALID_STATUSES)[number];
 
 // ── 迁移/兼容 ───────────────────────────────────────
 
-/** 旧格式迁移：verifying → in_progress，failed → pending，done:boolean → status */
-export function migrateTodo(raw: Todo): Todo {
+/**
+ * 旧格式迁移：verifying → in_progress，failed → pending，done:boolean → status。
+ * null / primitive / 脏 id / 脏 text 返回 undefined，由调用方跳过，避免污染 nextId。
+ */
+export function migrateTodo(raw: Todo): Todo | undefined {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const record = raw as unknown as Record<string, unknown>;
+	if (typeof record.id !== "number" || !Number.isFinite(record.id)) return undefined;
+	if (typeof record.text !== "string") return undefined;
 	const hasValidStatus =
 		typeof record.status === "string" &&
 		VALID_STATUSES.includes(record.status as ValidStatus);
@@ -115,7 +121,9 @@ export function buildGui(todos: Todo[]): GuiRenderResult {
 }
 
 export function getDisplayStatus(t: Todo): string {
-	return migrateTodo(t).status;
+	// 渲染路径上的 Todo 已通过 migrateTodo 校验；这里保留一层兜底，避免脏数据
+	// 绕过重建直接注入时崩溃。
+	return migrateTodo(t)?.status ?? "pending";
 }
 
 // ── Add 逻辑 ─────────────────────────────────────────

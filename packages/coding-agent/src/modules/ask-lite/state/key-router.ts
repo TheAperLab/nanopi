@@ -11,7 +11,6 @@ const KEYBIND_CONFIRM = "tui.select.confirm";
 const KEYBIND_CANCEL = "tui.select.cancel";
 
 const NOTES_ACTIVATE_KEY = "n";
-const SPACE_KEY = " ";
 
 export type QuestionnaireAction =
 	| { kind: "nav"; nextIndex: number }
@@ -269,7 +268,7 @@ export function routeKey(data: string, state: QuestionnaireState, runtime: Quest
 	const q = runtime.questions[state.currentTab];
 	if (!q) return { kind: "ignore" };
 
-	if (data === NOTES_ACTIVATE_KEY && !q.multiSelect && state.focusedOptionHasPreview) {
+	if (matchesKey(data, NOTES_ACTIVATE_KEY) && !q.multiSelect && state.focusedOptionHasPreview) {
 		return { kind: "notes_enter" };
 	}
 
@@ -288,7 +287,7 @@ export function routeKey(data: string, state: QuestionnaireState, runtime: Quest
 		// Space toggles the focused row's checkbox. Suppressed on rows whose META declares
 		// `blocksMultiToggle` (the Next sentinel) — Next is not a real option and has no
 		// checked/unchecked state.
-		if (data === SPACE_KEY) {
+		if (matchesKey(data, Key.space)) {
 			if (focusedMeta?.blocksMultiToggle) return { kind: "ignore" };
 			return { kind: "toggle", index: state.optionIndex };
 		}

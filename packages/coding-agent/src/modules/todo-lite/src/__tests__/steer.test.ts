@@ -30,7 +30,7 @@ function todoEntry(todos: Todo[], nextId: number) {
 
 function makeCtx(entries: unknown[]) {
 	return {
-		sessionManager: { getEntries: () => entries },
+		sessionManager: { getBranch: () => entries },
 	} as unknown as Parameters<typeof reconstructState>[1];
 }
 
@@ -206,7 +206,7 @@ describe("reconstructState", () => {
 		expect(s.nextId).toBe(2);
 	});
 
-	it("uses the last todo entry and GCs older ones (splice from tail)", () => {
+	it("uses the last todo snapshot on the active branch", () => {
 		const entries = [
 			todoEntry([{ id: 1, text: "old", status: "pending" }], 2),
 			todoEntry([{ id: 5, text: "new", status: "completed" }], 6),
@@ -215,7 +215,32 @@ describe("reconstructState", () => {
 		reconstructState(s, makeCtx(entries));
 		expect(s.todos[0].id).toBe(5);
 		expect(s.nextId).toBe(6);
-		expect(entries).toHaveLength(1);
+	});
+
+	it("ignores todo snapshots outside the active branch", () => {
+		// getBranch() only returns the active path; rewind leaves the abandoned
+		// subtree in getEntries(), which used to replay its todo snapshot.
+		const activeBranch = [todoEntry([{ id: 2, text: "active", status: "pending" }], 3)];
+		const s = createTodoSessionState();
+		reconstructState(s, makeCtx(activeBranch));
+		expect(s.todos.map((t) => t.text)).toEqual(["active"]);
+		expect(s.nextId).toBe(3);
+	});
+
+	it("skips dirty todo entries without poisoning nextId", () => {
+		const dirty = [
+			null,
+			42,
+			{ id: "x", text: "bad id", status: "pending" },
+			{ id: 7, status: "pending" },
+			{ id: 8, text: "ok", status: "pending" },
+		] as unknown as Todo[];
+		const entries = [todoEntry(dirty, 99)];
+		const s = createTodoSessionState();
+		reconstructState(s, makeCtx(entries));
+		expect(s.todos).toHaveLength(1);
+		expect(s.todos[0].text).toBe("ok");
+		expect(s.nextId).toBe(99);
 	});
 
 	it("migrates legacy status on replay", () => {

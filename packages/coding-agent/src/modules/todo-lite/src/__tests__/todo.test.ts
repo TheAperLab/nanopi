@@ -54,9 +54,9 @@ describe("Todo data model", () => {
 		const oldTodo = { id: 1, text: "test", status: "completed" } as unknown as Todo;
 		const migrated = migrateTodo(oldTodo);
 
-		expect(migrated.status).toBe("completed");
-		expect(migrated.text).toBe("test");
-		expect(migrated.id).toBe(1);
+		expect(migrated?.status).toBe("completed");
+		expect(migrated?.text).toBe("test");
+		expect(migrated?.id).toBe(1);
 	});
 
 	it("should include exactly four valid statuses", () => {
@@ -66,37 +66,45 @@ describe("Todo data model", () => {
 	it("should migrate verifying → in_progress", () => {
 		const oldTodo = { id: 1, text: "test", status: "verifying" } as unknown as Todo;
 		const migrated = migrateTodo(oldTodo);
-		expect(migrated.status).toBe("in_progress");
+		expect(migrated?.status).toBe("in_progress");
 	});
 
 	it("should migrate failed → pending", () => {
 		const oldTodo = { id: 1, text: "test", status: "failed" } as unknown as Todo;
 		const migrated = migrateTodo(oldTodo);
-		expect(migrated.status).toBe("pending");
+		expect(migrated?.status).toBe("pending");
 	});
 
 	it("should migrate done:true to completed", () => {
 		const veryOldTodo = { id: 3, text: "ancient", done: true } as unknown as Todo;
 		const migrated = migrateTodo(veryOldTodo);
-		expect(migrated.status).toBe("completed");
+		expect(migrated?.status).toBe("completed");
 	});
 
 	it("should migrate done:false to pending", () => {
 		const veryOldTodo = { id: 4, text: "ancient2", done: false } as unknown as Todo;
 		const migrated = migrateTodo(veryOldTodo);
-		expect(migrated.status).toBe("pending");
+		expect(migrated?.status).toBe("pending");
 	});
 
 	it("should preserve isVerification flag (FR-6)", () => {
 		const todo = { id: 1, text: "run tests", status: "pending", isVerification: true } as unknown as Todo;
 		const migrated = migrateTodo(todo);
-		expect(migrated.isVerification).toBe(true);
+		expect(migrated?.isVerification).toBe(true);
 	});
 
 	it("should preserve cancelled status (FR-1 four-state)", () => {
 		const todo = { id: 1, text: "dropped", status: "cancelled" } as unknown as Todo;
 		const migrated = migrateTodo(todo);
-		expect(migrated.status).toBe("cancelled");
+		expect(migrated?.status).toBe("cancelled");
+	});
+
+	it("rejects null, primitive, dirty id and dirty text", () => {
+		expect(migrateTodo(null as unknown as Todo)).toBeUndefined();
+		expect(migrateTodo(42 as unknown as Todo)).toBeUndefined();
+		expect(migrateTodo({ id: "x", text: "bad", status: "pending" } as unknown as Todo)).toBeUndefined();
+		expect(migrateTodo({ id: Number.NaN, text: "bad", status: "pending" } as unknown as Todo)).toBeUndefined();
+		expect(migrateTodo({ id: 7, status: "pending" } as unknown as Todo)).toBeUndefined();
 	});
 });
 
