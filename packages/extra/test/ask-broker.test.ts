@@ -67,19 +67,20 @@ describe("AskBroker", () => {
 		expect(events).toEqual([]);
 	});
 
-	test("drops the ask when the caller's signal aborts", async () => {
+	test("an abort drops the prompt and resolves the ask", async () => {
 		const broker = new AskBroker();
-		const controller = new AbortController();
 		const events: AskBrokerEvent[] = [];
 		broker.subscribe((event) => events.push(event));
+		const controller = new AbortController();
 
-		const pending = broker.ask(questions, { signal: controller.signal });
+		const pending = broker.ask(questions, controller.signal);
+		expect(events).toEqual([{ type: "prompt", requestId: 1, questions }]);
 		controller.abort();
 
-		// A print-mode session has no subscriber; without the signal this promise never settled.
 		await expect(pending).resolves.toBeUndefined();
 		expect(events.at(-1)).toEqual({ type: "resolved", requestId: 1 });
-		expect(broker.answer(1, { type: "batch", answers: [] })).toBe(false);
+		// The dropped id can no longer be answered.
+		expect(broker.answer(1, { type: "single", answer: { declined: true, selected: [], text: null } })).toBe(false);
 	});
 
 	test("does not prompt when the signal is already aborted", async () => {
@@ -89,19 +90,23 @@ describe("AskBroker", () => {
 		const events: AskBrokerEvent[] = [];
 		broker.subscribe((event) => events.push(event));
 
-		await expect(broker.ask(questions, { signal: controller.signal })).resolves.toBeUndefined();
+		await expect(broker.ask(questions, controller.signal)).resolves.toBeUndefined();
 		expect(events).toEqual([]);
 	});
 
-	test("leaves an abort listener on no entry once the ask is answered", async () => {
+	test("cancel drops one request and leaves the rest queued", async () => {
 		const broker = new AskBroker();
-		const controller = new AbortController();
-		const pending = broker.ask(questions, { signal: controller.signal });
-		broker.answer(1, { type: "single", answer: { declined: true, selected: [], text: null } });
-		await pending;
+		const first = broker.ask(questions);
+		const second = broker.ask(questions);
 
-		// Aborting after the answer must not try to settle it twice.
-		expect(() => controller.abort()).not.toThrow();
+		// The first is the active prompt, so it is dropped and the second takes its place.
+		expect(broker.cancel(1)).toBe(true);
+		await expect(first).resolves.toBeUndefined();
+		expect(broker.answer(2, { type: "batch", answers: [] })).toBe(true);
+		await expect(second).resolves.toEqual({ type: "batch", answers: [] });
+
+		// An id that is gone cannot be dropped twice.
+		expect(broker.cancel(1)).toBe(false);
 	});
 
 	test("cancelAll drops the queue and resolves pending asks as dropped", async () => {

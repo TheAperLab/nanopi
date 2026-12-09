@@ -49,6 +49,9 @@ export class ExtraBridge {
 	/** Structured-input channel for webui sessions (see ask-broker.ts). */
 	readonly asks = new AskBroker();
 
+	/** Whether a webui server is running and can answer asks/permission cards. */
+	webuiServerActive = false;
+
 	private binding: { hooks: BridgeExtensionHooks; cwd: string; judge: BridgeJudgeContext } | undefined;
 
 	/** Bind live session actions until this session shuts down or another one replaces it. */

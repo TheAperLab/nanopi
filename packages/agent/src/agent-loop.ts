@@ -744,12 +744,6 @@ function steeringText(messages: AgentMessage[], fallback: string): string {
 	return text || fallback;
 }
 
-/** The messages a poll returned, whether it named the message they interrupt or not. */
-function steerMessages(result: SteeringPollResult | undefined): AgentMessage[] {
-	if (!result) return [];
-	return Array.isArray(result) ? result : result.messages;
-}
-
 /** Normalize a steering poll: its messages, plus the skipped call when the poll interrupts. */
 function readSteeringPoll(result: SteeringPollResult | undefined): {
 	messages: AgentMessage[];
@@ -776,7 +770,7 @@ type ExecutedToolCallBatch = {
 	terminate: boolean;
 	/** Interrupting steering found between calls; the loop delivers it instead of polling again. */
 	interrupted?: InterruptingSteerQueue;
-	/** Plain steering drained at the calls' boundaries, which the loop would otherwise lose. */
+	/** Plain steering drained at one or more call boundaries, which the loop would otherwise lose. */
 	steeringConsumed?: AgentMessage[];
 };
 
@@ -791,7 +785,7 @@ async function executeToolCallsSequential(
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
 	let interrupted: InterruptingSteerQueue | undefined;
-	let consumed: AgentMessage[] | undefined;
+	const consumed: AgentMessage[] = [];
 
 	for (const [index, toolCall] of toolCalls.entries()) {
 		await emit({
@@ -813,11 +807,9 @@ async function executeToolCallsSequential(
 				return { messages, terminate: true, interrupted: skipped.interrupted };
 			}
 			// The poll consumed what it returned. Hand non-interrupting messages to the loop so they
-			// are delivered at the next turn boundary instead of being dropped. A batch with two
-			// gaps polls twice, so collect rather than overwrite: the second poll's messages used to
-			// replace the first gap's, and those never reached the model.
-			const drained = steerMessages(polled);
-			if (drained.length > 0) consumed = [...(consumed ?? []), ...drained];
+			// are delivered at the next turn boundary instead of being dropped. A batch has several
+			// call boundaries, so append here: assigning would keep only the last gap's messages.
+			if (polled) consumed.push(...(!Array.isArray(polled) ? polled.messages : polled));
 		}
 
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
@@ -855,7 +847,7 @@ async function executeToolCallsSequential(
 		messages,
 		terminate: shouldTerminateToolBatch(finalizedCalls),
 		...(interrupted === undefined ? {} : { interrupted }),
-		...(consumed === undefined ? {} : { steeringConsumed: consumed }),
+		...(consumed.length === 0 ? {} : { steeringConsumed: consumed }),
 	};
 }
 

@@ -3,7 +3,7 @@ import { InMemorySettingsStorage, SettingsManager } from "../src/core/settings-m
 
 const model = { provider: "provider", id: "family/model" };
 const modelKey = "provider/family/model";
-const defaults = { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, growthGateTokens: 0 };
+const defaults = { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000, growthGateTokens: 22500 };
 
 // Regression coverage for #8133.
 describe("compaction model overrides", () => {
@@ -25,7 +25,7 @@ describe("compaction model overrides", () => {
 			enabled: true,
 			reserveTokens: 400000,
 			keepRecentTokens: 10000,
-			growthGateTokens: 0,
+			growthGateTokens: 22500,
 		});
 		expect(manager.getCompactionReserveTokens(model)).toBe(400000);
 		expect(manager.getCompactionKeepRecentTokens(model)).toBe(10000);
@@ -33,7 +33,7 @@ describe("compaction model overrides", () => {
 			enabled: true,
 			reserveTokens: 8192,
 			keepRecentTokens: 10000,
-			growthGateTokens: 0,
+			growthGateTokens: 22500,
 		});
 
 		manager.applyOverrides({ compaction: { modelOverrides: { [modelKey]: { keepRecentTokens: 30000 } } } });
@@ -91,13 +91,13 @@ describe("compaction model overrides", () => {
 			enabled: true,
 			reserveTokens: 400000,
 			keepRecentTokens: 2000,
-			growthGateTokens: 0,
+			growthGateTokens: 22500,
 		});
 		expect(manager.getCompactionSettings({ provider: "provider", id: "other" })).toEqual({
 			enabled: true,
 			reserveTokens: 1024,
 			keepRecentTokens: 4096,
-			growthGateTokens: 0,
+			growthGateTokens: 22500,
 		});
 		await manager.reload();
 		expect(manager.getCompactionKeepRecentTokens(model)).toBe(2000);
@@ -196,7 +196,7 @@ describe("compaction model overrides", () => {
 			enabled: true,
 			reserveTokens: 0,
 			keepRecentTokens: 0,
-			growthGateTokens: 0,
+			growthGateTokens: 22500,
 		});
 		manager.applyOverrides({
 			compaction: {
@@ -209,7 +209,7 @@ describe("compaction model overrides", () => {
 			enabled: true,
 			reserveTokens: 0,
 			keepRecentTokens: 0,
-			growthGateTokens: 0,
+			growthGateTokens: 22500,
 		});
 	});
 });

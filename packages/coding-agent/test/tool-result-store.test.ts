@@ -22,11 +22,14 @@ afterEach(() => {
 });
 
 describe("tool result store", () => {
-	it("stores a result under a private, random ref", async () => {
+	it("stores a result under a deterministic, content-addressed ref", async () => {
 		const first = await storeToolResult(agentDir, "hello", "grep");
 		const second = await storeToolResult(agentDir, "hello", "grep");
+		const different = await storeToolResult(agentDir, "world", "grep");
 		expect(first.ref).toMatch(/^grep-[0-9a-f]{16}$/);
-		expect(second.ref).not.toBe(first.ref);
+		expect(second.ref).toBe(first.ref);
+		expect(second.path).toBe(first.path);
+		expect(different.ref).not.toBe(first.ref);
 		expect(readFileSync(first.path, "utf8")).toBe("hello");
 	});
 

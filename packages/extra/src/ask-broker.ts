@@ -41,8 +41,8 @@ interface BrokerEntry {
 	requestId: number;
 	questions: AskBrokerQuestion[];
 	resolve: (resolution: AskBrokerResolution | undefined) => void;
-	/** Removes the abort listener once the entry settles, so a long session keeps no handlers. */
-	cleanup?: () => void;
+	drop: () => void;
+	signal?: AbortSignal;
 }
 
 export class AskBroker {
@@ -58,46 +58,43 @@ export class AskBroker {
 
 	/**
 	 * Ask the webui and wait. Resolves undefined when the request is dropped
-	 * (session shutdown, `signal`, or an answer with a `declined` payload).
-	 *
-	 * `signal` is what keeps a session with no webui attached from hanging: nothing
-	 * subscribes, the prompt is emitted into the void, and before the signal arrived
-	 * the promise never settled, not even on abort. A prompt nobody can show is not a
-	 * question, so an already-aborted signal never enqueues at all.
+	 * (session shutdown) or answered with a `declined` payload.
 	 */
-	ask(questions: AskBrokerQuestion[], options?: { signal?: AbortSignal }): Promise<AskBrokerResolution | undefined> {
+	ask(questions: AskBrokerQuestion[], signal?: AbortSignal): Promise<AskBrokerResolution | undefined> {
 		if (questions.length === 0) return Promise.resolve(undefined);
-		const signal = options?.signal;
 		if (signal?.aborted) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
-			const entry: BrokerEntry = { requestId: this.nextRequestId++, questions, resolve };
-			if (signal) {
-				const onAbort = () => this.cancel(entry.requestId);
-				signal.addEventListener("abort", onAbort, { once: true });
-				entry.cleanup = () => signal.removeEventListener("abort", onAbort);
-			}
+			const entry: BrokerEntry = {
+				requestId: this.nextRequestId++,
+				questions,
+				resolve,
+				signal,
+				drop: () => {
+					signal?.removeEventListener("abort", entry.drop);
+					this.queue = this.queue.filter((item) => item !== entry);
+					if (this.active === entry) this.active = undefined;
+					this.emit({ type: "resolved", requestId: entry.requestId });
+					resolve(undefined);
+					this.pump();
+				},
+			};
 			this.queue.push(entry);
+			if (signal) {
+				signal.addEventListener("abort", entry.drop, { once: true });
+			}
 			this.pump();
 		});
 	}
 
 	/** Drop one pending request by id. The waiter resolves undefined, as for a shutdown. */
 	cancel(requestId: number): boolean {
-		const queued = this.queue.findIndex((entry) => entry.requestId === requestId);
-		if (queued !== -1) {
-			const [entry] = this.queue.splice(queued, 1);
-			if (!entry) return false;
-			entry.cleanup?.();
-			entry.resolve(undefined);
+		const queued = this.queue.find((entry) => entry.requestId === requestId);
+		if (queued) {
+			queued.drop();
 			return true;
 		}
-		const active = this.active;
-		if (!active || active.requestId !== requestId) return false;
-		this.active = undefined;
-		active.cleanup?.();
-		this.emit({ type: "resolved", requestId });
-		active.resolve(undefined);
-		this.pump();
+		if (this.active?.requestId !== requestId) return false;
+		this.active.drop();
 		return true;
 	}
 
@@ -113,7 +110,7 @@ export class AskBroker {
 		const active = this.active;
 		if (!active || active.requestId !== requestId) return false;
 		this.active = undefined;
-		active.cleanup?.();
+		active.signal?.removeEventListener("abort", active.drop);
 		this.emit({ type: "resolved", requestId });
 		active.resolve(resolution);
 		this.pump();
@@ -126,7 +123,7 @@ export class AskBroker {
 		this.active = undefined;
 		this.queue = [];
 		for (const entry of all) {
-			entry.cleanup?.();
+			entry.signal?.removeEventListener("abort", entry.drop);
 			this.emit({ type: "resolved", requestId: entry.requestId });
 			entry.resolve(undefined);
 		}

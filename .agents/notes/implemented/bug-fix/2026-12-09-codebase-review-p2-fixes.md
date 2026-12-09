@@ -40,11 +40,15 @@ Two related gaps came out with them:
 5. **Steering drained between sequential tool calls was overwritten.** `executeToolCallsSequential()`
    polls for steering in each gap between calls. `consumed = polled` replaced the previous gap's
    result, so a batch of three calls (two gaps) lost the first gap's messages: already removed from
-   the queue, never delivered to the model.
+   the queue, never delivered to the model. Fixed independently upstream
+   (`0f5612bb9`, [P1 queue and steering note](2026-12-09-p1-queue-steering-and-headless-ask.md)) while
+   this branch was in flight; the merge takes that version, and
+   `packages/agent/test/steering-batch-boundaries.test.ts` pins it here.
 
 6. **`ask_user_question` with no receiver hung forever.** `AskBroker.ask()` enqueued and waited with no
    way to cancel, and the tool never passed its `signal` through. In print mode nobody subscribes to
-   the prompt, so the promise never settled, not even on abort.
+   the prompt, so the promise never settled, not even on abort. Also fixed upstream in `0f5612bb9`;
+   this branch keeps only `cancel(requestId)`, which the upstream fix does not expose.
 
 ## Decision
 
@@ -77,13 +81,13 @@ every local backend), the streaming reader stays. The flag is a declaration, not
 custom `readFile` alone does not mean the local path is unreachable, and `tool-streaming-reads.test.ts`
 configures custom operations precisely to prove the local reader still streams.
 
-**Steering:** the batch collects drained messages (`consumed = [...(consumed ?? []), ...drained]`) and
-reports them as `AgentMessage[]` rather than a `SteeringPollResult`, since only plain messages are
-collected.
+**Steering:** upstream appends into a `const consumed: AgentMessage[]` instead of overwriting, which is
+the same fix with one less allocation; the merge keeps it.
 
-**Ask broker:** `ask(questions, { signal })` resolves `undefined` on abort, never enqueues on an
-already-aborted signal, and removes its listener when the entry settles; `cancel(requestId)` drops one
-entry from either the queue or the active slot. `ask-user-question.ts` passes the tool's `signal`.
+**Ask broker:** upstream gives `ask(questions, signal?)` an abort handler that drops the entry and
+`ask-user-question.ts` forwards the tool's signal. On top of that, `cancel(requestId)` drops one queued
+or active entry by id — the webui has the id (it is what `/chat/user-input` answers with) but had no way
+to withdraw a prompt.
 
 ## Alternatives considered
 
@@ -138,9 +142,10 @@ Each case was run against the code before its fix to confirm the test distinguis
   offset and a repeated read through operations with no `stat`. All four fail before the fix with
   `ENOENT ... stat`.
 - `packages/agent/test/steering-batch-boundaries.test.ts` — three calls, one message per gap; asserts
-  both arrive in context and in the event stream. Before the fix only `second gap` arrived.
-- `packages/extra/test/ask-broker.test.ts` — abort drops the ask, an aborted signal never prompts, and
-  an answered ask keeps no listener. The abort cases time out without the fix.
+  both arrive in context and in the event stream. Against the pre-`0f5612bb9` code only `second gap`
+  arrived.
+- `packages/extra/test/ask-broker.test.ts` — abort drops the ask and an already-aborted signal never
+  prompts (both from upstream); `cancel` drops one request and leaves the rest queued.
 
 `pnpm run check` passes. `tools`, `compaction`, `read-unchanged`, `read-edit-stale`,
 `tool-streaming-reads`, `bash-success-log-preview`, `agent-session-compaction`,

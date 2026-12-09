@@ -1,12 +1,17 @@
 import { deepStrictEqual, strictEqual } from "node:assert";
 import { describe, it } from "vitest";
 import {
+	appendPinnedRequest,
 	collectCheckpointFacts,
 	DEFAULT_USER_RETAIN_TOKENS,
 	factRef,
 	findEntryIdForRef,
+	firstUserRequest,
 	formatKeyFacts,
+	nextCheckpointIndex,
+	PINNED_REQUEST_HEADER,
 	planUserRetention,
+	stripPinnedRequest,
 } from "../src/core/compaction/compact.ts";
 import {
 	assembleCodexSummary,
@@ -140,5 +145,54 @@ describe("Key Facts refs", () => {
 		const facts = collectCheckpointFacts(entries as unknown as SessionEntry[], 0);
 		strictEqual(facts.length, 30);
 		strictEqual(facts[0].entryId, "m0");
+	});
+});
+
+describe("pinned first user request", () => {
+	it("finds the first real user message and excludes compaction summaries", () => {
+		const entries = [
+			{ type: "message", id: "sys", timestamp: 1, message: { role: "system", content: "You are helpful" } },
+			messageEntry("u1", "user", "  build the cache  "),
+			messageEntry("a1", "assistant", "ok"),
+		] as unknown as SessionEntry[];
+		strictEqual(firstUserRequest(entries), "build the cache");
+	});
+
+	it("appends the exact first user message and strips it before re-pinning", () => {
+		const entries = [messageEntry("u1", "user", "Original task:\nline two"), messageEntry("a1", "assistant", "done")];
+		const first = appendPinnedRequest("## Goal\nsummary", entries);
+		strictEqual(first.startsWith("## Goal\nsummary"), true);
+		strictEqual(first.includes(PINNED_REQUEST_HEADER), true);
+		strictEqual(first.includes("Original task:\nline two"), true);
+
+		const second = appendPinnedRequest(first, entries);
+		strictEqual(second.split(PINNED_REQUEST_HEADER).length - 1, 1);
+		strictEqual(stripPinnedRequest(second), "## Goal\nsummary");
+	});
+
+	it("leaves the summary untouched when no user message is present", () => {
+		strictEqual(appendPinnedRequest("summary", []), "summary");
+	});
+
+	it("skips compaction summaries, which are not real user requests", () => {
+		const entries = [
+			{ type: "compaction", id: "c0", timestamp: 1, summary: "older", tokensBefore: 1, firstKeptEntryId: "c0" },
+			messageEntry("u1", "user", "the actual first request"),
+		] as unknown as SessionEntry[];
+		strictEqual(firstUserRequest(entries), "the actual first request");
+	});
+});
+
+describe("nextCheckpointIndex", () => {
+	it("derives the checkpoint index from persisted facts, not process memory", () => {
+		const c0 = { ...compactionEntry("c0", "u0"), details: { facts: [factRef(0, 0), factRef(0, 1)] } };
+		const c1 = { ...compactionEntry("c1", "u1"), summary: "## Key Facts\n- c1r0: ...\n- c1r1: ..." };
+		const empty = { ...compactionEntry("c2", "u2"), details: { facts: [] } };
+
+		strictEqual(nextCheckpointIndex([]), 0);
+		strictEqual(nextCheckpointIndex([c0]), 1);
+		strictEqual(nextCheckpointIndex([c0, c1]), 2);
+		// A checkpoint that wrote no facts does not consume an index.
+		strictEqual(nextCheckpointIndex([c0, empty, c1]), 2);
 	});
 });
