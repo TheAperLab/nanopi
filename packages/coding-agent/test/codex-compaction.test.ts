@@ -102,14 +102,16 @@ describe("planUserRetention", () => {
 	});
 });
 
-describe("codex summary framing", () => {
-	it("assembles, recognizes, and strips the handoff prefix", () => {
+describe("checkpoint summary framing", () => {
+	it("assembles, recognizes, and strips the first-person prefix", () => {
 		const summary = assembleCodexSummary("the summary");
 		strictEqual(isCodexSummary(summary), true);
 		strictEqual(isCodexSummary("plain"), false);
 		strictEqual(stripCodexPrefix(summary), "the summary");
 		strictEqual(stripCodexPrefix(`no-prefix`), "no-prefix");
 		strictEqual(summary.startsWith(`${SUMMARY_PREFIX}\n`), true);
+		strictEqual(SUMMARY_PREFIX.includes("your own work"), true);
+		strictEqual(SUMMARY_PREFIX.toLowerCase().includes("another language model"), false);
 	});
 });
 

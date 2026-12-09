@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import { estimateTokens, isCutPointMessage, isTurnStartMessage } from "../src/core/compaction/compaction-core.ts";
 import type { MessageTypeCodec } from "../src/core/messages/codec.ts";
 import { MessageTypeRegistry } from "../src/core/messages/registry.ts";
-import { convertToLlm } from "../src/core/messages.ts";
+import { COMPACTION_SUMMARY_PREFIX, convertToLlm, createCompactionSummaryMessage } from "../src/core/messages.ts";
 
 /** A role invented outside core/messages.ts, the way a module would add one. */
 interface BuildResultMessage {
@@ -85,6 +85,17 @@ describe("message codecs", () => {
 		registry.register(buildResultCodec({ estimateTokens: () => 1 }));
 		registry.register(buildResultCodec({ estimateTokens: () => 2 }));
 		expect(estimateTokens(buildResult("x"), registry.table())).toBe(2);
+	});
+
+	test("compaction summary reaches the model as a first-person checkpoint", () => {
+		const message = createCompactionSummaryMessage("## Goal\ncontinue", 100, "2026-01-01T00:00:00Z");
+		const converted = convertToLlm([message]);
+		expect(converted).toHaveLength(1);
+		expect(converted[0]).toMatchObject({ role: "user" });
+		const text = (converted[0].content as Array<{ type: string; text: string }>)[0].text;
+		expect(text.startsWith(COMPACTION_SUMMARY_PREFIX)).toBe(true);
+		expect(text.toLowerCase()).not.toContain("another language model");
+		expect(text).toContain("your own progress");
 	});
 
 	test("built-in kinds cannot be dropped", () => {
