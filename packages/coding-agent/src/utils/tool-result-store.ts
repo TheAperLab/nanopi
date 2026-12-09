@@ -5,8 +5,8 @@
  * name in a shared temp dir would let another local user pre-create the path.
  */
 
-import { randomBytes } from "node:crypto";
-import { mkdir, open } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { link, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 /** All stored files live under `<agentDir>/tool-results`. */
@@ -36,24 +36,50 @@ export function getToolResultPath(agentDir: string, ref: string): string {
 	return join(getToolResultStoreDir(agentDir), `${ref}.txt`);
 }
 
-/** Store one result and return the ref used to recall it. */
+/**
+ * Store one result and return the ref used to recall it.
+ *
+ * The ref is derived from the content, not from randomness: the same output always produces the
+ * same ref and path, so the model-visible placeholder is byte-stable across identical tool calls
+ * and repeated runs. Byte-stable prefixes are what provider prompt caches key on, so a stable ref
+ * keeps the cached prefix valid instead of invalidating it on every identical call.
+ *
+ * The store directory is private (0700) and files are owner-only (0600). On a content-hash hit the
+ * existing file is reused only after its bytes match; a foreign or truncated file is an error, not
+ * a reason to hand the model a different result than the one it asked to recall.
+ */
 export async function storeToolResult(agentDir: string, text: string, prefix: string): Promise<StoredToolResult> {
 	const dir = getToolResultStoreDir(agentDir);
 	await mkdir(dir, { recursive: true, mode: 0o700 });
-	const ref =
+	const label =
 		prefix
 			.replace(/[^a-z0-9]/gi, "")
 			.slice(0, 16)
 			.toLowerCase() || "tool";
-	const unique = `${ref}-${randomBytes(8).toString("hex")}`;
-	const path = getToolResultPath(agentDir, unique);
-	const handle = await open(path, "wx", STORE_FILE_MODE);
+	const digest = createHash("sha256").update(text, "utf-8").digest("hex").slice(0, 16);
+	const ref = `${label}-${digest}`;
+	const path = getToolResultPath(agentDir, ref);
+	// Write a complete private temp file first, then link it into place. Hard-link is atomic:
+	// the final path either appears fully written or stays absent, so a concurrent recall never
+	// reads a half-written result. A colliding digest is verified before reuse rather than
+	// trusted, since the ref alone cannot prove the bytes match.
+	const tempPath = join(dir, `.${ref}-${randomBytes(8).toString("hex")}.tmp`);
+	const handle = await open(tempPath, "wx", STORE_FILE_MODE);
 	try {
 		await handle.writeFile(text, "utf-8");
 	} finally {
 		await handle.close();
 	}
-	return { ref: unique, path };
+	try {
+		await link(tempPath, path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		const existing = await readFile(path, "utf-8");
+		if (existing !== text) throw new Error(`Stored tool result ${ref} does not match its content hash`);
+	} finally {
+		await unlink(tempPath);
+	}
+	return { ref, path };
 }
 
 export interface ToolResultPage {

@@ -22,7 +22,7 @@ import type {
 	SessionBeforeCompactResult,
 } from "../modules/types.ts";
 import type { SessionEntry } from "../session-store.ts";
-import { DEFAULT_USER_RETAIN_TOKENS, runCodexCompaction } from "./compact.ts";
+import { appendPinnedRequest, DEFAULT_USER_RETAIN_TOKENS, runCodexCompaction } from "./compact.ts";
 import type { CompactionResult } from "./compaction-core.ts";
 import {
 	DEFAULT_RECALL_MAX_TOKENS,
@@ -62,7 +62,7 @@ const COMPACTION_WARNING =
 export default function compactionExtension(
 	pi: ModuleEventsSurface & ModuleActionsSurface & ModuleRenderingSurface & ModuleToolsSurface,
 ): void {
-	const config = { userRetainTokens: DEFAULT_USER_RETAIN_TOKENS, compactionIndex: 0 };
+	const config = { userRetainTokens: DEFAULT_USER_RETAIN_TOKENS };
 
 	pi.on("session_before_compact", (event, ctx) => compactBefore(event, ctx, config));
 	registerRecallTool(pi);
@@ -77,7 +77,7 @@ export default function compactionExtension(
 export async function compactBefore(
 	event: SessionBeforeCompactEvent,
 	ctx: ModuleContext,
-	config: { userRetainTokens: number; compactionIndex: number },
+	config: { userRetainTokens: number },
 ): Promise<SessionBeforeCompactResult | undefined> {
 	if (event.replacedCompaction) {
 		const compaction = appendRecallIndex(event.replacedCompaction, event.branchEntries);
@@ -98,8 +98,6 @@ export async function compactBefore(
 			ctx.modelRegistry.streamFn,
 		);
 		if (compaction) {
-			const details = compaction.details as { facts?: unknown[] } | undefined;
-			if (details?.facts?.length) config.compactionIndex++;
 			return { compaction: appendRecallIndex(compaction, event.branchEntries) };
 		}
 	} catch {
@@ -112,13 +110,13 @@ export async function compactBefore(
 export { registerRecallTool as registerCompactionRecallTool };
 
 function appendRecallIndex(compaction: CompactionResult, branch: SessionEntry[]): CompactionResult {
+	const summary = appendPinnedRequest(compaction.summary, branch);
 	const regions = describeRecallRegions(branch, DEFAULT_RECALL_MAX_TOKENS, compaction.firstKeptEntryId);
 	const page = formatRecallIndexPage(regions);
-	if (page.regions.length === 0) return compaction;
 	return {
 		...compaction,
-		summary: `${compaction.summary}${page.text}`,
-		details: withRecallDetails(compaction.details, page.regions),
+		summary: page.regions.length === 0 ? summary : `${summary}${page.text}`,
+		details: page.regions.length === 0 ? compaction.details : withRecallDetails(compaction.details, page.regions),
 	};
 }
 

@@ -29,7 +29,7 @@ const CompactionSettingsSchema = Type.Object({
 	growthGateTokens: Type.Optional(
 		nonNegativeSafeInteger({
 			description:
-				"Additional context tokens required since the last compaction before auto-compaction may run again. 0 keeps the threshold-only behavior.",
+				"Additional context tokens required since the last compaction before auto-compaction may run again. 0 keeps the threshold-only behavior; the default requires meaningful growth to avoid repeated summaries.",
 			default: SETTINGS_DEFAULTS.compaction.growthGateTokens,
 		}),
 	),
