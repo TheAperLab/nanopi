@@ -2534,6 +2534,55 @@ describe("interrupting steering", () => {
 		expect(executed).toEqual(["first", "second"]);
 	});
 
+	it("delivers plain steering polled at two separate call boundaries", async () => {
+		const executed: string[] = [];
+		const context: AgentContext = { messages: [], tools: [createEchoTool(executed, "sequential")] };
+		let callIndex = 0;
+		const delivered: boolean[][] = [];
+		// Three calls leave two gaps: the startup poll is not one of them.
+		let polls = 0;
+		const first = createUserMessage("first instruction");
+		const second = createUserMessage("second instruction");
+		const config: AgentLoopConfig = {
+			model: createModel(),
+			convertToLlm: identityConverter,
+			toolExecution: "sequential",
+			getSteeringMessages: async () => {
+				polls += 1;
+				if (polls === 2) return [first];
+				if (polls === 3) return [second];
+				return [];
+			},
+		};
+		const stream = agentLoop([createUserMessage("go")], context, config, undefined, (_model, ctx) => {
+			delivered.push([
+				ctx.messages.some((message) => message === first),
+				ctx.messages.some((message) => message === second),
+			]);
+			const response = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				const message =
+					callIndex === 0
+						? createAssistantMessage(
+								[
+									{ type: "toolCall", id: "tool-1", name: "echo", arguments: { value: "one" } },
+									{ type: "toolCall", id: "tool-2", name: "echo", arguments: { value: "two" } },
+									{ type: "toolCall", id: "tool-3", name: "echo", arguments: { value: "three" } },
+								],
+								"toolUse",
+							)
+						: createAssistantMessage([{ type: "text", text: "ok" }]);
+				callIndex += 1;
+				response.push({ type: "done", reason: callIndex === 1 ? "toolUse" : "stop", message });
+			});
+			return response;
+		});
+
+		await stream.result();
+		expect(executed).toEqual(["one", "two", "three"]);
+		// The follow-up turn sees both messages, not just the one polled last.
+		expect(delivered[delivered.length - 1]).toEqual([true, true]);
+	});
 	it("does not preempt a parallel batch", async () => {
 		const executed: string[] = [];
 		const context: AgentContext = { messages: [], tools: [createEchoTool(executed)] };

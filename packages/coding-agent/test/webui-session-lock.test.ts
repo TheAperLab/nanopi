@@ -421,6 +421,60 @@ describe("webui per-session turn lock (#601)", () => {
 		expect(runtime?.session.sessionId).toBe(mainId);
 	});
 
+	it("executes an accepted queued message on the same session (#1026)", async () => {
+		const session = await createSession();
+		// The first turn blocks until the queued message has been accepted; the
+		// second response is immediate, so the only way it runs is via the queue
+		// release at the first turn's unified settle path.
+		const releaseFirst = new AbortController();
+		faux.setResponses([
+			async (_context, _options) => {
+				await delay(25_000, undefined, { signal: releaseFirst.signal });
+				return fauxAssistantMessage("first reply");
+			},
+			fauxAssistantMessage("queued reply"),
+		]);
+
+		// Keep the SSE response open: closing it detaches and aborts the turn.
+		const first = await fetch(`${base}/chat`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+			body: JSON.stringify({ message: "first", session_id: session, request_id: "turn-a" }),
+		});
+		expect(first.status).toBe(200);
+		const reader = first.body?.getReader();
+		expect(reader).toBeTruthy();
+		void (async () => {
+			while (reader) {
+				const { done } = await reader.read();
+				if (done) break;
+			}
+		})();
+		await untilActive((turns) => turns.length === 1);
+		const queued = await api("/chat", {
+			method: "POST",
+			body: JSON.stringify({ message: "queued", session_id: session, request_id: "turn-b", queue: true }),
+		});
+		expect(queued.status).toBe(200);
+		expect(queued.body).toEqual({ queued: true, position: 1 });
+
+		releaseFirst.abort();
+		// The queued turn runs to completion. The transcript is where its answer
+		// lands: there is no SSE reader to attach to a detached turn.
+		const deadline = Date.now() + 10_000;
+		for (;;) {
+			const detail = await api(`/projects/fixture/sessions/${session.slice(0, 8)}`);
+			const text = JSON.stringify(detail.body);
+			if (text.includes("queued") && text.includes("queued reply")) break;
+			if (Date.now() > deadline) throw new Error(`queued message never ran: ${text.slice(0, 500)}`);
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		expect(faux.state.callCount).toBe(2);
+
+		await api("/chat/stop-all", { method: "POST" });
+		await untilActive((turns) => turns.length === 0);
+	});
+
 	it("stops every running turn through /chat/stop-all", async () => {
 		const first = await createSession();
 		const second = await createSession();

@@ -747,8 +747,8 @@ type ExecutedToolCallBatch = {
 	terminate: boolean;
 	/** Interrupting steering found between calls; the loop delivers it instead of polling again. */
 	interrupted?: InterruptingSteerQueue;
-	/** Plain steering drained at a call boundary, which the loop would otherwise lose. */
-	steeringConsumed?: SteeringPollResult;
+	/** Plain steering drained at one or more call boundaries, which the loop would otherwise lose. */
+	steeringConsumed?: AgentMessage[];
 };
 
 async function executeToolCallsSequential(
@@ -762,7 +762,7 @@ async function executeToolCallsSequential(
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
 	let interrupted: InterruptingSteerQueue | undefined;
-	let consumed: SteeringPollResult | undefined;
+	const consumed: AgentMessage[] = [];
 
 	for (const [index, toolCall] of toolCalls.entries()) {
 		await emit({
@@ -784,8 +784,9 @@ async function executeToolCallsSequential(
 				return { messages, terminate: true, interrupted: skipped.interrupted };
 			}
 			// The poll consumed what it returned. Hand non-interrupting messages to the loop so they
-			// are delivered at the next turn boundary instead of being dropped.
-			if (polled && (!Array.isArray(polled) ? polled.messages : polled).length > 0) consumed = polled;
+			// are delivered at the next turn boundary instead of being dropped. A batch has several
+			// call boundaries, so append here: assigning would keep only the last gap's messages.
+			if (polled) consumed.push(...(!Array.isArray(polled) ? polled.messages : polled));
 		}
 
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
@@ -823,7 +824,7 @@ async function executeToolCallsSequential(
 		messages,
 		terminate: shouldTerminateToolBatch(finalizedCalls),
 		...(interrupted === undefined ? {} : { interrupted }),
-		...(consumed === undefined ? {} : { steeringConsumed: consumed }),
+		...(consumed.length === 0 ? {} : { steeringConsumed: consumed }),
 	};
 }
 
