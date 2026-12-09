@@ -17,7 +17,7 @@ import { extensionForMimeType } from "../src/modules/pi-image/src/tool.ts";
 
 const IMAGE_MODEL: ImageModel<string> = {
 	type: "image",
-	id: "gpt-5.6-luna",
+	id: "gpt-image-1",
 	name: "ChatGPT image generation",
 	api: "openai-codex-images",
 	provider: "openai-codex",
@@ -58,7 +58,7 @@ function imageResult(overrides: Partial<AssistantImages> = {}): AssistantImages 
 	return {
 		api: "openai-codex-images",
 		provider: "openai-codex",
-		model: "gpt-5.6-luna",
+		model: IMAGE_MODEL.id,
 		output: [{ type: "image", data: Buffer.from("png-bytes").toString("base64"), mimeType: "image/png" }],
 		stopReason: "stop",
 		timestamp: 0,
@@ -103,7 +103,7 @@ afterEach(() => {
 });
 
 describe("generate_image tool", () => {
-	it("returns the image alongside a one-line summary", async () => {
+	it("labels the Codex image model as server-selected without changing the catalog id", async () => {
 		const tool = registerTool();
 		const result = await tool.execute(
 			"call-1",
@@ -113,8 +113,30 @@ describe("generate_image tool", () => {
 			context({ imageModels: [IMAGE_MODEL] }),
 		);
 
-		expect(result.content).toHaveLength(2);
-		expect(result.details).toMatchObject({ provider: "openai-codex", model: "gpt-5.6-luna", mimeType: "image/png" });
+		expect(result.content).toEqual([
+			{ type: "text", text: "Generated an image (image/png) with Codex（服务端选模）." },
+			imageResult().output[0],
+		]);
+		expect(result.details).toMatchObject({ provider: "openai-codex", model: IMAGE_MODEL.id, mimeType: "image/png" });
+	});
+
+	it("reports the provider and model for OpenRouter images", async () => {
+		const model = { ...IMAGE_MODEL, api: "openrouter-images", provider: "openrouter", id: "test/image" };
+		const result = await registerTool().execute(
+			"call-1",
+			{ prompt: "a red fox" },
+			undefined,
+			undefined,
+			context({
+				imageModels: [model],
+				result: imageResult({ api: model.api, provider: model.provider, model: model.id }),
+			}),
+		);
+
+		expect(result.content[0]).toEqual({
+			type: "text",
+			text: "Generated an image (image/png) with openrouter/test/image.",
+		});
 	});
 
 	it("writes the bytes and picks the extension from the format", async () => {

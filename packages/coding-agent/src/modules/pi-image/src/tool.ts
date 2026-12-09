@@ -127,7 +127,10 @@ export function registerImageTool(pi: ModuleToolsSurface): void {
 				model: result.model,
 				mimeType: image.mimeType,
 			};
-			const lines = [`Generated a ${image.mimeType} image with ${result.provider}/${result.model}.`];
+			// The hosted tool chooses its image model server-side; result.model is a catalog ID.
+			const modelLabel =
+				result.api === "openai-codex-images" ? "Codex（服务端选模）" : `${result.provider}/${result.model}`;
+			const lines = [`Generated an image (${image.mimeType}) with ${modelLabel}.`];
 			if (params.path) {
 				const target = isAbsolute(params.path) ? params.path : resolve(ctx.cwd, params.path);
 				// Only the file name decides whether the caller already named a

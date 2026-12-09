@@ -16,6 +16,7 @@
 - `Input` now accepts shifted printable keys (uppercase letters, `"`, `:`) sent as xterm `modifyOtherKeys` sequences, through `decodePrintableKey()`; `decodeKittyPrintable()`/`decodePrintableKey()` no longer return DEL or C1 control characters, so Shift+Backspace is not inserted as text (upstream `84eddd7bb`)
 - TUI now uses 256 colors under GNU screen when an inherited `COLORTERM` advertises truecolor, since screen drops 24-bit color unless its `truecolor` option is on; `NANOPI_TRUE_COLOR=1` still opts in (upstream `d87e3273f`)
 - Blockquote color is kept after list bullets inside blockquotes, and HTML and LaTeX blocks inside blockquotes no longer take the default message color (upstream `be59c5cff`)
+- In the main screen, `Ran` replaces `Running` in place even on terminals that display ambiguous-width characters as wide. Automatic wrapping is off while the TUI draws rows and restored afterward.
 
 ## [20261128]
 

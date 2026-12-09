@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Image } from "../src/components/image.ts";
 import { Input } from "../src/components/input.ts";
+import { Text } from "../src/components/text.ts";
 import type { Terminal } from "../src/terminal.ts";
 import {
 	deleteKittyImage,
@@ -16,7 +17,7 @@ import {
 } from "../src/terminal-image.ts";
 import { type Component, CURSOR_MARKER, renderFakeCursor, type TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
-import { sliceByColumn } from "../src/utils.ts";
+import { sliceByColumn, visibleWidth } from "../src/utils.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 class TestComponent implements Component {
@@ -182,7 +183,7 @@ describe("TUI bounded render output", () => {
 		);
 		assert.strictEqual(
 			terminal.writes.join(""),
-			`\x1b[?2026h${kittyLine}\r\n${kittyLine}\x1b[?2026l`,
+			`\x1b[?2026h\x1b[?7l${kittyLine}\r\n${kittyLine}\x1b[?7h\x1b[?2026l`,
 			"chunking must preserve the synchronized render output",
 		);
 	});
@@ -203,8 +204,8 @@ describe("TUI bounded render output", () => {
 		assert.ok(terminal.writes.length > 2, "large output should be split across terminal writes");
 		assert.ok(terminal.writes.every((write) => write.length <= MAX_RENDER_WRITE_CHARS));
 		const output = terminal.writes.join("");
-		assert.ok(output.startsWith("\x1b[?2026h"));
-		assert.ok(output.endsWith("\x1b[?2026l"));
+		assert.ok(output.startsWith("\x1b[?2026h\x1b[?7l"));
+		assert.ok(output.endsWith("\x1b[?7h\x1b[?2026l"));
 		assert.ok(!output.includes("\x1b[2J"), "the update should stay on the differential render path");
 	});
 });
@@ -674,6 +675,56 @@ describe("TUI content shrinkage", () => {
 });
 
 describe("TUI differential rendering", () => {
+	it("replaces a tool status in place when the terminal treats ambiguous glyphs as wide", async () => {
+		const terminal = new VirtualTerminal(95, 36);
+		const { xterm } = terminal as unknown as { xterm: XtermTerminalType };
+		const wideGlyphs = new Set(["•", "…", "└"]);
+		const wcwidth = (codepoint: number): 0 | 1 | 2 => {
+			const glyph = String.fromCodePoint(codepoint);
+			return wideGlyphs.has(glyph) ? 2 : (Math.min(2, visibleWidth(glyph)) as 0 | 1 | 2);
+		};
+		xterm.unicode.register({
+			version: "wide-ambiguous",
+			wcwidth,
+			// xterm's provider packs the cell width into bits 1 and 2.
+			charProperties: (codepoint) => wcwidth(codepoint) << 1,
+		});
+		xterm.unicode.activeVersion = "wide-ambiguous";
+
+		const tui = new TuiMainScreen(terminal);
+		const prompt = `${JSON.stringify({ prompt: "雨后小巷里的橘猫看向水面。".repeat(10) }).slice(0, 77)}…`;
+		const title = new Text(`• Running generate image ${prompt}`, 0, 0);
+		const result = new Text("", 0, 0);
+		const history = new TestComponent();
+		history.lines = Array.from({ length: 39 }, (_, index) => `history ${index}`);
+		tui.addChild(history);
+		tui.addChild(title);
+		tui.addChild(result);
+		tui.addChild(new Text("Working\nfooter", 0, 0));
+		tui.renderNow();
+		await terminal.flush();
+
+		const runningRow = terminal.getScrollBuffer().findIndex((line) => line.startsWith("• Running generate image"));
+		assert.ok(runningRow >= 0);
+		const redraws = tui.fullRedraws;
+		title.setText(`• Ran generate image ${prompt}`);
+		result.setText("  └ Generated an image (image/webp) with Codex（服务端选模）.");
+		tui.renderNow();
+		await terminal.flush();
+
+		const after = terminal.getScrollBuffer();
+		assert.match(after[runningRow] ?? "", /^• Ran generate image/);
+		assert.equal(after.filter((line) => line.startsWith("• Ran generate image")).length, 1);
+		assert.ok(after.every((line) => !line.includes("Running generate image")));
+		assert.ok(after.some((line) => line.includes("Codex（服务端选模）")));
+		assert.deepEqual(
+			after.slice(-2).map((line) => line.trimEnd()),
+			["Working", "footer"],
+		);
+		assert.equal(tui.fullRedraws, redraws, "the result should not replay the transcript");
+		assert.equal(xterm.modes.wraparoundMode, true, "automatic wrapping should return after rendering");
+	});
+
 	it("tracks cursor correctly when content shrinks with unchanged remaining lines", async () => {
 		const terminal = new VirtualTerminal(40, 10);
 		const tui: TUI = new TuiMainScreen(terminal);

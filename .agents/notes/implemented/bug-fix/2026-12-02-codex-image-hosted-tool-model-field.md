@@ -11,7 +11,7 @@ Codex 登录的会话调用 `generate_image` 报：`The 'gpt-image-1' model is n
 根因在 [Codex hosted image generation](../feature/2026-12-01-codex-hosted-image-generation.md) 落地的
 `openai-codex-images`：`/codex/responses` 请求的 `model` 字段用了图片 catalog 条目的 id（`gpt-image-1`）。
 但 Codex 的 hosted `image_generation` 工具是在一个 **chat 模型**下运行的——`model` 是编排这次请求、
-调用工具的 chat 模型，图片由工具后端用自己的 `gpt-image-1` 生成。把图片模型 id 放进 `model`，
+调用工具的 chat 模型，实际出图模型由工具后端选择。把图片目录 id 放进 `model`，
 ChatGPT 账号的 Codex 端点按 chat 模型校验，直接拒绝。
 
 ## Decision
@@ -25,13 +25,14 @@ ChatGPT 账号的 Codex 端点按 chat 模型校验，直接拒绝。
 - `carrierModel` 加到公共 `ImagesOptions`，provider 各自解释：不需要 carrier 的 `openrouter-images`
   忽略它。校验 provider 一致，避免把 openrouter 的模型 id 塞进 Codex 请求。
 
-catalog 里的 `gpt-image-1` 条目不动——它是正确的 hosted 工具图片模型名，问题只在它被放进了
-`model` 字段。usage 计价、鉴权、请求头、`tool_choice` 全部沿用原实现。
+catalog 里的 `gpt-image-1` 是 hosted 图片入口的逻辑 ID，不是后端确认的模型名。它保留在目录和
+结构化结果中；`generate_image` 的结果摘要显示 `Codex（服务端选模）`。usage 计价、鉴权、请求头、
+`tool_choice` 不变。
 
 ## Alternatives considered
 
 - **把 catalog 图片条目的 id 改成 chat 模型 id**：会让 `getModelOfType("image")` 返回的东西名不副实，
-  也丢掉 `gpt-image-1` 这个真实工具模型名；`AssistantImages.model` 上报也会失真。
+  也丢掉图片目录 ID；`AssistantImages.model` 就不能再标识处理请求的图片入口。
 - **在 `generate_image` 工具里用 `onPayload` 改写 `body.model`**：能修，但工具就得知道 Codex 的 wire
   格式，把协议细节从图片 API 泄漏到调用端。carrier 作为 provider-neutral 选项更干净。
 - **不设回落，缺 carrier 就报错**：直接调图片 API 的调用方（测试、extension）没有会话模型，会全部失败；
@@ -49,5 +50,5 @@ catalog 里的 `gpt-image-1` 条目不动——它是正确的 hosted 工具图�
 - `packages/ai/test/openai-codex-images.test.ts`：断言请求体 `model` 是 chat 模型而非 `gpt-image-1`，
   覆盖传入 carrier、跨 provider carrier 被忽略两条路径。
 - `packages/coding-agent/test/pi-image-tool.test.ts`：断言工具把会话 chat 模型作为 carrier 转发，
-  跨 provider 的会话模型不转发。
+  跨 provider 的会话模型不转发，且摘要不把逻辑 ID 当作出图模型显示。
 - `pnpm run check` 全绿；`pnpm run check:agent-notes` 无新增提醒。
