@@ -86,6 +86,18 @@ export class AskBroker {
 		});
 	}
 
+	/** Drop one pending request by id. The waiter resolves undefined, as for a shutdown. */
+	cancel(requestId: number): boolean {
+		const queued = this.queue.find((entry) => entry.requestId === requestId);
+		if (queued) {
+			queued.drop();
+			return true;
+		}
+		if (this.active?.requestId !== requestId) return false;
+		this.active.drop();
+		return true;
+	}
+
 	private pump(): void {
 		if (this.active) return;
 		this.active = this.queue.shift();

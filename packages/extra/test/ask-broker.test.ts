@@ -83,6 +83,32 @@ describe("AskBroker", () => {
 		expect(broker.answer(1, { type: "single", answer: { declined: true, selected: [], text: null } })).toBe(false);
 	});
 
+	test("does not prompt when the signal is already aborted", async () => {
+		const broker = new AskBroker();
+		const controller = new AbortController();
+		controller.abort();
+		const events: AskBrokerEvent[] = [];
+		broker.subscribe((event) => events.push(event));
+
+		await expect(broker.ask(questions, controller.signal)).resolves.toBeUndefined();
+		expect(events).toEqual([]);
+	});
+
+	test("cancel drops one request and leaves the rest queued", async () => {
+		const broker = new AskBroker();
+		const first = broker.ask(questions);
+		const second = broker.ask(questions);
+
+		// The first is the active prompt, so it is dropped and the second takes its place.
+		expect(broker.cancel(1)).toBe(true);
+		await expect(first).resolves.toBeUndefined();
+		expect(broker.answer(2, { type: "batch", answers: [] })).toBe(true);
+		await expect(second).resolves.toEqual({ type: "batch", answers: [] });
+
+		// An id that is gone cannot be dropped twice.
+		expect(broker.cancel(1)).toBe(false);
+	});
+
 	test("cancelAll drops the queue and resolves pending asks as dropped", async () => {
 		const broker = new AskBroker();
 		const first = broker.ask(questions);
