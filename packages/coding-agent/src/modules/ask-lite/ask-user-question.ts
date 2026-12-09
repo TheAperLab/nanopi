@@ -42,7 +42,10 @@ function emitAskUserPromptEvent(pi: ModuleToolsSurface, params: QuestionParams):
  * no-UI error. The bridge answers in the webui's flat `selected`/`text` shape,
  * which is mapped back onto this tool's `QuestionAnswer` contract.
  */
-async function askViaWebuiBridge(params: QuestionParams): Promise<QuestionnaireResult | undefined> {
+async function askViaWebuiBridge(
+	params: QuestionParams,
+	signal?: AbortSignal,
+): Promise<QuestionnaireResult | undefined> {
 	// Lazy: packages/extra is a separate build unit, and a flavor may alias it to
 	// an inert stub that exports no bridge.
 	const { extraBridge } = await import("@nanopi/pi-extra");
@@ -58,7 +61,7 @@ async function askViaWebuiBridge(params: QuestionParams): Promise<QuestionnaireR
 		options: q.options.map((o) => ({ label: o.label, description: o.description })),
 	}));
 
-	const resolution = await extraBridge.asks.ask(questions);
+	const resolution = await extraBridge.asks.ask(questions, { signal });
 	if (!resolution) return undefined;
 
 	const bodies = resolution.type === "batch" ? resolution.answers : [resolution.answer];
@@ -131,7 +134,7 @@ export function registerAskUserQuestionTool(pi: ModuleToolsSurface): void {
 		parameters: QuestionParamsSchema,
 		prepareArguments: prepareQuestionArguments,
 
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const typed = normalizeQuestionParams(params as unknown as QuestionParams);
 
 			const validation = validateQuestionnaire(typed);
@@ -149,7 +152,7 @@ export function registerAskUserQuestionTool(pi: ModuleToolsSurface): void {
 			// No dialog UI (webui, print, rpc): the webui server renders the same
 			// questionnaire as a composer card and answers through the bridge.
 			if (!ctx.hasUI || ctx.ui.custom === undefined) {
-				const bridged = await askViaWebuiBridge(typed);
+				const bridged = await askViaWebuiBridge(typed, signal);
 				if (bridged) return buildQuestionnaireResponse(bridged, typed);
 				return buildToolResult(ERROR_NO_UI, { answers: [], cancelled: true, error: "no_ui" });
 			}

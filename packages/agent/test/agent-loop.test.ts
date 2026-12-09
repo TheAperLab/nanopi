@@ -2387,6 +2387,28 @@ describe("agentLoop failure handling", () => {
 
 		expect(events.map((event) => event.type)).not.toContain("agent_end");
 	});
+
+	// Closing the stream is not enough: a caller that only awaits `result()` got a promise
+	// that never settled, so the failure looked like a hang instead of a finished run.
+	it("settles result() with the messages the run produced when it rejects", async () => {
+		const context: AgentContext = { messages: [], tools: [] };
+		const config: AgentLoopConfig = { model: createModel(), convertToLlm: identityConverter };
+		const stream = agentLoop([createUserMessage("hi")], context, config, undefined, () => {
+			throw new Error("provider exploded");
+		});
+
+		await expect(stream.result()).resolves.toEqual([createUserMessage("hi")]);
+	});
+
+	it("settles result() when a continued run rejects", async () => {
+		const context: AgentContext = { messages: [createUserMessage("hi")], tools: [] };
+		const config: AgentLoopConfig = { model: createModel(), convertToLlm: identityConverter };
+		const stream = agentLoopContinue(context, config, undefined, () => {
+			throw new Error("provider exploded");
+		});
+
+		await expect(stream.result()).resolves.toEqual([]);
+	});
 });
 
 describe("interrupting steering", () => {

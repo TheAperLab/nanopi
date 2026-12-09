@@ -33,3 +33,10 @@ Hashing only runs when a session view actually needs comparison or recording: on
 ## Testing
 
 `packages/coding-agent/test/tool-streaming-reads.test.ts` adds a full-read case using operations that throw on `readFile()`, asserting both the text and the unchanged short-circuit. The byte-limit and trailing-newline cases now pass again. `packages/coding-agent/test/read-unchanged.test.ts` still covers hashing, invalidation, and abort cleanup. `pnpm run check` and `node ./test.mjs` pass with no failures.
+
+## Related
+
+[The four P2 gaps a later static review found](2026-12-09-codebase-review-p2-fixes.md) revisits the
+same local-vs-backend split for text paging: `ReadOperations.textOnlyThroughReadFile` is what lets a
+remote backend page its own bytes, while the default keeps the streaming reader this note relies on.
+

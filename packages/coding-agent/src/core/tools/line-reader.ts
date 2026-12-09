@@ -55,6 +55,68 @@ export interface LinePage {
 	encoding: FileTextEncoding;
 }
 
+/**
+ * Page text a backend already holds in memory.
+ *
+ * A custom `ReadOperations` has the file's bytes, not a path the local filesystem can open, so
+ * `readLinePage` would read nothing. Slicing the decoded text keeps the same line and offset
+ * contract: the page carries the file's trailing newline when it reaches the end, and
+ * `totalLines` stays undefined when the requested `lineLimit` cut the read short.
+ *
+ * Already-decoded text has no BOM to detect, so `encoding` only reports what a local read of the
+ * same bytes would have reported.
+ */
+export function pageText(text: string, options: Pick<LinePageOptions, "startLine" | "lineLimit">): LinePage {
+	const { startLine, lineLimit } = options;
+	const encoding = detectTextEncoding(Buffer.from(text.slice(0, 3), "utf-8")) ?? "utf8";
+	const hasBom = text.startsWith("\uFEFF");
+	const body = hasBom ? text.slice(1) : text;
+	const { starts, ends } = textLineBounds(body);
+	const totalLines = starts.length;
+	const stopAt = lineLimit === undefined ? Number.POSITIVE_INFINITY : startLine + lineLimit;
+	const first = Math.min(startLine, totalLines);
+	const last = Math.min(stopAt, totalLines);
+	const kept = ends.slice(first, last).map((end, offset) => body.slice(starts[first + offset], end));
+	const complete = stopAt >= totalLines;
+	// The page reproduces the file's own text, trailing newline included, whenever it reaches the
+	// end of the file. A page that ends before the file does already ends at a dropped newline.
+	const content = kept.join("\n") + (complete && body.endsWith("\n") && kept.length > 0 ? "\n" : "");
+	return { content, lineCount: kept.length, totalLines: complete ? totalLines : undefined, encoding };
+}
+
+/**
+ * Line count and line bounds of already-decoded text.
+ *
+ * Returns the lines as offsets rather than strings so a huge backend file is split once, not
+ * copied once per page. A trailing newline ends the last line instead of starting an empty one,
+ * and a `\r\n` loses its `\r` the way `readLinePage` drops it.
+ */
+function textLineBounds(text: string): { starts: number[]; ends: number[] } {
+	const starts: number[] = [];
+	const ends: number[] = [];
+	if (text.length === 0) return { starts, ends };
+	let start = 0;
+	while (start <= text.length) {
+		const newline = text.indexOf("\n", start);
+		if (newline === -1) {
+			// Text after the last newline is still a line, unless it is the empty string after a
+			// trailing newline.
+			starts.push(start);
+			ends.push(trimCarriageReturn(text, start, text.length));
+			break;
+		}
+		starts.push(start);
+		ends.push(trimCarriageReturn(text, start, newline));
+		start = newline + 1;
+		if (start === text.length) break;
+	}
+	return { starts, ends };
+}
+
+function trimCarriageReturn(text: string, start: number, end: number): number {
+	return end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
+}
+
 export interface LinePageOptions {
 	/** 0-based line to start at. */
 	startLine: number;

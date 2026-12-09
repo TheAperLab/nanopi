@@ -38,6 +38,17 @@ import type {
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
 /**
+ * The messages one run has produced so far, filled in as the run goes.
+ *
+ * `agentLoop()` hands the stream to a caller that may only read `result()`, so a run that
+ * rejects has to settle it with something. The loop's own array is created inside the run and
+ * is gone by the time the rejection handler sees it; this one lives outside.
+ */
+export interface ProducedMessages {
+	messages: AgentMessage[];
+}
+
+/**
  * Start an agent loop with a new prompt message.
  * The prompt is added to the context and events are emitted for it.
  */
@@ -49,6 +60,9 @@ export function agentLoop(
 	streamFn: StreamFn,
 ): EventStream<AgentEvent, AgentMessage[]> {
 	const stream = createAgentStream();
+	// The messages the run has emitted so far, kept outside the loop so a rejection can
+	// still resolve `result()` with what the transcript already holds.
+	const produced: ProducedMessages = { messages: [] };
 
 	void runAgentLoop(
 		prompts,
@@ -59,12 +73,14 @@ export function agentLoop(
 		},
 		signal,
 		streamFn,
+		produced,
 	).then(
 		(messages) => stream.end(messages),
 		// A run that rejects is a run that ends: without this the consumer waits
 		// on a stream nobody closes, and the rejection surfaces as an unhandled
-		// one at process level.
-		() => stream.end(),
+		// one at process level. The messages the run did produce are what
+		// `result()` resolves with; ending without them leaves it unsettled.
+		() => stream.end(produced.messages),
 	);
 
 	return stream;
@@ -84,6 +100,7 @@ export function agentLoopContinue(
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
 ): EventStream<AgentEvent, AgentMessage[]> {
+	const produced: ProducedMessages = { messages: [] };
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
 	}
@@ -102,10 +119,12 @@ export function agentLoopContinue(
 		},
 		signal,
 		streamFn,
+		produced,
 	).then(
 		(messages) => stream.end(messages),
-		// See agentLoop(): a rejection still has to close the stream.
-		() => stream.end(),
+		// See agentLoop(): a rejection still has to close the stream, and the
+		// messages it produced are its result.
+		() => stream.end(produced.messages),
 	);
 
 	return stream;
@@ -118,9 +137,11 @@ export async function runAgentLoop(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	produced?: ProducedMessages,
 ): Promise<AgentMessage[]> {
 	let currentContext: AgentContext = { ...context, messages: [...context.messages] };
 	const newMessages: AgentMessage[] = [];
+	if (produced) produced.messages = newMessages;
 
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });
@@ -145,6 +166,7 @@ export async function runAgentLoopContinue(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	produced?: ProducedMessages,
 ): Promise<AgentMessage[]> {
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
@@ -155,6 +177,7 @@ export async function runAgentLoopContinue(
 	}
 
 	const newMessages: AgentMessage[] = [];
+	if (produced) produced.messages = newMessages;
 	const currentContext: AgentContext = { ...context };
 
 	await emit({ type: "agent_start" });
@@ -382,7 +405,7 @@ async function runLoop(
 					interruptDelivered = true;
 				} else if (executedToolBatch.steeringConsumed) {
 					// Drained at a call boundary, so it is no longer in the queue for the next poll.
-					poll = readSteeringPoll(executedToolBatch.steeringConsumed);
+					poll = { messages: executedToolBatch.steeringConsumed };
 					interruptDelivered = true;
 				}
 
@@ -721,6 +744,12 @@ function steeringText(messages: AgentMessage[], fallback: string): string {
 	return text || fallback;
 }
 
+/** The messages a poll returned, whether it named the message they interrupt or not. */
+function steerMessages(result: SteeringPollResult | undefined): AgentMessage[] {
+	if (!result) return [];
+	return Array.isArray(result) ? result : result.messages;
+}
+
 /** Normalize a steering poll: its messages, plus the skipped call when the poll interrupts. */
 function readSteeringPoll(result: SteeringPollResult | undefined): {
 	messages: AgentMessage[];
@@ -747,8 +776,8 @@ type ExecutedToolCallBatch = {
 	terminate: boolean;
 	/** Interrupting steering found between calls; the loop delivers it instead of polling again. */
 	interrupted?: InterruptingSteerQueue;
-	/** Plain steering drained at a call boundary, which the loop would otherwise lose. */
-	steeringConsumed?: SteeringPollResult;
+	/** Plain steering drained at the calls' boundaries, which the loop would otherwise lose. */
+	steeringConsumed?: AgentMessage[];
 };
 
 async function executeToolCallsSequential(
@@ -762,7 +791,7 @@ async function executeToolCallsSequential(
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
 	let interrupted: InterruptingSteerQueue | undefined;
-	let consumed: SteeringPollResult | undefined;
+	let consumed: AgentMessage[] | undefined;
 
 	for (const [index, toolCall] of toolCalls.entries()) {
 		await emit({
@@ -784,8 +813,11 @@ async function executeToolCallsSequential(
 				return { messages, terminate: true, interrupted: skipped.interrupted };
 			}
 			// The poll consumed what it returned. Hand non-interrupting messages to the loop so they
-			// are delivered at the next turn boundary instead of being dropped.
-			if (polled && (!Array.isArray(polled) ? polled.messages : polled).length > 0) consumed = polled;
+			// are delivered at the next turn boundary instead of being dropped. A batch with two
+			// gaps polls twice, so collect rather than overwrite: the second poll's messages used to
+			// replace the first gap's, and those never reached the model.
+			const drained = steerMessages(polled);
+			if (drained.length > 0) consumed = [...(consumed ?? []), ...drained];
 		}
 
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
