@@ -65,6 +65,7 @@ import { convertToLlm, createCustomMessage } from "../messages.ts";
 import type { ReadonlySessionManager } from "../session-manager.ts";
 import { sessionEntryToContextMessages } from "../session-projection.ts";
 import type { SessionEntry } from "../session-store.ts";
+import { formatToolCall } from "./utils-core.ts";
 
 /** One recalled entry, rendered as text. */
 export interface RecalledEntry {
@@ -117,7 +118,15 @@ function renderMessage(message: AgentMessage): string {
 	return convertToLlm([message])
 		.map((projected) => {
 			if (typeof projected.content === "string") return projected.content;
-			return projected.content.map((block) => (block.type === "text" ? block.text : `[${block.type}]`)).join("\n");
+			return projected.content
+				.map((block) =>
+					block.type === "text"
+						? block.text
+						: block.type === "toolCall"
+							? formatToolCall(block)
+							: `[${block.type}]`,
+				)
+				.join("\n");
 		})
 		.join("\n")
 		.trim();

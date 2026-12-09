@@ -46,6 +46,8 @@ import { cacheUnknownTokens, combineUsage, hasReportedCache } from "../usage-tot
 import { getPromptCacheTtlMs, priceTokens } from "./costs-core.ts";
 import { withCompactionRequestMetadata } from "./request-metadata-core.ts";
 import {
+	ABBREVIATED_TOOL_ARGUMENTS_INSTRUCTIONS,
+	ABBREVIATED_TOOL_ARGUMENTS_MARKER,
 	computeFileLists,
 	createFileOps,
 	extractFileOpsFromMessage,
@@ -135,22 +137,17 @@ function extractFileOperations(
  */
 function getMessagesFromProjectedEntryForCompaction(
 	entry: ProjectedSessionEntry,
-	entries: ProjectedSessionEntry[],
 	index: number,
+	lastEditByTarget: ReadonlyMap<string, number>,
 ): AgentMessage[] {
 	if (entry.sourceEntry.type === "compaction" || entry.sourceEntry.type === "context_edit") return [];
-	const messages = entry.messages.filter((message) => message.role !== "system");
 	// buildSessionProjection() collapses every context edit into the edited target. The
 	// projected view of that target can drop out of the compaction range while its edit
 	// entry stays inside it, so only the edit entry proves the entry is still visible.
 	// Without this check a replacement survives in one range and its target in the other,
 	// and an omitted entry comes back through the range that kept the raw messages.
-	const editedLater = entries
-		.slice(index + 1)
-		.some(
-			(later) => later.sourceEntry.type === "context_edit" && later.sourceEntry.targetId === entry.sourceEntry.id,
-		);
-	if (editedLater) return [];
+	if ((lastEditByTarget.get(entry.sourceEntry.id) ?? -1) > index) return [];
+	const messages = entry.messages.filter((message) => message.role !== "system");
 	// The entry id rides on each message so the summarizer can number the `[rN]` tags it
 	// writes: a summary that cites an entry stays readable after the entry leaves the context.
 	// `recall_context` looks the id up in the session file, which is why it cannot be the
@@ -849,7 +846,8 @@ export async function generateSummaryWithUsage(
 	// Serialize conversation to text so model doesn't try to continue it
 	// Convert to LLM messages first (handles custom types like bashExecution, custom, etc.)
 	const llmMessages = convertToLlm(currentMessages);
-	const conversationText = serializeConversation(llmMessages);
+	const conversationText = serializeConversation(llmMessages, { abbreviateToolArguments: true });
+	basePrompt += argumentRecallInstructions(conversationText, ABBREVIATED_TOOL_ARGUMENTS_INSTRUCTIONS);
 
 	// Build the prompt with conversation wrapped in tags
 	let promptText = `<conversation>\n${conversationText}\n</conversation>\n\n`;
@@ -1027,10 +1025,17 @@ export function prepareCompaction(
 	const firstKeptEntryId = firstKeptEntry.id;
 	const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
 
+	// Index edits across all three ranges. Only an edit after the target suppresses it.
+	const lastEditByTarget = new Map<string, number>();
+	for (let i = projectedEntries.length - 1; i >= boundaryStart; i--) {
+		const entry = projectedEntries[i].sourceEntry;
+		if (entry.type === "context_edit" && !lastEditByTarget.has(entry.targetId))
+			lastEditByTarget.set(entry.targetId, i);
+	}
 	const collect = (start: number, end: number): AgentMessage[] => {
 		const messages: AgentMessage[] = [];
 		for (let i = start; i < end; i++) {
-			messages.push(...getMessagesFromProjectedEntryForCompaction(projectedEntries[i], projectedEntries, i));
+			messages.push(...getMessagesFromProjectedEntryForCompaction(projectedEntries[i], i, lastEditByTarget));
 		}
 		return messages;
 	};
@@ -1086,6 +1091,13 @@ Create a concise checkpoint of the user's request and the progress shown above. 
 - [Information from these messages needed to understand the later work]
 
 Only summarize information explicitly present above. Do not infer or recreate later messages.`;
+
+const TURN_PREFIX_ARGUMENTS_INSTRUCTIONS =
+	"If abbreviated tool arguments may be needed later, preserve their path and exact session entry ID.";
+
+function argumentRecallInstructions(conversation: string, instructions: string): string {
+	return conversation.includes(ABBREVIATED_TOOL_ARGUMENTS_MARKER) ? `\n\n${instructions}` : "";
+}
 
 /**
  * Generate summaries for compaction using prepared data.
@@ -1229,8 +1241,9 @@ async function generateTurnPrefixSummary(
 	customInstructions?: string,
 ): Promise<{ text: string; usage: Usage }> {
 	const llmMessages = convertToLlm(messages);
-	const conversationText = serializeConversation(llmMessages);
+	const conversationText = serializeConversation(llmMessages, { abbreviateToolArguments: true });
 	let promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
+	promptText += argumentRecallInstructions(conversationText, TURN_PREFIX_ARGUMENTS_INSTRUCTIONS);
 	if (customInstructions) {
 		promptText = `${promptText}\n\nAdditional focus: ${customInstructions}`;
 	}
@@ -1378,8 +1391,9 @@ interface InContextCompactionInput {
 	now?: number;
 }
 
-function serializedTokens(messages: AgentMessage[]): number {
-	return Math.ceil(serializeConversation(convertToLlm(messages)).length / 4);
+function serializedTokens(messages: AgentMessage[], refInstructions: string): number {
+	const text = serializeConversation(convertToLlm(messages), { abbreviateToolArguments: true });
+	return Math.ceil((text.length + argumentRecallInstructions(text, refInstructions).length) / 4);
 }
 
 /** Estimate the prompt tokens of the standalone requests `compact()` would send. */
@@ -1390,11 +1404,11 @@ function estimateStandaloneSummaryTokens(preparation: CompactionPreparation): nu
 	if (!splitTurn || messagesToSummarize.length > 0) {
 		const prompt = previousSummary ? UPDATE_SUMMARIZATION_PROMPT : REF_SUMMARIZATION_PROMPT;
 		const chars = SUMMARIZATION_SYSTEM_PROMPT.length + prompt.length + (previousSummary?.length ?? 0);
-		tokens += Math.ceil(chars / 4) + serializedTokens(messagesToSummarize);
+		tokens += Math.ceil(chars / 4) + serializedTokens(messagesToSummarize, ABBREVIATED_TOOL_ARGUMENTS_INSTRUCTIONS);
 	}
 	if (splitTurn) {
 		const chars = SUMMARIZATION_SYSTEM_PROMPT.length + TURN_PREFIX_SUMMARIZATION_PROMPT.length;
-		tokens += Math.ceil(chars / 4) + serializedTokens(turnPrefixMessages);
+		tokens += Math.ceil(chars / 4) + serializedTokens(turnPrefixMessages, TURN_PREFIX_ARGUMENTS_INSTRUCTIONS);
 	}
 	return tokens;
 }

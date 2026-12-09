@@ -675,6 +675,49 @@ describe("TUI content shrinkage", () => {
 });
 
 describe("TUI differential rendering", () => {
+	it("reuses prepared history for a changing tail and repaints it on invalidation or resize", () => {
+		class CountingTui extends TuiMainScreen {
+			preparedRows = 0;
+
+			protected override applyLineResets(lines: string[]): string[] {
+				this.preparedRows = lines.length;
+				return super.applyLineResets(lines);
+			}
+		}
+		const terminal = new BoundedWriteTerminal();
+		const tui = new CountingTui(terminal);
+		const chat = new TestComponent();
+		chat.lines = Array.from({ length: 2_000 }, (_, i) => `\x1b[32mHistory ${i}\x1b[0m`);
+		const input = new TestComponent();
+		input.lines = ["Writing"];
+		tui.addChild(chat);
+		tui.addChild(input);
+		tui.renderNow();
+		const firstFrame = tui.captureRenderState();
+		terminal.writes.length = 0;
+
+		input.lines[0] = `Writing more${CURSOR_MARKER}`;
+		tui.renderNow();
+		assert.ok(tui.preparedRows <= terminal.rows);
+		assert.equal(tui.fullRedraws, 1);
+		assert.deepEqual(tui.captureRenderState().previousLines.slice(0, -1), firstFrame.previousLines.slice(0, -1));
+		const update = terminal.writes.join("");
+		assert.match(update, /Writing more/);
+		assert.ok(!update.includes("History") && !update.includes(CURSOR_MARKER));
+
+		// A theme refresh can replace a completed row above the viewport.
+		chat.lines[0] = "\x1b[31mHistory 0\x1b[0m";
+		tui.invalidate();
+		tui.renderNow();
+		assert.equal(tui.preparedRows, 2_001);
+		assert.ok(tui.captureRenderState().previousLines[0].startsWith("\x1b[31m"));
+
+		terminal.columns = 90;
+		tui.renderNow();
+		assert.equal(tui.preparedRows, 2_001);
+		assert.equal(tui.fullRedraws, 3);
+	});
+
 	it("replaces a tool status in place when the terminal treats ambiguous glyphs as wide", async () => {
 		const terminal = new VirtualTerminal(95, 36);
 		const { xterm } = terminal as unknown as { xterm: XtermTerminalType };

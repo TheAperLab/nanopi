@@ -304,7 +304,9 @@ export async function runCodexCompaction(
 	const plan = planUserRetention(event.branchEntries, preparation.firstKeptEntryId, config.userRetainTokens);
 
 	const messages = plan.summarizeEntries
-		? plan.summarizeEntries.flatMap((entry) => sessionEntryToContextMessages(entry))
+		? plan.summarizeEntries.flatMap((entry) =>
+				sessionEntryToContextMessages(entry).map((message) => ({ ...message, entryId: entry.id })),
+			)
 		: [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
 	if (messages.length === 0) return undefined;
 

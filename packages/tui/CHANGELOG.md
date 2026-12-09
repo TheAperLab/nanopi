@@ -6,6 +6,7 @@
 
 - `tui.editor.deleteCharBackward` and `tui.editor.deleteCharForward` now include `shift+backspace` and `shift+delete` in their defaults, replacing the `Editor`'s hard-coded handling of those keys, so `Input` deletes with them too (upstream `8dfd53c83`)
 - Updated the Markdown renderer (`marked`) to `18.4.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
+- The main-screen renderer reuses prepared scrollback rows when only the tail changes, instead of repeating line normalization and image discovery over the whole transcript.
 
 ### Fixed
 

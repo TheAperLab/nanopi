@@ -479,6 +479,34 @@ function estimateMessagesTokens(messages: AgentMessage[]): number {
 	return tokens;
 }
 
+/** Count only what the request hook added or removed, not the shared transcript. */
+function estimateRequestGrowth(projected: AgentMessage[], prepared: AgentMessage[]): number {
+	if (projected === prepared) return 0;
+	let start = 0;
+	while (start < Math.min(projected.length, prepared.length) && projected[start] === prepared[start]) start++;
+	let oldEnd = projected.length;
+	let newEnd = prepared.length;
+	while (oldEnd > start && newEnd > start && projected[oldEnd - 1] === prepared[newEnd - 1]) {
+		oldEnd--;
+		newEnd--;
+	}
+	// Identity, not position, defines reuse: a hook can insert/remove at several places.
+	const changes = new Map<AgentMessage, number>();
+	for (let i = start; i < oldEnd; i++) {
+		const message = projected[i];
+		changes.set(message, (changes.get(message) ?? 0) - 1);
+	}
+	for (let i = start; i < newEnd; i++) {
+		const message = prepared[i];
+		changes.set(message, (changes.get(message) ?? 0) + 1);
+	}
+	let tokens = 0;
+	for (const [message, count] of changes) {
+		if (count !== 0) tokens += count * estimateTokens(message);
+	}
+	return Math.max(0, tokens);
+}
+
 /** Message content without the bookkeeping fields persistence rewrites. */
 /** Replace every system message with one leading forced prompt that keeps the current tool declarations. */
 function withForcedSystemPrompt(messages: AgentMessage[], forced: string): AgentMessage[] {
@@ -1115,10 +1143,7 @@ export class AgentSession {
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			const model = previous?.model ?? this.agent.state.model;
 			if (!isVirtualModel(model)) {
-				const growth = Math.max(
-					0,
-					estimateMessagesTokens(context.messages) - estimateMessagesTokens(projection.messages),
-				);
+				const growth = estimateRequestGrowth(projection.messages, context.messages);
 				if (this._exceedsCompactionThreshold(model, projection, growth)) {
 					await this._runAutoCompaction("threshold", false);
 					({ previous, context } = await prepare());

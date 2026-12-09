@@ -93,14 +93,13 @@ export class OutputAccumulator {
 		}
 	}
 
-	snapshot(options: { persistIfTruncated?: boolean; fullText?: boolean } = {}): OutputSnapshot {
-		const tailTruncation = truncateTail(this.getSnapshotText(), {
-			maxLines: this.maxLines,
-			maxBytes: this.maxBytes,
-		});
-		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
+	snapshot(options: { persistIfTruncated?: boolean; fullText?: boolean; maxBytes?: number } = {}): OutputSnapshot {
+		// A final consumer may want a shorter preview than the streaming/failed-command tail.
+		const maxBytes = Math.min(this.maxBytes, options.maxBytes ?? this.maxBytes);
+		const tailTruncation = truncateTail(this.getSnapshotText(), { maxLines: this.maxLines, maxBytes });
+		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > maxBytes;
 		const truncatedBy = truncated
-			? (tailTruncation.truncatedBy ?? (this.totalDecodedBytes > this.maxBytes ? "bytes" : "lines"))
+			? (tailTruncation.truncatedBy ?? (this.totalDecodedBytes > maxBytes ? "bytes" : "lines"))
 			: null;
 		const truncation: TruncationResult = {
 			...tailTruncation,
@@ -109,7 +108,7 @@ export class OutputAccumulator {
 			totalLines: this.totalLines,
 			totalBytes: this.totalDecodedBytes,
 			maxLines: this.maxLines,
-			maxBytes: this.maxBytes,
+			maxBytes,
 		};
 
 		if (options.persistIfTruncated && truncation.truncated) {

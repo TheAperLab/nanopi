@@ -55,8 +55,9 @@ import {
 	type FileEntry,
 	parseSessionEntries,
 	type SessionEntry,
-	type SessionInfo,
+	SessionFileIndex,
 	SessionManager,
+	type SessionMetadata,
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { addUsageToTotals, createUsageTotals, getSessionEntryUsage } from "../../core/usage-totals.ts";
@@ -1254,7 +1255,7 @@ function sessionStatsOf(session: AgentSession): WebuiSessionStats | undefined {
 	};
 }
 
-function sessionMeta(info: SessionInfo): WebuiSessionMeta & { project_hash: string } {
+function sessionMeta(info: SessionMetadata): WebuiSessionMeta & { project_hash: string } {
 	return {
 		id: info.id,
 		name: info.name ?? info.firstMessage.slice(0, 60) ?? "",
@@ -1439,7 +1440,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			} catch {
 				/* an empty handshake still opens the terminal */
 			}
-			const cwd = (sessionKey ? await findSessionCwd(sessionKey) : undefined) ?? runtime.cwd;
+			const cwd = (sessionKey && (await sessionFiles.find(sessionKey))?.cwd) || runtime.cwd;
 			if (!socket.destroyed) runTerminalSocket(socket, cwd, terminal);
 		})();
 	});
@@ -1455,6 +1456,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// a runtime nor put an empty transcript in history. Both maps use the session
 	// id, so a newly opened runtime is reachable before its first write.
 	const sessionDrafts = new Map<string, SessionManager>();
+	const sessionFiles = new SessionFileIndex();
 	const sessionRuntimes = new Map<string, Promise<AgentSessionRuntime>>();
 	// Prompts parked behind a running turn (`/chat` with `queue: true`). Only the
 	// producer that cannot retry later asks for this; see ChatRequestBody.queue.
@@ -1668,24 +1670,16 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	async function listAllSessions(): Promise<(WebuiSessionMeta & { project_hash: string })[]> {
-		const infos = await SessionManager.listAll();
+		const infos = await SessionManager.listAllMetadata();
 		return infos.map(sessionMeta);
 	}
 
-	/** Working directory of a session by id or short id; undefined when unknown. */
-	async function findSessionCwd(id: string): Promise<string | undefined> {
-		const info = await findSessionFile(id);
-		return info?.cwd || undefined;
-	}
-
-	async function findSessionFile(id: string): Promise<SessionInfo | undefined> {
-		const infos = await SessionManager.listAll();
-		const exact = infos.find((info) => info.id === id);
-		if (exact) return exact;
-		// Old links used an eight-character prefix; recent UUIDv7 sessions
-		// share it. Never guess which transcript an ambiguous prefix names.
-		const matches = infos.filter((info) => info.id.startsWith(id));
-		return matches.length === 1 ? matches[0] : undefined;
+	/** Fetch display fields only for the matched transcript. */
+	async function findSessionMetadata(id: string): Promise<SessionMetadata | undefined> {
+		const located = await sessionFiles.find(id);
+		if (!located) return undefined;
+		const info = await SessionManager.readMetadata(located.path);
+		return info?.id === located.id ? info : undefined;
 	}
 
 	function currentSession(): AgentSession {
@@ -2105,7 +2099,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			sessionDrafts.delete(id);
 			return opened;
 		}
-		const info = await findSessionFile(id);
+		const info = await sessionFiles.find(id);
 		if (!info) return undefined;
 		if (info.id === runtime.session.sessionId) return runtime;
 		return sessionRuntimes.get(info.id) ?? openSessionRuntime(SessionManager.open(info.path), "resume");
@@ -2502,7 +2496,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		}
 		if (path.startsWith("/sessions/resolve/") && req.method === "GET") {
 			const id = decodeURIComponent(path.slice("/sessions/resolve/".length));
-			const found = await findSessionFile(id);
+			const found = await findSessionMetadata(id);
 			json(res, 200, found ? sessionMeta(found) : null);
 			return;
 		}
@@ -2521,7 +2515,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			if (sessionId && !action && req.method === "GET") {
-				const info = await findSessionFile(sessionId);
+				const info = await findSessionMetadata(sessionId);
 				if (!info) {
 					json(res, 404, { error: "session not found" });
 					return;
@@ -2572,7 +2566,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				if (current.sessionId === sessionId && projectHash(current.sessionManager.getCwd()) === hash) {
 					current.setSessionName(name);
 				} else {
-					const info = await findSessionFile(sessionId);
+					const info = await sessionFiles.find(sessionId);
 					if (!info || projectHash(info.cwd) !== hash) {
 						json(res, 404, { error: "session not found in this project" });
 						return;
@@ -2587,7 +2581,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			if (sessionId && !action && req.method === "DELETE") {
-				const info = await findSessionFile(sessionId);
+				const info = await sessionFiles.find(sessionId);
 				if (!info) {
 					json(res, 404, { error: "session not found" });
 					return;

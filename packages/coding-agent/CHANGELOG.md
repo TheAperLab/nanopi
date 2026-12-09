@@ -32,6 +32,9 @@
 - Updated `undici` to `8.14.0` ([#61](https://github.com/TheAperLab/nanopi/pull/61) by [@renovate[bot]](https://github.com/apps/renovate))
 - Updated `brace-expansion` to `5.1.2` ([#67](https://github.com/TheAperLab/nanopi/pull/67) by [@renovate[bot]](https://github.com/apps/renovate))
 - Updated `minimatch` to `11.0.10` and the terminal and webui Markdown renderer (`marked`) to `18.4.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
+- Compaction preparation indexes context edits once. Request preparation only counts token growth for messages a hook adds, removes, or replaces.
+- The webui locates saved sessions by their JSONL headers instead of scanning every transcript. Short IDs still resolve only when unambiguous.
+- Successful Bash build and test commands can return a shorter model-facing tail with a path to the full log. Standalone compaction previews large tool arguments and references the original session entries.
 
 ### Fixed
 

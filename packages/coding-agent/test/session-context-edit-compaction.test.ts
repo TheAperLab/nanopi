@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@nanopi/pi-ai";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_COMPACTION_SETTINGS, prepareCompaction } from "../src/core/compaction/index.ts";
-import { SessionManager } from "../src/core/session-manager.ts";
+import { type SessionEntry, SessionManager } from "../src/core/session-manager.ts";
 
 function assistant(text: string, stopReason: AssistantMessage["stopReason"] = "stop"): AssistantMessage {
 	return {
@@ -24,6 +24,43 @@ function assistant(text: string, stopReason: AssistantMessage["stopReason"] = "s
 }
 
 describe("context edits inside a compaction range", () => {
+	it("prepares long history without repeatedly scanning later entries for edits", () => {
+		let inspectedTypes = 0;
+		const timestamp = new Date(0).toISOString();
+		const entries: SessionEntry[] = Array.from({ length: 2_000 }, (_, index) => ({
+			get type() {
+				inspectedTypes++;
+				return "message" as const;
+			},
+			id: `m${index}`,
+			parentId: index > 0 ? `m${index - 1}` : null,
+			timestamp,
+			message: { role: "user", content: `Message ${index}`, timestamp: 0 },
+		}));
+		entries.push(
+			{ type: "context_edit", id: "edit-1", parentId: "m1999", targetId: "m1", replacement: null, timestamp },
+			{
+				type: "context_edit",
+				id: "edit-2",
+				parentId: "edit-1",
+				targetId: "m1",
+				replacement: { content: "Replacement" },
+				timestamp,
+			},
+		);
+
+		const preparation = prepareCompaction(entries, { ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 1 });
+		expect(preparation?.firstKeptEntryId).toBe("m1999");
+		expect(preparation?.messagesToSummarize).toEqual(
+			entries
+				.slice(0, 1999)
+				.filter((entry) => entry.id !== "m1")
+				.flatMap((entry) => (entry.type === "message" ? [{ ...entry.message, entryId: entry.id }] : [])),
+		);
+		expect(preparation?.turnPrefixMessages).toEqual([]);
+		expect(inspectedTypes).toBeLessThan(entries.length * 20);
+	});
+
 	it("keeps an omitted attempt out of every compaction range", () => {
 		const session = SessionManager.inMemory();
 		session.appendMessage({ role: "user", content: "FIRST", timestamp: Date.now() });

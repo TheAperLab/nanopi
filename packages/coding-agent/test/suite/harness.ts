@@ -6,7 +6,7 @@ import { createInMemoryModelRegistry, createModelRegistry, getModelRuntime } fro
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentTool } from "@nanopi/pi-agent-core";
+import type { AgentTool, PrepareRequest } from "@nanopi/pi-agent-core";
 import { Agent } from "@nanopi/pi-agent-core";
 import type {
 	FauxModelDefinition,
@@ -122,6 +122,7 @@ export interface HarnessOptions {
 	/** Session to continue, for example to test a resume. Default: a new in-memory session. */
 	sessionManager?: SessionManager;
 	cacheWarmer?: AgentSessionConfig["cacheWarmer"];
+	prepareRequest?: PrepareRequest;
 }
 
 export interface Harness {
@@ -195,6 +196,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	const agent = new Agent({
 		getApiKey: () => (withConfiguredAuth ? "faux-key" : undefined),
 		streamFn: streamSimple,
+		prepareRequest: options.prepareRequest,
 		initialState: {
 			model,
 			systemPrompt: "",

@@ -23,6 +23,11 @@ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** Output limit of `structuredContent.output`, which programmatic callers receive. */
 const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
+const SUCCESSFUL_BUILD_PREVIEW_BYTES = 8 * 1024;
+// Only simple invocations of known build/test runners qualify. A compound command may
+// print file contents or diagnostics after the build, and must keep the regular tail.
+const BUILD_OR_TEST_COMMAND =
+	/^(?:(?:npm|pnpm|yarn|bun)[ \t]+(?:run[ \t]+)?(?:build|test)|(?:cargo|go)[ \t]+(?:build|test)|vitest[ \t]+run|pytest|tsc)(?:[ \t]+[\w./@:=,+%-]+)*$/;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 
 /**
@@ -426,12 +431,18 @@ export function createShellToolDefinition(
 				scheduleOutputUpdate();
 			};
 
-			const finishOutput = async () => {
+			const finishOutput = async (exitCode?: number | null) => {
 				acceptingOutput = false;
 				output.finish();
 				clearUpdateTimer();
 				emitOutputUpdate();
-				const snapshot = output.snapshot({ persistIfTruncated: true, fullText: true });
+				const shortPreview =
+					exitCode === 0 && config.name === "bash" && BUILD_OR_TEST_COMMAND.test(spawnContext.command.trim());
+				const snapshot = output.snapshot({
+					persistIfTruncated: true,
+					fullText: exitCode !== 0,
+					maxBytes: shortPreview ? SUCCESSFUL_BUILD_PREVIEW_BYTES : undefined,
+				});
 				await output.closeTempFile();
 				return snapshot;
 			};
@@ -451,7 +462,7 @@ export function createShellToolDefinition(
 					} else if (truncation.truncatedBy === "lines") {
 						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}. Full output: ${snapshot.fullOutputPath}]`;
 					} else {
-						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Full output: ${snapshot.fullOutputPath}]`;
+						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(truncation.maxBytes)} limit). Full output: ${snapshot.fullOutputPath}]`;
 					}
 				}
 				return { text, notice, details };
@@ -515,7 +526,7 @@ export function createShellToolDefinition(
 					throw err;
 				}
 
-				const snapshot = await finishOutput();
+				const snapshot = await finishOutput(exitCode);
 				const wallTimeSeconds = Math.round((performance.now() - startedAt) / 100) / 10;
 				const executedOn = (ops as { backend?: string }).backend;
 				const fullOutput = await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);

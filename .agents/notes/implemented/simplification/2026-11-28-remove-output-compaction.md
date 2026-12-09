@@ -24,7 +24,7 @@ The original [pi-extensions port note](../feature/2026-11-26-pi-extensions-port.
 
 ## Consequences
 
-- Model-visible tool output is verbatim from `bash`, `read`, and `grep`; no technique strips ANSI codes, aggregates build/test/lint noise, groups grep hits, or truncates the middle of a result. `output-compaction.json` is no longer read.
+- Tool results retain their producer's own output bounds; no shared hook aggregates build/test/lint noise, groups grep hits or rewrites results. [Successful Bash log previews](../bug-fix/2026-12-09-long-session-work-and-input-budgets.md) use a shorter verbatim tail and preserve the original log. `output-compaction.json` is no longer read.
 - `/output-compaction` no longer exists. A session that remembered it sees an unknown command.
 - The full build loses one module; base and minimal lose one false switch. `tool-result-store` recall is unchanged and stays the path for oversized results.
 - Existing sessions with `outputCompaction.enabled: true` silently keep all output instead of a compacted version. There is no migration for the config file; it is simply ignored.

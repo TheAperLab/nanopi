@@ -77,7 +77,7 @@ export {
 	sessionEntryToContextMessages,
 };
 
-export interface SessionInfo {
+export interface SessionMetadata {
 	path: string;
 	id: string;
 	/** Working directory where the session was started. Empty string for old sessions. */
@@ -90,6 +90,9 @@ export interface SessionInfo {
 	modified: Date;
 	messageCount: number;
 	firstMessage: string;
+}
+
+export interface SessionInfo extends SessionMetadata {
 	allMessagesText: string;
 }
 
@@ -456,6 +459,7 @@ async function buildSessionInfo(
 	signal?: AbortSignal,
 	fileStats?: Stats,
 	onError?: (error: SessionDiscoveryError) => void,
+	includeSearchText = true,
 ): Promise<SessionInfo | null> {
 	try {
 		const stats = fileStats ?? (await stat(filePath));
@@ -499,13 +503,14 @@ async function buildSessionInfo(
 				}
 
 				const message = entry.message;
+				if (!includeSearchText && (firstMessage || message.role !== "user")) continue;
 				if (!isMessageWithContent(message)) continue;
 				if (message.role !== "user" && message.role !== "assistant") continue;
 
 				const textContent = extractTextContent(message);
 				if (!textContent) continue;
 
-				allMessages.push(textContent);
+				if (includeSearchText) allMessages.push(textContent);
 				if (!firstMessage && message.role === "user") {
 					firstMessage = textContent;
 				}
@@ -518,7 +523,7 @@ async function buildSessionInfo(
 		// A signal aborted while the file was being read ends the listing the same way one aborted
 		// before the read does. The stream no longer carries the signal, so nothing else would.
 		signal?.throwIfAborted();
-		if (!header) throw new Error(`Session file has no valid header: ${filePath}`);
+		if (!header || typeof header.id !== "string") throw new Error(`Session file has no valid header: ${filePath}`);
 
 		const cwd = typeof header.cwd === "string" ? header.cwd : "";
 		const parentSessionPath = header.parentSession;
@@ -602,12 +607,13 @@ function buildSessionInfosWithConcurrency(
 	onLoaded: (info: SessionInfo | null, index: number) => void,
 	signal?: AbortSignal,
 	onError?: (error: SessionDiscoveryError) => void,
+	includeSearchText = true,
 ): Promise<(SessionInfo | null)[]> {
 	return mapWithConcurrency(
 		files,
 		MAX_CONCURRENT_SESSION_INFO_LOADS,
 		async (file, index) => {
-			const info = await buildSessionInfo(file.path, signal, file.stats, onError);
+			const info = await buildSessionInfo(file.path, signal, file.stats, onError, includeSearchText);
 			onLoaded(info, index);
 			return info;
 		},
@@ -653,6 +659,131 @@ async function listSessionsFromDir(
 		// it as "no sessions" hid permission and path mistakes behind an empty screen.
 		signal?.throwIfAborted();
 		throw error;
+	}
+}
+
+async function listProjectSessionPaths(
+	onError?: (error: SessionDiscoveryError) => void,
+	signal?: AbortSignal,
+): Promise<string[]> {
+	const root = getSessionsDir();
+	if (!existsSync(root)) return [];
+	const entries = await readdir(root, { withFileTypes: true });
+	const dirs = entries.filter((entry) => entry.isDirectory() || entry.isSymbolicLink());
+	const files = await mapWithConcurrency(
+		dirs,
+		MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
+		async (entry) => {
+			const dir = join(root, entry.name);
+			try {
+				return (await readdir(dir)).filter((file) => file.endsWith(".jsonl")).map((file) => join(dir, file));
+			} catch (error) {
+				signal?.throwIfAborted();
+				onError?.({ path: dir, message: error instanceof Error ? error.message : String(error) });
+				return [];
+			}
+		},
+		signal,
+	);
+	return files.flat();
+}
+
+interface SessionFileLocation {
+	id: string;
+	cwd: string;
+	path: string;
+}
+
+async function readSessionFileLocation(path: string, size: number): Promise<SessionFileLocation | undefined> {
+	const stream = createReadStream(path, {
+		encoding: "utf8",
+		highWaterMark: SESSION_HEADER_READ_BUFFER_SIZE,
+		end: MAX_SESSION_HEADER_SCAN_BYTES - 1,
+	});
+	const lineChunks: string[] = [];
+	const location = (header: SessionHeader | null) =>
+		header ? { id: header.id, cwd: getSessionHeaderCwd(header) ?? "", path } : undefined;
+	for await (const chunk of stream as AsyncIterable<string>) {
+		let start = 0;
+		for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+			lineChunks.push(chunk.slice(start, end));
+			const header = parseSessionHeaderCandidate(lineChunks.join(""));
+			if (header !== undefined) return location(header);
+			lineChunks.length = 0;
+			start = end + 1;
+		}
+		lineChunks.push(chunk.slice(start));
+	}
+	// A header without a newline is valid at EOF, but not at the read limit of a longer file.
+	return size <= MAX_SESSION_HEADER_SCAN_BYTES
+		? location(parseSessionHeaderCandidate(lineChunks.join("")) ?? null)
+		: undefined;
+}
+
+interface IndexedSessionFile {
+	path: string;
+	stamp: string;
+	location: SessionFileLocation | undefined;
+}
+
+/** ID/path index for addressing sessions. Discovery never parses message bodies. */
+export class SessionFileIndex {
+	private files = new Map<string, IndexedSessionFile>();
+	private scanning?: Promise<Map<string, SessionFileLocation[]>>;
+
+	async find(id: string): Promise<SessionFileLocation | undefined> {
+		if (!id) return undefined;
+		this.scanning ??= this.scan().finally(() => {
+			this.scanning = undefined;
+		});
+		const byId = await this.scanning;
+		const exact = byId.get(id);
+		if (exact?.length === 1) return exact[0];
+		if (exact) {
+			// Copies can share an exact ID. Retain the most recently active one, as listAll did.
+			const infos = await Promise.all(exact.map((entry) => SessionManager.readMetadata(entry.path)));
+			const newest = infos.reduce<SessionMetadata | undefined>(
+				(best, info) => (info && (!best || info.modified > best.modified) ? info : best),
+				undefined,
+			);
+			return exact.find((entry) => entry.path === newest?.path);
+		}
+		// Short links are only valid when unambiguous; UUIDv7 sessions often share a prefix.
+		let match: SessionFileLocation | undefined;
+		for (const [candidate, locations] of byId) {
+			if (!candidate.startsWith(id)) continue;
+			if (match || locations.length !== 1) return undefined;
+			match = locations[0];
+		}
+		return match;
+	}
+
+	private async scan(): Promise<Map<string, SessionFileLocation[]>> {
+		const paths = await listProjectSessionPaths();
+		const records = await mapWithConcurrency(paths, MAX_CONCURRENT_SESSION_DISCOVERY_LOADS, async (path) => {
+			try {
+				const stats = await stat(path);
+				if (!stats.isFile()) return undefined;
+				const stamp = `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
+				const previous = this.files.get(path);
+				if (previous?.stamp === stamp) return previous;
+				return { path, stamp, location: await readSessionFileLocation(path, stats.size) };
+			} catch {
+				return undefined; // Removed or unreadable files do not poison discovery.
+			}
+		});
+		const files = new Map<string, IndexedSessionFile>();
+		const byId = new Map<string, SessionFileLocation[]>();
+		for (const record of records) {
+			if (!record) continue;
+			files.set(record.path, record);
+			if (!record.location) continue;
+			const locations = byId.get(record.location.id);
+			if (locations) locations.push(record.location);
+			else byId.set(record.location.id, [record.location]);
+		}
+		this.files = files;
+		return byId;
 	}
 }
 
@@ -1779,31 +1910,27 @@ export class SessionManager {
 			return sortSessionInfos(await listSessionsFromDir(customSessionDir, progress, abortSignal));
 		}
 
-		const sessionsDir = getSessionsDir();
+		return SessionManager.listProjectSessions(true, progress, abortSignal);
+	}
+
+	/** List display metadata without building an index of message text. */
+	static listAllMetadata(): Promise<SessionMetadata[]> {
+		return SessionManager.listProjectSessions(false);
+	}
+
+	/** Read the metadata of one located session without assembling its search text. */
+	static async readMetadata(path: string): Promise<SessionMetadata | undefined> {
+		return (await buildSessionInfo(path, undefined, undefined, undefined, false)) ?? undefined;
+	}
+
+	private static async listProjectSessions(
+		includeSearchText: boolean,
+		progress?: SessionListProgress,
+		abortSignal?: AbortSignal,
+	): Promise<SessionInfo[]> {
 		const errors: SessionDiscoveryError[] = [];
-
 		try {
-			if (!existsSync(sessionsDir)) return [];
-			const entries = await readdir(sessionsDir, { withFileTypes: true });
-			const dirs = entries
-				.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-				.map((entry) => join(sessionsDir, entry.name));
-
-			const dirFiles = await mapWithConcurrency(
-				dirs,
-				MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
-				async (dir) => {
-					try {
-						return (await readdir(dir)).filter((file) => file.endsWith(".jsonl")).map((file) => join(dir, file));
-					} catch (error) {
-						abortSignal?.throwIfAborted();
-						errors.push({ path: dir, message: error instanceof Error ? error.message : String(error) });
-						return [];
-					}
-				},
-				abortSignal,
-			);
-			const allFiles = dirFiles.flat();
+			const allFiles = await listProjectSessionPaths((error) => errors.push(error), abortSignal);
 			const candidates = await mapWithConcurrency(
 				allFiles,
 				MAX_CONCURRENT_SESSION_DISCOVERY_LOADS,
@@ -1841,6 +1968,7 @@ export class SessionManager {
 				},
 				abortSignal,
 				(error) => errors.push(error),
+				includeSearchText,
 			);
 			if (totalFiles === 0) progress?.(0, 0, [], [...errors]);
 

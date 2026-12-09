@@ -3,7 +3,7 @@
  */
 
 import type { AgentMessage } from "@nanopi/pi-agent-core";
-import type { Message } from "@nanopi/pi-ai";
+import type { Message, ToolCall } from "@nanopi/pi-ai";
 import { contentText } from "@nanopi/pi-ai/module-surface";
 
 // ============================================================================
@@ -93,6 +93,35 @@ export function formatFileOperations(readFiles: string[], modifiedFiles: string[
 
 /** Maximum characters for a tool result in serialized summaries. */
 const TOOL_RESULT_MAX_CHARS = 2000;
+/** Maximum argument preview for one tool call in a standalone compaction prompt. */
+const TOOL_ARGUMENT_MAX_CHARS = 2000;
+export const ABBREVIATED_TOOL_ARGUMENTS_MARKER = "[... arguments abbreviated;";
+
+export function formatToolCall(call: ToolCall): string {
+	const args = Object.entries(call.arguments).map(([key, value]) => `${key}=${JSON.stringify(value)}`);
+	return `${call.name}(${args.join(", ")})`;
+}
+
+function formatSummaryToolCall(call: ToolCall, entryId?: string): string {
+	const args = Object.entries(call.arguments).map(([key, value]) => ({
+		key,
+		text: `${key}=${JSON.stringify(value)}`,
+	}));
+	const length = args.reduce((total, arg, index) => total + arg.text.length + (index > 0 ? 2 : 0), 0);
+	if (length <= TOOL_ARGUMENT_MAX_CHARS) return `${call.name}(${args.map((arg) => arg.text).join(", ")})`;
+
+	// A write/edit can send its path after the body. Put it first in an abbreviated call.
+	const pathIndex = args.findIndex((arg) => arg.key === "path");
+	if (pathIndex > 0) args.unshift(args.splice(pathIndex, 1)[0]);
+	let preview = "";
+	for (const arg of args) {
+		if (preview) preview += ", ";
+		preview += sliceWithoutLoneSurrogate(arg.text, TOOL_ARGUMENT_MAX_CHARS - preview.length);
+		if (preview.length >= TOOL_ARGUMENT_MAX_CHARS - 1) break;
+	}
+	const ref = entryId ? `entry ${entryId}` : `tool call ${call.id}`;
+	return `${call.name}(${preview}) ${ABBREVIATED_TOOL_ARGUMENTS_MARKER} full arguments in session transcript, ${ref}]`;
+}
 
 /**
  * Truncate text to a maximum character length for summarization.
@@ -136,7 +165,7 @@ function sliceWithoutLoneSurrogate(text: string, maxChars: number): string {
  * summarization request larger than the context it summarizes. Visible text,
  * tool calls, and tool results record what happened.
  */
-export function serializeConversation(messages: Message[]): string {
+export function serializeConversation(messages: Message[], options?: { abbreviateToolArguments?: boolean }): string {
 	const parts: string[] = [];
 
 	for (const msg of messages) {
@@ -148,11 +177,11 @@ export function serializeConversation(messages: Message[]): string {
 
 			for (const block of msg.content) {
 				if (block.type === "toolCall") {
-					const args = block.arguments as Record<string, unknown>;
-					const argsStr = Object.entries(args)
-						.map(([k, v]) => `${k}=${JSON.stringify(v)}`)
-						.join(", ");
-					toolCalls.push(`${block.name}(${argsStr})`);
+					toolCalls.push(
+						options?.abbreviateToolArguments
+							? formatSummaryToolCall(block, (msg as typeof msg & { entryId?: string }).entryId)
+							: formatToolCall(block),
+					);
 				}
 			}
 
@@ -217,3 +246,6 @@ The conversation above is serialized. Those entries are also stored in the sessi
 </refs>
 
 - When you cited nothing, write \`<refs>\` then \`(none)\` then \`</refs>\`. Never invent a tag.`;
+
+/** Standalone prompts can cite full tool arguments instead of paying to replay them. */
+export const ABBREVIATED_TOOL_ARGUMENTS_INSTRUCTIONS = `When omitted tool arguments may be needed, preserve the path and the exact session entry ID shown next to the preview. For a citation to such an entry, use the entry ID alone on the <refs> row (example: "- [r1] ab12cd34"), so recall_context can resolve it.`;

@@ -24,7 +24,9 @@ Three pieces, each on an existing seam.
 (`REF_SUMMARIZATION_PROMPT`, `UPDATE_SUMMARIZATION_PROMPT`, and the in-context user turn) end with
 `SUMMARY_REF_INSTRUCTIONS` (`core/compaction/utils.ts`): tag the line with `[r1]`, and define each
 tag in a trailing `<refs>` block. The tags are the summary's own numbering, so a rolled-forward
-summary restarts at `[r1]` instead of accumulating an ever-growing ledger.
+summary restarts at `[r1]` instead of accumulating an ever-growing ledger. [Standalone tool argument
+previews](../bug-fix/2026-12-09-long-session-work-and-input-budgets.md) expose the entry ID of
+abbreviated calls so a citation can recover their original parameters.
 
 **Recall is an entry, not a tool result.** `SessionManager.appendContextRecall()` appends a
 `context_recall` entry holding the recalled text, and `sessionEntryToContextMessages` projects it as
