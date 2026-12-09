@@ -60,7 +60,7 @@ agent_end 设置 pendingSteerMessage
 
 | 机制 | 触发 | 行为 |
 |------|------|------|
-| **auto-clear** | 全部 completed 后再过 2 轮 | 自动清空 todos + 重置标记 |
+| **auto-clear** | 全部 completed 后再过 2 轮 | 自动清空 todos + 重置标记（`add` 在旧列表全 completed 时已直接开新列表，这里兜的是没人再 add 的收尾） |
 | **completion-steer** | 首次全部 completed | 注入「检查交付质量」steer（一次性，`completionSteered` 防重） |
 | **stall 检测** | 无 todo 活动达 5 轮 | 注入极简 reminder（仅下一个任务），整个 session 只触发一次 |
 | **reminder** | 无 todo 活动达 2 轮 | 温和 reminder |
@@ -72,9 +72,9 @@ agent_end 设置 pendingSteerMessage
 todo 扩展**自己不调用 `appendEntry`**。状态快照随 Pi 框架自动记录的 toolResult entry 落盘：
 
 1. 每次 todo tool 调用，`execute` 返回的 `details.todos` / `details.nextId` 被 Pi 自动序列化为一条 `toolResult` entry
-2. `session_start` / `session_tree` 时，`reconstructState` 回放**最后一条** todo toolResult 重建状态
-3. 回放后 splice 掉更早的 todo toolResult（entry GC，从后往前删避免索引漂移）
-4. 向后兼容：`migrateTodo` 把旧五态（`verifying→in_progress`、`failed→pending`）和极旧的 `done:boolean` 降级映射到三态
+2. `session_start` / `session_tree` 时，`reconstructState` 回放**当前上下文里最后一条** todo toolResult 重建状态
+3. 回放源是 `buildContextEntries()`（活跃分支 + 压缩视图）：rewind 后撤子树、压缩点之前的快照都不回放
+4. 向后兼容：`migrateTodo` 把旧五态（`verifying→in_progress`、`failed→pending`）和极旧的 `done:boolean` 降级映射到三态；脏条目（null / primitive / 脏 id / 脏 text）跳过，`nextId` 用回放后的 max id 兜底
 
 ## 三层渲染
 

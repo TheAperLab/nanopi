@@ -28,9 +28,10 @@ function todoEntry(todos: Todo[], nextId: number) {
 	};
 }
 
+/** reconstructState 读的是 ctx.sessionManager.buildContextEntries()（活跃分支 + 压缩视图）。 */
 function makeCtx(entries: unknown[]) {
 	return {
-		sessionManager: { getBranch: () => entries },
+		sessionManager: { buildContextEntries: () => entries },
 	} as unknown as Parameters<typeof reconstructState>[1];
 }
 
@@ -218,13 +219,33 @@ describe("reconstructState", () => {
 	});
 
 	it("ignores todo snapshots outside the active branch", () => {
-		// getBranch() only returns the active path; rewind leaves the abandoned
-		// subtree in getEntries(), which used to replay its todo snapshot.
+		// buildContextEntries() only returns the active path; rewind leaves the
+		// abandoned subtree in getEntries(), which used to replay its snapshot.
 		const activeBranch = [todoEntry([{ id: 2, text: "active", status: "pending" }], 3)];
 		const s = createTodoSessionState();
 		reconstructState(s, makeCtx(activeBranch));
 		expect(s.todos.map((t) => t.text)).toEqual(["active"]);
 		expect(s.nextId).toBe(3);
+	});
+
+	it("lists the snapshots the ctx exposes, not the whole session", () => {
+		// 压缩点之前、或 rewind 后撤子树里的 todo toolResult 都不在 buildContextEntries()
+		// 里，回放不能把它们捞回来。
+		const ctx = makeCtx([todoEntry([{ id: 4, text: "kept", status: "pending" }], 5)]);
+		const s = createTodoSessionState();
+		reconstructState(s, ctx);
+		expect(s.todos.map((t) => t.text)).toEqual(["kept"]);
+		expect(s.nextId).toBe(5);
+	});
+
+	it("does not replay a snapshot the summary replaced", () => {
+		// branch summary 导航过去的路径上没有 todo toolResult → 回放成空列表，
+		// 而不是拿 raw branch 里压缩/摘要之前的旧快照充数。
+		const s = createTodoSessionState();
+		s.todos = [{ id: 9, text: "stale", status: "pending" }];
+		reconstructState(s, makeCtx([{ type: "branch_summary", summary: "jumped here" }]));
+		expect(s.todos).toEqual([]);
+		expect(s.nextId).toBe(1);
 	});
 
 	it("skips dirty todo entries without poisoning nextId", () => {
