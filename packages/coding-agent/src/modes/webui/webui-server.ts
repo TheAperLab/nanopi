@@ -2143,29 +2143,51 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// that case the lock now belongs to someone else: leave it alone and do not
 		// start a turn, or we would clear the new turn's lock and run two turns on the
 		// same transcript.
-		if (runningTurns.get(sessionId)?.turn_id !== claimedTurnId) return;
+		const holder = runningTurns.get(sessionId);
+		if (holder?.turn_id !== claimedTurnId) return;
 		if (!target) {
 			runningTurns.delete(sessionId);
 			notifyTurnChange();
 			return;
 		}
+		// `runtimeFor` can resolve an alias to the runtime's canonical id. `beginTurn`
+		// keys the lock and `onFinish` on `target.session.sessionId`, so re-key the
+		// claim before starting or a later queued turn never dequeues.
+		const canonicalId = target.session.sessionId;
+		if (canonicalId !== sessionId) {
+			if (runningTurns.has(canonicalId)) {
+				// A turn with the canonical id took the lock during the lookup. Requeue
+				// rather than overwrite it and run two turns on one transcript.
+				runningTurns.delete(sessionId);
+				chatQueue.push({ sessionId: canonicalId, body });
+				notifyTurnChange();
+				return;
+			}
+			runningTurns.delete(sessionId);
+			runningTurns.set(canonicalId, {
+				turn_id: claimedTurnId,
+				session_id: canonicalId,
+				started_at: holder.started_at,
+			});
+			notifyTurnChange();
+		}
 		try {
 			await applyTurnSettings(target, body);
 			// Settings loading is another await; recheck that our claim still owns the
 			// lock before beginTurn, for the same reason as above.
-			if (runningTurns.get(sessionId)?.turn_id !== claimedTurnId) return;
+			if (runningTurns.get(canonicalId)?.turn_id !== claimedTurnId) return;
 			const turn = beginTurn(target, body, {
 				abortOnDetach: true,
 				turnId: claimedTurnId,
 				onFinish: () => {
-					void releaseQueuedTurn(sessionId);
+					void releaseQueuedTurn(canonicalId);
 				},
 			});
-			runningTurnObjects.set(sessionId, turn);
+			runningTurnObjects.set(canonicalId, turn);
 		} catch (error) {
 			// No turn ever started: release the lock so the session is not wedged.
-			if (runningTurns.get(sessionId)?.turn_id === claimedTurnId) {
-				runningTurns.delete(sessionId);
+			if (runningTurns.get(canonicalId)?.turn_id === claimedTurnId) {
+				runningTurns.delete(canonicalId);
 				notifyTurnChange();
 			}
 			throw error;
