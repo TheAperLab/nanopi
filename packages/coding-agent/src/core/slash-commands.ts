@@ -40,6 +40,7 @@ const ALL_BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "login", description: "Configure provider authentication", argumentHint: "<provider>" },
 	{ name: "logout", description: "Remove provider authentication" },
 	{ name: "new", description: "Start a new session" },
+	{ name: "newtree", description: "Start a new session in a new git worktree" },
 	{ name: "compact", description: "Manually compact the session context" },
 	{ name: "retry", description: "Replay the last failed response" },
 	{ name: "resume", description: "Resume a different session" },
