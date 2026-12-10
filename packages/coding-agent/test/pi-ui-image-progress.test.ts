@@ -8,7 +8,7 @@ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { installExternalToolRenderers } from "../src/modules/pi-ui/src/tools.ts";
 
 const toolName = "generate_image";
-const summary = "Generated an image (image/webp) with Codex（服务端选模）.";
+const summary = "Generated an image (image/webp) with (auto model).";
 
 describe("pi-ui image generation progress", () => {
 	it.each([false, true])("replaces Running in place when the result arrives (error: %s)", async (isError) => {

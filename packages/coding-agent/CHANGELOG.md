@@ -80,7 +80,7 @@
 - Baseten GLM-5.2, GLM-5.3, and GLM-5.3-Fast appear as text-only with their supported thinking levels ([#913](https://cnb.cool/shinytale/agent/nanopi/-/issues/913))
 - Running different single-file builds no longer replaces their peers' cached package assets ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - `/status`, `/session`, and `/token-usage` exclude prompt tokens with no cache data from their hit rates. A reported zero shows `0.0%`; unknown input still counts toward billed usage. `/token-usage` reads all-session totals from the same sessions directory as `/status`.
-- Codex image results show `Codex（服务端选模）` instead of presenting a catalog ID as the model that drew the image.
+- Codex image results show `(auto model)` instead of presenting a catalog ID as the model that drew the image.
 - Bash streams the complete log when extracting failure diagnostics, so an error outside both output previews can still appear in the summary without loading the entire log into memory.
 - WebUI questions and permission cards stay with their originating session, including when tabs run in parallel or reopen a pending turn. Stopping one turn does not dismiss prompts in other sessions.
 

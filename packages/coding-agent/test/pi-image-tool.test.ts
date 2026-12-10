@@ -103,7 +103,7 @@ afterEach(() => {
 });
 
 describe("generate_image tool", () => {
-	it("labels the Codex image model as server-selected without changing the catalog id", async () => {
+	it("labels the Codex image model as auto without changing the catalog id", async () => {
 		const tool = registerTool();
 		const result = await tool.execute(
 			"call-1",
@@ -114,7 +114,7 @@ describe("generate_image tool", () => {
 		);
 
 		expect(result.content).toEqual([
-			{ type: "text", text: "Generated an image (image/png) with Codex（服务端选模）." },
+			{ type: "text", text: "Generated an image (image/png) with (auto model)." },
 			imageResult().output[0],
 		]);
 		expect(result.details).toMatchObject({ provider: "openai-codex", model: IMAGE_MODEL.id, mimeType: "image/png" });

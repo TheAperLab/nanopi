@@ -26,7 +26,7 @@ ChatGPT 账号的 Codex 端点按 chat 模型校验，直接拒绝。
   忽略它。校验 provider 一致，避免把 openrouter 的模型 id 塞进 Codex 请求。
 
 catalog 里的 `gpt-image-1` 是 hosted 图片入口的逻辑 ID，不是后端确认的模型名。它保留在目录和
-结构化结果中；`generate_image` 的结果摘要显示 `Codex（服务端选模）`。usage 计价、鉴权、请求头、
+结构化结果中；`generate_image` 的结果摘要显示 `(auto model)`。usage 计价、鉴权、请求头、
 `tool_choice` 不变。
 
 ## Alternatives considered

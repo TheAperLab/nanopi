@@ -751,7 +751,7 @@ describe("TUI differential rendering", () => {
 		assert.ok(runningRow >= 0);
 		const redraws = tui.fullRedraws;
 		title.setText(`• Ran generate image ${prompt}`);
-		result.setText("  └ Generated an image (image/webp) with Codex（服务端选模）.");
+		result.setText("  └ Generated an image (image/webp) with (auto model).");
 		tui.renderNow();
 		await terminal.flush();
 
@@ -759,7 +759,7 @@ describe("TUI differential rendering", () => {
 		assert.match(after[runningRow] ?? "", /^• Ran generate image/);
 		assert.equal(after.filter((line) => line.startsWith("• Ran generate image")).length, 1);
 		assert.ok(after.every((line) => !line.includes("Running generate image")));
-		assert.ok(after.some((line) => line.includes("Codex（服务端选模）")));
+		assert.ok(after.some((line) => line.includes("(auto model)")));
 		assert.deepEqual(
 			after.slice(-2).map((line) => line.trimEnd()),
 			["Working", "footer"],
