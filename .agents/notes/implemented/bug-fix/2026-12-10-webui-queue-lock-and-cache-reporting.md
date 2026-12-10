@@ -16,7 +16,7 @@ in-context compaction 把 `cacheReported=true && cacheUnknown=0 && cacheRead=0` 
 
 ## Decision
 
-`releaseQueuedTurn(sessionId?)` 在第一个 await 之前用 `claimTurn()` 写入 `runningTurns`，新 `/chat` 看到的始终是 busy。随后 `startTurnFor()` 加载 runtime、应用模型设置，并复用已认领的 holder 启动 `beginTurn()`，不再二次占锁。`runtimeFor` 失败或 `applyTurnSettings` 抛错时删除 holder，避免会话被悬挂锁卡住。每个 turn 的 `finish()` 只触发**本 session** 的后续出队（`releaseQueuedTurn(key)`），递归也固定在同一 session；别的 session 的 queued 条目不在这条链里。`startTurnFor()` 在 await 后校验 `runningTurns` 中仍是同一个 `turn_id`；若新 `/chat` 或 `/chat/stop` 替换/释放了 holder，则不调用 `beginTurn()`，也不写 `runningTurnObjects`，避免留下 `/chat/active` 看不到、`/chat/stop` 停不掉的孤儿 turn。
+`releaseQueuedTurn(sessionId?)` 在第一个 await 之前用 `claimTurn()` 写入 `runningTurns`，新 `/chat` 看到的始终是 busy。随后 `startTurnFor()` 加载 runtime、应用模型设置，并复用已认领的 holder 启动 `beginTurn()`，不再二次占锁。`runtimeFor` 失败或 `applyTurnSettings` 抛错时删除 holder，避免会话被悬挂锁卡住。每个 turn 的 `finish()` 只触发**本 session** 的后续出队（`releaseQueuedTurn(key)`），递归也固定在同一 session；别的 session 的 queued 条目不在这条链里。`startTurnFor()` 在**每个** await 之后都校验 `runningTurns` 中仍是认领时的同一个 `turn_id`：先紧跟 `await runtimeFor()` 校验，再在 `await applyTurnSettings()` 后校验。身份不符时直接 `return`，不删除当前 holder（锁已属于新 turn 或已被 stop 释放），不调用 `beginTurn()`，也不写 `runningTurnObjects`，避免留下 `/chat/active` 看不到、`/chat/stop` 停不掉的孤儿 turn。`!target` 分支只在身份仍属于自己的前提下释放锁：`runtimeFor()` 返回空之前 holder 可能已被替换，若校验挪到 `!target` 分支内部才做，会用 `claimedTurnId` 匹配到同名的新 holder 并把它的锁删掉；把校验提前到分支之前即可让「释放自己的锁」无需再判断身份。
 
 `hasKnownZeroCacheRead()` 把「明确零读」的规则收在一处：`cacheReported` 为真、显式 `cacheUnknown === 0`、且 `cacheRead` 为 0。不能用 `cacheUnknownTokens() === 0`：它把「已上报拆分但省略 `cacheUnknown`」的写入型代理回退成 0，正是要排除的误判。压缩逻辑只用它标记 `prefix_mismatch`；仅上报写入的响应不会被误判。
 
@@ -26,6 +26,7 @@ in-context compaction 把 `cacheReported=true && cacheUnknown=0 && cacheRead=0` 
 
 - **把 `applyTurnSettings()` 移到 `/chat` 入队时执行。** 排队时会话可能还没有 runtime，且模型切换会写入共享默认；延迟到真正出队才能保持和即时 turn 一致的语义。
 - **在 `startTurnOn()` 里再次 `runningTurns.set()`。** 那会覆盖出队到启动之间已经登记的信息；现在 `startTurnFor()` 直接复用 `runningTurns` 里的 holder，锁的 identity 从认领到启动保持不变。
+- **把 holder 校验只放在 `!target` 分支内（旧写法）。** 那样 `runtimeFor()` 的空返回路径会用 `claimedTurnId` 去匹配当前 holder；若加载窗口里 stop 释放了旧 holder、新 `/chat` 又以同一 `request_id` 占锁，就会删掉新 turn 的锁，`/chat/active` 立即看不到它。现在把身份校验提前到分支之前，身份不符直接返回，`!target` 只释放确定属于自己的锁。
 - **holder 消失时仍启动 turn。** 那样 `beginTurn()` 会用旧 holder 的 turnId 写 `runningTurnObjects`，但锁已被新 turn 或 stop 拿走，结果是一个不受 `/chat/active` 观察和 `/chat/stop` 控制的孤儿 turn；现在校验失败即放弃启动。
 - **`finish()` 递归时全局 `findIndex()` 找下一条可跑的 queued 条目。** 注释说别的 session 不能被本 session 的 turn 挡住，但全局找会反过来：A 的 turn 结束时递归启动 B 的 queued 条目，即使 B 此时已有 turn 在跑。现在按 sessionId 过滤，找不到就返回。
 - **在 `compactInContext()` 内联判断零读。** 判定规则还需给其它调用方复用，放进 `usage-totals.ts` 后才能和缓存统计共享同一口径。

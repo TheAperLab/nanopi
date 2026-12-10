@@ -2138,18 +2138,21 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	/** Run a queued prompt on the session it was queued for, under the lock taken by the producer. */
 	async function startTurnFor(sessionId: string, body: ChatRequestBody, claimedTurnId: string): Promise<void> {
 		const target = await runtimeFor(sessionId);
+		// The claim was taken before this first await. A new `/chat` or `/chat/stop`
+		// may have replaced or released the holder while the runtime was loading. In
+		// that case the lock now belongs to someone else: leave it alone and do not
+		// start a turn, or we would clear the new turn's lock and run two turns on the
+		// same transcript.
+		if (runningTurns.get(sessionId)?.turn_id !== claimedTurnId) return;
 		if (!target) {
-			if (runningTurns.get(sessionId)?.turn_id === claimedTurnId) {
-				runningTurns.delete(sessionId);
-				notifyTurnChange();
-			}
+			runningTurns.delete(sessionId);
+			notifyTurnChange();
 			return;
 		}
 		try {
 			await applyTurnSettings(target, body);
-			// Reuse the holder claimed before the first await only if it still owns the
-			// lock. A new `/chat` or `/chat/stop` may have replaced or released it while
-			// settings were loading; starting now would create an untracked orphan turn.
+			// Settings loading is another await; recheck that our claim still owns the
+			// lock before beginTurn, for the same reason as above.
 			if (runningTurns.get(sessionId)?.turn_id !== claimedTurnId) return;
 			const turn = beginTurn(target, body, {
 				abortOnDetach: true,
