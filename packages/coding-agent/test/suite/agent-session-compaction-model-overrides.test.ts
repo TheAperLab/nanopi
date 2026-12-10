@@ -166,13 +166,13 @@ describe("AgentSession compaction model overrides", () => {
 		const harness = await createHarness({
 			models: [
 				{ id: "small", contextWindow: 4000 },
-				{ id: "big", contextWindow: 10000 },
+				{ id: "big", contextWindow: 6000 },
 			],
 			tools: [],
 			settings: {
 				compaction: {
 					reserveTokens: 10,
-					modelOverrides: { "faux/big": { reserveTokens: 8000, keepRecentTokens: 150 } },
+					modelOverrides: { "faux/big": { reserveTokens: 3000, keepRecentTokens: 150 } },
 				},
 			},
 			modules: [
@@ -191,12 +191,15 @@ describe("AgentSession compaction model overrides", () => {
 			],
 		});
 		harnesses.push(harness);
-		seedHistory(harness, 2500);
+		// The same usage stays below small's threshold but exceeds big's with its override,
+		// whose reserve cannot exceed half the context window.
+		const historyTokens = 3500;
+		seedHistory(harness, historyTokens);
 		harness.setResponses([fauxAssistantMessage("small response"), fauxAssistantMessage("big response")]);
 		await harness.session.prompt("continue on small");
 		expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
 		// Retain usage from the small model: the next check must use the active big model's policy.
-		seedHistory(harness, 2500);
+		seedHistory(harness, historyTokens);
 		await harness.session.setModel(harness.getModel("big")!);
 		await harness.session.prompt("continue on big");
 		expect(harness.eventsOfType("compaction_end")).toHaveLength(1);
