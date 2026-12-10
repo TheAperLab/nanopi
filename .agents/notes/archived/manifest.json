@@ -3,9 +3,12 @@
   "files": {
     "archived/bug-fix/2026-10-15-drop-todo-count-from-composer-corner.md": "sha256:9fded5283264d4a2bff7237c023f111c49a64e2f275dd5a5aee5187dd59fcc6e",
     "archived/bug-fix/2026-10-19-push-protection-mirror-diverges-main.md": "sha256:e2b3b08d7f5c71bf7f739eee3c297ef0d6da5a1b0b7d9735c28f9515236f2946",
+    "archived/bug-fix/2026-11-13-qoder-checkin-client-id.md": "sha256:cf7253bc8a3b938fb59feee8a7385c734f214aa19ef3e4be0d56fee9679485b7",
+    "archived/bug-fix/2026-11-13-qoder-checkin-reports-its-evidence.md": "sha256:2b84c50abc4d022d2b510d04693c4148f1270350cd81584f6e0672b1cb78ea99",
     "archived/bug-fix/2026-12-01-read-history-rows-do-not-replay.md": "sha256:e094069e3dcb068b65476e75502847d7df420df7bf1d91248e5b82126f9ac10a",
     "archived/bug-fix/2026-12-01-skill-reads-leave-no-exploring-row.md": "sha256:3f0365316087adee2832c3c75c9b004beb5544284fae3dda995f44cea6a54602",
     "archived/feature/2026-10-11-pi-ui-gradient-editor-menu-above.md": "sha256:a53967d8db4a5d17eeff351f16d4b3dea2b41bc1cf81c6e0f4d337cc728a0cca",
+    "archived/feature/2026-11-13-qoder-login-carries-the-checkin-caveat.md": "sha256:ef36b9f07d48d344f0cda1988c31b8aaacf18c803858604ef5a310eff8b4af25",
     "archived/process/2026-11-06-biome-schema-follows-renovate.md": "sha256:6348dfb00c67489d9be631cf4ef460ccd0d3096a47b9f2f1d32b059a438ac8d6",
     "archived/simplification/2026-11-27-remove-qoder-oauth-login.md": "sha256:dea106d77babccdb1cdf648e1e5588f17e36d409e5bf043593e777f196285bd7"
   }

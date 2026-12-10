@@ -1,6 +1,7 @@
 # Agent Note: 签到的 clienttype 跟着抓包版本走，不再各自硬编码
 
 Status: implemented
+Archived: 2026-12-10
 
 ## Problem
 
