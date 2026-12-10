@@ -83,7 +83,7 @@ import { assertValidSessionId, SessionManager } from "./core/session-manager.ts"
 import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
+import { hasTrustRequiringProjectResources, isMcpModuleConfigured, ProjectTrustStore } from "./core/trust-manager.ts";
 import { runMigrations, showDeprecationWarnings } from "./migrations.ts";
 import { DEFAULT_WEBUI_PORT, InteractiveMode, runPrintMode, runRpcMode, runWebuiMode } from "./modes/index.ts";
 import { initTheme } from "./modes/interactive/theme/theme.ts";
@@ -737,6 +737,7 @@ export async function main(args: string[], options?: MainOptions) {
 	const builtinModules = requestedModules
 		? enabledModules().filter((module) => requestedModules.has(module.name))
 		: enabledModules();
+	const modules = [...builtinModules, ...(options?.modules ?? [])];
 	const offlineMode = args.includes("--offline") || isTruthyEnvFlag(process.env.NANOPI_OFFLINE);
 	if (offlineMode) {
 		process.env.NANOPI_OFFLINE = "1";
@@ -906,12 +907,13 @@ export async function main(args: string[], options?: MainOptions) {
 
 	const trustStore = new ProjectTrustStore(agentDir);
 	const sessionCwd = sessionManager.getCwd();
+	const mcpEnabledAtStartup = isMcpModuleConfigured({ modules }, startupSettingsManager.getGlobalSettings());
 	// Only an explicit saved rejection can suppress implicit trust on reload; an auto-trusted
 	// session looks exactly like a never-decided one to the trust store.
 	const savedReloadTrustDecision = trustStore.get(sessionCwd);
 	const autoTrustOnReloadCwd =
 		parsed.projectTrustOverride === undefined &&
-		!hasTrustRequiringProjectResources(sessionCwd) &&
+		!hasTrustRequiringProjectResources(sessionCwd, agentDir, mcpEnabledAtStartup) &&
 		savedReloadTrustDecision !== false
 			? sessionCwd
 			: undefined;
@@ -930,7 +932,9 @@ export async function main(args: string[], options?: MainOptions) {
 		const isInitialRuntime = sessionStartEvent === undefined;
 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
 		const cachedProjectTrust = projectTrustByCwd.get(cwd);
-		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
+		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+		const mcpEnabled = isMcpModuleConfigured({ modules }, runtimeSettingsManager.getGlobalSettings());
+		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd, agentDir, mcpEnabled);
 		const shouldResolveProjectTrust =
 			parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
 		const projectTrusted = shouldResolveProjectTrust
@@ -938,10 +942,7 @@ export async function main(args: string[], options?: MainOptions) {
 			: (cachedProjectTrust ??
 				parsed.projectTrustOverride ??
 				(!hasTrustRequiringResources || trustStore.get(cwd) === true));
-		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
-		// Read the switch here, not once at startup: a resumed session can run in
-		// another project, whose trusted settings must decide its module set.
-		const disabledModules = runtimeSettingsManager.getSettings().modules?.disabled ?? [];
+		runtimeSettingsManager.setProjectTrusted(projectTrusted);
 		// The flags are an override on top of settings.json, so `--hot` turns the
 		// watcher on for this run only and `--no-hot` turns it off the same way.
 		if (parsed.hot !== undefined || parsed.noHot !== undefined) {
@@ -958,7 +959,9 @@ export async function main(args: string[], options?: MainOptions) {
 						resolveProjectTrust: async ({ modulesResult }) => {
 							const trusted = await resolveProjectTrusted({
 								cwd,
+								agentDir,
 								trustStore,
+								mcpEnabled,
 								trustOverride: parsed.projectTrustOverride,
 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
 								modulesResult,
@@ -978,8 +981,7 @@ export async function main(args: string[], options?: MainOptions) {
 					}
 				: undefined,
 			resourceLoaderOptions: {
-				modules: [...builtinModules, ...(options?.modules ?? [])],
-				disabledModules: [...disabledModules],
+				modules,
 				additionalSkillPaths: resolvedSkillPaths,
 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
 				noSkills: parsed.noSkills,
@@ -1147,7 +1149,7 @@ export async function main(args: string[], options?: MainOptions) {
 		await runRpcMode(runtime);
 	} else if (appMode === "webui") {
 		printTimings();
-		await runWebuiMode(runtime, { port: webuiPort });
+		await runWebuiMode(runtime, { port: webuiPort, projectTrustOverride: parsed.projectTrustOverride });
 	} else if (appMode === "interactive") {
 		const interactiveMode = new InteractiveMode(runtime, {
 			migratedProviders,

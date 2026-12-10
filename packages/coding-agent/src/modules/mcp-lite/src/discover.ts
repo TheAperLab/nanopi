@@ -37,7 +37,7 @@ export interface DiscoverySource {
 	label: string;
 	file: string;
 	format: ConfigFormat;
-	/** Project sources are skipped when discovery is restricted to global scope. */
+	/** Project sources depend on the workspace. */
 	scope: "global" | "project";
 }
 
@@ -46,7 +46,7 @@ export interface DiscoveryOptions {
 	home: string;
 	/** Values merged into the process env before `${VAR}` expansion. */
 	env?: Record<string, string | undefined>;
-	/** Restrict to global (user-level) files; project files can start arbitrary commands. */
+	/** Restrict automatic discovery to global files. Explicit includes still apply. */
 	globalOnly?: boolean;
 	/** Extra files copied verbatim from the config (`discovery.include`). */
 	include?: string[];
@@ -76,15 +76,15 @@ function descriptor(label: string, file: string, format: ConfigFormat, scope: "g
 
 /** The paths every client actually uses, in ascending precedence. */
 export function discoverySources(home: string, cwd: string): DiscoverySource[] {
-	const appData = process.env.APPDATA;
-	const xdgConfig = process.env.XDG_CONFIG_HOME ?? path.join(home, ".config");
+	const appData = path.resolve(home, process.env.APPDATA || "AppData/Roaming");
+	const xdgConfig = path.resolve(home, process.env.XDG_CONFIG_HOME || ".config");
 	return [
-		descriptor("claude-desktop", path.join(appData ?? path.join(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
+		descriptor("claude-desktop", path.join(appData, "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
 		descriptor("claude-desktop", path.join(home, ".config", "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
 		descriptor("claude-desktop", path.join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
 		descriptor("cursor", path.join(home, ".cursor", "mcp.json"), "mcpServers", "global"),
 		descriptor("windsurf", path.join(home, ".codeium", "windsurf", "mcp_config.json"), "mcpServers", "global"),
-		descriptor("vscode", path.join(appData ?? "", "Code", "User", "mcp.json"), "vs-mcp", "global"),
+		descriptor("vscode", path.join(appData, "Code", "User", "mcp.json"), "vs-mcp", "global"),
 		descriptor("vscode", path.join(xdgConfig, "Code", "User", "mcp.json"), "vs-mcp", "global"),
 		descriptor("vscode", path.join(home, "Library", "Application Support", "Code", "User", "mcp.json"), "vs-mcp", "global"),
 		descriptor("codex", path.join(home, ".codex", "config.toml"), "mcp.servers", "global"),
@@ -97,6 +97,31 @@ export function discoverySources(home: string, cwd: string): DiscoverySource[] {
 		descriptor("project", path.join(cwd, ".codex", "config.toml"), "mcp.servers", "project"),
 		descriptor("project", path.join(cwd, ".agents", "mcp.json"), "mcpServers", "project"),
 	];
+}
+
+function* availableDiscoverySources(options: DiscoveryOptions): Iterable<DiscoverySource> {
+	if (!options.enabled) return;
+	const excluded = new Set((options.exclude ?? []).map((entry) => path.resolve(options.cwd, entry)));
+	const seenFiles = new Set<string>();
+	const candidates = [
+		...discoverySources(options.home, options.cwd).filter((source) => !options.globalOnly || source.scope === "global"),
+		...(options.include ?? []).map((entry) =>
+			descriptor("config", path.resolve(options.cwd, entry), "mcpServers", path.isAbsolute(entry) ? "global" : "project"),
+		),
+	];
+	for (const source of candidates) {
+		const file = path.resolve(source.file);
+		if (excluded.has(file) || seenFiles.has(file) || !existsSync(file)) continue;
+		seenFiles.add(file);
+		yield source;
+	}
+}
+
+export function hasProjectDiscoveryFiles(options: DiscoveryOptions): boolean {
+	for (const source of availableDiscoverySources(options)) {
+		if (source.scope === "project") return true;
+	}
+	return false;
 }
 
 /** `${VAR}` and `${VAR:-default}` expansion; an unknown variable keeps the literal text. */
@@ -292,22 +317,10 @@ function readServers(source: DiscoverySource, env: Record<string, string | undef
  */
 export function discoverServers(options: DiscoveryOptions): DiscoveryResult {
 	const result: DiscoveryResult = { servers: [], sources: [], problems: [] };
-	if (!options.enabled) return result;
 	const env = { ...process.env, ...(options.env ?? {}) };
-	const excluded = new Set((options.exclude ?? []).map((entry) => path.resolve(options.cwd, entry)));
-	const seenFiles = new Set<string>();
-
-	const candidates: DiscoverySource[] = [
-		...discoverySources(options.home, options.cwd).filter((source) => options.globalOnly !== true || source.scope === "global"),
-		...(options.include ?? []).map((entry) => descriptor("config", path.resolve(options.cwd, entry), "mcpServers", "project")),
-	];
 
 	const merged = new Map<string, DiscoveredServer>();
-	for (const source of candidates) {
-		const file = path.resolve(source.file);
-		if (excluded.has(file) || seenFiles.has(file)) continue;
-		if (!existsSync(file)) continue;
-		seenFiles.add(file);
+	for (const source of availableDiscoverySources(options)) {
 		let servers: Map<string, unknown>;
 		try {
 			servers = readServers(source, env);

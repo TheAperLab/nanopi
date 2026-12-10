@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as mcpConfig from "../src/modules/mcp-lite/src/config.ts";
 import mcpLiteExtension from "../src/modules/mcp-lite/src/index.ts";
 
 const temps: string[] = [];
@@ -23,7 +24,7 @@ interface Harness {
 	start: () => Promise<void>;
 }
 
-function harness(agentDir: string, cwd: string, initialActive: string[]): Harness {
+function harness(agentDir: string, cwd: string, initialActive: string[], projectTrusted = true): Harness {
 	const active = [...initialActive];
 	const registered: string[] = [];
 	const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
@@ -53,7 +54,7 @@ function harness(agentDir: string, cwd: string, initialActive: string[]): Harnes
 			// Poll up to a few seconds instead of sleeping one fixed turn.
 			await handlers.session_start?.(
 				{ type: "session_start", reason: "startup" },
-				{ cwd, getAgentDir: () => agentDir },
+				{ cwd, getAgentDir: () => agentDir, isProjectTrusted: () => projectTrusted },
 			);
 			for (let attempt = 0; attempt < 300 && registered.length <= 1; attempt++) {
 				await new Promise((resolve) => setTimeout(resolve, 20));
@@ -118,11 +119,13 @@ describe("mcp-lite tool registration", () => {
 		const cwd = join(dir, "project");
 		mkdirSync(agentDir, { recursive: true });
 		mkdirSync(cwd, { recursive: true });
-		writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: {} }));
+		writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ discovery: { mode: "off" } }));
 
-		const client = harness(agentDir, cwd, ["read", "bash"]);
+		const loadConfig = vi.spyOn(mcpConfig, "loadMcpConfig");
+		const client = harness(agentDir, cwd, ["read", "bash"], false);
 		await client.start();
 
+		expect(loadConfig).toHaveBeenCalledWith(cwd, { agentDir, includeProject: false });
 		expect(client.active).toEqual(["read", "bash"]);
 	});
 });

@@ -73,6 +73,9 @@ Status: implemented
 `trusted` 取 `settingsManager.isProjectTrusted()`，未信任的项目把自己的
 `.nanopi/mcp.json` 记进 `blocked`。
 
+设置页也使用当前工作区实际加载的模块判断可用性。原因字段和切换目录时的配置读取见
+[WebUI workspace module settings](2026-12-10-webui-workspace-module-settings.md)。
+
 不从 HTTP 处理器里真去 `connect()`：那会给设置页每次渲染拉起一堆进程，而且没有
 人等着它们。设置页新增 `available === false` 分支，写「此构建不含 MCP」而不是
 「还没有 MCP 服务器」。

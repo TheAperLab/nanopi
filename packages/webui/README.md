@@ -87,11 +87,12 @@ transcript.
 `/live` is not part of this client and no longer exists on the backend: the
 `?sync=1` transport has no caller here, so `/live`, `/live/mcp/trust`,
 `/tunnel/status`, `/fs/search` and `/model-profiles` were deleted rather than
-answered with stubs (#595). `GET /mcp/status` reads the `mcp-lite`
-configuration (it does not connect anything), and reports `available: false`
-when the build excludes that module; `POST /cd` moves the runtime's sessions to
-another directory inside the workspace and answers with the directory it
-actually opened.
+answered with stubs (#595). `GET /mcp/status` lists the current workspace's
+`mcp-lite` configuration without connecting to servers. When
+`available: false`, `unavailable_reason` is `not_built` for builds without the
+module or `not_loaded` when the workspace runtime skipped it. `POST /cd` moves the
+runtime's sessions to another directory inside the workspace and returns the
+directory it opened.
 
 Two routes answer without doing work, and both say so in the body rather than
 by failing: `POST /command` reports that slash commands stay in the CLI, and

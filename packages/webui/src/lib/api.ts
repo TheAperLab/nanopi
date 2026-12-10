@@ -870,15 +870,17 @@ export interface McpServerInfo {
 }
 
 export interface McpStatusInfo {
-	/** False when the build excludes the mcp-lite module; the server list is then meaningless. */
+	/** True when the workspace loaded or is configured to load mcp-lite. */
 	available: boolean;
+	unavailable_reason?: "not_built" | "not_loaded";
 	servers: McpServerInfo[];
 	trusted?: boolean;
 	blocked?: string[];
 }
 
-export async function getMcpStatus(): Promise<McpStatusInfo> {
-	const response = await fetch("/mcp/status", { headers: authHeaders() });
+export async function getMcpStatus(projectHash?: string): Promise<McpStatusInfo> {
+	const query = projectHash ? `?${new URLSearchParams({ project_hash: projectHash })}` : "";
+	const response = await fetch(`/mcp/status${query}`, { headers: authHeaders() });
 	return readJson<McpStatusInfo>(response);
 }
 

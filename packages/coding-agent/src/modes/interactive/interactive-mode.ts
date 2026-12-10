@@ -137,7 +137,11 @@ import { builtinSlashCommands } from "../../core/slash-commands.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
+import {
+	hasTrustRequiringProjectResources,
+	isMcpModuleConfigured,
+	ProjectTrustStore,
+} from "../../core/trust-manager.ts";
 import { getKnownPromptTokens, getUsageCostBreakdown } from "../../core/usage-totals.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
@@ -3746,8 +3750,14 @@ export class InteractiveMode {
 		}
 	}
 
+	private hasTrustRequiringResources(): boolean {
+		const { agentDir, resourceLoaderOptions } = this.runtimeHost.services;
+		const mcpEnabled = isMcpModuleConfigured(resourceLoaderOptions, this.settingsManager.getGlobalSettings());
+		return hasTrustRequiringProjectResources(this.sessionManager.getCwd(), agentDir, mcpEnabled);
+	}
+
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
+		if (this.settingsManager.isProjectTrusted() || !this.hasTrustRequiringResources()) {
 			return;
 		}
 
@@ -4847,7 +4857,7 @@ export class InteractiveMode {
 		if (this.autoTrustOnReloadCwd !== cwd) {
 			return false;
 		}
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
+		if (!this.settingsManager.isProjectTrusted() || !this.hasTrustRequiringResources()) {
 			return false;
 		}
 
