@@ -480,11 +480,161 @@ describe("webui per-session turn lock (#601)", () => {
 				]);
 				break;
 			}
-			if (Date.now() > deadline) throw new Error(`queued replies missing after ${faux.state.callCount} faux calls`);
+			if (Date.now() > deadline) {
+				throw new Error(
+					`queued replies missing after ${faux.state.callCount} faux calls: ${JSON.stringify(messages)}`,
+				);
+			}
 			await delay(50);
 		}
 		expect(faux.state.callCount).toBe(3);
 		await untilActive((turns) => turns.length === 0);
+	});
+
+	it("keeps the lock from dequeue until a queued turn starts (#1026)", async () => {
+		const session = await createSession();
+		const releaseFirst = Promise.withResolvers<void>();
+		const releaseSetup = Promise.withResolvers<void>();
+		faux.setResponses([
+			async () => {
+				await releaseFirst.promise;
+				return fauxAssistantMessage("first reply");
+			},
+			fauxAssistantMessage("queued reply"),
+			fauxAssistantMessage("later reply"),
+		]);
+		const originalSetModel = AgentSession.prototype.setModel;
+		const setModel = vi.spyOn(AgentSession.prototype, "setModel");
+		setModel.mockImplementation(async function (this: AgentSession, model: Parameters<AgentSession["setModel"]>[0]) {
+			if (model.id === "alpha") await releaseSetup.promise;
+			return originalSetModel.call(this, model);
+		});
+
+		let first: Response;
+		try {
+			first = await openTurn({ message: "first", session_id: session, request_id: "turn-a" });
+			expect(first.status).toBe(200);
+			await untilActive((turns) => turns.length === 1);
+			const queued = await api("/chat", {
+				method: "POST",
+				body: JSON.stringify({
+					message: "queued",
+					session_id: session,
+					request_id: "queued-1",
+					queue: true,
+					provider: "faux/alpha",
+				}),
+			});
+			expect(queued.status).toBe(200);
+			expect(queued.body).toEqual({ queued: true, position: 1 });
+			releaseFirst.resolve();
+			await first.text();
+			await untilActive((turns) => turns.some((turn) => turn.turn_id === "queued-1"));
+			// The queued turn claimed the lock before resolving its model settings.
+			// A fresh request must park behind it, not start and consume the next reply.
+			const later = await api("/chat", {
+				method: "POST",
+				body: JSON.stringify({
+					message: "later",
+					session_id: session,
+					request_id: "turn-b",
+					queue: true,
+				}),
+			});
+			expect(later.status).toBe(200);
+			expect(later.body).toEqual({ queued: true, position: 1 });
+		} finally {
+			releaseSetup.resolve();
+			releaseFirst.resolve();
+		}
+		await first.text().catch(() => {});
+
+		const deadline = Date.now() + 5_000;
+		for (;;) {
+			const detail = await api(`/projects/fixture/sessions/${session}`);
+			const messages = detail.body.messages as { role: string; content: string }[];
+			if (messages.at(-1)?.content === "later reply") {
+				expect(messages.map(({ role, content }) => [role, content])).toEqual([
+					["user", "seed"],
+					["user", "first"],
+					["assistant", "first reply"],
+					["user", "queued"],
+					["assistant", "queued reply"],
+					["user", "later"],
+					["assistant", "later reply"],
+				]);
+				break;
+			}
+			if (Date.now() > deadline) {
+				throw new Error(
+					`queued replies missing after ${faux.state.callCount} faux calls: ${JSON.stringify(messages)}`,
+				);
+			}
+			await delay(50);
+		}
+		expect(faux.state.callCount).toBe(3);
+		await untilActive((turns) => turns.length === 0);
+	});
+
+	it("does not start a queued turn whose claim was replaced while settings load (#1044)", async () => {
+		const session = await createSession();
+		const releaseFirst = Promise.withResolvers<void>();
+		const releaseSetup = Promise.withResolvers<void>();
+		const setupReached = Promise.withResolvers<void>();
+		faux.setResponses([
+			async () => {
+				await releaseFirst.promise;
+				return fauxAssistantMessage("first reply");
+			},
+			fauxAssistantMessage("never runs"),
+		]);
+		const originalSetModel = AgentSession.prototype.setModel;
+		vi.spyOn(AgentSession.prototype, "setModel").mockImplementation(async function (
+			this: AgentSession,
+			model: Parameters<AgentSession["setModel"]>[0],
+		) {
+			// Only the queued turn asks for a provider; hold it inside applyTurnSettings,
+			// after the lock was claimed but before beginTurn.
+			if (model.id === "alpha" && this.sessionId === session) {
+				setupReached.resolve();
+				await releaseSetup.promise;
+			}
+			return originalSetModel.call(this, model);
+		});
+
+		let first: Response;
+		try {
+			first = await openTurn({ message: "first", session_id: session, request_id: "turn-a" });
+			expect(first.status).toBe(200);
+			await untilActive((turns) => turns.length === 1);
+			const queued = await api("/chat", {
+				method: "POST",
+				body: JSON.stringify({
+					message: "queued",
+					session_id: session,
+					request_id: "queued-1",
+					queue: true,
+					provider: "faux/alpha",
+				}),
+			});
+			expect(queued.status).toBe(200);
+			releaseFirst.resolve();
+			await first.text();
+			// The queued claim is live while its settings are loading.
+			await setupReached.promise;
+			await untilActive((turns) => turns.some((turn) => turn.turn_id === "queued-1"));
+
+			// A stop before the turn starts releases the claimed holder. When setModel
+			// resumes, startTurnFor must not call beginTurn with the stale turn id.
+			await api("/chat/stop-all", { method: "POST" });
+			releaseSetup.resolve();
+			await delay(100);
+			expect((await api("/chat/active")).body).toEqual([]);
+			expect(faux.state.callCount).toBe(1);
+		} finally {
+			releaseFirst.resolve();
+			releaseSetup.resolve();
+		}
 	});
 
 	it("stops every running turn through /chat/stop-all", async () => {

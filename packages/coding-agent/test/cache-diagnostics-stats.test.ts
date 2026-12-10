@@ -2,7 +2,7 @@ import { type CacheChangeReason, type CacheTelemetry, calculateCost, type Model,
 import { describe, expect, it, vi } from "vitest";
 import { CacheStatsIndex, computeCacheStats, estimateCacheMiss, getWarmHitRate } from "../src/core/cache-stats.ts";
 import type { SessionEntry, SessionMessageEntry } from "../src/core/session-store.ts";
-import { combineUsage, getKnownPromptTokens } from "../src/core/usage-totals.ts";
+import { combineUsage, getKnownPromptTokens, hasKnownZeroCacheRead } from "../src/core/usage-totals.ts";
 
 function telemetry(primaryReason: CacheChangeReason = "none", overrides: Partial<CacheTelemetry> = {}): CacheTelemetry {
 	return {
@@ -41,6 +41,23 @@ function usage(overrides: Partial<Usage> = {}): Usage {
 		...overrides,
 	};
 }
+
+describe("known zero cache reads", () => {
+	it("separates a reported zero read from a write-only proxy response", () => {
+		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheReported: true, cacheUnknown: 0 }))).toBe(true);
+		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheReported: true }))).toBe(false);
+		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheWrite: 128, cacheReported: true, cacheUnknown: 0 }))).toBe(
+			true,
+		);
+		expect(
+			hasKnownZeroCacheRead(usage({ input: 128, cacheWrite: 128, cacheReported: true, cacheUnknown: 128 })),
+		).toBe(false);
+		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheReported: false, cacheUnknown: 0 }))).toBe(false);
+		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheRead: 1, cacheReported: true, cacheUnknown: 0 }))).toBe(
+			false,
+		);
+	});
+});
 
 const timestamp = "2026-11-01T00:00:00.000Z";
 

@@ -135,38 +135,70 @@ describe("AgentSession in-context compaction", () => {
 		expect(result.usage?.cache?.scopeHash).toBeUndefined();
 	});
 
-	it.each([true, false])(
-		"records prefix_mismatch for a zero read only when the split is reported (%s)",
-		async (reported) => {
-			const harness = await createInContextHarness();
-			harnesses.push(harness);
-			await runConversation(harness);
-			const inner = harness.session.agent.streamFunction;
-			harness.session.agent.streamFunction = async (model, context, options) => {
-				const stream = await inner(model, context, options);
-				if (options?.toolChoice === "none") {
-					const response = await stream.result();
-					const usage = response.usage;
-					usage.input += usage.cacheRead + usage.cacheWrite;
-					usage.cacheRead = 0;
-					usage.cacheWrite = 0;
-					usage.cacheReported = reported;
-					usage.cacheUnknown = reported ? 0 : usage.input;
-				}
-				return stream;
-			};
-			harness.appendResponses([fauxAssistantMessage("usable summary")]);
-			const result = await harness.session.compact();
-			expect(result.summary).toContain("usable summary");
-			expect(getInContextCompactionOutcome(result.details)).toEqual({
-				status: "used",
-				prefixMatch: true,
-				...(reported ? { cache: "prefix_mismatch" } : {}),
-			});
-			const entry = harness.sessionManager.getEntries().findLast((item) => item.type === "compaction");
-			expect(entry?.usage?.cache?.primaryReason).toBe(reported ? "context_reset" : "unknown_split");
+	it.each([
+		{
+			reported: true,
+			unknown: 0,
+			writeOnly: false,
+			label: "a reported zero read",
+			mismatch: true,
+			reason: "context_reset",
 		},
-	);
+		{
+			reported: true,
+			unknown: 120,
+			writeOnly: true,
+			label: "only a cache write with explicit unknown",
+			mismatch: false,
+			reason: "unknown_split",
+		},
+		{
+			reported: true,
+			unknown: undefined,
+			writeOnly: true,
+			label: "only a cache write with no read count",
+			mismatch: false,
+			reason: "context_reset",
+		},
+		{
+			reported: false,
+			unknown: 120,
+			writeOnly: false,
+			label: "an unreported split",
+			mismatch: false,
+			reason: "unknown_split",
+		},
+	])("records prefix_mismatch only for $label", async ({ reported, unknown, writeOnly, mismatch, reason }) => {
+		const harness = await createInContextHarness();
+		harnesses.push(harness);
+		await runConversation(harness);
+		const inner = harness.session.agent.streamFunction;
+		harness.session.agent.streamFunction = async (model, context, options) => {
+			const stream = await inner(model, context, options);
+			if (options?.toolChoice === "none") {
+				const response = await stream.result();
+				const usage = response.usage;
+				const input = usage.input + usage.cacheRead + usage.cacheWrite;
+				usage.input = writeOnly ? 0 : input;
+				usage.cacheRead = 0;
+				usage.cacheWrite = writeOnly ? usage.input : 0;
+				usage.cacheReported = reported;
+				if (unknown !== undefined) usage.cacheUnknown = unknown === 0 ? 0 : input;
+				else delete usage.cacheUnknown;
+			}
+			return stream;
+		};
+		harness.appendResponses([fauxAssistantMessage("usable summary")]);
+		const result = await harness.session.compact();
+		expect(result.summary).toContain("usable summary");
+		expect(getInContextCompactionOutcome(result.details)).toEqual({
+			status: "used",
+			prefixMatch: true,
+			...(mismatch ? { cache: "prefix_mismatch" } : {}),
+		});
+		const entry = harness.sessionManager.getEntries().findLast((item) => item.type === "compaction");
+		expect(entry?.usage?.cache?.primaryReason).toBe(reason);
+	});
 
 	it("repeats the forced system prompt of the last run after the run ends", async () => {
 		const forced = "Forced prompt from before_agent_start.";

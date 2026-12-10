@@ -31,6 +31,16 @@ export function cacheUnknownTokens(usage: Usage): number {
 	return usage.cacheUnknown ?? (hasReportedCache(usage) ? 0 : usage.input);
 }
 
+/**
+ * Whether the response reported an explicit zero cache read. A reported write with
+ * no read count leaves input unknown, even though `cacheUnknownTokens()` falls back
+ * to 0 for a reported split. Only an explicit `cacheUnknown === 0` proves the split
+ * was complete.
+ */
+export function hasKnownZeroCacheRead(usage: Usage): boolean {
+	return hasReportedCache(usage) && usage.cacheUnknown === 0 && usage.cacheRead === 0;
+}
+
 export function getKnownPromptTokens(totals: UsageTotals): number {
 	return totals.input + totals.cacheRead + totals.cacheWrite - totals.cacheUnknown;
 }

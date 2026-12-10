@@ -1690,7 +1690,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	function beginTurn(
 		target: AgentSessionRuntime,
 		body: ChatRequestBody,
-		opts: { abortOnDetach: boolean; turnId: string },
+		opts: { abortOnDetach: boolean; turnId: string; onFinish?: () => void },
 	): WebuiTurn {
 		const session = target.session;
 		const startedAt = Date.now();
@@ -1898,11 +1898,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// Wake `/chat/active` long polls: the snapshot they are parked on changed.
 			notifyTurnChange();
 			endTurn();
-			// The lock is gone and this turn is settled, so a prompt queued for
-			// this session can start. `runDetached` was never called by any
-			// transport; release here instead so no queue path depends on a
-			// reader existing.
-			releaseQueuedTurn();
+			opts.onFinish?.();
 		};
 
 		const images: ImageContent[] | undefined = body.images?.map((image) => ({
@@ -2028,14 +2024,22 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * The queued prompt has nobody attached: its reporter already got its answer, and
 	 * the turn it starts writes into the transcript, which is where the user reads it.
 	 */
-	function releaseQueuedTurn(): void {
-		const index = chatQueue.findIndex((entry) => !runningTurns.has(entry.sessionId));
+	async function releaseQueuedTurn(sessionId?: string): Promise<void> {
+		const index = chatQueue.findIndex(
+			(entry) => (sessionId === undefined || entry.sessionId === sessionId) && !runningTurns.has(entry.sessionId),
+		);
 		if (index === -1) return;
 		const [next] = chatQueue.splice(index, 1);
 		if (!next) return;
-		void startTurnFor(next.sessionId, next.body).catch(() => {
-			/* the producer is gone; the transcript keeps what ran */
-		});
+		const holder = claimTurn(next.sessionId, next.body);
+		try {
+			await startTurnFor(next.sessionId, next.body, holder.turn_id);
+		} catch {
+			// startTurnFor already released the claimed turn.
+		}
+		// A later queued prompt stays in chatQueue until this turn settles, so it
+		// cannot start a second run on the same session while this one is loading.
+		await releaseQueuedTurn(next.sessionId);
 	}
 
 	/** Resolve the launch session, a reserved first turn, or a saved session. */
@@ -2104,17 +2108,90 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const turnId = body.request_id ?? randomBytes(8).toString("hex");
 		runningTurns.set(key, { turn_id: turnId, session_id: key, started_at: Date.now() });
 		notifyTurnChange();
-		const turn = beginTurn(target, body, { abortOnDetach: true, turnId });
+		const turn = beginTurn(target, body, {
+			abortOnDetach: true,
+			turnId,
+			onFinish: () => {
+				void releaseQueuedTurn(key);
+			},
+		});
 		runningTurnObjects.set(key, turn);
 		return turn;
 	}
 
-	/** Send a queued prompt only to the session it was queued for. */
-	async function startTurnFor(sessionId: string, body: ChatRequestBody): Promise<void> {
+	/**
+	 * Claim the lock before the first await. A queued prompt has to load its runtime
+	 * and apply its model settings; a new `/chat` arriving in that gap must see the
+	 * turn as busy and queue behind it instead of starting and stealing the lock.
+	 */
+	function claimTurn(key: string, body: ChatRequestBody): TurnHolder {
+		const holder: TurnHolder = {
+			turn_id: body.request_id ?? randomBytes(8).toString("hex"),
+			session_id: key,
+			started_at: Date.now(),
+		};
+		runningTurns.set(key, holder);
+		notifyTurnChange();
+		return holder;
+	}
+
+	/** Run a queued prompt on the session it was queued for, under the lock taken by the producer. */
+	async function startTurnFor(sessionId: string, body: ChatRequestBody, claimedTurnId: string): Promise<void> {
 		const target = await runtimeFor(sessionId);
-		if (!target) return;
-		await applyTurnSettings(target, body);
-		startTurnOn(target, target.session.sessionId, body);
+		// The claim was taken before this first await. A new `/chat` or `/chat/stop`
+		// may have replaced or released the holder while the runtime was loading. In
+		// that case the lock now belongs to someone else: leave it alone and do not
+		// start a turn, or we would clear the new turn's lock and run two turns on the
+		// same transcript.
+		const holder = runningTurns.get(sessionId);
+		if (holder?.turn_id !== claimedTurnId) return;
+		if (!target) {
+			runningTurns.delete(sessionId);
+			notifyTurnChange();
+			return;
+		}
+		// `runtimeFor` can resolve an alias to the runtime's canonical id. `beginTurn`
+		// keys the lock and `onFinish` on `target.session.sessionId`, so re-key the
+		// claim before starting or a later queued turn never dequeues.
+		const canonicalId = target.session.sessionId;
+		if (canonicalId !== sessionId) {
+			if (runningTurns.has(canonicalId)) {
+				// A turn with the canonical id took the lock during the lookup. Requeue
+				// rather than overwrite it and run two turns on one transcript.
+				runningTurns.delete(sessionId);
+				chatQueue.push({ sessionId: canonicalId, body });
+				notifyTurnChange();
+				return;
+			}
+			runningTurns.delete(sessionId);
+			runningTurns.set(canonicalId, {
+				turn_id: claimedTurnId,
+				session_id: canonicalId,
+				started_at: holder.started_at,
+			});
+			notifyTurnChange();
+		}
+		try {
+			await applyTurnSettings(target, body);
+			// Settings loading is another await; recheck that our claim still owns the
+			// lock before beginTurn, for the same reason as above.
+			if (runningTurns.get(canonicalId)?.turn_id !== claimedTurnId) return;
+			const turn = beginTurn(target, body, {
+				abortOnDetach: true,
+				turnId: claimedTurnId,
+				onFinish: () => {
+					void releaseQueuedTurn(canonicalId);
+				},
+			});
+			runningTurnObjects.set(canonicalId, turn);
+		} catch (error) {
+			// No turn ever started: release the lock so the session is not wedged.
+			if (runningTurns.get(canonicalId)?.turn_id === claimedTurnId) {
+				runningTurns.delete(canonicalId);
+				notifyTurnChange();
+			}
+			throw error;
+		}
 	}
 
 	/** Stop lookup must not depend on the first user message having flushed to disk. */

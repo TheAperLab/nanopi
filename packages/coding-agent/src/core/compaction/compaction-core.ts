@@ -42,7 +42,7 @@ import { SETTINGS_DEFAULTS } from "../settings-defaults.ts";
 // The block `shouldCompact` and `prepareCompaction` take, declared next to the schema it comes from.
 // It used to be declared here as well, under the same name but a narrower shape.
 import type { CompactionSettings } from "../settings-schema.ts";
-import { cacheUnknownTokens, combineUsage, hasReportedCache } from "../usage-totals.ts";
+import { combineUsage, hasKnownZeroCacheRead } from "../usage-totals.ts";
 import { getPromptCacheTtlMs, priceTokens } from "./costs-core.ts";
 import { withCompactionRequestMetadata } from "./request-metadata-core.ts";
 import {
@@ -1572,7 +1572,7 @@ export async function compactInContext(
 
 	const { usage } = response;
 	const prefixMatch = expectedPrefix && usage.cache ? expectedPrefix === usage.cache.prefixHash : undefined;
-	const knownZeroRead = hasReportedCache(usage) && cacheUnknownTokens(usage) === 0 && usage.cacheRead === 0;
+	const knownZeroRead = hasKnownZeroCacheRead(usage);
 	const outcome: InContextCompactionOutcome = {
 		status: "used",
 		...(prefixMatch !== undefined ? { prefixMatch } : {}),
