@@ -2,13 +2,15 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPackageDir } from "../src/config.ts";
-import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import * as outputGuard from "../src/core/output-guard.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { main } from "../src/main.ts";
+import * as modes from "../src/modes/index.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 
 // Issue #595: the webui backend answered several endpoints with a fixed reply
@@ -18,7 +20,7 @@ import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 // The endpoints are driven over HTTP because the defects were in the wiring,
 // not in a helper.
 
-let runtime: AgentSessionRuntime | undefined;
+const mcpModule = { name: "mcp-lite", factory: () => {} };
 let root = "";
 let agentDir = "";
 let cwd = "";
@@ -48,15 +50,24 @@ async function writeAgentConfig(): Promise<void> {
 async function startWebui(): Promise<void> {
 	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
 	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
-	const services = await createAgentSessionServices({ cwd, agentDir, settingsManager });
+	const services = await createAgentSessionServices({
+		cwd,
+		agentDir,
+		settingsManager,
+		resourceLoaderOptions: { modules: [mcpModule] },
+	});
 	const model = services.modelRuntime.getModel("faux", "alpha");
 	if (!model) throw new Error("faux/alpha is missing from the test catalog");
 	const created = await createAgentSessionFromServices({ services, sessionManager, model, thinkingLevel: "off" });
-	runtime = await createAgentSessionRuntime(async () => ({ ...created, services, diagnostics: [] }), {
+	const runtime = await createAgentSessionRuntime(async () => ({ ...created, services, diagnostics: [] }), {
 		cwd,
 		agentDir,
 		sessionManager,
 	});
+	await waitForWebui(() => runWebuiMode(runtime, { port: 0, host: "127.0.0.1" }));
+}
+
+async function waitForWebui(launch: () => Promise<void>): Promise<void> {
 	const { port, printedToken } = await new Promise<{ port: number; printedToken: string }>((resolve, reject) => {
 		const original = console.log;
 		const timer = setTimeout(() => {
@@ -82,7 +93,11 @@ async function startWebui(): Promise<void> {
 				printedToken: new URL(open[1] as string).searchParams.get("token") ?? "",
 			});
 		};
-		void runWebuiMode(runtime as AgentSessionRuntime, { port: 0, host: "127.0.0.1" }).catch(() => {});
+		void launch().catch((error: unknown) => {
+			clearTimeout(timer);
+			console.log = original;
+			reject(error);
+		});
 	});
 	token = printedToken;
 	base = `http://127.0.0.1:${port}`;
@@ -115,14 +130,15 @@ beforeEach(async () => {
 	process.env.NANOPI_CODING_AGENT_DIR = agentDir;
 	// The catalog points at a closed port; a startup refresh would only add noise.
 	process.env.NANOPI_OFFLINE = "1";
+	vi.stubEnv("NANOPI_EXTENSIONS", "");
 	await writeAgentConfig();
-	await startWebui();
 });
 
 afterEach(() => {
 	// The server outlives each test (it listens until the process exits), exactly
-	// as in webui-run-mode.test.ts; the runtime is simply dropped.
-	runtime = undefined;
+	// as in webui-run-mode.test.ts.
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
 	if (previousOffline === undefined) delete process.env.NANOPI_OFFLINE;
@@ -130,6 +146,8 @@ afterEach(() => {
 });
 
 describe("webui /cd", () => {
+	beforeEach(startWebui);
+
 	it("answers with the directory it opened, not the launch directory", async () => {
 		const target = join(cwd, "nested");
 		await mkdir(target, { recursive: true });
@@ -154,17 +172,19 @@ describe("webui /cd", () => {
 });
 
 describe("webui /mcp/status", () => {
-	it("lists the servers mcp-lite would load instead of an empty list", async () => {
-		// Discovery is off so the files this machine has for other clients (Cursor,
-		// Claude, Codex) do not decide what the assertion sees.
+	beforeEach(async () => {
+		// Keep other MCP clients on the machine out of the fixture.
 		await writeFile(
 			join(agentDir, "mcp.json"),
 			JSON.stringify({
 				discovery: { mode: "off" },
 				mcpServers: { docs: { transport: "http", url: "http://127.0.0.1:1/mcp" } },
 			}),
-			"utf8",
 		);
+	});
+
+	it("lists the servers mcp-lite would load instead of an empty list", async () => {
+		await startWebui();
 
 		const status = await api("/mcp/status");
 		expect(status.status).toBe(200);
@@ -173,9 +193,45 @@ describe("webui /mcp/status", () => {
 			expect.objectContaining({ name: "docs", status: "configured", transport: "http" }),
 		]);
 	});
+
+	it("uses the active workspace's module list after a CLI launch and /cd", async () => {
+		await writeFile(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+		const target = join(cwd, "nested");
+		const projectConfig = join(target, ".nanopi");
+		await mkdir(projectConfig, { recursive: true });
+		await writeFile(join(projectConfig, "settings.json"), JSON.stringify({ modules: { disabled: [] } }));
+
+		// Use main() so a settings list copied into the CLI's loader options reaches /cd.
+		const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+		vi.spyOn(outputGuard, "takeOverStdout").mockImplementation(() => {});
+		vi.spyOn(modes, "runWebuiMode").mockImplementationOnce((runtime, options) =>
+			runWebuiMode(runtime, { ...options, port: 0 }),
+		);
+		vi.stubEnv("NANOPI_SKIP_VERSION_CHECK", "1");
+		await waitForWebui(() => main(["webui", "--modules", "test", "--model", "faux/alpha"], { modules: [mcpModule] }));
+		cwdSpy.mockRestore();
+
+		const disabled = await api("/mcp/status");
+		expect(disabled.status).toBe(200);
+		expect.soft(disabled.body).toMatchObject({
+			available: false,
+			unavailable_reason: "not_loaded",
+			servers: [],
+		});
+
+		const moved = await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) });
+		expect(moved.status).toBe(200);
+		expect(moved.body.current_dir).toBe(target);
+		const enabled = await api("/mcp/status");
+		expect(enabled.status).toBe(200);
+		expect(enabled.body.available).toBe(true);
+		expect(enabled.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+	});
 });
 
 describe("webui stubbed AtomCode endpoints", () => {
+	beforeEach(startWebui);
+
 	it("answers POST-only endpoints that nothing calls and no longer exist with 404", async () => {
 		// A GET on /live is a static-asset request for a path with no file, which
 		// is what the SPA fallback serves; only the stubbed verbs are evidence.

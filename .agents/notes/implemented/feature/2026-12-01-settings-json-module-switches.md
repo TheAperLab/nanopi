@@ -17,11 +17,11 @@ still ran.
 
 `modules.disabled` in `settings.json` is a list of module names. A named
 module is skipped before its factory runs, for built-in and disk modules alike;
-an unlisted module stays enabled. The CLI computes the disabled
-names from each runtime's `SettingsManager`, not from the startup cwd: a resumed
-session can run in a different project, and that project's trusted settings must
-decide its module set. `--modules` still narrows the build's set and cannot
-re-enable a disabled name.
+an unlisted module stays enabled. Each loader reads the current runtime's
+`SettingsManager`, so a resumed session or a WebUI workspace change uses the
+destination project's trusted settings. See
+[WebUI workspace module settings](../bug-fix/2026-12-10-webui-workspace-module-settings.md).
+`--modules` still narrows the build's set and cannot re-enable a disabled name.
 
 The filter lives in `DefaultResourceLoader.loadModulesOnce` and
 `withDiskModules`, at the point where module objects enter the registry. The

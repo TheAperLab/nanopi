@@ -33,7 +33,7 @@ import { countTextTokens, getCurrentSystemMessage } from "@nanopi/pi-ai/module-s
 import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
 import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge, type PermissionCallInfo } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
-import { getAgentDir, getPackageDir } from "../../config.ts";
+import { getPackageDir } from "../../config.ts";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import {
 	AgentSessionRuntime,
@@ -520,15 +520,25 @@ function sessionCwdOf(runtime: AgentSessionRuntime): string {
  * therefore reports `configured`, plus why its stdio command is missing when
  * the lookup fails on this machine.
  *
- * `available: false` means the build excludes the `module/mcp-lite` component,
- * which the settings page has to say out loud: an empty list would otherwise
- * read as "nothing configured yet".
+ * The servers are relevant only when this runtime loaded mcp-lite. The
+ * unavailable reason lets the settings page distinguish a stripped build
+ * from a session that skipped the module.
  */
-function mcpStatusPayload(cwd: string, projectTrusted: boolean): Record<string, unknown> {
-	if (!isBuildComponentEnabled("module/mcp-lite")) {
-		return { available: false, servers: [], trusted: projectTrusted, blocked: [] };
+function mcpStatusPayload(runtime: AgentSessionRuntime): Record<string, unknown> {
+	const { agentDir, resourceLoader, settingsManager } = runtime.services;
+	const trusted = settingsManager.isProjectTrusted();
+	const included = isBuildComponentEnabled("module/mcp-lite");
+	if (!included || !resourceLoader.getModules().modules.some((module) => module.name === "mcp-lite")) {
+		return {
+			available: false,
+			unavailable_reason: included ? "not_loaded" : "not_built",
+			servers: [],
+			trusted,
+			blocked: [],
+		};
 	}
-	const config = loadMcpConfig(cwd, { agentDir: getAgentDir() });
+	const cwd = sessionCwdOf(runtime);
+	const config = loadMcpConfig(cwd, { agentDir });
 	const servers = [...config.servers].map(([name, server]) => ({
 		name,
 		status: "configured",
@@ -539,8 +549,8 @@ function mcpStatusPayload(cwd: string, projectTrusted: boolean): Record<string, 
 				? `${server.command} is not on PATH`
 				: undefined,
 	}));
-	const blocked = [...(projectTrusted ? [] : [join(cwd, ".nanopi", "mcp.json")]), ...config.problems];
-	return { available: true, servers, trusted: projectTrusted, blocked };
+	const blocked = [...(trusted ? [] : [join(cwd, ".nanopi", "mcp.json")]), ...config.problems];
+	return { available: true, servers, trusted, blocked };
 }
 
 /** POSIX login shell for the scratch terminal. */
@@ -3319,7 +3329,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		// --- MCP ---
 		if (path === "/mcp/status" && req.method === "GET") {
-			json(res, 200, mcpStatusPayload(sessionCwdOf(runtime), runtime.session.settingsManager.isProjectTrusted()));
+			json(res, 200, mcpStatusPayload(runtime));
 			return;
 		}
 		if (path === "/command" && req.method === "POST") {

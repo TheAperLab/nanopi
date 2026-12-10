@@ -939,9 +939,6 @@ export async function main(args: string[], options?: MainOptions) {
 				parsed.projectTrustOverride ??
 				(!hasTrustRequiringResources || trustStore.get(cwd) === true));
 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
-		// Read the switch here, not once at startup: a resumed session can run in
-		// another project, whose trusted settings must decide its module set.
-		const disabledModules = runtimeSettingsManager.getSettings().modules?.disabled ?? [];
 		// The flags are an override on top of settings.json, so `--hot` turns the
 		// watcher on for this run only and `--no-hot` turns it off the same way.
 		if (parsed.hot !== undefined || parsed.noHot !== undefined) {
@@ -979,7 +976,6 @@ export async function main(args: string[], options?: MainOptions) {
 				: undefined,
 			resourceLoaderOptions: {
 				modules: [...builtinModules, ...(options?.modules ?? [])],
-				disabledModules: [...disabledModules],
 				additionalSkillPaths: resolvedSkillPaths,
 				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
 				noSkills: parsed.noSkills,

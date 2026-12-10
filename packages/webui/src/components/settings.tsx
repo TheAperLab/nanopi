@@ -60,13 +60,16 @@ export function SettingsOverlay({
 	const [skillsError, setSkillsError] = useState<string | null>(null);
 	const [mcp, setMcp] = useState<McpStatusInfo | null>(null);
 	const [mcpError, setMcpError] = useState<string | null>(null);
+	const workingDir = project?.working_dir;
 
 	useEffect(() => {
 		setDirDraft(project?.working_dir ?? "");
 	}, [project?.working_dir]);
 
 	useEffect(() => {
-		if (section !== "mcp" || mcp !== null) return;
+		if (!open || section !== "mcp" || !workingDir) return;
+		setMcp(null);
+		setMcpError(null);
 		let cancelled = false;
 		void getMcpStatus()
 			.then((status) => {
@@ -78,7 +81,7 @@ export function SettingsOverlay({
 		return () => {
 			cancelled = true;
 		};
-	}, [section, mcp]);
+	}, [open, section, workingDir]);
 
 	useEffect(() => {
 		if (section !== "skills" || skills !== null) return;
@@ -359,9 +362,15 @@ export function SettingsOverlay({
 									<>
 										{mcp.available === false ? (
 											<div className="mt-3 rounded-xl border border-warning/30 bg-warning/10 px-4 py-3">
-												<p className="text-[12px] text-warning">{t("当前构建不含 MCP")}</p>
+												<p className="text-[12px] text-warning">
+													{mcp.unavailable_reason === "not_loaded"
+														? t("当前工作区未加载 MCP")
+														: t("当前构建不含 MCP")}
+												</p>
 												<p className="mt-1 text-[11px] text-muted-foreground">
-													{t("此构建剔除了 mcp-lite，配置了 MCP 服务器也不会被加载。")}
+													{mcp.unavailable_reason === "not_loaded"
+														? t("检查 settings.json 中的 modules.disabled 和启动参数 --modules。")
+														: t("此构建剔除了 mcp-lite，配置了 MCP 服务器也不会被加载。")}
 												</p>
 											</div>
 										) : (

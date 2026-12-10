@@ -870,8 +870,9 @@ export interface McpServerInfo {
 }
 
 export interface McpStatusInfo {
-	/** False when the build excludes the mcp-lite module; the server list is then meaningless. */
+	/** True when the current workspace runtime loaded mcp-lite. */
 	available: boolean;
+	unavailable_reason?: "not_built" | "not_loaded";
 	servers: McpServerInfo[];
 	trusted?: boolean;
 	blocked?: string[];
