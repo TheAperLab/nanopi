@@ -9,6 +9,40 @@ import { launchSpec } from "./executables.ts";
 
 const PROTOCOL_VERSION = "2025-03-26";
 const REQUEST_TIMEOUT_MS = 120_000;
+const USE_PROCESS_GROUPS = process.platform !== "win32";
+
+/** Process groups of running servers, killed if the host exits without closing them. */
+const liveProcessGroups = new Set<number>();
+let exitHookInstalled = false;
+
+function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+	const pid = child.pid;
+	if (pid === undefined) return;
+	if (USE_PROCESS_GROUPS) {
+		try {
+			// Negative pid signals the whole group, so a wrapper's helper cannot outlive the server.
+			process.kill(-pid, signal);
+			return;
+		} catch {
+			// The group is gone or was never created; fall back to the direct child.
+		}
+	}
+	try {
+		child.kill(signal);
+	} catch {}
+}
+
+function installExitHook(): void {
+	if (exitHookInstalled) return;
+	exitHookInstalled = true;
+	process.once("exit", () => {
+		for (const pid of liveProcessGroups) {
+			try {
+				process.kill(-pid, "SIGTERM");
+			} catch {}
+		}
+	});
+}
 
 export interface McpToolDefinition {
 	name: string;
@@ -146,13 +180,23 @@ class StdioTransport extends McpTransport {
 		// Resolve the executable and route Windows `.cmd`/`.bat` shims through
 		// cmd.exe: `spawn("npx")` is ENOENT there, since the shim is `npx.cmd`.
 		const launch = launchSpec(this.config.command, this.config.args ?? []);
-		this.proc = spawn(launch.command, launch.args, {
+		const proc = spawn(launch.command, launch.args, {
 			cwd: this.config.cwd,
 			env,
 			stdio: ["pipe", "pipe", "pipe"],
 			windowsHide: true,
+			// Own process group, so a wrapper's helper can be terminated with the server.
+			detached: USE_PROCESS_GROUPS,
 		});
-		this.proc.stdout?.on("data", (chunk: Buffer) => {
+		this.proc = proc;
+		const pid = proc.pid;
+		if (USE_PROCESS_GROUPS && pid !== undefined) {
+			installExitHook();
+			liveProcessGroups.add(pid);
+			// Keep the group listed until the pipes close: a helper may hold them after the server exits.
+			proc.once("close", () => liveProcessGroups.delete(pid));
+		}
+		proc.stdout?.on("data", (chunk: Buffer) => {
 			this.buffer += chunk.toString("utf8");
 			let newline: number;
 			while ((newline = this.buffer.indexOf("\n")) >= 0) {
@@ -161,12 +205,14 @@ class StdioTransport extends McpTransport {
 				if (line.trim()) this.handleLine(line);
 			}
 		});
-		this.proc.on("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
-		this.proc.on("exit", () => {
+		proc.on("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
+		proc.on("exit", () => {
+			// A server that exited on its own can leave a wrapper's helper behind; signal the group before forgetting it.
+			if (!this.closed && USE_PROCESS_GROUPS) killProcessTree(proc, "SIGTERM");
 			this.closed = true;
 			this.failAll(new Error("MCP server process exited"));
 		});
-		return this.proc;
+		return proc;
 	}
 
 	rpc(
@@ -193,7 +239,7 @@ class StdioTransport extends McpTransport {
 	close(): void {
 		this.closed = true;
 		this.failAll(new Error("MCP client closed"));
-		this.proc?.kill();
+		if (this.proc) killProcessTree(this.proc, "SIGTERM");
 	}
 }
 

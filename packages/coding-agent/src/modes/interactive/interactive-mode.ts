@@ -1120,6 +1120,11 @@ export class InteractiveMode {
 			}
 		}
 
+		const keybindingsError = this.keybindings.getLoadError();
+		if (keybindingsError) {
+			this.showWarning(keybindingsError);
+		}
+
 		if (migratedProviders && migratedProviders.length > 0) {
 			this.showWarning(`Migrated credentials to auth.json: ${migratedProviders.join(", ")}`);
 		}
@@ -5979,6 +5984,10 @@ export class InteractiveMode {
 				if (modelsJsonError) this.showWarning(`models.json error: ${modelsJsonError}`);
 				const modelsJsonWarning = this.session.modelRuntime.getWarnings();
 				if (modelsJsonWarning) this.showWarning(`models.json warning: ${modelsJsonWarning}`);
+				const keybindingsError = this.keybindings.getLoadError();
+				if (keybindingsError) {
+					this.showWarning(keybindingsError);
+				}
 				this.showStatus(
 					savedImplicitProjectTrust
 						? "Reloaded keybindings, extensions, skills, prompts, and context files; saved project trust"
