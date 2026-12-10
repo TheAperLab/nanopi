@@ -46,5 +46,8 @@ Open questions for you:
      username 取不到时写 `@PR作者，有几点要改，麻烦看一眼。`。问题用行级评论（`--comments-path` /
      `--comments-start-line` / `--comments-end-line` / `--comments-start-side right` /
      `--comments-end-side right` / `--comments-body`）一次请求带上。
-   - 没有事实性错误 → `--event approve --body '看过了，没问题。 LGTM'`。
+   - **必须带 `--work-mode`**（仅 request_changes 分支）：`--body` 里的 `@<作者>` 若点名的是
+     NPC 作者，平台靠这个标志以工作模式启动它，它才拿到 `repo-code:rw` 推得动源分支；
+     不带时 NPC 作者是只读令牌，改完也推不上去（#1035 就是这个坑）。`@` 的是人时该标志无副作用。
+   - 没有事实性错误 → `--event approve --body '看过了，没问题。 LGTM'`（不 @ 人，无需 work-mode）。
    只把意见写进普通评论不算完成；结论与行级评论一次请求发出，发出即收工，不再有后续动作。
