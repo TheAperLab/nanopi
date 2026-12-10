@@ -6447,7 +6447,7 @@ export class InteractiveMode {
 			return;
 		}
 		try {
-			const started = await this.startNewSession(worktree.path);
+			const started = await this.startNewSession({ cwdOverride: worktree.path, fatalOnError: false });
 			if (!started) return;
 			this.showStatus(`New session in ${worktree.path} (${worktree.branch})`);
 		} catch (error: unknown) {
@@ -6457,8 +6457,8 @@ export class InteractiveMode {
 		}
 	}
 
-	/** Start a fresh session, optionally in a different cwd. Returns false when cancelled. */
-	private async startNewSession(cwdOverride?: string): Promise<boolean> {
+	private async startNewSession(options?: { cwdOverride?: string; fatalOnError?: boolean }): Promise<boolean> {
+		const { cwdOverride, fatalOnError = true } = options ?? {};
 		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.newSession({ cwdOverride });
@@ -6468,6 +6468,7 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return true;
 		} catch (error: unknown) {
+			if (!fatalOnError) throw error;
 			await this.handleFatalRuntimeError("Failed to create session", error);
 			return false;
 		}

@@ -8,7 +8,7 @@ import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
 type NewTreeCommandContext = {
 	runtimeHost: { cwd: string };
-	startNewSession: (cwdOverride: string) => Promise<boolean>;
+	startNewSession: (options?: { cwdOverride?: string; fatalOnError?: boolean }) => Promise<boolean>;
 	showStatus: (message: string) => void;
 	showError: (message: string) => void;
 };
@@ -50,7 +50,7 @@ describe("InteractiveMode /newtree", () => {
 	it("starts the new session in a worktree beside the repository", async () => {
 		const repo = createRepo();
 		cleanups.push(repo);
-		const startNewSession = vi.fn(async (_cwd: string) => true);
+		const startNewSession = vi.fn(async (_options?: { cwdOverride?: string; fatalOnError?: boolean }) => true);
 		const showStatus = vi.fn();
 		const showError = vi.fn();
 		const context: NewTreeCommandContext = {
@@ -63,7 +63,8 @@ describe("InteractiveMode /newtree", () => {
 		await interactiveModePrototype.handleNewTreeCommand.call(context);
 
 		expect(startNewSession).toHaveBeenCalledTimes(1);
-		const worktree = startNewSession.mock.calls[0]![0]!;
+		expect(startNewSession).toHaveBeenCalledWith({ cwdOverride: expect.any(String), fatalOnError: false });
+		const worktree = (startNewSession.mock.calls[0]![0] as { cwdOverride?: string }).cwdOverride!;
 		cleanups.push(worktree);
 		expect(dirname(worktree)).toBe(dirname(repo));
 		expect(basename(worktree)).toMatch(new RegExp(`^\\.${basename(repo)}-new-[0-9a-f]{8}$`));
@@ -74,7 +75,7 @@ describe("InteractiveMode /newtree", () => {
 	});
 
 	it("reports a worktree creation failure without starting a session", async () => {
-		const startNewSession = vi.fn(async (_cwd: string) => true);
+		const startNewSession = vi.fn(async (_options?: { cwdOverride?: string; fatalOnError?: boolean }) => true);
 		const showError = vi.fn();
 		const context: NewTreeCommandContext = {
 			runtimeHost: { cwd: mkdtempSync(join(tmpdir(), "nanopi-newtree-not-git-")) },
@@ -90,10 +91,36 @@ describe("InteractiveMode /newtree", () => {
 		expect(showError).toHaveBeenCalledWith(expect.stringContaining("Failed to create worktree:"));
 	});
 
+	it("reports session switch failures with the worktree path", async () => {
+		const repo = createRepo();
+		cleanups.push(repo);
+		const startNewSession = vi.fn(async (_options?: { cwdOverride?: string; fatalOnError?: boolean }) => {
+			throw new Error("runtime offline");
+		});
+		const showStatus = vi.fn();
+		const showError = vi.fn();
+		const context: NewTreeCommandContext = {
+			runtimeHost: { cwd: repo },
+			startNewSession,
+			showStatus,
+			showError,
+		};
+
+		await interactiveModePrototype.handleNewTreeCommand.call(context);
+
+		const worktree = (startNewSession.mock.calls[0]![0] as { cwdOverride?: string }).cwdOverride!;
+		cleanups.push(worktree);
+		expect(startNewSession).toHaveBeenCalledWith({ cwdOverride: worktree, fatalOnError: false });
+		expect(showError).toHaveBeenCalledWith(`New worktree is at ${worktree}; session switch failed: runtime offline`);
+		expect(showStatus).not.toHaveBeenCalled();
+		expect(git(repo, ["worktree", "list"])).toContain(worktree);
+		git(repo, ["worktree", "remove", "--force", worktree]);
+	});
+
 	it("leaves the worktree in place when the session start is cancelled", async () => {
 		const repo = createRepo();
 		cleanups.push(repo);
-		const startNewSession = vi.fn(async (_cwd: string) => false);
+		const startNewSession = vi.fn(async (_options?: { cwdOverride?: string; fatalOnError?: boolean }) => false);
 		const showStatus = vi.fn();
 		const context: NewTreeCommandContext = {
 			runtimeHost: { cwd: repo },
@@ -104,7 +131,7 @@ describe("InteractiveMode /newtree", () => {
 
 		await interactiveModePrototype.handleNewTreeCommand.call(context);
 
-		const worktree = startNewSession.mock.calls[0]![0]!;
+		const worktree = (startNewSession.mock.calls[0]![0] as { cwdOverride?: string }).cwdOverride!;
 		cleanups.push(worktree);
 		expect(git(repo, ["worktree", "list"])).toContain(worktree);
 		expect(showStatus).not.toHaveBeenCalled();
