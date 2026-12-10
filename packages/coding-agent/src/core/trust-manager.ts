@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import lockfile from "proper-lockfile";
 import { CONFIG_DIR_NAME } from "../config.ts";
+import { hasProjectDiscoveryFiles } from "../modules/mcp-lite/src/discover.ts";
 import { canonicalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { hasProjectResourceDirs } from "./agents-dirs.ts";
@@ -29,6 +31,7 @@ type TrustFile = Record<string, boolean | null | undefined>;
 
 const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES = [
 	"settings.json",
+	"mcp.json",
 	"extensions",
 	"skills",
 	"prompts",
@@ -176,10 +179,9 @@ function withTrustFileLock<T>(path: string, fn: () => T): T {
 
 /**
  * Returns true when cwd has project-local resources that must be gated by
- * project trust: trust-requiring entries under cwd/.nanopi, or skills and
- * prompts under .agents in cwd or one of its ancestors. Returns false when no
- * such project resources exist. The user's own ~/.agents directory is always
- * treated as a trusted user resource and is ignored here, even when cwd is $HOME.
+ * project trust: entries under cwd/.nanopi, discoverable project MCP files,
+ * or skills and prompts under .agents in cwd or one of its ancestors. Skills
+ * and prompts in the user's own ~/.agents directory are user resources.
  */
 export function hasTrustRequiringProjectResources(cwd: string): boolean {
 	const currentDir = canonicalizePath(resolvePath(cwd));
@@ -188,8 +190,7 @@ export function hasTrustRequiringProjectResources(cwd: string): boolean {
 	if (TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some((entry) => existsSync(join(configDir, entry)))) {
 		return true;
 	}
-
-	return hasProjectResourceDirs(currentDir);
+	return hasProjectDiscoveryFiles(canonicalizePath(homedir()), currentDir) || hasProjectResourceDirs(currentDir);
 }
 
 export class ProjectTrustStore {

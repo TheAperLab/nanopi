@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPackageDir } from "../src/config.ts";
+import { AgentSession } from "../src/core/agent-session.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
 import * as outputGuard from "../src/core/output-guard.ts";
@@ -270,6 +271,45 @@ describe("webui /mcp/status", () => {
 		expect(factory).not.toHaveBeenCalled();
 		expect((await api("/mcp/status")).body).toMatchObject({ available: false, unavailable_reason: "not_loaded" });
 		expect((await api("/project")).body.working_dir).toBe(cwd);
+	});
+
+	it("reports only user MCP configuration in a workspace awaiting approval", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(join(target, ".nanopi"), { recursive: true });
+		await writeFile(
+			join(target, ".nanopi", "mcp.json"),
+			JSON.stringify({ mcpServers: { local: { transport: "http", url: "https://project.invalid/mcp" } } }),
+		);
+		await startCliWebui();
+
+		expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+		const status = await api("/mcp/status");
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available: true, trusted: false });
+		expect(status.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+	});
+
+	it("finds a workspace served by an in-memory session after the default workspace moves", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(target);
+		const prompt = vi.spyOn(AgentSession.prototype, "prompt").mockResolvedValue(undefined);
+		await startCliWebui(["--no-session"]);
+		const draft = await api("/sessions", { method: "POST" });
+		expect(draft.status).toBe(200);
+		const turn = await api("/chat", {
+			method: "POST",
+			body: JSON.stringify({ session_id: draft.body.id, message: "hello" }),
+		});
+		expect(turn.status).toBe(200);
+		expect(prompt).toHaveBeenCalledOnce();
+		expect((await api("/sessions")).body).toEqual([]);
+
+		expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+		const status = await api(`/mcp/status?project_hash=${draft.body.project_hash}`);
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available: true, trusted: true });
+		expect(status.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+		expect((await api("/mcp/status?project_hash=missing")).status).toBe(404);
 	});
 });
 

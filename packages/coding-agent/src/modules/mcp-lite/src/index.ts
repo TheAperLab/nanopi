@@ -180,7 +180,7 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 			setActiveTools: (toolNames) => setActiveTools.call(pi, toolNames),
 		};
 		void (async () => {
-			loaded = loadMcpConfig(ctx.cwd, { agentDir: ctx.getAgentDir() });
+			loaded = loadMcpConfig(ctx.cwd, { agentDir: ctx.getAgentDir(), includeProject: ctx.isProjectTrusted() });
 			for (const [name, serverConfig] of loaded.servers) {
 				if (states.has(name)) continue;
 				const state: ServerState = {

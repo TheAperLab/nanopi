@@ -42,6 +42,8 @@ describe("ProjectTrustStore", () => {
 		try {
 			mkdirSync(join(tempDir, ".nanopi", "agent"), { recursive: true });
 			mkdirSync(join(tempDir, ".agents", "skills"), { recursive: true });
+			mkdirSync(join(tempDir, ".cursor"), { recursive: true });
+			writeFileSync(join(tempDir, ".cursor", "mcp.json"), "{}");
 			expect(hasTrustRequiringProjectResources(tempDir)).toBe(false);
 			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
 
@@ -68,6 +70,9 @@ describe("ProjectTrustStore", () => {
 			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
 			mkdirSync(join(tempDir, ".agents", "prompts"), { recursive: true });
 			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
+
+			writeFileSync(join(cwd, ".mcp.json"), "{}");
+			expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
 		} finally {
 			if (originalHome === undefined) {
 				delete process.env.HOME;

@@ -31,6 +31,7 @@ describe("mcp-lite config", () => {
 
 		const config = loadMcpConfig(project, {
 			agentDir: join(project, "home", ".nanopi", "agent"),
+			includeProject: true,
 			home: join(project, "home"),
 			env: {},
 		});
@@ -45,10 +46,47 @@ describe("mcp-lite config", () => {
 
 		const config = loadMcpConfig(project, {
 			agentDir: join(project, "home", ".nanopi", "agent"),
+			includeProject: true,
 			home: join(project, "home"),
 			env: {},
 		});
 
 		expect(config.servers.get("plain")).toMatchObject({ transport: "stdio", command: "cat" });
+	});
+
+	it("uses user configuration and discovery when project configuration is excluded", () => {
+		const userServer = { transport: "http", url: "https://user.invalid/mcp" };
+		const projectServer = { transport: "http", url: "https://project.invalid/mcp" };
+		const project = makeProject(JSON.stringify({ mcpServers: { shared: projectServer } }));
+		const home = join(project, "home");
+		const agentDir = join(home, "agent");
+		const globalInclude = join(home, "global-mcp.json");
+		const localInclude = join(project, "team-mcp.json");
+		const discovered = join(project, ".mcp.json");
+		mkdirSync(agentDir, { recursive: true });
+		mkdirSync(join(home, ".cursor"), { recursive: true });
+		writeFileSync(
+			join(agentDir, "mcp.json"),
+			JSON.stringify({
+				discovery: { include: [globalInclude, "team-mcp.json"] },
+				mcpServers: { shared: userServer },
+			}),
+		);
+		writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { cursor: userServer } }));
+		writeFileSync(globalInclude, JSON.stringify({ mcpServers: { globalExtra: userServer } }));
+		writeFileSync(localInclude, JSON.stringify({ mcpServers: { localExtra: projectServer } }));
+		writeFileSync(discovered, JSON.stringify({ mcpServers: { projectDiscovery: projectServer } }));
+
+		const userConfig = loadMcpConfig(project, { agentDir, home, includeProject: false });
+		expect(userConfig.servers.get("shared")).toEqual(userServer);
+		expect(userConfig.servers.get("cursor")).toEqual(userServer);
+		expect(userConfig.servers.get("globalExtra")).toEqual(userServer);
+		expect(userConfig.discoveryFiles).not.toContain(localInclude);
+		expect(userConfig.discoveryFiles).not.toContain(discovered);
+
+		const projectConfig = loadMcpConfig(project, { agentDir, home, includeProject: true });
+		expect(projectConfig.servers.get("shared")).toEqual(projectServer);
+		expect(projectConfig.servers.get("localExtra")).toEqual(projectServer);
+		expect(projectConfig.servers.get("projectDiscovery")).toEqual(projectServer);
 	});
 });

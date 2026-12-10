@@ -10,7 +10,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { McpServerConfig } from "./client.ts";
 import { discoverServers, type DiscoveryOptions } from "./discover.ts";
 
@@ -146,7 +146,7 @@ export function resolveDiscovery(
  */
 export function loadMcpConfig(
 	cwd: string,
-	options: { agentDir: string; env?: Record<string, string | undefined>; home?: string },
+	options: { agentDir: string; includeProject: boolean; env?: Record<string, string | undefined>; home?: string },
 ): McpConfig {
 	const globalFile = join(options.agentDir, "mcp.json");
 	const projectFile = join(cwd, ".nanopi", "mcp.json");
@@ -155,8 +155,8 @@ export function loadMcpConfig(
 	const problems: string[] = [];
 	const sources: string[] = [];
 
-	const projectServers = readConfigFile(projectFile);
 	const globalServers = readConfigFile(globalFile);
+	const projectServers = options.includeProject ? readConfigFile(projectFile) : new Map<string, McpServerConfig>();
 	// Global first, then project: a project entry overrides a global one by name.
 	const explicit = new Map([...globalServers, ...projectServers]);
 	for (const [name, config] of explicit) {
@@ -166,15 +166,19 @@ export function loadMcpConfig(
 	if (globalServers.size > 0) sources.push(globalFile);
 	if (projectServers.size > 0) sources.push(projectFile);
 
-	const discovery = resolveDiscovery(readDiscoverySettings(globalFile), readDiscoverySettings(projectFile));
+	const discovery = resolveDiscovery(
+		readDiscoverySettings(globalFile),
+		options.includeProject ? readDiscoverySettings(projectFile) : {},
+	);
 	const discoveryFiles: string[] = [];
 	if (discovery.mode !== "off") {
 		const discoveryOptions: DiscoveryOptions = {
 			cwd,
 			home: options.home ?? homedir(),
 			env: options.env,
-			globalOnly: discovery.globalOnly === true,
-			include: discovery.include,
+			globalOnly: !options.includeProject || discovery.globalOnly === true,
+			// A relative include selects a file from the current workspace.
+			include: options.includeProject ? discovery.include : discovery.include?.filter((entry) => isAbsolute(entry)),
 			exclude: discovery.exclude,
 			enabled: true,
 		};

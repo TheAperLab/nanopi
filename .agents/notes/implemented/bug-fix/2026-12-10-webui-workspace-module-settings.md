@@ -12,7 +12,9 @@ configured servers when the workspace had skipped `mcp-lite`. The workspace
 hop also treated each new directory as trusted by default. A saved session
 link changes the browser's workspace independently of the server's default
 session. A model catalog error at startup can leave the browser without
-workspace metadata.
+workspace metadata. MCP startup and status also read project files after a
+trust rejection. An in-memory browser session has no saved metadata, so its
+MCP settings become unreachable after the default workspace moves.
 
 ## Decision
 
@@ -26,11 +28,18 @@ the same loader.
 When WebUI opens a different workspace, the CLI's approval override, the
 destination trust store entry, and the normal headless trust policy determine
 whether project settings apply. The resource loader runs its trust pass before
-merging those settings and loading the session modules.
+merging those settings and loading the session modules. A project with only
+MCP config still requires a trust decision. Session startup and the WebUI
+snapshot pass the workspace's trust decision to the same MCP config reader.
+An untrusted workspace keeps user-level servers and absolute includes from
+the user's file. Project overrides and workspace-relative discovery require
+trust. The CLI can still inspect project config without opening connections.
 
-`GET /mcp/status` accepts the browser's `project_hash`. The server matches it
-against its current workspace or saved session metadata. It uses the workspace's
-loaded modules when a runtime exists. For a saved session with no runtime, it
+`GET /mcp/status` accepts the browser's `project_hash`. The server checks the
+current workspace and pooled runtimes before scanning saved session metadata.
+The pool stores the workspace hash alongside the pending runtime so a status
+request can skip sessions opening in other workspaces. The endpoint reads the
+matching runtime's loaded modules. For a saved session with no runtime, it
 checks the module candidates and trusted settings without starting modules or
 running trust hooks. This extends the
 [configuration-only status endpoint](2026-11-08-webui-dead-endpoints-and-cd-semantics.md).
@@ -49,6 +58,9 @@ If startup leaves the project unset, it requests the default workspace's status.
 - **Resume the saved session to inspect its registry.** This would give the
   same answer as a live session. Resuming runs module lifecycle hooks, which
   can open MCP connections while the user is only viewing settings.
+- **Disable `mcp-lite` when trust is denied.** This would keep project servers
+  from starting but would also block user-level servers. Filtering the config
+  sources gives session startup and status the same list.
 
 ## Consequences
 
@@ -60,6 +72,9 @@ If startup leaves the project unset, it requests the default workspace's status.
   can only reflect configuration until module initialization has run.
 - `packages/coding-agent/test/webui-cd-and-mcp-status.test.ts` drives the CLI
   launch and `/cd` over HTTP for trusted and rejected destinations. It also
-  checks saved workspace status without starting a runtime.
+  checks saved workspace status without starting a runtime and finds an
+  in-memory session after a workspace change.
+- `packages/coding-agent/test/mcp-config-bom.test.ts` checks the config read
+  paths with and without project trust.
 - `packages/webui/test/settings-mcp.test.ts` checks the panel's requests with
   a workspace and with missing startup metadata.

@@ -76,15 +76,15 @@ function descriptor(label: string, file: string, format: ConfigFormat, scope: "g
 
 /** The paths every client actually uses, in ascending precedence. */
 export function discoverySources(home: string, cwd: string): DiscoverySource[] {
-	const appData = process.env.APPDATA;
-	const xdgConfig = process.env.XDG_CONFIG_HOME ?? path.join(home, ".config");
+	const appData = path.resolve(home, process.env.APPDATA || "AppData/Roaming");
+	const xdgConfig = path.resolve(home, process.env.XDG_CONFIG_HOME || ".config");
 	return [
-		descriptor("claude-desktop", path.join(appData ?? path.join(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
+		descriptor("claude-desktop", path.join(appData, "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
 		descriptor("claude-desktop", path.join(home, ".config", "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
 		descriptor("claude-desktop", path.join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"), "mcpServers", "global"),
 		descriptor("cursor", path.join(home, ".cursor", "mcp.json"), "mcpServers", "global"),
 		descriptor("windsurf", path.join(home, ".codeium", "windsurf", "mcp_config.json"), "mcpServers", "global"),
-		descriptor("vscode", path.join(appData ?? "", "Code", "User", "mcp.json"), "vs-mcp", "global"),
+		descriptor("vscode", path.join(appData, "Code", "User", "mcp.json"), "vs-mcp", "global"),
 		descriptor("vscode", path.join(xdgConfig, "Code", "User", "mcp.json"), "vs-mcp", "global"),
 		descriptor("vscode", path.join(home, "Library", "Application Support", "Code", "User", "mcp.json"), "vs-mcp", "global"),
 		descriptor("codex", path.join(home, ".codex", "config.toml"), "mcp.servers", "global"),
@@ -97,6 +97,12 @@ export function discoverySources(home: string, cwd: string): DiscoverySource[] {
 		descriptor("project", path.join(cwd, ".codex", "config.toml"), "mcp.servers", "project"),
 		descriptor("project", path.join(cwd, ".agents", "mcp.json"), "mcpServers", "project"),
 	];
+}
+
+export function hasProjectDiscoveryFiles(home: string, cwd: string): boolean {
+	const sources = discoverySources(home, cwd);
+	const userFiles = new Set(sources.filter((source) => source.scope === "global").map((source) => source.file));
+	return sources.some((source) => source.scope === "project" && !userFiles.has(source.file) && existsSync(source.file));
 }
 
 /** `${VAR}` and `${VAR:-default}` expansion; an unknown variable keeps the literal text. */

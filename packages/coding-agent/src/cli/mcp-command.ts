@@ -149,7 +149,7 @@ export function parseMcpCommand(args: string[]): McpCommand | undefined {
 	}
 
 	if (kind === "list") {
-		// One list, merged: `list` answers "what can this session reach", so a scope
+		// One list, merged: `list` answers "what is configured", so a scope
 		// flag would either be ignored or hide the discovery results. Refuse it
 		// instead of accepting a flag that does nothing.
 		if (scope !== undefined) throw new McpCommandError("mcp list always shows every configured server");
@@ -200,8 +200,10 @@ function describeServer(config: McpServerConfig): string {
 
 export function runMcpCommand(command: McpCommand, options: { cwd: string; agentDir?: string }): number {
 	const agentDir = options.agentDir ?? getAgentDir();
+	// These explicit inspection commands only read configuration and never connect.
+	const configOptions = { agentDir, includeProject: true };
 	if (command.kind === "list") {
-		const config = loadMcpConfig(options.cwd, { agentDir });
+		const config = loadMcpConfig(options.cwd, configOptions);
 		if (config.servers.size === 0) {
 			process.stdout.write(
 				`No MCP servers configured. Add one with \`${APP_NAME} mcp add <name> --command <command>\`.\n`,
@@ -239,7 +241,7 @@ export function runMcpCommand(command: McpCommand, options: { cwd: string; agent
 	if (removed === 0) {
 		// The name may still be present in a discovered file (Cursor, Claude Desktop, …):
 		// say which one, or the user is left editing the file this command cannot write.
-		const discovered = loadMcpConfig(options.cwd, { agentDir });
+		const discovered = loadMcpConfig(options.cwd, configOptions);
 		const origin = discovered.origins.get(command.name as string);
 		process.stdout.write(
 			origin

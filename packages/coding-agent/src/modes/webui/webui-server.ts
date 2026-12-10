@@ -539,7 +539,7 @@ function mcpStatusPayload(cwd: string, agentDir: string, trusted: boolean, enabl
 			blocked: [],
 		};
 	}
-	const config = loadMcpConfig(cwd, { agentDir });
+	const config = loadMcpConfig(cwd, { agentDir, includeProject: trusted });
 	const servers = [...config.servers].map(([name, server]) => ({
 		name,
 		status: "configured",
@@ -1378,9 +1378,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		reason: "new" | "resume",
 	): Promise<AgentSessionRuntime> {
 		const id = sessionManager.getSessionId();
+		const cwd = sessionManager.getCwd();
 		const pending = (async () => {
 			const created = await servicesHop({
-				cwd: sessionManager.getCwd(),
+				cwd,
 				agentDir: runtime.services.agentDir,
 				sessionManager,
 				sessionStartEvent: { type: "session_start", reason },
@@ -1392,7 +1393,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return opened;
 		})();
 		// Cache the promise before awaiting it so two tabs cannot open two writers.
-		sessionRuntimes.set(id, pending);
+		sessionRuntimes.set(id, { workspaceHash: projectHash(cwd), pending });
 		try {
 			return await pending;
 		} catch (error) {
@@ -1481,7 +1482,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// id, so a newly opened runtime is reachable before its first write.
 	const sessionDrafts = new Map<string, SessionManager>();
 	const sessionFiles = new SessionFileIndex();
-	const sessionRuntimes = new Map<string, Promise<AgentSessionRuntime>>();
+	const sessionRuntimes = new Map<string, { workspaceHash: string; pending: Promise<AgentSessionRuntime> }>();
 	// Prompts parked behind a running turn (`/chat` with `queue: true`). Only the
 	// producer that cannot retry later asks for this; see ChatRequestBody.queue.
 	const chatQueue: Array<{ sessionId: string; body: ChatRequestBody }> = [];
@@ -2080,7 +2081,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	/** Resolve the launch session, a reserved first turn, or a saved session. */
 	async function runtimeFor(id: string): Promise<AgentSessionRuntime | undefined> {
 		if (id === runtime.session.sessionId) return runtime;
-		const existing = sessionRuntimes.get(id);
+		const existing = sessionRuntimes.get(id)?.pending;
 		if (existing) return existing;
 		const draft = sessionDrafts.get(id);
 		if (draft) {
@@ -2091,7 +2092,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const info = await sessionFiles.find(id);
 		if (!info) return undefined;
 		if (info.id === runtime.session.sessionId) return runtime;
-		return sessionRuntimes.get(info.id) ?? openSessionRuntime(SessionManager.open(info.path), "resume");
+		return sessionRuntimes.get(info.id)?.pending ?? openSessionRuntime(SessionManager.open(info.path), "resume");
 	}
 
 	/**
@@ -2232,7 +2233,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	/** Stop lookup must not depend on the first user message having flushed to disk. */
 	async function runtimeForRunningTurn(sessionId: string): Promise<AgentSessionRuntime | undefined> {
 		if (sessionId === runtime.session.sessionId) return runtime;
-		return sessionRuntimes.get(sessionId)?.catch(() => undefined);
+		return sessionRuntimes.get(sessionId)?.pending.catch(() => undefined);
 	}
 
 	/** Whether two session ids name the same session, allowing the short id a tab keeps. */
@@ -2584,7 +2585,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				const content = await readFile(info.path, "utf8");
 				const liveSession =
-					runtime.session.sessionId === info.id ? runtime.session : (await sessionRuntimes.get(info.id))?.session;
+					runtime.session.sessionId === info.id
+						? runtime.session
+						: (await sessionRuntimes.get(info.id)?.pending)?.session;
 				const detail = readSessionMessages(
 					content,
 					liveSession
@@ -2635,7 +2638,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					}
 					// Append on the live writer when there is one; a second manager
 					// would append from a different leaf while that turn persists.
-					const opened = info.id === runtime.session.sessionId ? runtime : await sessionRuntimes.get(info.id);
+					const opened =
+						info.id === runtime.session.sessionId ? runtime : await sessionRuntimes.get(info.id)?.pending;
 					if (opened) opened.session.setSessionName(name);
 					else SessionManager.open(info.path).appendSessionInfo(name);
 				}
@@ -2658,7 +2662,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				if (info.id === runtime.session.sessionId) {
 					await runtime.newSession();
 				} else {
-					const opened = await sessionRuntimes.get(info.id);
+					const opened = await sessionRuntimes.get(info.id)?.pending;
 					await opened?.dispose();
 				}
 				await rm(info.path, { force: true });
@@ -3357,15 +3361,20 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const hash = url.searchParams.get("project_hash");
 			let scoped = runtime;
 			if (hash && hash !== projectHash(sessionCwdOf(runtime))) {
-				const sessions = (await listAllSessions()).filter((item) => item.project_hash === hash && item.working_dir);
-				const project = sessions[0];
-				if (!project) {
-					json(res, 404, { error: "workspace not found" });
-					return;
+				for (const { workspaceHash, pending } of sessionRuntimes.values()) {
+					if (workspaceHash !== hash) continue;
+					const opened = await pending.catch(() => undefined);
+					if (opened && projectHash(sessionCwdOf(opened)) === hash) {
+						scoped = opened;
+						break;
+					}
 				}
-				const live = sessions.find((item) => sessionRuntimes.has(item.id));
-				const opened = live ? await sessionRuntimes.get(live.id)?.catch(() => undefined) : undefined;
-				if (!opened || sessionCwdOf(opened) !== project.working_dir) {
+				if (scoped === runtime) {
+					const project = (await listAllSessions()).find((item) => item.project_hash === hash && item.working_dir);
+					if (!project) {
+						json(res, 404, { error: "workspace not found" });
+						return;
+					}
 					const cwd = project.working_dir;
 					const { agentDir, resourceLoaderOptions } = services;
 					const trusted = await resolveWorkspaceTrust(cwd);
@@ -3377,7 +3386,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					json(res, 200, mcpStatusPayload(cwd, agentDir, trusted, enabled));
 					return;
 				}
-				scoped = opened;
 			}
 			const { agentDir, resourceLoader, settingsManager } = scoped.services;
 			const loaded = resourceLoader.getModules().modules.some((module) => module.name === "mcp-lite");

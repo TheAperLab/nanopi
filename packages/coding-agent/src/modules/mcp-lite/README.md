@@ -62,6 +62,10 @@ main agent <------------- the tool's output, verbatim
 that failed to parse. Servers connect eagerly at session start; failed servers
 stay visible with their error.
 
+Sessions need workspace approval to use project MCP files, including files
+found through discovery. In an untrusted workspace, user-level MCP files and
+absolute discovery includes from the user's `mcp.json` still apply.
+
 The same files are written by `nanopi mcp add` / `nanopi mcp remove`, which is
 the reason the module owns a writer at all: the server shape depends on the
 transport, so hand-editing `mcp.json` is the one thing a user should not have to
