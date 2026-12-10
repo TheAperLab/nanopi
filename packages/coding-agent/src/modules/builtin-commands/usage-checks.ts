@@ -582,7 +582,29 @@ export async function runUsageChecks(ctx: UsageCheckContext): Promise<UsageCheck
 	return Promise.all(usageChecks.map((check) => check(ctx)));
 }
 
-export function formatUsageReport(results: readonly UsageCheckResult[]): string {
+/** Reset time in the host's local time zone by default, e.g. `2026-12-03 08:00 (GMT+8)`. */
+export function formatResetTime(resetAt: number, timeZone?: string): string {
+	const date = new Date(resetAt * 1000);
+	if (Number.isNaN(date.getTime())) return String(resetAt);
+	const zone = new Intl.DateTimeFormat(undefined, {
+		timeZone,
+		timeZoneName: "shortOffset",
+	}).formatToParts(date);
+	const parts = (type: string) => zone.find((part) => part.type === type)?.value ?? "";
+	const offset = parts("timeZoneName");
+	const clock = new Intl.DateTimeFormat("sv-SE", {
+		timeZone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+		hour12: false,
+	}).format(date);
+	return offset ? `${clock} (${offset})` : clock;
+}
+
+export function formatUsageReport(results: readonly UsageCheckResult[], timeZone?: string): string {
 	const lines: string[] = [];
 	for (const result of results) {
 		if (result.windows.length === 0) {
@@ -594,7 +616,7 @@ export function formatUsageReport(results: readonly UsageCheckResult[]): string 
 		);
 		for (const value of result.windows) {
 			const percent = value.usedPercent !== undefined ? `${Math.round(value.usedPercent)}% used` : "usage unknown";
-			const reset = value.resetAt ? `, resets ${new Date(value.resetAt * 1000).toISOString()}` : "";
+			const reset = value.resetAt ? `, resets ${formatResetTime(value.resetAt, timeZone)}` : "";
 			lines.push(`  ${value.label}: ${percent}${reset}`);
 		}
 	}

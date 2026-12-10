@@ -63,7 +63,9 @@ Antigravity 的 5h/weekly buckets，以及 Devin CLI 的 daily/weekly 百分比�
 
 - 命令只在用户主动输入 `/usage` 时发网络请求，没有后台轮询、没有 widget。
 - 各检查并行执行，单个 provider 失败不影响其他结果。小终端需要滚动才能看到完整报告。
-- 时间显示为 ISO 字符串，不用用户本地时区歧义表达；数字取整到百分点，避免假精度。
+- 重置时间按宿主机本地时区显示（`formatResetTime` → `Intl.DateTimeFormat`，默认不带 `timeZone` 参数），
+  并附 `shortOffset` 时区标识，形如 `2026-12-03 08:00 (GMT+8)`；数字取整到百分点，避免假精度。
+  ISO/UTC 是服务器时钟，用户看的是自己机器的时间，所以默认跟 TZ 走而不是固定 Z。
 - Antigravity 的 project id 解析依赖 auth.json 里 env 字段的格式，字段缺失时退回 `loadCodeAssist`。
 
 ## Testing
