@@ -32,7 +32,9 @@ const DESCRIPTION = "Review code changes with a read-only reviewer (branch, unco
 
 /** Text blocks of a model response; tool calls carry no review findings. */
 function textOf(message: AgentMessage): string {
-	if (!("content" in message) || !Array.isArray(message.content)) return "";
+	if (!("content" in message)) return "";
+	if (typeof message.content === "string") return message.content.trim();
+	if (!Array.isArray(message.content)) return "";
 	return message.content
 		.filter(
 			(block): block is { type: "text"; text: string } => block?.type === "text" && typeof block.text === "string",

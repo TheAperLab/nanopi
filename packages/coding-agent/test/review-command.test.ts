@@ -171,6 +171,34 @@ describe("/review command", () => {
 		}
 	});
 
+	it("renders a string-content report from the custom renderer", () => {
+		let renderer: ((message: Record<string, unknown>, options: unknown, theme: unknown) => unknown) | undefined;
+		const pi = {
+			registerCommand() {},
+			registerMessageType() {},
+			registerMessageRenderer(_type: string, fn: typeof renderer) {
+				renderer = fn;
+			},
+			sendMessage() {},
+		} as unknown as ModuleApi;
+		registerReview(pi);
+		expect(renderer).toBeTypeOf("function");
+
+		const theme = { fg: (_color: string, text: string) => text } as never;
+		const message = {
+			customType: "review-complete",
+			content: "[P2] Off by one\n\nThe value changed.",
+			display: true,
+			details: { target: "check the value change" },
+			timestamp: Date.now(),
+		};
+		const component = renderer!(message, { expanded: false, outputPad: 0 }, theme);
+		expect(component).toBeDefined();
+		const lines = (component as { render(width: number): string[] }).render(80);
+		expect(lines.join("\n")).toContain("[P2] Off by one");
+		expect(lines.join("\n")).toContain("check the value change");
+	});
+
 	it("labels custom instructions", () => {
 		const target: ReviewTarget = { kind: "custom", instructions: "  focus on races  " };
 		expect(reviewLabel(target)).toBe("focus on races");
