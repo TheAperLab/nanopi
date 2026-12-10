@@ -53,6 +53,7 @@ import { createModuleStubPlugin } from "./build-modules.mjs";
 import { httpsProxyAgentNamedExportPlugin } from "./proxy-agent-plugin.mjs";
 import { createToolStubPlugin, validateToolSet } from "./build-tools.mjs";
 import { readBuiltinModuleNames, resolveModuleBundles } from "./module-registry.mjs";
+import { createCompressedO200kPlugin } from "./o200k-compressed.mjs";
 import { OAUTH_FLOWS, oauthComponentName, validateOAuthFlowRegistry } from "./oauth-flows.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -338,10 +339,14 @@ const narrowOpenAIClientPlugin = createNarrowOpenAIClientPlugin({
 	mode: "dist",
 	enabled: narrowOpenAIClient,
 });
+// Inline the o200k BPE table as compressed data instead of shipping the raw
+// 2.43 MiB JS ranks module (scripts/o200k-compressed.mjs).
+const compressedO200k = await createCompressedO200kPlugin({ repoRoot });
 const plugins = [
 	// The bundled modules import the SDK by package name (see selfReferencePlugin).
 	selfReferencePlugin({ packageName: packageName, packageDir: codingAgentDir }),
 	narrowOpenAIClientPlugin,
+	compressedO200k.plugin,
 	apiStubPlugin,
 	componentStubPlugin,
 	createLazyImportDropPlugin({ components }),
@@ -463,5 +468,8 @@ console.log(
 );
 console.log(
 	`  embedded assets: ${assetsSkipped ? "none (no asset component in this flavor)" : `${assetCount} files, ${mib(assetsPayload.length * 0.75)} MiB packed`}; builtin sidecars: ${builtinSidecars.count} files (${mib(builtinSidecars.payload.length * 0.75)} MiB packed)`,
+);
+console.log(
+	`  o200k table: ${compressedO200k.ranks} ranks, ${mib(compressedO200k.rawBytes)} MiB raw -> ${mib(compressedO200k.payloadBytes)} MiB packed (brotli+base64)`,
 );
 
