@@ -62,5 +62,7 @@ fallback) still stand.
 - Old sessions still compact: `stripCodexPrefix()` recognizes both prefixes, and a fresh
   summary rewrites the framing on the next checkpoint.
 - Regression tests: `packages/coding-agent/test/codex-compaction.test.ts` pins the new
-  prefix and legacy-prefix stripping; `packages/coding-agent/test/message-codec.test.ts`
-  pins what the model actually sees after codec projection.
+  prefix and strips a sample `previousSummary` built from the exact old handoff-prefix
+  literal, so drift in the legacy constant or its branch fails the test;
+  `packages/coding-agent/test/message-codec.test.ts` pins what the model actually sees after
+  codec projection.
