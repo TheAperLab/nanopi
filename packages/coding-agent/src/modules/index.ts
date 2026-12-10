@@ -30,6 +30,7 @@ import piSmartFlow from "../modules/pi-smart-flow/src/index.ts";
 import piSubagentMini from "../modules/pi-subagent-mini/src/index.ts";
 import piTokenUsage from "../modules/pi-token-usage/src/index.ts";
 import piUi from "../modules/pi-ui/src/index.ts";
+import quotaGuard from "../modules/quota-guard/index.ts";
 import todoLite from "../modules/todo-lite/index.ts";
 import toolResultStore from "../modules/tool-result-store/index.ts";
 import websearch from "../modules/websearch/src/index.ts";
@@ -55,6 +56,7 @@ const BUILTIN_MODULES: SessionModule[] = [
 	{ name: "pi-image", factory: piImage },
 	{ name: "pi-lsp-mini", factory: piLspMini },
 	{ name: "pi-memory", factory: piMemory },
+	{ name: "quota-guard", factory: quotaGuard },
 	{ name: "pi-rewind", factory: piRewind },
 	{ name: "pi-simplify", factory: piSimplify },
 	{ name: "pi-smart-flow", factory: piSmartFlow },

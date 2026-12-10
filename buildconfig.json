@@ -103,6 +103,9 @@
 		"module/pi-memory": {
 			"description": "Memory distillation: /remember, extracted in the background"
 		},
+		"module/quota-guard": {
+			"description": "Footer quota hint and low-quota run gate"
+		},
 		"module/pi-rewind": {
 			"description": "Session rewind command"
 		},
@@ -269,6 +272,7 @@
 				"module/pi-image": false,
 				"module/pi-lsp-mini": false,
 				"module/pi-memory": false,
+				"module/quota-guard": false,
 				"module/pi-rewind": false,
 				"module/pi-simplify": false,
 				"module/pi-smart-flow": false,
@@ -300,6 +304,7 @@
 				"module/pi-image": false,
 				"module/pi-lsp-mini": false,
 				"module/pi-memory": false,
+				"module/quota-guard": false,
 				"module/pi-rewind": false,
 				"module/pi-simplify": false,
 				"module/pi-smart-flow": false,
