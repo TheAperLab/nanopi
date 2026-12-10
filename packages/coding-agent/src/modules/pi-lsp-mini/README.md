@@ -55,7 +55,7 @@ Built-in (auto-enabled if the binary is on PATH):
 
 | id | binaries | files |
 | --- | --- | --- |
-| typescript | `typescript-language-server --stdio`, fallback `vtsls --stdio` | .ts .tsx .mts .cts .js .jsx .mjs .cjs |
+| typescript | `tsgo --stdio`, `tsrs --stdio`, `typescript-language-server --stdio`, fallback `vtsls --stdio` | .ts .tsx .mts .cts .js .jsx .mjs .cjs |
 | python | `pyright-langserver --stdio`, `basedpyright-langserver --stdio`, `pylsp` | .py .pyi |
 | go | `gopls` | .go |
 | rust | `rust-analyzer` | .rs |
@@ -257,9 +257,9 @@ language-server binaries you want are on PATH (or configured in
 
 - TypeScript note: neither `tsserver` nor `tsc` is an LSP server — `tsserver
   --stdio` speaks tsserver's own protocol, not LSP, and an LSP client will
-  time out on `initialize`. That's why the typescript entry uses LSP wrappers
-  around tsserver (`typescript-language-server`, or `vtsls` which ships with
-  some global installs) instead of `tsserver` itself.
+  time out on `initialize`. That's why the typescript entry uses LSP wrappers:
+  `tsgo --stdio`, `tsrs --stdio`, `typescript-language-server --stdio`, then
+  `vtsls --stdio`. First one found on PATH wins.
 
 - Delete heuristics: only *standalone* statement lines (`foo(x);`, `await foo()`,
   `defer foo()`, multi-line argument lists) are removed automatically. Usages in
