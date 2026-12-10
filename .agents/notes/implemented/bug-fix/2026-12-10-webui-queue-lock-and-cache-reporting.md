@@ -18,7 +18,7 @@ in-context compaction 把 `cacheReported=true && cacheUnknown=0 && cacheRead=0` 
 
 `releaseQueuedTurn()` 在第一个 await 之前用 `claimTurn()` 写入 `runningTurns`，新 `/chat` 看到的始终是 busy。随后 `startTurnFor()` 加载 runtime、应用模型设置，并复用已认领的 holder 启动 `beginTurn()`，不再二次占锁。`runtimeFor` 失败或 `applyTurnSettings` 抛错时删除 holder，避免会话被悬挂锁卡住。每个 turn 的 `finish()` 都触发后续出队，排队消息仍留在 `chatQueue` 直到前一轮真正结束。
 
-`hasKnownZeroCacheRead()` 把「明确零读」的规则收在一处：`cacheReported` 为真、`cacheUnknown` 为 0、且 `cacheRead` 为 0。压缩逻辑只用它标记 `prefix_mismatch`；仅上报写入的响应仍留下 `cacheUnknown`，不会被误判。
+`hasKnownZeroCacheRead()` 把「明确零读」的规则收在一处：`cacheReported` 为真、显式 `cacheUnknown === 0`、且 `cacheRead` 为 0。不能用 `cacheUnknownTokens() === 0`：它把「已上报拆分但省略 `cacheUnknown`」的写入型代理回退成 0，正是要排除的误判。压缩逻辑只用它标记 `prefix_mismatch`；仅上报写入的响应不会被误判。
 
 缓存守卫同时跑自动压缩关闭和开启两档；开启档把模型声明为支持 in-context compaction。新增一条小窗口用例，让同一循环真的触发阈值压缩，避免「开启档」只是名义上的参数变化。
 
@@ -39,5 +39,5 @@ in-context compaction 把 `cacheReported=true && cacheUnknown=0 && cacheRead=0` 
 
 - `packages/coding-agent/test/webui-session-lock.test.ts`：在 `applyTurnSettings` 中插入可控延迟，验证排队消息已认领时同会话新请求按 busy 入队，且最终转录按排队顺序落盘。
 - `packages/coding-agent/test/cache-diagnostics-stats.test.ts`：覆盖明确零读、仅写入的未知拆分、未上报和正读四种 `Usage` 组合。
-- `packages/coding-agent/test/suite/agent-session-in-context-compaction.test.ts`：三类代理响应只给明确零读标记 `prefix_mismatch`，成功摘要全部保留。
+- `packages/coding-agent/test/suite/agent-session-in-context-compaction.test.ts`：四类代理响应只给明确零读标记 `prefix_mismatch`，包括省略 `cacheUnknown` 的写入型代理；成功摘要全部保留。
 - `packages/coding-agent/test/suite/cache-telemetry.test.ts`：40 次工具循环在自动压缩关闭和开启下都保持尾部命中率与前缀稳定；小窗口用例触发真实阈值压缩，验证守卫不会因参数空转而失效。

@@ -45,7 +45,7 @@ function usage(overrides: Partial<Usage> = {}): Usage {
 describe("known zero cache reads", () => {
 	it("separates a reported zero read from a write-only proxy response", () => {
 		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheReported: true, cacheUnknown: 0 }))).toBe(true);
-		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheReported: true }))).toBe(true);
+		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheReported: true }))).toBe(false);
 		expect(hasKnownZeroCacheRead(usage({ input: 0, cacheWrite: 128, cacheReported: true, cacheUnknown: 0 }))).toBe(
 			true,
 		);
