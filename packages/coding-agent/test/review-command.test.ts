@@ -1,0 +1,206 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxAssistantMessage } from "@nanopi/pi-ai";
+import { describe, expect, it, vi } from "vitest";
+import type { ModuleApi, ModuleCommandContext } from "../src/core/modules/types.ts";
+import { initTheme } from "../src/index.ts";
+import { registerReview } from "../src/modules/builtin-commands/review.ts";
+import {
+	collectReviewDiff,
+	MAX_DIFF_CHARS,
+	REVIEW_RUBRIC,
+	type ReviewTarget,
+	reviewLabel,
+} from "../src/modules/builtin-commands/review-prompt.ts";
+
+initTheme();
+
+function git(cwd: string, args: string[]): string {
+	return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+interface Repo {
+	dir: string;
+	cleanup(): void;
+}
+
+function makeRepo(): Repo {
+	const dir = mkdtempSync(join(tmpdir(), "nanopi-review-"));
+	git(dir, ["init", "-q"]);
+	git(dir, ["config", "user.email", "review@example.com"]);
+	git(dir, ["config", "user.name", "Reviewer"]);
+	git(dir, ["config", "commit.gpgsign", "false"]);
+	writeFileSync(join(dir, "app.ts"), "export const value = 1;\n");
+	git(dir, ["add", "app.ts"]);
+	git(dir, ["commit", "-qm", "initial"]);
+	return {
+		dir,
+		cleanup() {
+			rmSync(dir, { recursive: true, force: true });
+		},
+	};
+}
+
+describe("/review target diff", () => {
+	it("includes staged, unstaged, and untracked changes", () => {
+		const repo = makeRepo();
+		try {
+			writeFileSync(join(repo.dir, "app.ts"), "export const value = 2;\n");
+			git(repo.dir, ["add", "app.ts"]);
+			writeFileSync(join(repo.dir, "app.ts"), "export const value = 3;\n");
+			writeFileSync(join(repo.dir, "new.ts"), "export const extra = true;\n");
+
+			const prompt = collectReviewDiff(repo.dir, { kind: "uncommitted" });
+			expect(prompt).toBeTruthy();
+			expect(prompt).toContain("Review the current code changes");
+			expect(prompt).toContain("-export const value = 1;");
+			expect(prompt).toContain("+export const value = 3;");
+			expect(prompt).toContain("new.ts");
+		} finally {
+			repo.cleanup();
+		}
+	});
+
+	it("uses the merge base for a base-branch review", () => {
+		const repo = makeRepo();
+		try {
+			git(repo.dir, ["checkout", "-qb", "feature"]);
+			writeFileSync(join(repo.dir, "app.ts"), "export const value = 4;\n");
+			git(repo.dir, ["add", "app.ts"]);
+			git(repo.dir, ["commit", "-qm", "feature change"]);
+			const mergeBase = git(repo.dir, ["merge-base", "HEAD", "master"]);
+
+			const prompt = collectReviewDiff(repo.dir, { kind: "branch", branch: "master" });
+			expect(prompt).toContain(`The merge base is ${mergeBase}`);
+			expect(prompt).toContain("+export const value = 4;");
+		} finally {
+			repo.cleanup();
+		}
+	});
+
+	it("reviews a commit by sha and title", () => {
+		const repo = makeRepo();
+		try {
+			writeFileSync(join(repo.dir, "app.ts"), "export const value = 5;\n");
+			git(repo.dir, ["add", "app.ts"]);
+			git(repo.dir, ["commit", "-qm", "bump value"]);
+			const sha = git(repo.dir, ["rev-parse", "HEAD"]);
+			const prompt = collectReviewDiff(repo.dir, { kind: "commit", sha, title: "bump value" });
+			expect(prompt).toContain(`commit ${sha} ("bump value")`);
+			expect(prompt).toContain("+export const value = 5;");
+		} finally {
+			repo.cleanup();
+		}
+	});
+
+	it("returns undefined when there is no diff", () => {
+		const repo = makeRepo();
+		try {
+			expect(collectReviewDiff(repo.dir, { kind: "uncommitted" })).toBeUndefined();
+		} finally {
+			repo.cleanup();
+		}
+	});
+
+	it("clips very large diffs while keeping the tail", () => {
+		const repo = makeRepo();
+		try {
+			const big = `export const big = "${"x".repeat(MAX_DIFF_CHARS + 500)}";\n`;
+			writeFileSync(join(repo.dir, "app.ts"), big);
+			const prompt = collectReviewDiff(repo.dir, { kind: "uncommitted" });
+			expect(prompt?.length).toBeLessThan(MAX_DIFF_CHARS + 2_000);
+			expect(prompt).toContain("diff clipped");
+		} finally {
+			repo.cleanup();
+		}
+	});
+});
+
+describe("/review command", () => {
+	it("registers a read-only reviewer that keeps its findings out of the context", async () => {
+		const registrations: Array<{ name: string; options: Record<string, unknown> }> = [];
+		const messageTypes: Array<Record<string, unknown>> = [];
+		const sent: Array<Record<string, unknown>> = [];
+		const pi = {
+			registerCommand(name: string, options: Record<string, unknown>) {
+				registrations.push({ name, options });
+			},
+			registerMessageType(options: Record<string, unknown>) {
+				messageTypes.push(options);
+			},
+			registerMessageRenderer() {},
+			sendMessage(message: Record<string, unknown>) {
+				sent.push(message);
+			},
+		} as unknown as ModuleApi;
+		registerReview(pi);
+		expect(registrations.map((r) => r.name)).toEqual(["review"]);
+		expect(messageTypes).toEqual([{ kind: "custom", customType: "review-complete", toLlm: expect.any(Function) }]);
+		expect((messageTypes[0].toLlm as () => unknown[])()).toEqual([]);
+
+		const repo = makeRepo();
+		try {
+			writeFileSync(join(repo.dir, "app.ts"), "export const value = 9;\n");
+			const ctx = {
+				cwd: repo.dir,
+				hasUI: false,
+				model: { provider: "faux", id: "faux" },
+				modelRegistry: {
+					complete: vi.fn(async () => fauxAssistantMessage("[P2] Off by one\n\nThe value changed.")),
+				},
+				ui: { notify: vi.fn(), setWorkingMessage: vi.fn() },
+			} as unknown as ModuleCommandContext;
+			const handler = registrations[0].options.handler as (args: string, ctx: ModuleCommandContext) => Promise<void>;
+			await handler("check the value change", ctx);
+
+			expect(ctx.modelRegistry.complete).toHaveBeenCalledTimes(1);
+			const calls = (
+				ctx.modelRegistry.complete as unknown as { mock: { calls: Array<[unknown, Record<string, unknown>]> } }
+			).mock.calls;
+			const context = calls[0][1];
+			expect(context.systemPrompt).toBe(REVIEW_RUBRIC);
+			const messages = context.messages as Array<{ content: Array<{ text?: string }> }>;
+			expect(messages[0].content[0].text).toContain("check the value change");
+			expect(sent).toHaveLength(1);
+			expect(sent[0].content).toContain("[P2] Off by one");
+			expect(sent[0].customType).toBe("review-complete");
+		} finally {
+			repo.cleanup();
+		}
+	});
+
+	it("renders a string-content report from the custom renderer", () => {
+		let renderer: ((message: Record<string, unknown>, options: unknown, theme: unknown) => unknown) | undefined;
+		const pi = {
+			registerCommand() {},
+			registerMessageType() {},
+			registerMessageRenderer(_type: string, fn: typeof renderer) {
+				renderer = fn;
+			},
+			sendMessage() {},
+		} as unknown as ModuleApi;
+		registerReview(pi);
+		expect(renderer).toBeTypeOf("function");
+
+		const theme = { fg: (_color: string, text: string) => text } as never;
+		const message = {
+			customType: "review-complete",
+			content: "[P2] Off by one\n\nThe value changed.",
+			display: true,
+			details: { target: "check the value change" },
+			timestamp: Date.now(),
+		};
+		const component = renderer!(message, { expanded: false, outputPad: 0 }, theme);
+		expect(component).toBeDefined();
+		const lines = (component as { render(width: number): string[] }).render(80);
+		expect(lines.join("\n")).toContain("[P2] Off by one");
+		expect(lines.join("\n")).toContain("check the value change");
+	});
+
+	it("labels custom instructions", () => {
+		const target: ReviewTarget = { kind: "custom", instructions: "  focus on races  " };
+		expect(reviewLabel(target)).toBe("focus on races");
+	});
+});

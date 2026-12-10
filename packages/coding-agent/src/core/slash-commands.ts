@@ -33,6 +33,7 @@ const ALL_BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "diagnose", description: "Write a diagnostic bundle of this moment (NANOPI_DEBUG=1)" },
 	{ name: "status", description: "Show the current model, session, and usage" },
 	{ name: "usage", description: "Show subscription quota and reset times" },
+	{ name: "review", description: "Review code changes with a read-only reviewer", argumentHint: "[instructions]" },
 	{ name: "hotkeys", description: "Show all keyboard shortcuts" },
 	{ name: "fork", description: "Create a new fork from a previous user message" },
 	{ name: "clone", description: "Duplicate the current session at the current position" },

@@ -31,6 +31,7 @@ Extensions, prompt templates, and skills can add commands. The command menu in n
 | `/compact [instructions]` | Compact the current context, optionally with custom instructions |
 | `/import <path>` | Import and resume a JSONL session |
 | `/context` | Show the current context-window distribution with previews |
+| `/review [instructions]` | Review code changes with a read-only reviewer; bare command opens a target picker |
 
 The `/usage` window shows separate rows for Sign in with ChatGPT and OpenAI Codex. Codex quota requires a Codex login. For Sign in with ChatGPT, check [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage).
 
