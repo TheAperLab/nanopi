@@ -1143,7 +1143,7 @@ export async function main(args: string[], options?: MainOptions) {
 		await runRpcMode(runtime);
 	} else if (appMode === "webui") {
 		printTimings();
-		await runWebuiMode(runtime, { port: webuiPort });
+		await runWebuiMode(runtime, { port: webuiPort, projectTrustOverride: parsed.projectTrustOverride });
 	} else if (appMode === "interactive") {
 		const interactiveMode = new InteractiveMode(runtime, {
 			migratedProviders,

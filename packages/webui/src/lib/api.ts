@@ -870,7 +870,7 @@ export interface McpServerInfo {
 }
 
 export interface McpStatusInfo {
-	/** True when the current workspace runtime loaded mcp-lite. */
+	/** True when the workspace loaded or is configured to load mcp-lite. */
 	available: boolean;
 	unavailable_reason?: "not_built" | "not_loaded";
 	servers: McpServerInfo[];
@@ -878,8 +878,9 @@ export interface McpStatusInfo {
 	blocked?: string[];
 }
 
-export async function getMcpStatus(): Promise<McpStatusInfo> {
-	const response = await fetch("/mcp/status", { headers: authHeaders() });
+export async function getMcpStatus(projectHash?: string): Promise<McpStatusInfo> {
+	const query = projectHash ? `?${new URLSearchParams({ project_hash: projectHash })}` : "";
+	const response = await fetch(`/mcp/status${query}`, { headers: authHeaders() });
 	return readJson<McpStatusInfo>(response);
 }
 

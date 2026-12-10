@@ -60,18 +60,18 @@ export function SettingsOverlay({
 	const [skillsError, setSkillsError] = useState<string | null>(null);
 	const [mcp, setMcp] = useState<McpStatusInfo | null>(null);
 	const [mcpError, setMcpError] = useState<string | null>(null);
-	const workingDir = project?.working_dir;
+	const projectHash = project?.project_hash;
 
 	useEffect(() => {
 		setDirDraft(project?.working_dir ?? "");
 	}, [project?.working_dir]);
 
 	useEffect(() => {
-		if (!open || section !== "mcp" || !workingDir) return;
+		if (!open || section !== "mcp") return;
 		setMcp(null);
 		setMcpError(null);
 		let cancelled = false;
-		void getMcpStatus()
+		void getMcpStatus(projectHash)
 			.then((status) => {
 				if (!cancelled) setMcp(status);
 			})
@@ -81,7 +81,7 @@ export function SettingsOverlay({
 		return () => {
 			cancelled = true;
 		};
-	}, [open, section, workingDir]);
+	}, [open, section, projectHash]);
 
 	useEffect(() => {
 		if (section !== "skills" || skills !== null) return;

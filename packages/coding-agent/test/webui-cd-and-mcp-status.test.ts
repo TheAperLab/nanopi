@@ -9,6 +9,7 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import * as outputGuard from "../src/core/output-guard.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { ProjectTrustStore } from "../src/core/trust-manager.ts";
 import { main } from "../src/main.ts";
 import * as modes from "../src/modes/index.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
@@ -65,6 +66,29 @@ async function startWebui(): Promise<void> {
 		sessionManager,
 	});
 	await waitForWebui(() => runWebuiMode(runtime, { port: 0, host: "127.0.0.1" }));
+}
+
+async function startCliWebui(args: string[] = []): Promise<void> {
+	const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+	vi.spyOn(outputGuard, "takeOverStdout").mockImplementation(() => {});
+	vi.spyOn(modes, "runWebuiMode").mockImplementationOnce((runtime, options) =>
+		runWebuiMode(runtime, { ...options, port: 0 }),
+	);
+	vi.stubEnv("NANOPI_SKIP_VERSION_CHECK", "1");
+	try {
+		await waitForWebui(() =>
+			main(["webui", "--modules", "test", "--model", "faux/alpha", ...args], { modules: [mcpModule] }),
+		);
+	} finally {
+		cwdSpy.mockRestore();
+	}
+}
+
+async function writeModuleSettings(target: string): Promise<void> {
+	await writeFile(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+	const projectConfig = join(target, ".nanopi");
+	await mkdir(projectConfig, { recursive: true });
+	await writeFile(join(projectConfig, "settings.json"), JSON.stringify({ modules: { disabled: [] } }));
 }
 
 async function waitForWebui(launch: () => Promise<void>): Promise<void> {
@@ -194,22 +218,17 @@ describe("webui /mcp/status", () => {
 		]);
 	});
 
-	it("uses the active workspace's module list after a CLI launch and /cd", async () => {
-		await writeFile(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+	it.each([
+		{ decision: "trusted", savedTrust: true, args: [], available: true },
+		{ decision: "rejected", savedTrust: false, args: [], available: false },
+		{ decision: "rejected by --no-approve", savedTrust: true, args: ["--no-approve"], available: false },
+	])("applies the destination module list only when trusted ($decision)", async ({ savedTrust, args, available }) => {
 		const target = join(cwd, "nested");
-		const projectConfig = join(target, ".nanopi");
-		await mkdir(projectConfig, { recursive: true });
-		await writeFile(join(projectConfig, "settings.json"), JSON.stringify({ modules: { disabled: [] } }));
+		await writeModuleSettings(target);
+		new ProjectTrustStore(agentDir).set(target, savedTrust);
 
 		// Use main() so a settings list copied into the CLI's loader options reaches /cd.
-		const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
-		vi.spyOn(outputGuard, "takeOverStdout").mockImplementation(() => {});
-		vi.spyOn(modes, "runWebuiMode").mockImplementationOnce((runtime, options) =>
-			runWebuiMode(runtime, { ...options, port: 0 }),
-		);
-		vi.stubEnv("NANOPI_SKIP_VERSION_CHECK", "1");
-		await waitForWebui(() => main(["webui", "--modules", "test", "--model", "faux/alpha"], { modules: [mcpModule] }));
-		cwdSpy.mockRestore();
+		await startCliWebui(args);
 
 		const disabled = await api("/mcp/status");
 		expect(disabled.status).toBe(200);
@@ -222,10 +241,35 @@ describe("webui /mcp/status", () => {
 		const moved = await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) });
 		expect(moved.status).toBe(200);
 		expect(moved.body.current_dir).toBe(target);
-		const enabled = await api("/mcp/status");
-		expect(enabled.status).toBe(200);
-		expect(enabled.body.available).toBe(true);
-		expect(enabled.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+		const status = await api("/mcp/status");
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available, trusted: available });
+		expect(status.body.servers).toEqual(available ? [expect.objectContaining({ name: "docs" })] : []);
+	});
+
+	it("reports a saved session's workspace without starting its modules or moving the default session", async () => {
+		const target = join(root, "other-workspace");
+		await writeModuleSettings(target);
+		new ProjectTrustStore(agentDir).set(target, true);
+		await writeFile(
+			join(target, ".nanopi", "mcp.json"),
+			JSON.stringify({ mcpServers: { local: { transport: "http", url: "http://127.0.0.1:1/mcp" } } }),
+		);
+		const saved = SessionManager.create(target);
+		saved.appendMessage({ role: "user", content: "saved session", timestamp: Date.now() });
+		const factory = vi.spyOn(mcpModule, "factory");
+		await startCliWebui();
+
+		const resolved = await api(`/sessions/resolve/${saved.getSessionId()}`);
+		expect(resolved.status).toBe(200);
+		expect(resolved.body.working_dir).toBe(target);
+		const status = await api(`/mcp/status?project_hash=${resolved.body.project_hash}`);
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available: true, trusted: true });
+		expect(status.body.servers).toContainEqual(expect.objectContaining({ name: "local", status: "configured" }));
+		expect(factory).not.toHaveBeenCalled();
+		expect((await api("/mcp/status")).body).toMatchObject({ available: false, unavailable_reason: "not_loaded" });
+		expect((await api("/project")).body.working_dir).toBe(cwd);
 	});
 });
 
