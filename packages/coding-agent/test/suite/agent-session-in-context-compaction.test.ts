@@ -135,38 +135,39 @@ describe("AgentSession in-context compaction", () => {
 		expect(result.usage?.cache?.scopeHash).toBeUndefined();
 	});
 
-	it.each([true, false])(
-		"records prefix_mismatch for a zero read only when the split is reported (%s)",
-		async (reported) => {
-			const harness = await createInContextHarness();
-			harnesses.push(harness);
-			await runConversation(harness);
-			const inner = harness.session.agent.streamFunction;
-			harness.session.agent.streamFunction = async (model, context, options) => {
-				const stream = await inner(model, context, options);
-				if (options?.toolChoice === "none") {
-					const response = await stream.result();
-					const usage = response.usage;
-					usage.input += usage.cacheRead + usage.cacheWrite;
-					usage.cacheRead = 0;
-					usage.cacheWrite = 0;
-					usage.cacheReported = reported;
-					usage.cacheUnknown = reported ? 0 : usage.input;
-				}
-				return stream;
-			};
-			harness.appendResponses([fauxAssistantMessage("usable summary")]);
-			const result = await harness.session.compact();
-			expect(result.summary).toContain("usable summary");
-			expect(getInContextCompactionOutcome(result.details)).toEqual({
-				status: "used",
-				prefixMatch: true,
-				...(reported ? { cache: "prefix_mismatch" } : {}),
-			});
-			const entry = harness.sessionManager.getEntries().findLast((item) => item.type === "compaction");
-			expect(entry?.usage?.cache?.primaryReason).toBe(reported ? "context_reset" : "unknown_split");
-		},
-	);
+	it.each([
+		{ reported: true, unknown: 0, label: "a reported zero read" },
+		{ reported: true, unknown: 120, label: "only a cache write from a proxy" },
+		{ reported: false, unknown: 120, label: "an unreported split" },
+	])("records prefix_mismatch only for $label", async ({ reported, unknown }) => {
+		const harness = await createInContextHarness();
+		harnesses.push(harness);
+		await runConversation(harness);
+		const inner = harness.session.agent.streamFunction;
+		harness.session.agent.streamFunction = async (model, context, options) => {
+			const stream = await inner(model, context, options);
+			if (options?.toolChoice === "none") {
+				const response = await stream.result();
+				const usage = response.usage;
+				usage.input += usage.cacheRead + usage.cacheWrite;
+				usage.cacheRead = 0;
+				usage.cacheWrite = reported && unknown > 0 ? usage.input : 0;
+				usage.cacheReported = reported;
+				usage.cacheUnknown = unknown === 0 ? 0 : usage.input;
+			}
+			return stream;
+		};
+		harness.appendResponses([fauxAssistantMessage("usable summary")]);
+		const result = await harness.session.compact();
+		expect(result.summary).toContain("usable summary");
+		expect(getInContextCompactionOutcome(result.details)).toEqual({
+			status: "used",
+			prefixMatch: true,
+			...(unknown === 0 ? { cache: "prefix_mismatch" } : {}),
+		});
+		const entry = harness.sessionManager.getEntries().findLast((item) => item.type === "compaction");
+		expect(entry?.usage?.cache?.primaryReason).toBe(unknown === 0 ? "context_reset" : "unknown_split");
+	});
 
 	it("repeats the forced system prompt of the last run after the run ends", async () => {
 		const forced = "Forced prompt from before_agent_start.";

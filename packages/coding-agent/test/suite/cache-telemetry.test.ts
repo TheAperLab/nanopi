@@ -221,16 +221,80 @@ describe("request cache telemetry", () => {
 		expect(computeCacheStats(manager.getEntries())).toMatchObject({ compactions: 1, missedTokens: 0 });
 	});
 
-	it("guards cache stability at the tail of a long tool loop", async () => {
+	it.each([false, true])(
+		"guards cache stability at the tail of a long tool loop with auto compaction %s",
+		async (autoCompaction) => {
+			const harness = await createHarness({
+				models: [{ id: "faux-cache-guard", contextWindow: 200_000 }],
+				tools: [tool],
+				initialActiveToolNames: [tool.name],
+				settings: { compaction: { enabled: autoCompaction, inContext: autoCompaction, growthGateTokens: 0 } },
+				appendSystemPrompt: ["Stable prefix. ".repeat(256)],
+			});
+			harnesses.push(harness);
+			Object.assign(harness.session.model!, {
+				compat: { supportsMidConvoSystemMessages: true, supportsInContextCompaction: true },
+			});
+			const { session, sessionManager } = harness;
+			session.agent.sessionId = sessionManager.getSessionId();
+			harness.setResponses([
+				...Array.from({ length: 40 }, (_, index) =>
+					fauxAssistantMessage(fauxToolCall("next", { index }, { id: `next-${index}` }), {
+						stopReason: "toolUse",
+					}),
+				),
+				fauxAssistantMessage("done"),
+			]);
+			await session.prompt("Run the loop.");
+
+			const responses = assistantEntries(sessionManager);
+			expect(responses).toHaveLength(41);
+			expect(harness.getPendingResponseCount()).toBe(0);
+			expect(
+				sessionManager
+					.getEntries()
+					.filter((entry) => entry.type === "message" && entry.message.role === "toolResult"),
+			).toHaveLength(40);
+			expect(responses.every(({ usage }) => usage.cache?.cacheReported)).toBe(true);
+			const prefixChanges = responses
+				.slice(1)
+				.filter(({ usage }, index) => usage.cache!.prefixHash !== responses[index].usage.cache!.prefixHash).length;
+			expect(prefixChanges).toBe(0);
+			const tail = responses
+				.slice(-10)
+				.map(({ usage }) => usage.cacheRead / (usage.input + usage.cacheRead + usage.cacheWrite));
+			expect(tail.reduce((sum, rate) => sum + rate, 0) / tail.length).toBeGreaterThanOrEqual(0.9);
+			expect(computeCacheStats(sessionManager.getEntries())).toMatchObject({
+				prefixChanges: 0,
+				compactions: 0,
+				missedTokens: 0,
+			});
+			expect(harness.eventsOfType("compaction_start")).toHaveLength(0);
+		},
+	);
+
+	it("lets the long-loop guard reach automatic compaction when the window is small", async () => {
 		const harness = await createHarness({
+			models: [{ id: "faux-cache-guard-small", contextWindow: 512 }],
 			tools: [tool],
 			initialActiveToolNames: [tool.name],
-			settings: { compaction: { enabled: false } },
+			settings: {
+				compaction: {
+					enabled: true,
+					inContext: true,
+					reserveTokens: 1024,
+					keepRecentTokens: 1024,
+					growthGateTokens: 0,
+				},
+			},
 			appendSystemPrompt: ["Stable prefix. ".repeat(256)],
 		});
 		harnesses.push(harness);
-		const { session, sessionManager } = harness;
-		session.agent.sessionId = sessionManager.getSessionId();
+		Object.assign(harness.session.model!, {
+			compat: { supportsMidConvoSystemMessages: true, supportsInContextCompaction: true },
+		});
+		const { session } = harness;
+		session.agent.sessionId = harness.sessionManager.getSessionId();
 		harness.setResponses([
 			...Array.from({ length: 40 }, (_, index) =>
 				fauxAssistantMessage(fauxToolCall("next", { index }, { id: `next-${index}` }), { stopReason: "toolUse" }),
@@ -239,25 +303,10 @@ describe("request cache telemetry", () => {
 		]);
 		await session.prompt("Run the loop.");
 
-		const responses = assistantEntries(sessionManager);
-		expect(responses).toHaveLength(41);
 		expect(harness.getPendingResponseCount()).toBe(0);
-		expect(
-			sessionManager.getEntries().filter((entry) => entry.type === "message" && entry.message.role === "toolResult"),
-		).toHaveLength(40);
-		expect(responses.every(({ usage }) => usage.cache?.cacheReported)).toBe(true);
-		const prefixChanges = responses
-			.slice(1)
-			.filter(({ usage }, index) => usage.cache!.prefixHash !== responses[index].usage.cache!.prefixHash).length;
-		expect(prefixChanges).toBe(0);
-		const tail = responses
-			.slice(-10)
-			.map(({ usage }) => usage.cacheRead / (usage.input + usage.cacheRead + usage.cacheWrite));
-		expect(tail.reduce((sum, rate) => sum + rate, 0) / tail.length).toBeGreaterThanOrEqual(0.9);
-		expect(computeCacheStats(sessionManager.getEntries())).toMatchObject({
-			prefixChanges: 0,
-			compactions: 0,
-			missedTokens: 0,
-		});
+		expect(harness.eventsOfType("compaction_start").map((event) => event.reason)).toEqual(
+			expect.arrayContaining(["threshold"]),
+		);
+		expect(harness.eventsOfType("compaction_end").length).toBeGreaterThan(0);
 	});
 });

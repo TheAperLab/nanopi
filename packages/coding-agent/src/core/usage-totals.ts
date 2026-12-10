@@ -31,6 +31,16 @@ export function cacheUnknownTokens(usage: Usage): number {
 	return usage.cacheUnknown ?? (hasReportedCache(usage) ? 0 : usage.input);
 }
 
+/**
+ * Whether the response reported a zero cache read (or the endpoint contract makes
+ * an absent count authoritative). A reported write with no read count still leaves
+ * input unknown; only `cacheReported === true` with no unknown tokens proves a
+ * deliberate zero read.
+ */
+export function hasKnownZeroCacheRead(usage: Usage): boolean {
+	return hasReportedCache(usage) && cacheUnknownTokens(usage) === 0 && usage.cacheRead === 0;
+}
+
 export function getKnownPromptTokens(totals: UsageTotals): number {
 	return totals.input + totals.cacheRead + totals.cacheWrite - totals.cacheUnknown;
 }

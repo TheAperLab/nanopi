@@ -1,0 +1,43 @@
+# Agent Note: 修 WebUI 出队锁空档与缓存零读误判
+
+Status: implemented
+
+Related: [P1 排队消息、批次 steering 与无界面问答](2026-12-09-p1-queue-steering-and-headless-ask.md)、[缓存统计区分未上报与零命中](2026-12-05-distinguish-unreported-prompt-cache.md)、[请求级缓存诊断](../feature/2026-12-07-request-cache-diagnostics.md)
+
+## Problem
+
+两个已勾选的行为在离线复现里仍能出错。
+
+`beginTurn` 的统一 `finish()` 释放会话锁后调用 `releaseQueuedTurn()`，但该函数先 `await runtimeFor()` 和 `applyTurnSettings()`，才由 `startTurnOn()` 写入 `runningTurns`。假模型下，同会话的新 `/chat` 会在这个空档抢先启动，排队消息随后以 `Agent is already processing` 失败，既不落盘也不重新入队。
+
+in-context compaction 把 `cacheReported=true && cacheUnknown=0 && cacheRead=0` 当作明确零读。Anthropic 兼容代理可以只报写入、不报读计数，此时 `input_tokens=0` 而读计数缺失，前缀即使匹配也会被标 `prefix_mismatch`；摘要本身成功，误报只影响诊断。
+
+长会话 40 次工具循环测试显式关闭了自动压缩，无法发现压缩开启后误判或错误重试。
+
+## Decision
+
+`releaseQueuedTurn()` 在第一个 await 之前用 `claimTurn()` 写入 `runningTurns`，新 `/chat` 看到的始终是 busy。随后 `startTurnFor()` 加载 runtime、应用模型设置，并复用已认领的 holder 启动 `beginTurn()`，不再二次占锁。`runtimeFor` 失败或 `applyTurnSettings` 抛错时删除 holder，避免会话被悬挂锁卡住。每个 turn 的 `finish()` 都触发后续出队，排队消息仍留在 `chatQueue` 直到前一轮真正结束。
+
+`hasKnownZeroCacheRead()` 把「明确零读」的规则收在一处：`cacheReported` 为真、`cacheUnknown` 为 0、且 `cacheRead` 为 0。压缩逻辑只用它标记 `prefix_mismatch`；仅上报写入的响应仍留下 `cacheUnknown`，不会被误判。
+
+缓存守卫同时跑自动压缩关闭和开启两档；开启档把模型声明为支持 in-context compaction。新增一条小窗口用例，让同一循环真的触发阈值压缩，避免「开启档」只是名义上的参数变化。
+
+## Alternatives considered
+
+- **把 `applyTurnSettings()` 移到 `/chat` 入队时执行。** 排队时会话可能还没有 runtime，且模型切换会写入共享默认；延迟到真正出队才能保持和即时 turn 一致的语义。
+- **在 `startTurnOn()` 里再次 `runningTurns.set()`。** 那会覆盖出队到启动之间已经登记的信息；现在 `startTurnFor()` 直接复用 `runningTurns` 里的 holder，锁的 identity 从认领到启动保持不变。
+- **在 `compactInContext()` 内联判断零读。** 判定规则还需给其它调用方复用，放进 `usage-totals.ts` 后才能和缓存统计共享同一口径。
+- **只把长会话测试参数改成 `compaction.enabled=true`。** 若 faux 模型不被声明为支持 in-context compaction，开启档不会走到有问题的路径；小窗口用例确保自动压缩真的发生。
+
+## Consequences
+
+- 排队消息在被认领后到真正启动前，会以已登记 holder 出现在 `/chat/active`；新请求按 busy 入队而不是抢占。认领失败会立即释放，不影响下一次出队。
+- 仅报写入的代理不再被 in-context compaction 误标 `prefix_mismatch`；成功的摘要不被丢弃或重试。明确零读和显式零命中仍按原规则标记。
+- 缓存守卫多跑一遍 40 次工具循环，CI 时间增加约一倍；换来自动压缩开启时的覆盖。
+
+## Testing
+
+- `packages/coding-agent/test/webui-session-lock.test.ts`：在 `applyTurnSettings` 中插入可控延迟，验证排队消息已认领时同会话新请求按 busy 入队，且最终转录按排队顺序落盘。
+- `packages/coding-agent/test/cache-diagnostics-stats.test.ts`：覆盖明确零读、仅写入的未知拆分、未上报和正读四种 `Usage` 组合。
+- `packages/coding-agent/test/suite/agent-session-in-context-compaction.test.ts`：三类代理响应只给明确零读标记 `prefix_mismatch`，成功摘要全部保留。
+- `packages/coding-agent/test/suite/cache-telemetry.test.ts`：40 次工具循环在自动压缩关闭和开启下都保持尾部命中率与前缀稳定；小窗口用例触发真实阈值压缩，验证守卫不会因参数空转而失效。
