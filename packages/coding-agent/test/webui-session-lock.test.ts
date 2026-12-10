@@ -576,6 +576,67 @@ describe("webui per-session turn lock (#601)", () => {
 		await untilActive((turns) => turns.length === 0);
 	});
 
+	it("does not start a queued turn whose claim was replaced while settings load (#1044)", async () => {
+		const session = await createSession();
+		const releaseFirst = Promise.withResolvers<void>();
+		const releaseSetup = Promise.withResolvers<void>();
+		const setupReached = Promise.withResolvers<void>();
+		faux.setResponses([
+			async () => {
+				await releaseFirst.promise;
+				return fauxAssistantMessage("first reply");
+			},
+			fauxAssistantMessage("never runs"),
+		]);
+		const originalSetModel = AgentSession.prototype.setModel;
+		vi.spyOn(AgentSession.prototype, "setModel").mockImplementation(async function (
+			this: AgentSession,
+			model: Parameters<AgentSession["setModel"]>[0],
+		) {
+			// Only the queued turn asks for a provider; hold it inside applyTurnSettings,
+			// after the lock was claimed but before beginTurn.
+			if (model.id === "alpha" && this.sessionId === session) {
+				setupReached.resolve();
+				await releaseSetup.promise;
+			}
+			return originalSetModel.call(this, model);
+		});
+
+		let first: Response;
+		try {
+			first = await openTurn({ message: "first", session_id: session, request_id: "turn-a" });
+			expect(first.status).toBe(200);
+			await untilActive((turns) => turns.length === 1);
+			const queued = await api("/chat", {
+				method: "POST",
+				body: JSON.stringify({
+					message: "queued",
+					session_id: session,
+					request_id: "queued-1",
+					queue: true,
+					provider: "faux/alpha",
+				}),
+			});
+			expect(queued.status).toBe(200);
+			releaseFirst.resolve();
+			await first.text();
+			// The queued claim is live while its settings are loading.
+			await setupReached.promise;
+			await untilActive((turns) => turns.some((turn) => turn.turn_id === "queued-1"));
+
+			// A stop before the turn starts releases the claimed holder. When setModel
+			// resumes, startTurnFor must not call beginTurn with the stale turn id.
+			await api("/chat/stop-all", { method: "POST" });
+			releaseSetup.resolve();
+			await delay(100);
+			expect((await api("/chat/active")).body).toEqual([]);
+			expect(faux.state.callCount).toBe(1);
+		} finally {
+			releaseFirst.resolve();
+			releaseSetup.resolve();
+		}
+	});
+
 	it("stops every running turn through /chat/stop-all", async () => {
 		const first = await createSession();
 		const second = await createSession();

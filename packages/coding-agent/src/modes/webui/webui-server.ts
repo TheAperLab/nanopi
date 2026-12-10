@@ -2024,20 +2024,22 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * The queued prompt has nobody attached: its reporter already got its answer, and
 	 * the turn it starts writes into the transcript, which is where the user reads it.
 	 */
-	async function releaseQueuedTurn(): Promise<void> {
-		const index = chatQueue.findIndex((entry) => !runningTurns.has(entry.sessionId));
+	async function releaseQueuedTurn(sessionId?: string): Promise<void> {
+		const index = chatQueue.findIndex(
+			(entry) => (sessionId === undefined || entry.sessionId === sessionId) && !runningTurns.has(entry.sessionId),
+		);
 		if (index === -1) return;
 		const [next] = chatQueue.splice(index, 1);
 		if (!next) return;
-		claimTurn(next.sessionId, next.body);
+		const holder = claimTurn(next.sessionId, next.body);
 		try {
-			await startTurnFor(next.sessionId, next.body);
+			await startTurnFor(next.sessionId, next.body, holder.turn_id);
 		} catch {
 			// startTurnFor already released the claimed turn.
 		}
 		// A later queued prompt stays in chatQueue until this turn settles, so it
 		// cannot start a second run on the same session while this one is loading.
-		await releaseQueuedTurn();
+		await releaseQueuedTurn(next.sessionId);
 	}
 
 	/** Resolve the launch session, a reserved first turn, or a saved session. */
@@ -2110,7 +2112,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			abortOnDetach: true,
 			turnId,
 			onFinish: () => {
-				void releaseQueuedTurn();
+				void releaseQueuedTurn(key);
 			},
 		});
 		runningTurnObjects.set(key, turn);
@@ -2134,31 +2136,35 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	/** Run a queued prompt on the session it was queued for, under the lock taken by the producer. */
-	async function startTurnFor(sessionId: string, body: ChatRequestBody): Promise<void> {
+	async function startTurnFor(sessionId: string, body: ChatRequestBody, claimedTurnId: string): Promise<void> {
 		const target = await runtimeFor(sessionId);
 		if (!target) {
-			runningTurns.delete(sessionId);
-			notifyTurnChange();
+			if (runningTurns.get(sessionId)?.turn_id === claimedTurnId) {
+				runningTurns.delete(sessionId);
+				notifyTurnChange();
+			}
 			return;
 		}
 		try {
 			await applyTurnSettings(target, body);
-			// Reuse the holder claimed before the first await: a `/chat` arriving here
-			// is queued behind the same turn id that `/chat/active` already reported.
-			const holder = runningTurns.get(sessionId);
-			if (!holder) return;
+			// Reuse the holder claimed before the first await only if it still owns the
+			// lock. A new `/chat` or `/chat/stop` may have replaced or released it while
+			// settings were loading; starting now would create an untracked orphan turn.
+			if (runningTurns.get(sessionId)?.turn_id !== claimedTurnId) return;
 			const turn = beginTurn(target, body, {
 				abortOnDetach: true,
-				turnId: holder.turn_id,
+				turnId: claimedTurnId,
 				onFinish: () => {
-					void releaseQueuedTurn();
+					void releaseQueuedTurn(sessionId);
 				},
 			});
 			runningTurnObjects.set(sessionId, turn);
 		} catch (error) {
 			// No turn ever started: release the lock so the session is not wedged.
-			runningTurns.delete(sessionId);
-			notifyTurnChange();
+			if (runningTurns.get(sessionId)?.turn_id === claimedTurnId) {
+				runningTurns.delete(sessionId);
+				notifyTurnChange();
+			}
 			throw error;
 		}
 	}
