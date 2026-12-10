@@ -20,6 +20,7 @@ Extensions, prompt templates, and skills can add commands. The command menu in n
 | Command | Description |
 |---|---|
 | `/new` | Start a new session |
+| `/newtree` | Start a new session in a new git worktree (detached at HEAD) |
 | `/resume` | Switch to another saved session |
 | `/name [name]` | Set the session display name, or show the current name when omitted |
 | `/session` | Show current session information and statistics |
