@@ -55,14 +55,21 @@ describe("formatUsageReport", () => {
 		strictEqual(report.includes("Grok Build: not configured"), true);
 		strictEqual(report.includes("OpenAI Codex (plan plus)"), true);
 		strictEqual(report.includes("5h: 25% used, resets 2026-12-03 00:00 (GMT+0)"), true);
-		// Default zone follows the host: the same instant renders as 08:00 in UTC+8.
 		strictEqual(formatUsageReport([]), "No quota providers configured");
 	});
 
-	// The host's zone is the default; it is the user's local clock, not UTC.
 	it("formats reset times in the given time zone", () => {
 		strictEqual(formatResetTime(1796256000, "Asia/Shanghai"), "2026-12-03 08:00 (GMT+8)");
 		strictEqual(formatResetTime(1796256000, "UTC"), "2026-12-03 00:00 (GMT+0)");
+	});
+
+	it("defaults to the host time zone rather than UTC", () => {
+		const host = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		strictEqual(formatResetTime(1796256000), formatResetTime(1796256000, host));
+		const report = formatUsageReport([
+			{ provider: "openai-codex", label: "OpenAI Codex", windows: [{ label: "5h", resetAt: 1796256000 }] },
+		]);
+		strictEqual(report.includes(`resets ${formatResetTime(1796256000, host)}`), true);
 	});
 });
 
