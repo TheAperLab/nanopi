@@ -68,6 +68,46 @@ describe("quota-guard module", () => {
 		await vi.waitFor(() => expect(statuses.get("quota")).toBe("daily: 12% left"));
 	});
 
+	it("reserves the quota footer slot before the startup check resolves", async () => {
+		const { emit, statuses } = harness();
+		let resolveCheck!: (value: UsageCheckResult[]) => void;
+		runUsageChecksMock.mockImplementation(
+			() => new Promise<UsageCheckResult[]>((resolve) => (resolveCheck = resolve)),
+		);
+		await emit({ type: "session_start", reason: "startup" } satisfies SessionEvent);
+		// The key exists synchronously, so it sits before pi-rewind's key in the
+		// status Map. An empty placeholder is skipped by the footer renderer.
+		expect([...statuses.keys()]).toContain("quota");
+		expect(statuses.has("quota")).toBe(true);
+		expect(statuses.get("quota")).toBe("");
+
+		resolveCheck(resultsFor(12));
+		await vi.waitFor(() => expect(statuses.get("quota")).toBe("5h: 12% left"));
+		// Updating an existing key does not change its insertion position.
+		expect([...statuses.keys()][0]).toBe("quota");
+	});
+
+	it("blocks a prompt sent before the startup check finishes applying", async () => {
+		const { emit, notifications } = harness();
+		let resolveStartup!: (value: UsageCheckResult[]) => void;
+		// The startup check stays pending; once it applies a 1% stop, the gated
+		// prompt's recovery recheck should resolve from the default mock value.
+		runUsageChecksMock.mockImplementationOnce(
+			() => new Promise<UsageCheckResult[]>((resolve) => (resolveStartup = resolve)),
+		);
+		runUsageChecksMock.mockResolvedValue(resultsFor(0.5));
+		await emit({ type: "session_start", reason: "startup" } satisfies SessionEvent);
+
+		// Fire the prompt while the startup check is still in flight. It must
+		// wait for fetch AND apply, then see the 1% stop from that check.
+		const prompt = emit({ type: "input", text: "hello", source: "interactive" } satisfies InputEvent);
+		await new Promise((resolve) => setImmediate(resolve));
+		resolveStartup(resultsFor(0.5));
+		const result = (await prompt) as { action: string } | undefined;
+		expect(result?.action).toBe("handled");
+		expect(notifications.at(-1)).toContain("Quota too low to continue");
+	});
+
 	it("blocks a prompt when a background check found a fresh 1% stop", async () => {
 		const { emit, notifications } = harness();
 		runUsageChecksMock.mockResolvedValue(resultsFor(0.5));

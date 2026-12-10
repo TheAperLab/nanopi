@@ -13,7 +13,8 @@ Issue #1056 要在 checkpoints 左边常驻显示接近耗尽的订阅窗口，�
 
 新增 `quota-guard` 内置模块，注册在 `modules/index.ts`。它复用 `usage-checks.ts` 的 reader，
 每 60 秒后台轮询，把结果折叠成一份快照，通过 `ctx.ui.setStatus("quota", …)` 写入页脚状态栏。
-模块注册顺序放在 `pi-rewind` 之前，所以额度提示出现在 checkpoint 数量的左侧。
+提示要出现在 checkpoint 数量左侧，靠的不是模块注册顺序，而是 `session_start` 同步阶段先用空串占位建立
+`quota` key：`extensionStatuses` 按插入顺序渲染、空串被跳过，先插入的 key 才会稳定排在 `pi-rewind` 之前。
 
 折叠规则在 `modules/quota-guard/guard.ts`：
 - 只认 provider 实际返回的窗口。`grok-build` 的 month/on-demand 没有 resetAt，整组排除。
@@ -22,6 +23,15 @@ Issue #1056 要在 checkpoints 左边常驻显示接近耗尽的订阅窗口，�
 - 停止按 5h > daily > weekly > monthly 检测，第一个 <=1% 的窗口成为 `gateStop`。
 - 停止窗口的提示在页脚隐藏，因为用户已经看过停止通知；其它窗口的提示仍可显示。
 - resetAt 可算出「xx 分钟后重试」；没有 resetAt 时只说已停止。
+
+两处评审发现的时序问题一并在 `index.ts` 修正：
+
+- 启动检查用独立的 `startupCheck` promise 串起「fetch + apply」两段，`input` 处理器 await 它，而不是裸 `inFlight`。
+  裸 `inFlight` 只代表 `fetchQuota` 完成，早于 `.then(applyResults)` 一个 microtask；启动 15s 内提交的第一条 prompt
+  会在 `snapshot`/`gateStop` 仍为空时放行，绕过 1% 强制停止。
+- `publish` 在 hint 为空时写 `""` 而不是 `undefined`。`setStatus(key, undefined)` 会删掉 key，等网络返回后
+  重新插入就排到 `pi-rewind` 后面，提示跑到 checkpoint 右侧，且每次 hint 由无到有都会重新插到末尾、位置翻转。
+  空串让 key 从 `session_start` 起就存在且位置不变，渲染时空串被跳过。
 
 停止是粘性的：一旦某个窗口触发，后续用户提示都会重新读额度，只有该窗口恢复到 >=85% 才放行。
 其它窗口即使更低也只能替换当前 stop，不能绕过恢复阈值。非交互输入源（RPC、扩展、webui 的后台消息）
@@ -55,4 +65,5 @@ system prompt，没有 cancel 语义；`input` 事件的 `handled` 才是提交�
 - `packages/coding-agent/test/quota-guard.test.ts`：展示阈值与排序、grok 排除、usedPercent 换算、
   1% 停止与隐藏、resetAt 分钟数、85% 恢复阈值、stop 切换。
 - `packages/coding-agent/test/quota-guard-module.test.ts`：页脚写入、提示时复用缓存、
-  停止时拦下提示、恢复后放行、非交互输入源透传。
+  停止时拦下提示、恢复后放行、非交互输入源透传；两处时序回归：启动检查未结算前提交 prompt 仍被 1% 停止拦下、
+  `quota` key 在 session_start 同步占位且位置不随 hint 变化。

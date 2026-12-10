@@ -30,6 +30,8 @@ export default function quotaGuard(pi: ModuleEventsSurface) {
 	let lastResults: UsageCheckResult[] = [];
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let inFlight: Promise<UsageCheckResult[]> | undefined;
+	/** Resolves after the startup check has fetched AND applied its results. */
+	let startupCheck: Promise<void> | undefined;
 	let pollStarted = false;
 	let disposed = false;
 
@@ -39,7 +41,11 @@ export default function quotaGuard(pi: ModuleEventsSurface) {
 		// A stopped window's warning already went to the user; keep it out of
 		// the footer for the whole gate, not just while it reads <=1%.
 		if (gateStop && hint?.startsWith(`${gateStop.alias}:`)) hint = undefined;
-		ctx.ui.setStatus(STATUS_KEY, hint);
+		// The footer renders extension statuses in Map insertion order and skips
+		// empty strings. Keep the key present from session_start (via "") so the
+		// hint keeps the slot before pi-rewind once it arrives, instead of being
+		// inserted at the end and jumping to the right of the checkpoint count.
+		ctx.ui.setStatus(STATUS_KEY, hint ?? "");
 	}
 
 	async function fetchQuota(ctx: ModuleContext): Promise<UsageCheckResult[]> {
@@ -91,7 +97,7 @@ export default function quotaGuard(pi: ModuleEventsSurface) {
 		snapshot = { hints: [], stop: undefined };
 		lastResults = [];
 		publish(ctx);
-		void refresh(ctx).then((results) => {
+		startupCheck = refresh(ctx).then((results) => {
 			applyResults(results, ctx);
 			if (!pollStarted) {
 				pollStarted = true;
@@ -108,6 +114,7 @@ export default function quotaGuard(pi: ModuleEventsSurface) {
 		}
 		gateStop = undefined;
 		snapshot = { hints: [], stop: undefined };
+		startupCheck = undefined;
 		pollStarted = false;
 	});
 
@@ -124,8 +131,10 @@ export default function quotaGuard(pi: ModuleEventsSurface) {
 		if (event.text.trim() === "") return;
 
 		// A prompt typed before the startup check settles must not slip past it.
-		// Awaiting the in-flight promise dedupes with the background poll.
-		if (inFlight) await inFlight;
+		// Await fetch AND apply: `inFlight` resolves one microtask before the
+		// startup `.then(applyResults)` runs, so awaiting it here would still
+		// see an empty snapshot and let a 1% window through.
+		if (startupCheck) await startupCheck;
 
 		// While gated, each prompt is a recovery attempt: recheck the quota and
 		// release the gate once the stopped window reads >=85%.
