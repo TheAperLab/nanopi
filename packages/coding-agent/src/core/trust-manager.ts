@@ -2,11 +2,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import lockfile from "proper-lockfile";
+import { isBuildComponentEnabled } from "../build-components.ts";
 import { CONFIG_DIR_NAME } from "../config.ts";
-import { hasProjectDiscoveryFiles } from "../modules/mcp-lite/src/discover.ts";
+import { hasProjectMcpFiles } from "../modules/mcp-lite/src/config.ts";
 import { canonicalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { hasProjectResourceDirs } from "./agents-dirs.ts";
+import type { DefaultResourceLoaderOptions } from "./resource-loader.ts";
+import type { Settings } from "./settings-manager.ts";
 
 type ProjectTrustDecision = boolean | null;
 
@@ -31,7 +34,6 @@ type TrustFile = Record<string, boolean | null | undefined>;
 
 const TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES = [
 	"settings.json",
-	"mcp.json",
 	"extensions",
 	"skills",
 	"prompts",
@@ -183,14 +185,31 @@ function withTrustFileLock<T>(path: string, fn: () => T): T {
  * or skills and prompts under .agents in cwd or one of its ancestors. Skills
  * and prompts in the user's own ~/.agents directory are user resources.
  */
-export function hasTrustRequiringProjectResources(cwd: string): boolean {
+export function hasTrustRequiringProjectResources(cwd: string, agentDir: string, mcpEnabled = true): boolean {
 	const currentDir = canonicalizePath(resolvePath(cwd));
 
 	const configDir = join(currentDir, CONFIG_DIR_NAME);
 	if (TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some((entry) => existsSync(join(configDir, entry)))) {
 		return true;
 	}
-	return hasProjectDiscoveryFiles(canonicalizePath(homedir()), currentDir) || hasProjectResourceDirs(currentDir);
+	return (
+		hasProjectResourceDirs(currentDir) ||
+		(mcpEnabled &&
+			isBuildComponentEnabled("module/mcp-lite") &&
+			hasProjectMcpFiles(currentDir, agentDir, canonicalizePath(homedir())))
+	);
+}
+
+/** Static module eligibility from host selection and the settings available to the caller. */
+export function isMcpModuleConfigured(
+	loaderOptions: Pick<DefaultResourceLoaderOptions, "modules" | "disabledModules"> | undefined,
+	settings: Settings,
+): boolean {
+	return (
+		loaderOptions?.modules?.some((module) => module.name === "mcp-lite") === true &&
+		!loaderOptions.disabledModules?.includes("mcp-lite") &&
+		!settings.modules?.disabled?.includes("mcp-lite")
+	);
 }
 
 export class ProjectTrustStore {

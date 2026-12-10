@@ -30,6 +30,15 @@ Ordinary subagents are unchanged: they keep their inherited tool list and
 coding-assistant prompt, and may still name `mcp__*` tools explicitly. The
 narrow prompt is a spawn-level flag, not a property of MCP tools themselves.
 
+When the launch cwd matches the parent's workspace, the MCP child receives
+`--approve` or `--no-approve` from the parent's effective trust decision. A
+session-only approval lets the parent discover a project server, and the
+headless child needs the same decision to load that server. Passing a denial
+also keeps the child on the parent's user-level configuration when the trust
+store would allow project files. A child in a different workspace resolves
+its own trust. See the
+[MCP configuration trust policy](../bug-fix/2026-12-10-webui-workspace-module-settings.md).
+
 Codename-based comments in `packages/ai/src` and `packages/coding-agent/src`
 now describe the real callers instead: programmatic callers receive
 `structuredContent`, another tool may issue nested calls, and
@@ -50,6 +59,9 @@ releases or generic provider payloads.
 - **Drop the subagent hop and let `mcp` call the server directly.** Cheaper and
   simpler, but the external payload would land in the main transcript, which is
   the isolation this design exists to provide.
+- **Read the saved trust entry in the child.** This works for remembered
+  decisions. A session-only decision or a CLI override can differ from that
+  entry, so it cannot select the same server configuration in those cases.
 
 ## Consequences
 
@@ -62,3 +74,6 @@ releases or generic provider payloads.
 - `--mcp-only-prompt` is a CLI flag on a par with `--no-skills` and
   `--no-prompt-templates`. Any caller can use it, but only the MCP shell sets
   it today.
+- `packages/coding-agent/test/suite/regressions/subagent-exit-status.test.ts`
+  captures the child argv and verifies both trust overrides, the workspace
+  boundary, and the one-tool selection.

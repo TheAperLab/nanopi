@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { McpServerConfig } from "./client.ts";
-import { discoverServers, type DiscoveryOptions } from "./discover.ts";
+import { discoverServers, type DiscoveryOptions, hasProjectDiscoveryFiles } from "./discover.ts";
 
 
 export type McpDiscoveryMode = "auto" | "off";
@@ -129,6 +129,30 @@ export function resolveDiscovery(
 	};
 }
 
+function discoveryOptions(
+	cwd: string,
+	discovery: McpDiscoverySettings,
+	options: { includeProject: boolean; env?: DiscoveryOptions["env"]; home?: string },
+): DiscoveryOptions {
+	return {
+		cwd,
+		home: options.home ?? homedir(),
+		env: options.env,
+		globalOnly: !options.includeProject || discovery.globalOnly === true,
+		// A relative include selects a file from the current workspace.
+		include: options.includeProject ? discovery.include : discovery.include?.filter((entry) => isAbsolute(entry)),
+		exclude: discovery.exclude,
+		enabled: discovery.mode !== "off",
+	};
+}
+
+/** Probe for project sources without reading project configuration before trust. */
+export function hasProjectMcpFiles(cwd: string, agentDir: string, home: string): boolean {
+	if (existsSync(join(cwd, ".nanopi", "mcp.json"))) return true;
+	const discovery = readDiscoverySettings(join(agentDir, "mcp.json"));
+	return hasProjectDiscoveryFiles(discoveryOptions(cwd, discovery, { home, includeProject: true }));
+}
+
 /**
  * Global config, then project overrides per server name, then the servers
  * discovered in other clients' config files.
@@ -152,7 +176,6 @@ export function loadMcpConfig(
 	const projectFile = join(cwd, ".nanopi", "mcp.json");
 	const servers = new Map<string, McpServerConfig>();
 	const origins = new Map<string, string>();
-	const problems: string[] = [];
 	const sources: string[] = [];
 
 	const globalServers = readConfigFile(globalFile);
@@ -170,27 +193,11 @@ export function loadMcpConfig(
 		readDiscoverySettings(globalFile),
 		options.includeProject ? readDiscoverySettings(projectFile) : {},
 	);
-	const discoveryFiles: string[] = [];
-	if (discovery.mode !== "off") {
-		const discoveryOptions: DiscoveryOptions = {
-			cwd,
-			home: options.home ?? homedir(),
-			env: options.env,
-			globalOnly: !options.includeProject || discovery.globalOnly === true,
-			// A relative include selects a file from the current workspace.
-			include: options.includeProject ? discovery.include : discovery.include?.filter((entry) => isAbsolute(entry)),
-			exclude: discovery.exclude,
-			enabled: true,
-		};
-		const found = discoverServers(discoveryOptions);
-		for (const server of found.servers) {
-			if (servers.has(server.name)) continue; // the user's own entry wins
-			servers.set(server.name, server.config);
-			origins.set(server.name, server.source);
-		}
-		discoveryFiles.push(...found.sources);
-		problems.push(...found.problems);
+	const found = discoverServers(discoveryOptions(cwd, discovery, options));
+	for (const server of found.servers) {
+		if (servers.has(server.name)) continue; // the user's own entry wins
+		servers.set(server.name, server.config);
+		origins.set(server.name, server.source);
 	}
-
-	return { servers, sources, origins, problems, discovery, discoveryFiles };
+	return { servers, sources, origins, problems: found.problems, discovery, discoveryFiles: found.sources };
 }

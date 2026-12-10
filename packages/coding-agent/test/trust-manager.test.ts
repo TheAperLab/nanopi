@@ -44,35 +44,35 @@ describe("ProjectTrustStore", () => {
 			mkdirSync(join(tempDir, ".agents", "skills"), { recursive: true });
 			mkdirSync(join(tempDir, ".cursor"), { recursive: true });
 			writeFileSync(join(tempDir, ".cursor", "mcp.json"), "{}");
-			expect(hasTrustRequiringProjectResources(tempDir)).toBe(false);
-			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
+			expect(hasTrustRequiringProjectResources(tempDir, agentDir)).toBe(false);
+			expect(hasTrustRequiringProjectResources(cwd, agentDir)).toBe(false);
 
 			writeFileSync(join(tempDir, ".nanopi", "settings.json"), "{}");
-			expect(hasTrustRequiringProjectResources(tempDir)).toBe(true);
+			expect(hasTrustRequiringProjectResources(tempDir, agentDir)).toBe(true);
 			rmSync(join(tempDir, ".nanopi", "settings.json"), { force: true });
 
 			mkdirSync(join(cwd, ".nanopi"), { recursive: true });
 			writeFileSync(join(cwd, ".nanopi", "settings.json"), "{}");
-			expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
+			expect(hasTrustRequiringProjectResources(cwd, agentDir)).toBe(true);
 
 			rmSync(join(cwd, ".nanopi"), { recursive: true, force: true });
 			mkdirSync(join(cwd, ".agents", "skills"), { recursive: true });
-			expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
+			expect(hasTrustRequiringProjectResources(cwd, agentDir)).toBe(true);
 
 			rmSync(join(cwd, ".agents", "skills"), { recursive: true, force: true });
 			mkdirSync(join(cwd, ".agents", "prompts"), { recursive: true });
-			expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
+			expect(hasTrustRequiringProjectResources(cwd, agentDir)).toBe(true);
 			rmSync(join(cwd, ".agents"), { recursive: true, force: true });
 
 			// Above the home directory is user territory, not project context: a stray
 			// `.agents/skills` next to it must not gate every checkout underneath.
 			mkdirSync(join(tempDir, ".agents", "skills"), { recursive: true });
-			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
+			expect(hasTrustRequiringProjectResources(cwd, agentDir)).toBe(false);
 			mkdirSync(join(tempDir, ".agents", "prompts"), { recursive: true });
-			expect(hasTrustRequiringProjectResources(cwd)).toBe(false);
+			expect(hasTrustRequiringProjectResources(cwd, agentDir)).toBe(false);
 
 			writeFileSync(join(cwd, ".mcp.json"), "{}");
-			expect(hasTrustRequiringProjectResources(cwd)).toBe(true);
+			expect(hasTrustRequiringProjectResources(cwd, agentDir)).toBe(true);
 		} finally {
 			if (originalHome === undefined) {
 				delete process.env.HOME;

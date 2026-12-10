@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
 import type { ModuleApi, ModuleContext, ModuleUIContext, SessionStartEvent, ToolLoadout, ModuleEventsSurface, ModuleToolsSurface, ModuleActionsSurface, ModuleSessionSurface } from "../../../core/modules/types.ts";
@@ -398,6 +398,16 @@ function jobCwd(job: Job, fallback: string): string {
 	return job.worktree?.path ?? job.cwd ?? fallback;
 }
 
+function isSameWorkspace(cwd: string, parentCwd: string): boolean {
+	if (cwd === parentCwd) return true;
+	try {
+		// Resolve symlinks and '..' in filesystem order, as spawn's chdir does.
+		return realpathSync.native(cwd) === realpathSync.native(parentCwd);
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Whether the child's process still exists. Used to tell "never started" from
  * "ran and crashed": `close` fires in both cases, and only the first is worth
@@ -738,8 +748,15 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		}
 		const progress = job.progress ??= { toolUses: 0, recentActivities: [] };
 		const child = ctx.resolveHostEntry();
+		const cwd = jobCwd(job, baseCwd);
 		const args = [...child.args, "--output", "json", "-p", "--no-skills", "--no-prompt-templates"];
-		if (job.mcpOnlyPrompt) args.push("--mcp-only-prompt", "--no-context-files");
+		if (job.mcpOnlyPrompt) {
+			args.push("--mcp-only-prompt", "--no-context-files");
+			if (isSameWorkspace(cwd, ctx.cwd)) {
+				// Use the parent session's MCP sources even when its decision was never saved.
+				args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
+			}
+		}
 		args.push(...childSessionArgs(job.sessionId));
 		args.push("-t", job.tools);
 		if (job.model) args.push("--model", job.model); // no -m short flag exists
@@ -752,7 +769,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		args.push(prompt);
 
 		const proc = spawn(child.cmd, args, {
-			cwd: jobCwd(job, baseCwd),
+			cwd,
 			env: process.env,
 			stdio: ["ignore", "pipe", "pipe"],
 			// Own process group on POSIX so kill/timeout can take the child's

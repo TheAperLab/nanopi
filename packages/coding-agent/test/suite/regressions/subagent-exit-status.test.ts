@@ -1,7 +1,8 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseArgs } from "../../../src/cli/args.ts";
 import type { ModuleApi, ToolDefinition } from "../../../src/core/modules/types.ts";
 import subagentMini from "../../../src/modules/pi-subagent-mini/src/index.ts";
 import { createHarness, type Harness } from "../harness.ts";
@@ -60,13 +61,18 @@ async function register(): Promise<Rig> {
 	return { harness, tool: captured.tool, cwd: harness.tempDir };
 }
 
-async function call(rig: Rig, params: Record<string, unknown>, childCmd: string): Promise<string> {
+async function call(
+	rig: Rig,
+	params: Record<string, unknown>,
+	childCmd: string,
+	projectTrusted = true,
+): Promise<string> {
 	const ctx = {
 		cwd: rig.cwd,
 		ui: { setWidget: () => {}, setStatus: () => {} },
 		model: rig.harness.getModel(),
 		getAgentDir: () => join(rig.harness.tempDir, "agent"),
-		// The child is the fake script; the argv carries the flags, which it ignores.
+		isProjectTrusted: () => projectTrusted,
 		resolveHostEntry: () => ({ cmd: childCmd, args: [] }),
 		sessionManager: rig.harness.sessionManager,
 	} as never;
@@ -101,6 +107,42 @@ describe("subagent exit status", () => {
 	afterEach(() => {
 		while (cleanups.length > 0) cleanups.pop()?.();
 	});
+
+	it.each([
+		{ trusted: true, mcpOnlyPrompt: true, otherWorkspace: false, expected: true },
+		{ trusted: false, mcpOnlyPrompt: true, otherWorkspace: false, expected: false },
+		{ trusted: true, mcpOnlyPrompt: true, otherWorkspace: true, expected: undefined },
+		{ trusted: true, mcpOnlyPrompt: false, otherWorkspace: false, expected: undefined },
+	])(
+		"passes trust only to same-workspace MCP children ($trusted, $mcpOnlyPrompt, $otherWorkspace)",
+		async ({ trusted, mcpOnlyPrompt, otherWorkspace, expected }) => {
+			const child = fakeChild(`printf '%s\\n' "$@" > "$0.argv"\necho '${REPORT}'`);
+			cleanups.push(() => rmSync(child.dir, { recursive: true, force: true }));
+			const rig = await register();
+			cleanups.push(() => rig.harness.cleanup());
+
+			await call(
+				rig,
+				{
+					action: "spawn",
+					task: "GOAL: Read documentation",
+					cli: "nanopi",
+					tools: "mcp__docs__read",
+					mcpOnlyPrompt,
+					cwd: otherWorkspace ? child.dir : undefined,
+				},
+				child.cmd,
+				trusted,
+			);
+			await until(() => childJobs(rig.harness, "sa-1").length > 0, "the job to settle");
+			const parsed = parseArgs(readFileSync(`${child.cmd}.argv`, "utf8").trimEnd().split("\n"));
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.projectTrustOverride).toBe(expected);
+			expect(parsed.tools).toEqual(["mcp__docs__read"]);
+			expect(parsed.mcpOnlyPrompt === true).toBe(mcpOnlyPrompt);
+			expect(parsed.noContextFiles === true).toBe(mcpOnlyPrompt);
+		},
+	);
 
 	it("reports a child killed by a signal as killed, not completed", async () => {
 		// Prints a report, then kills itself the way the OOM killer would: the parent

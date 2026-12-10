@@ -7,6 +7,7 @@ import { getPackageDir } from "../src/config.ts";
 import { AgentSession } from "../src/core/agent-session.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import type { SessionModule } from "../src/core/modules/types.ts";
 import * as outputGuard from "../src/core/output-guard.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
@@ -22,7 +23,7 @@ import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 // The endpoints are driven over HTTP because the defects were in the wiring,
 // not in a helper.
 
-const mcpModule = { name: "mcp-lite", factory: () => {} };
+const mcpModule: SessionModule = { name: "mcp-lite", factory: () => {} };
 let root = "";
 let agentDir = "";
 let cwd = "";
@@ -289,6 +290,34 @@ describe("webui /mcp/status", () => {
 		expect(status.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
 	});
 
+	it("applies trust to a relative MCP include when discovery is enabled in a new workspace", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(target);
+		await writeFile(
+			join(target, "team-mcp.json"),
+			JSON.stringify({ mcpServers: { team: { url: "https://project.invalid/mcp" } } }),
+		);
+		const settingsFile = join(agentDir, "settings.json");
+		await writeFile(settingsFile, JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+		await startCliWebui();
+
+		await writeFile(settingsFile, "{}");
+		await writeFile(
+			join(agentDir, "mcp.json"),
+			JSON.stringify({
+				discovery: { globalOnly: true, include: ["team-mcp.json"] },
+				mcpServers: { docs: { transport: "http", url: "http://127.0.0.1:1/mcp" } },
+			}),
+		);
+		expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+		const status = await api("/mcp/status");
+		expect(status.body).toMatchObject({ available: true, trusted: false });
+		expect(status.body.servers).not.toContainEqual(
+			expect.objectContaining({ source: join(target, "team-mcp.json") }),
+		);
+		expect(status.body.servers).toContainEqual(expect.objectContaining({ name: "docs" }));
+	});
+
 	it("finds a workspace served by an in-memory session after the default workspace moves", async () => {
 		const target = join(cwd, "nested");
 		await mkdir(target);
@@ -310,6 +339,56 @@ describe("webui /mcp/status", () => {
 		expect(status.body).toMatchObject({ available: true, trusted: true });
 		expect(status.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
 		expect((await api("/mcp/status?project_hash=missing")).status).toBe(404);
+	});
+
+	it("answers while a workspace session is opening and prefers a ready runtime", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(target);
+		const hookStarted = Promise.withResolvers<void>();
+		const releaseHook = Promise.withResolvers<void>();
+		let slowSessionId: string | undefined;
+		vi.spyOn(mcpModule, "factory").mockImplementation((pi) => {
+			pi.on("session_start", async (_event, ctx) => {
+				if (ctx.sessionManager.getSessionId() === slowSessionId) {
+					hookStarted.resolve();
+					await releaseHook.promise;
+				}
+			});
+		});
+		vi.spyOn(AgentSession.prototype, "prompt").mockResolvedValue(undefined);
+		await startCliWebui(["--no-session"]);
+		const first = await api("/sessions", { method: "POST" });
+		const second = await api("/sessions", { method: "POST" });
+		slowSessionId = first.body.id;
+		const statusPath = `/mcp/status?project_hash=${first.body.project_hash}`;
+		const opening = api("/chat", {
+			method: "POST",
+			body: JSON.stringify({ session_id: slowSessionId, message: "first" }),
+		});
+		try {
+			await hookStarted.promise;
+			expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+			expect((await api("/sessions")).body).toEqual([]);
+			const fallback = await api(statusPath, { signal: AbortSignal.timeout(2000) });
+			expect(fallback.status).toBe(200);
+			expect(fallback.body).toMatchObject({ available: true, trusted: true });
+			expect(fallback.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+
+			const ready = await api("/chat", {
+				method: "POST",
+				body: JSON.stringify({ session_id: second.body.id, message: "second" }),
+			});
+			expect(ready.status).toBe(200);
+			// A configuration-only snapshot now sees mcp-lite as disabled, while the
+			// ready session still has it loaded.
+			await writeFile(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+			const status = await api(statusPath, { signal: AbortSignal.timeout(2000) });
+			expect(status.status).toBe(200);
+			expect(status.body.available).toBe(true);
+		} finally {
+			releaseHook.resolve();
+			await opening;
+		}
 	});
 });
 

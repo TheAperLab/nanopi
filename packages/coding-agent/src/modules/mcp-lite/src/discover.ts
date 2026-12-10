@@ -37,7 +37,7 @@ export interface DiscoverySource {
 	label: string;
 	file: string;
 	format: ConfigFormat;
-	/** Project sources are skipped when discovery is restricted to global scope. */
+	/** Project sources depend on the workspace. */
 	scope: "global" | "project";
 }
 
@@ -46,7 +46,7 @@ export interface DiscoveryOptions {
 	home: string;
 	/** Values merged into the process env before `${VAR}` expansion. */
 	env?: Record<string, string | undefined>;
-	/** Restrict to global (user-level) files; project files can start arbitrary commands. */
+	/** Restrict automatic discovery to global files. Explicit includes still apply. */
 	globalOnly?: boolean;
 	/** Extra files copied verbatim from the config (`discovery.include`). */
 	include?: string[];
@@ -99,10 +99,29 @@ export function discoverySources(home: string, cwd: string): DiscoverySource[] {
 	];
 }
 
-export function hasProjectDiscoveryFiles(home: string, cwd: string): boolean {
-	const sources = discoverySources(home, cwd);
-	const userFiles = new Set(sources.filter((source) => source.scope === "global").map((source) => source.file));
-	return sources.some((source) => source.scope === "project" && !userFiles.has(source.file) && existsSync(source.file));
+function* availableDiscoverySources(options: DiscoveryOptions): Iterable<DiscoverySource> {
+	if (!options.enabled) return;
+	const excluded = new Set((options.exclude ?? []).map((entry) => path.resolve(options.cwd, entry)));
+	const seenFiles = new Set<string>();
+	const candidates = [
+		...discoverySources(options.home, options.cwd).filter((source) => !options.globalOnly || source.scope === "global"),
+		...(options.include ?? []).map((entry) =>
+			descriptor("config", path.resolve(options.cwd, entry), "mcpServers", path.isAbsolute(entry) ? "global" : "project"),
+		),
+	];
+	for (const source of candidates) {
+		const file = path.resolve(source.file);
+		if (excluded.has(file) || seenFiles.has(file) || !existsSync(file)) continue;
+		seenFiles.add(file);
+		yield source;
+	}
+}
+
+export function hasProjectDiscoveryFiles(options: DiscoveryOptions): boolean {
+	for (const source of availableDiscoverySources(options)) {
+		if (source.scope === "project") return true;
+	}
+	return false;
 }
 
 /** `${VAR}` and `${VAR:-default}` expansion; an unknown variable keeps the literal text. */
@@ -298,22 +317,10 @@ function readServers(source: DiscoverySource, env: Record<string, string | undef
  */
 export function discoverServers(options: DiscoveryOptions): DiscoveryResult {
 	const result: DiscoveryResult = { servers: [], sources: [], problems: [] };
-	if (!options.enabled) return result;
 	const env = { ...process.env, ...(options.env ?? {}) };
-	const excluded = new Set((options.exclude ?? []).map((entry) => path.resolve(options.cwd, entry)));
-	const seenFiles = new Set<string>();
-
-	const candidates: DiscoverySource[] = [
-		...discoverySources(options.home, options.cwd).filter((source) => options.globalOnly !== true || source.scope === "global"),
-		...(options.include ?? []).map((entry) => descriptor("config", path.resolve(options.cwd, entry), "mcpServers", "project")),
-	];
 
 	const merged = new Map<string, DiscoveredServer>();
-	for (const source of candidates) {
-		const file = path.resolve(source.file);
-		if (excluded.has(file) || seenFiles.has(file)) continue;
-		if (!existsSync(file)) continue;
-		seenFiles.add(file);
+	for (const source of availableDiscoverySources(options)) {
 		let servers: Map<string, unknown>;
 		try {
 			servers = readServers(source, env);

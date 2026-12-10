@@ -62,7 +62,11 @@ import {
 	type SessionMetadata,
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
+import {
+	hasTrustRequiringProjectResources,
+	isMcpModuleConfigured,
+	ProjectTrustStore,
+} from "../../core/trust-manager.ts";
 import { addUsageToTotals, createUsageTotals, getSessionEntryUsage } from "../../core/usage-totals.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
@@ -116,6 +120,13 @@ export interface WebuiModeOptions {
 	port: number;
 	host?: string;
 	projectTrustOverride?: boolean;
+}
+
+interface SessionRuntimeEntry {
+	cwd: string;
+	workspaceHash: string;
+	pending: Promise<AgentSessionRuntime>;
+	opened?: AgentSessionRuntime;
 }
 
 const MIME: Record<string, string> = {
@@ -525,7 +536,7 @@ function sessionCwdOf(runtime: AgentSessionRuntime): string {
  * the lookup fails on this machine.
  *
  * The server list is only relevant if the workspace can use mcp-lite. An open
- * runtime supplies its loaded modules. For a saved session without a runtime,
+ * runtime supplies its loaded modules. For a saved or still-opening session,
  * the module selection and settings supply a configuration-only snapshot.
  */
 function mcpStatusPayload(cwd: string, agentDir: string, trusted: boolean, enabled: boolean): Record<string, unknown> {
@@ -1325,11 +1336,17 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	};
 	await bindSession(runtime);
 	const trustStore = new ProjectTrustStore(runtime.services.agentDir);
-	function resolveWorkspaceTrust(cwd: string, modulesResult?: LoadModulesResult): Promise<boolean> {
-		const { settingsManager } = runtime.services;
+	function resolveWorkspaceTrust(
+		cwd: string,
+		mcpEnabled: boolean,
+		modulesResult?: LoadModulesResult,
+	): Promise<boolean> {
+		const { agentDir, settingsManager } = runtime.services;
 		return resolveProjectTrusted({
 			cwd,
+			agentDir,
 			trustStore,
+			mcpEnabled,
 			trustOverride: options.projectTrustOverride,
 			defaultProjectTrust: settingsManager.getDefaultProjectTrust(),
 			modulesResult,
@@ -1344,13 +1361,17 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const cwd = next.sessionManager.getCwd();
 		const current = runtime.services;
 		const sameWorkspace = cwd === current.cwd;
-		const resolveTrustOnLoad =
-			!sameWorkspace && options.projectTrustOverride === undefined && hasTrustRequiringProjectResources(cwd);
 		const settingsManager = sameWorkspace
 			? current.settingsManager
-			: SettingsManager.create(cwd, next.agentDir, {
-					projectTrusted: !resolveTrustOnLoad && (await resolveWorkspaceTrust(cwd)),
-				});
+			: SettingsManager.create(cwd, next.agentDir, { projectTrusted: false });
+		const mcpEnabled = isMcpModuleConfigured(current.resourceLoaderOptions, settingsManager.getGlobalSettings());
+		const resolveTrustOnLoad =
+			!sameWorkspace &&
+			options.projectTrustOverride === undefined &&
+			hasTrustRequiringProjectResources(cwd, next.agentDir, mcpEnabled);
+		if (!sameWorkspace && !resolveTrustOnLoad) {
+			settingsManager.setProjectTrusted(await resolveWorkspaceTrust(cwd, mcpEnabled));
+		}
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir: next.agentDir,
@@ -1359,7 +1380,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			extensionFlagValues: current.extensionFlagValues,
 			resourceLoaderOptions: current.resourceLoaderOptions,
 			resourceLoaderReloadOptions: resolveTrustOnLoad
-				? { resolveProjectTrust: ({ modulesResult }) => resolveWorkspaceTrust(cwd, modulesResult) }
+				? { resolveProjectTrust: ({ modulesResult }) => resolveWorkspaceTrust(cwd, mcpEnabled, modulesResult) }
 				: undefined,
 		});
 		const created = await createAgentSessionFromServices({
@@ -1393,9 +1414,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return opened;
 		})();
 		// Cache the promise before awaiting it so two tabs cannot open two writers.
-		sessionRuntimes.set(id, { workspaceHash: projectHash(cwd), pending });
+		const entry: SessionRuntimeEntry = { cwd, workspaceHash: projectHash(cwd), pending };
+		sessionRuntimes.set(id, entry);
 		try {
-			return await pending;
+			const opened = await pending;
+			entry.opened = opened;
+			return opened;
 		} catch (error) {
 			sessionRuntimes.delete(id);
 			throw error;
@@ -1482,7 +1506,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// id, so a newly opened runtime is reachable before its first write.
 	const sessionDrafts = new Map<string, SessionManager>();
 	const sessionFiles = new SessionFileIndex();
-	const sessionRuntimes = new Map<string, { workspaceHash: string; pending: Promise<AgentSessionRuntime> }>();
+	const sessionRuntimes = new Map<string, SessionRuntimeEntry>();
 	// Prompts parked behind a running turn (`/chat` with `queue: true`). Only the
 	// producer that cannot retry later asks for this; see ChatRequestBody.queue.
 	const chatQueue: Array<{ sessionId: string; body: ChatRequestBody }> = [];
@@ -3361,28 +3385,29 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const hash = url.searchParams.get("project_hash");
 			let scoped = runtime;
 			if (hash && hash !== projectHash(sessionCwdOf(runtime))) {
-				for (const { workspaceHash, pending } of sessionRuntimes.values()) {
+				let openingCwd: string | undefined;
+				for (const { workspaceHash, cwd, opened } of sessionRuntimes.values()) {
 					if (workspaceHash !== hash) continue;
-					const opened = await pending.catch(() => undefined);
 					if (opened && projectHash(sessionCwdOf(opened)) === hash) {
 						scoped = opened;
 						break;
 					}
+					if (!opened) openingCwd ??= cwd;
 				}
 				if (scoped === runtime) {
-					const project = (await listAllSessions()).find((item) => item.project_hash === hash && item.working_dir);
-					if (!project) {
+					const cwd =
+						openingCwd ??
+						(await listAllSessions()).find((item) => item.project_hash === hash && item.working_dir)?.working_dir;
+					if (!cwd) {
 						json(res, 404, { error: "workspace not found" });
 						return;
 					}
-					const cwd = project.working_dir;
 					const { agentDir, resourceLoaderOptions } = services;
-					const trusted = await resolveWorkspaceTrust(cwd);
-					const settings = SettingsManager.create(cwd, agentDir, { projectTrusted: trusted }).getSettings();
-					const enabled =
-						resourceLoaderOptions?.modules?.some((module) => module.name === "mcp-lite") === true &&
-						!resourceLoaderOptions.disabledModules?.includes("mcp-lite") &&
-						!settings.modules?.disabled?.includes("mcp-lite");
+					const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+					const mcpConfigured = isMcpModuleConfigured(resourceLoaderOptions, settingsManager.getGlobalSettings());
+					const trusted = await resolveWorkspaceTrust(cwd, mcpConfigured);
+					settingsManager.setProjectTrusted(trusted);
+					const enabled = isMcpModuleConfigured(resourceLoaderOptions, settingsManager.getSettings());
 					json(res, 200, mcpStatusPayload(cwd, agentDir, trusted, enabled));
 					return;
 				}

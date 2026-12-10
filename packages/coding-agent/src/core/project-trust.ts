@@ -14,7 +14,9 @@ export type AppMode = "interactive" | "print" | "json" | "rpc" | "webui";
 
 interface ResolveProjectTrustedOptions {
 	cwd: string;
+	agentDir: string;
 	trustStore: ProjectTrustStore;
+	mcpEnabled?: boolean;
 	trustOverride?: boolean;
 	defaultProjectTrust?: DefaultProjectTrust;
 	modulesResult?: LoadModulesResult;
@@ -55,7 +57,7 @@ export async function resolveProjectTrusted(options: ResolveProjectTrustedOption
 	if (savedDecision === false) {
 		return false;
 	}
-	if (!hasTrustRequiringProjectResources(options.cwd)) {
+	if (!hasTrustRequiringProjectResources(options.cwd, options.agentDir, options.mcpEnabled)) {
 		return true;
 	}
 
