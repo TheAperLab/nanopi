@@ -84,7 +84,13 @@ describe("Antigravity OAuth", () => {
 			expect(auth.searchParams.get("access_type")).toBe("offline");
 			expect(auth.searchParams.get("prompt")).toBe("consent");
 			expect(auth.searchParams.get("scope")).toBe(
-				"https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/aicode",
+				"https://www.googleapis.com/auth/cloud-platform " +
+					"https://www.googleapis.com/auth/userinfo.email " +
+					"https://www.googleapis.com/auth/userinfo.profile " +
+					"https://www.googleapis.com/auth/cclog " +
+					"https://www.googleapis.com/auth/experimentsandconfigs " +
+					"https://www.googleapis.com/auth/aicode " +
+					"openid",
 			);
 			expect(auth.searchParams.get("code_challenge_method")).toBe("S256");
 			const challenge = auth.searchParams.get("code_challenge");
