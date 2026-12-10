@@ -5,11 +5,7 @@
 import type { Theme } from "@nanopi/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@nanopi/pi-tui";
 
-import {
-	getDisplayStatus,
-	type Todo,
-	type TodoDetails,
-} from "./model.ts";
+import type { Todo, TodoDetails } from "./model.ts";
 
 // ── 常量 ────────────────────────────────────────────
 
@@ -128,7 +124,9 @@ function buildTodoListText(todoList: Todo[], options: { expanded: boolean }, the
 	let listText = theme.fg("muted", `${todoList.length} todos:`);
 	const display = options.expanded ? todoList : todoList.slice(0, MAX_COLLAPSED_ITEMS);
 	for (const t of display) {
-		const status = getDisplayStatus(t);
+		// 直接读 t.status：进 state 的 Todo 都在 reconstructState 里迁移过，
+		// 渲染路径上再跑一遍 migrateTodo 只是每次重画都重复校验。
+		const { status } = t;
 		const mark =
 			status === "completed"
 				? theme.fg("success", "\u2713")

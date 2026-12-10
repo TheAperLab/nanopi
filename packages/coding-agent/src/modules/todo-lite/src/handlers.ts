@@ -64,9 +64,16 @@ export function reconstructState(state: TodoSessionState, ctx: ModuleContext): v
 	state.completionSteered = false;
 	state.pendingSteerMessage = null;
 
-	// getEntries() 返回的是整棵 session 的 filter-copy：splice 改不到真实数据，
-	// 且 rewind 后非活跃分支里的 todo 快照仍会被回放。只走当前活跃分支。
-	const entries = ctx.sessionManager.getBranch();
+	// 回放当前上下文里能看见的最后一条 todo 快照。
+	//
+	// 不用 getEntries()：它是整棵 session 的 filter-copy，splice 改不到真实数据，
+	// 且 rewind 后非活跃分支里的 todo 快照仍会被回放（状态比实际更新）。
+	// 不用裸 getBranch()：压缩后压缩点之前的分支还在路径上，但那些 toolResult 已被
+	// 摘要替换、不进模型上下文，拿它们回放会得到「比模型记得的更旧」的列表；而
+	// branchWithSummary 导航过去的路径上没有 todo toolResult，扫 raw path 会回放成空。
+	// buildContextEntries() 是这两件事的交集：活跃分支 + 压缩视图。
+	const entries = ctx.sessionManager.buildContextEntries();
+	let snapshot: TodoDetails | undefined;
 
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
@@ -74,17 +81,19 @@ export function reconstructState(state: TodoSessionState, ctx: ModuleContext): v
 		if (msg.role !== "toolResult" || msg.toolName !== "todo") continue;
 
 		const details = msg.details as TodoDetails | undefined;
-		if (details?.todos && Array.isArray(details.todos)) {
-			state.todos = details.todos
-				.map((t) => migrateTodo(t))
-				.filter((t): t is NonNullable<typeof t> => t !== undefined);
-			const maxId = state.todos.reduce((max, t) => Math.max(max, t.id), 0);
-			const rawNextId = details.nextId;
-			state.nextId =
-				typeof rawNextId === "number" && Number.isFinite(rawNextId) && rawNextId > maxId
-					? rawNextId
-					: maxId + 1;
-		}
+		if (details?.todos && Array.isArray(details.todos)) snapshot = details;
+	}
+
+	if (snapshot) {
+		state.todos = snapshot.todos
+			.map((t) => migrateTodo(t))
+			.filter((t): t is NonNullable<typeof t> => t !== undefined);
+		const maxId = state.todos.reduce((max, t) => Math.max(max, t.id), 0);
+		const rawNextId = snapshot.nextId;
+		state.nextId =
+			typeof rawNextId === "number" && Number.isFinite(rawNextId) && rawNextId > maxId
+				? rawNextId
+				: maxId + 1;
 	}
 }
 

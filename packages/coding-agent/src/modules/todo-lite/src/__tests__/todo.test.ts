@@ -130,6 +130,56 @@ describe("todo add", () => {
 		expect(result.newNextId).toBe(3);
 	});
 
+	it("starts a new list when every old todo is completed", () => {
+		// 旧列表全 completed 时不等 agent_end 的延迟 auto-clear，add 直接开新列表；
+		// nextId 不重置，编号跨列表连续。
+		const existing: Todo[] = [
+			{ id: 1, text: "old A", status: "completed" },
+			{ id: 2, text: "old B", status: "completed" },
+		];
+		const result = addTodos(existing, 3, ["new task"]);
+		expect(result.newTodos.map((t) => t.text)).toEqual(["new task"]);
+		expect(result.newTodos[0].id).toBe(3);
+		expect(result.newNextId).toBe(4);
+	});
+
+	it("keeps the list when any old todo is not completed", () => {
+		const existing: Todo[] = [
+			{ id: 1, text: "done", status: "completed" },
+			{ id: 2, text: "running", status: "in_progress" },
+		];
+		const result = addTodos(existing, 3, ["new task"]);
+		expect(result.newTodos).toHaveLength(3);
+		expect(result.newTodos[0].text).toBe("done");
+	});
+
+	it("keeps cancelled todos in the list", () => {
+		// cancelled 是「这次不做」的终态，不是完成；新任务到来时它留在列表里。
+		const existing: Todo[] = [{ id: 1, text: "dropped", status: "cancelled" }];
+		const result = addTodos(existing, 2, ["new task"]);
+		expect(result.newTodos.map((t) => t.text)).toEqual(["dropped", "new task"]);
+		expect(result.newTodos[1].id).toBe(2);
+	});
+
+	it("keeps a cancelled todo even next to completed ones", () => {
+		const existing: Todo[] = [
+			{ id: 1, text: "done", status: "completed" },
+			{ id: 2, text: "dropped", status: "cancelled" },
+		];
+		const result = addTodos(existing, 3, ["new task"]);
+		expect(result.newTodos.map((t) => t.text)).toEqual(["done", "dropped", "new task"]);
+	});
+
+	it("keeps an unfinished verification todo in the list", () => {
+		const existing: Todo[] = [
+			{ id: 1, text: "done", status: "completed" },
+			{ id: 2, text: "audit", status: "pending", isVerification: true },
+		];
+		const result = addTodos(existing, 3, ["new task"]);
+		expect(result.newTodos).toHaveLength(3);
+		expect(result.newTodos[1].isVerification).toBe(true);
+	});
+
 	it("should return error when texts is empty", () => {
 		const result = addTodos([], 1, []);
 		expect(result.error).toBe("texts required");

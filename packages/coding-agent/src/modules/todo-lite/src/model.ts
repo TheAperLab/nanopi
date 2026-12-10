@@ -120,12 +120,6 @@ export function buildGui(todos: Todo[]): GuiRenderResult {
 	return guiResult(guiComponent("list-tree", { items }));
 }
 
-export function getDisplayStatus(t: Todo): string {
-	// 渲染路径上的 Todo 已通过 migrateTodo 校验；这里保留一层兜底，避免脏数据
-	// 绕过重建直接注入时崩溃。
-	return migrateTodo(t)?.status ?? "pending";
-}
-
 // ── Add 逻辑 ─────────────────────────────────────────
 
 export interface AddResult {
@@ -160,8 +154,13 @@ export function addTodos(
 		};
 	}
 
+	// 旧列表全部 completed 时直接开新列表，而不是等 agent_end 的 2 轮延迟 auto-clear：
+	// 那个窗口里 add 出来的新任务会和上一轮的完成项挤在同一份列表里。
+	// 条件只认 completed：cancelled 是「这次不做」的终态，它留在列表里是对的，
+	// isVerification 未完成的项也不会被误清。nextId 保持不重置，编号跨列表连续。
+	const startFresh = currentTodos.length > 0 && currentTodos.every((t) => t.status === "completed");
 	const startId = currentNextId;
-	const newTodos = [...currentTodos];
+	const newTodos: Todo[] = startFresh ? [] : [...currentTodos];
 	let nextId = currentNextId;
 	for (let i = 0; i < trimmed.length; i++) {
 		newTodos.push({
