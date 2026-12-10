@@ -50,3 +50,9 @@ QODER 专用 env 写入无法在删掉 Qoder 后自圆其说。
 
 > 同日的 [2026-11-27-remove-qoder-oauth-login](../../archived/simplification/2026-11-27-remove-qoder-oauth-login.md)
 > 记录只移除浏览器登录的第一步；本文取代它关于"provider 与签到保留"的结论。
+
+[历史快照：签到的 clienttype 跟着抓包版本走，不再各自硬编码](../../archived/bug-fix/2026-11-13-qoder-checkin-client-id.md)
+
+[历史快照：Qoder 签到失败要说清自己带了什么身份、服务端给了什么](../../archived/bug-fix/2026-11-13-qoder-checkin-reports-its-evidence.md)
+
+[历史快照：`/login qoder` 先说清签到需要一份抓来的设备身份](../../archived/feature/2026-11-13-qoder-login-carries-the-checkin-caveat.md)

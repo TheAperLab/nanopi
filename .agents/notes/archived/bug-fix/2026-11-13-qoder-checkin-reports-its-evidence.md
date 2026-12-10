@@ -1,6 +1,7 @@
 # Agent Note: Qoder 签到失败要说清自己带了什么身份、服务端给了什么
 
 Status: implemented
+Archived: 2026-12-10
 
 ## Problem
 

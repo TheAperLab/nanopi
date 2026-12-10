@@ -1,6 +1,7 @@
 # Agent Note: `/login qoder` 先说清签到需要一份抓来的设备身份
 
 Status: implemented
+Archived: 2026-12-10
 
 **Superseded for Qoder by [2026-11-27-remove-qoder-entirely](../simplification/2026-11-27-remove-qoder-entirely.md):** Qoder's browser login, provider, and daily check-in are all gone. The generic `OAuthAuth.notice` field and the TUI/CLI rendering still stand for other providers.
 
