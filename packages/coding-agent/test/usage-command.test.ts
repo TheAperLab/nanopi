@@ -3,6 +3,7 @@ import type { AuthResult, CredentialInfo } from "@nanopi/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import type { ModelRegistry } from "../src/core/model-registry.ts";
 import {
+	formatResetTime,
 	formatUsageReport,
 	runUsageChecks,
 	type UsageCheckContext,
@@ -39,18 +40,29 @@ function context(
 
 describe("formatUsageReport", () => {
 	it("shows no windows as an explicit error and formats reset times", () => {
-		const report = formatUsageReport([
-			{ provider: "grok-build", label: "Grok Build", windows: [], error: "not configured" },
-			{
-				provider: "openai-codex",
-				label: "OpenAI Codex",
-				windows: [{ label: "5h", usedPercent: 24.6, remainingPercent: 75.4, resetAt: 1796256000 }],
-				detail: "plan plus",
-			},
-		]);
+		const report = formatUsageReport(
+			[
+				{ provider: "grok-build", label: "Grok Build", windows: [], error: "not configured" },
+				{
+					provider: "openai-codex",
+					label: "OpenAI Codex",
+					windows: [{ label: "5h", usedPercent: 24.6, remainingPercent: 75.4, resetAt: 1796256000 }],
+					detail: "plan plus",
+				},
+			],
+			"UTC",
+		);
 		strictEqual(report.includes("Grok Build: not configured"), true);
 		strictEqual(report.includes("OpenAI Codex (plan plus)"), true);
-		strictEqual(report.includes("5h: 25% used, resets 2026-12-03T00:00:00.000Z"), true);
+		strictEqual(report.includes("5h: 25% used, resets 2026-12-03 00:00 (GMT+0)"), true);
+		// Default zone follows the host: the same instant renders as 08:00 in UTC+8.
+		strictEqual(formatUsageReport([]), "No quota providers configured");
+	});
+
+	// The host's zone is the default; it is the user's local clock, not UTC.
+	it("formats reset times in the given time zone", () => {
+		strictEqual(formatResetTime(1796256000, "Asia/Shanghai"), "2026-12-03 08:00 (GMT+8)");
+		strictEqual(formatResetTime(1796256000, "UTC"), "2026-12-03 00:00 (GMT+0)");
 	});
 });
 
