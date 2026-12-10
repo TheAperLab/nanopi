@@ -16,12 +16,13 @@
  *    instructions, preferences, corrections) then survives compaction exactly,
  *    not through the summary.
  *
- * 2. Handoff summary. The summarization call reuses
+ * 2. First-person checkpoint summary. The summarization call reuses
  *    `generateSummaryWithUsage` (retry policy, length-stop rejection, usage
- *    accounting) with Codex's compaction prompt as the additional focus, and
- *    the stored summary is wrapped in Codex's `SUMMARY_PREFIX` handoff framing.
- *    Old summaries roll forward: `previousSummary` is fed back into the update
- *    prompt, with our prefix stripped first.
+ *    accounting) with the compaction prompt as the additional focus, and
+ *    the stored summary is wrapped in `SUMMARY_PREFIX`, which frames it as the
+ *    model's own checkpoint rather than a handoff. Old summaries roll forward:
+ *    `previousSummary` is fed back into the update prompt, with the prefix
+ *    stripped first.
  *
  * 3. Rolling file lists. File operations are extracted from the summarized
  *    region and appended as `<read-files>` / `<modified-files>` tags, and

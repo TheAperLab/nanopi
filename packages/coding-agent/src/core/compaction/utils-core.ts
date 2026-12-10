@@ -210,7 +210,7 @@ export const SUMMARIZATION_SYSTEM_PROMPT = `You are a context summarization assi
 
 Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.
 
-Use these rules when choosing what the next model needs:
+Use these rules when choosing what you will need to continue this same task after the compaction:
 
 KEEP
 - Exact file paths, line numbers, function and type signatures, commands, and error text.

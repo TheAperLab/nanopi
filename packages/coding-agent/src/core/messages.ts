@@ -10,7 +10,7 @@ import type { ImageContent, Message, TextContent } from "@nanopi/pi-ai";
 import { createBuiltinMessageCodecs } from "./messages/builtin-codecs.ts";
 import { type MessageTypeCodecMap, resolveMessageCodec } from "./messages/codec.ts";
 
-export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
+export const COMPACTION_SUMMARY_PREFIX = `Your earlier conversation was compacted into the checkpoint summary below. It records your own progress, decisions, and next steps; continue this same task from where you left off.
 
 <summary>
 `;

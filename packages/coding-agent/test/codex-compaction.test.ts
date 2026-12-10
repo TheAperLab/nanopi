@@ -102,14 +102,27 @@ describe("planUserRetention", () => {
 	});
 });
 
-describe("codex summary framing", () => {
-	it("assembles, recognizes, and strips the handoff prefix", () => {
+describe("checkpoint summary framing", () => {
+	it("assembles, recognizes, and strips the first-person prefix", () => {
 		const summary = assembleCodexSummary("the summary");
 		strictEqual(isCodexSummary(summary), true);
 		strictEqual(isCodexSummary("plain"), false);
 		strictEqual(stripCodexPrefix(summary), "the summary");
 		strictEqual(stripCodexPrefix(`no-prefix`), "no-prefix");
 		strictEqual(summary.startsWith(`${SUMMARY_PREFIX}\n`), true);
+		strictEqual(SUMMARY_PREFIX.includes("your own work"), true);
+		strictEqual(SUMMARY_PREFIX.toLowerCase().includes("another language model"), false);
+	});
+
+	it("strips the exact legacy Codex handoff prefix from an old stored summary", () => {
+		// Pinned to the verbatim prefix a pre-checkpoint build stored. If the
+		// legacy literal drifts, an old session's handoff narrative leaks into
+		// the next checkpoint instead of being stripped at roll-forward.
+		const legacyPrefix = `Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has been already done and avoid duplicating work. This is the summary produced by the other language model, use the information in this summary to assist with your own analysis.`;
+		const previousSummary = `${legacyPrefix}\nthe bare summary`;
+
+		strictEqual(stripCodexPrefix(previousSummary), "the bare summary");
+		strictEqual(isCodexSummary(previousSummary), false);
 	});
 });
 
