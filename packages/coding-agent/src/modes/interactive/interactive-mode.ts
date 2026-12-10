@@ -113,6 +113,7 @@ import type {
 	TerminalInputHandler,
 	WorkingIndicatorOptions,
 } from "../../core/modules/index.ts";
+import { createNewSessionWorktree, type NewWorktree } from "../../core/new-worktree.ts";
 import { formatDisplayPath, getDisplaySourceInfo, getShortPath } from "../../core/resource-listing.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
@@ -2808,6 +2809,11 @@ export class InteractiveMode {
 			if (text === "/new") {
 				this.editor.setText("");
 				await this.handleClearCommand();
+				return;
+			}
+			if (text === "/newtree") {
+				this.editor.setText("");
+				await this.handleNewTreeCommand();
 				return;
 			}
 			if (text === "/retry") {
@@ -6429,17 +6435,41 @@ export class InteractiveMode {
 	}
 
 	private async handleClearCommand(): Promise<void> {
+		await this.startNewSession();
+	}
+
+	private async handleNewTreeCommand(): Promise<void> {
+		let worktree: NewWorktree;
+		try {
+			worktree = createNewSessionWorktree(this.runtimeHost.cwd);
+		} catch (error: unknown) {
+			this.showError(`Failed to create worktree: ${error instanceof Error ? error.message : String(error)}`);
+			return;
+		}
+		try {
+			const started = await this.startNewSession(worktree.path);
+			if (!started) return;
+			this.showStatus(`New session in ${worktree.path} (${worktree.branch})`);
+		} catch (error: unknown) {
+			this.showError(
+				`New worktree is at ${worktree.path}; session switch failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+
+	/** Start a fresh session, optionally in a different cwd. Returns false when cancelled. */
+	private async startNewSession(cwdOverride?: string): Promise<boolean> {
 		this.clearStatusIndicator();
 		try {
-			const result = await this.runtimeHost.newSession();
-			if (result.cancelled) {
-				return;
-			}
+			const result = await this.runtimeHost.newSession({ cwdOverride });
+			if (result.cancelled) return false;
 			this.chatContainer.addChild(new Spacer(1));
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("accent", "✓ New session started"), 1, 1));
 			this.ui.requestRender();
+			return true;
 		} catch (error: unknown) {
 			await this.handleFatalRuntimeError("Failed to create session", error);
+			return false;
 		}
 	}
 
