@@ -6,7 +6,7 @@ A template can accept arguments and appear in command completion. nanopi can loa
 
 ## Create a template
 
-Create `~/.nanopi/agent/prompts/review.md`:
+Create `~/.nanopi/agent/prompts/review-staged.md`:
 
 ```markdown
 ---
@@ -16,7 +16,7 @@ argument-hint: "[focus]"
 Review the staged changes. Focus on ${1:-correctness, security, and error handling}.
 ```
 
-The filename becomes the command name, so this template is available as `/review`. The `description` appears in command completion. If it is omitted, nanopi uses the first non-empty line.
+The filename becomes the command name, so this template is available as `/review-staged`. Use a name that is not already a built-in command: built-ins take precedence over templates, so a `review.md` template would be shadowed by nanopi's built-in `/review`. The `description` appears in command completion. If it is omitted, nanopi uses the first non-empty line.
 
 `argument-hint` is optional. Use `<angle brackets>` for required arguments and `[square brackets]` for optional arguments.
 
@@ -29,8 +29,8 @@ Restart nanopi after adding or changing a template.
 Type the template command in the editor:
 
 ```text
-/review
-/review concurrency
+/review-staged
+/review-staged concurrency
 ```
 
 nanopi expands the template before the resulting text enters the agent. Modules receive the raw input first through the `input` event unless a module command with the same name handles it.
@@ -46,7 +46,7 @@ Templates support these substitutions:
 | `${@:N}` | Arguments starting at position `N` |
 | `${@:N:L}` | `L` arguments starting at position `N` |
 
-Arguments follow shell-like quoting, so `/review "API compatibility"` supplies one argument containing a space.
+Arguments follow shell-like quoting, so `/review-staged "API compatibility"` supplies one argument containing a space.
 
 <a id="choose-where-it-loads"></a>
 
