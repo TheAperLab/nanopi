@@ -5,6 +5,7 @@
 ### Breaking Changes
 
 - Custom `JudgeModelRegistry.complete()` implementations must accept `systemPrompt` instead of `system` and a `timestamp` on the user message ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- WebUI prompt producers get their brokers through `extraBridge.promptsForSession(sessionId)`. `PermissionBroker.answer()` takes the prompt's numeric request ID, not a tool call ID or tool name.
 
 ### Fixed
 

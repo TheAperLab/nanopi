@@ -4,16 +4,12 @@
  * A failing `pnpm test` or `tsc` prints hundreds of lines, and every framework has
  * its own idea of where the failure is: `FAIL src/a.test.ts > adds numbers`, flattened
  * vitest JSON, `error TS2322: Type ...` behind an ANSI prefix, `ninja`'s `FAILED: <output path>`.
- * The model already receives all of it; what it spends tokens on is finding the ten
- * lines that matter. So the digest does not restructure anything: it copies the
- * matching lines verbatim, in output order, and says how many lines it left out.
- *
- * Rules run only on a non-zero exit code, because the digest is where the failure is,
- * not the head of a passing log. They are heuristics over human output, matched on the
- * stripped text and reported from the original line, so ANSI escapes, box drawing, and
- * indentation stay exactly as the tool wrote them.
+ * The digest replaces the model's log preview with the matching lines in output order.
+ * It matches on stripped text but reports the original line, keeping ANSI escapes,
+ * box drawing, and indentation as the tool wrote them.
  */
 
+import { createReadStream } from "node:fs";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { truncateTail } from "./truncate.ts";
 
@@ -156,82 +152,108 @@ function claimLine(plain: string, group: DigestRule["group"]): DigestRule | unde
 	return free;
 }
 
-/**
- * Build a digest from the complete output of a failed command.
- *
- * `output` must be the full text, not a truncation of it: line numbers and the omitted
- * count are only meaningful against the whole run.
- */
-export function digestFailures(output: string, options: FailureDigestOptions = {}): FailureDigest | undefined {
-	const maxLineLength = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
-	const lines = output.split("\n");
+function createFailureDigestScan(maxLineLength: number) {
 	const matched: FailureLine[] = [];
-	/**
-	 * The group the scan is reading, if any. It decides which lines are still worth reporting: once a
-	 * test summary names failing cases, the compiler errors above it are what the build step printed,
-	 * not what failed. A line that matches nothing ends the group, so another tool can take over.
-	 */
-	let group: DigestRule["group"] | undefined;
-	/** A `weak` match is a count, kept only while nothing better in its group shows up. */
+	const pendingProbes: FailureLine[] = [];
+	let totalLines = 0;
+	let probeCount = 0;
+	let stopped = false;
+	let group: DigestRule["group"];
+	// A weak match names a count, kept only until a stronger match comes along.
 	let weakIndex: number | undefined;
 
-	for (let index = 0; index < lines.length; index++) {
-		const raw = (lines[index] ?? "").replace(/\r$/, "");
-		if (!raw.trim()) continue;
-		const plain = stripAnsi(raw);
+	function addLine(input: string): void {
+		const line = ++totalLines;
+		if (stopped) return;
+		const raw = input.replace(/\r$/, "");
+		const blank = !raw.trim();
+		const plain = blank ? "" : stripAnsi(raw);
+		const isProbe = CONFIGURE_CHECKING.test(plain);
+		// An open group claims its own lines first. A configure probe run keeps reading until
+		// the first non-probe, even if a later probe would also match another rule.
+		const claimed =
+			blank || (probeCount > 0 && isProbe)
+				? undefined
+				: (claimLine(plain, group) ?? (group === undefined ? undefined : claimLine(plain, undefined)));
 
-		// Rules of the open group are tried first, and a line it claims is the line it explains. Only
-		// when the group has nothing to say does the whole table get a chance to take the scan over.
-		let claimed = claimLine(plain, group);
-		if (claimed === undefined && group !== undefined) claimed = claimLine(plain, undefined);
-
-		if (claimed === undefined && CONFIGURE_CHECKING.test(plain)) {
-			// Report the whole probe run once it ends: one `checking for X... no` is normal.
-			let end = index;
-			while (end + 1 < lines.length && CONFIGURE_CHECKING.test(stripAnsi(lines[end + 1] ?? ""))) end++;
-			if (end - index + 1 > MAX_CONFIGURE_PROBES) {
-				for (let probe = index; probe <= end; probe++) {
-					matched.push({
-						line: probe + 1,
-						text: clipLine((lines[probe] ?? "").replace(/\r$/, "").trimEnd(), maxLineLength),
-						source: "configure",
-					});
+		if (claimed === undefined && isProbe) {
+			probeCount++;
+			const failure = { line, text: clipLine(raw.trimEnd(), maxLineLength), source: "configure" };
+			// A short run is normal. Buffer only the first few rows while deciding whether it matters.
+			if (probeCount <= MAX_CONFIGURE_PROBES) pendingProbes.push(failure);
+			else {
+				if (probeCount === MAX_CONFIGURE_PROBES + 1) {
+					matched.push(...pendingProbes);
+					pendingProbes.length = 0;
 				}
+				matched.push(failure);
 			}
-			index = end;
-			continue;
+			return;
 		}
-
+		if (probeCount > 0) {
+			probeCount = 0;
+			pendingProbes.length = 0;
+		}
+		if (blank) return;
 		if (claimed === undefined) {
-			if (group !== undefined) group = undefined;
-			continue;
+			group = undefined;
+			return;
 		}
 
-		// A test framework naming its failures supersedes the compiled output that fed it.
+		// A test framework naming its failures supersedes the compiler output that fed it.
 		if (group === "compiler" && claimed.group !== undefined && claimed.group !== "compiler") {
 			while (matched.at(-1)?.source === "compiler" || matched.at(-1)?.source === "tsc") matched.pop();
 		}
 		group = claimed.group;
 
 		if (claimed.source !== "isolation") {
-			const text = clipLine(raw.trimEnd(), maxLineLength);
+			const failure = { line, text: clipLine(raw.trimEnd(), maxLineLength), source: claimed.source };
 			if (claimed.weak === true) {
-				matched.push({ line: index + 1, text, source: claimed.source });
+				matched.push(failure);
 				weakIndex = matched.length - 1;
 			} else {
 				if (weakIndex !== undefined) {
-					// The summary only stood in for a case line that never came.
 					matched.splice(weakIndex, 1);
 					weakIndex = undefined;
 				}
-				matched.push({ line: index + 1, text, source: claimed.source });
+				matched.push(failure);
 			}
 		}
-		if (claimed.breaks === true) break;
+		// The rest of the log still counts toward totalLines.
+		stopped = claimed.breaks === true;
 	}
 
-	if (matched.length === 0) return undefined;
-	return { failures: matched, totalLines: lines.length, omitted: 0 };
+	return {
+		addLine,
+		result: (): FailureDigest | undefined =>
+			matched.length === 0 ? undefined : { failures: matched, totalLines, omitted: 0 },
+	};
+}
+
+/** Scan in-memory output from a failed command. */
+export function digestFailures(output: string, options: FailureDigestOptions = {}): FailureDigest | undefined {
+	const scan = createFailureDigestScan(options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH);
+	for (const line of output.split("\n")) scan.addLine(line);
+	return scan.result();
+}
+
+/** Scan a flushed log, retaining only matches and the unfinished line between chunks. */
+export async function digestFailuresFromFile(path: string): Promise<FailureDigest | undefined> {
+	const scan = createFailureDigestScan(DEFAULT_MAX_LINE_LENGTH);
+	let partial = "";
+	for await (const chunk of createReadStream(path, { encoding: "utf8" })) {
+		const text = chunk as string;
+		let start = 0;
+		for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
+			scan.addLine(partial + text.slice(start, end));
+			partial = "";
+			start = end + 1;
+		}
+		partial += text.slice(start);
+	}
+	// Match split("\n"): a trailing newline leaves one empty segment, and bare CR is not a separator.
+	scan.addLine(partial);
+	return scan.result();
 }
 
 /**

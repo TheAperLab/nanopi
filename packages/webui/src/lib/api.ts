@@ -546,10 +546,13 @@ export interface UserInputResponseBody {
 	text: string | null;
 }
 
-export interface UserInputRequestEvent {
-	type: "user_input_request";
+interface CardIdentity {
+	session_id: string;
 	request_id: number;
-	session_id?: string;
+}
+
+export interface UserInputRequestEvent extends CardIdentity {
+	type: "user_input_request";
 	header: string;
 	question: string;
 	mode: "single" | "multiple" | "text";
@@ -584,6 +587,17 @@ export interface PlanItem {
 	isVerification?: boolean;
 }
 
+export interface PermissionRequestEvent extends CardIdentity {
+	type: "permission_request";
+	tool_name: string;
+	reason: string;
+	call_id: string;
+	arguments: unknown;
+	allow_all_bash?: boolean;
+	explainable?: boolean;
+	explaining?: boolean;
+}
+
 export type SSEEvent =
 	| { type: "runtime_info"; provider: string; model: string }
 	| { type: "session_assigned"; session_id: string }
@@ -607,19 +621,8 @@ export type SSEEvent =
 			plan?: PlanItem[];
 	  }
 	| { type: "tokens"; prompt: number; completion: number; total: number }
-	| {
-			type: "permission_request";
-			session_id: string;
-			tool_name: string;
-			reason: string;
-			call_id: string;
-			arguments: unknown;
-			allow_all_bash?: boolean;
-			/** The card may ask the model for an explanation before it is answered. */
-			explainable?: boolean;
-	  }
-	/** The card's explanation request was accepted; the answer is on its way. */
-	| { type: "permission_explained"; tool_name: string; call_id: string }
+	| PermissionRequestEvent
+	| (CardIdentity & { type: "permission_explained" | "permission_resolved" | "user_input_resolved" })
 	| UserInputRequestEvent
 	| {
 			type: "done";
@@ -661,55 +664,47 @@ export interface ActiveTurn {
 	started_at: number;
 }
 
-/**
- * A structured-input question nobody is streaming.
- *
- * The daemon lists it beside the turns on `/chat/active`: a question raised with
- * no turn streaming (a background turn, a job reporting in) has no SSE response
- * behind it, so the card is read from here and answered at `/chat/user-input`.
- */
-export interface PendingUserInput {
-	user_input: UserInputRequestEvent;
-}
+/** `/chat/active` includes all turns, plus the requested session's open cards. */
+export type ChatActiveEntry = ActiveTurn | { user_input: UserInputRequestEvent } | { permission: PermissionRequestEvent };
 
-/** One entry of `/chat/active`: a running turn, or the open question. */
-export type ChatActiveEntry = ActiveTurn | PendingUserInput;
-
-/** Whether an entry is the open question rather than a turn. */
-function hasPendingUserInput(entry: ChatActiveEntry): entry is PendingUserInput {
-	return "user_input" in entry;
-}
-
-/** Only the running turns of a `/chat/active` answer, without the question entry. */
 export function activeTurns(entries: ChatActiveEntry[]): ActiveTurn[] {
-	return entries.filter((entry): entry is ActiveTurn => !hasPendingUserInput(entry));
+	return entries.filter((entry): entry is ActiveTurn => "turn_id" in entry);
 }
 
-/** The open structured-input question in a `/chat/active` answer, if any. */
-export function pendingUserInput(entries: ChatActiveEntry[]): UserInputRequestEvent | undefined {
-	const found = entries.find(hasPendingUserInput);
-	return found === undefined ? undefined : found.user_input;
+export function pendingUserInput(entries: ChatActiveEntry[], sessionId: string | null): UserInputRequestEvent | undefined {
+	for (const entry of entries) {
+		if ("user_input" in entry && entry.user_input.session_id === sessionId) return entry.user_input;
+	}
 }
 
-/**
- * Turns running in the daemon, across every session. Empty when it is idle.
- *
- * With `waitSeconds`, this becomes a long poll: the daemon holds the request
- * until a turn starts or settles, or the timeout passes, and answers with a
- * fresh snapshot. A tab that did not start the turn has no stream of its own, so
- * this is how it learns the turn finished without asking every second.
- */
-export async function getChatActive(waitSeconds = 0, signal?: AbortSignal): Promise<ChatActiveEntry[]> {
-	const query = waitSeconds > 0 ? `?wait_s=${Math.round(waitSeconds)}` : "";
-	const response = await fetch(`/chat/active${query}`, { headers: authHeaders(), signal });
+export function pendingPermission(entries: ChatActiveEntry[], sessionId: string | null): PermissionRequestEvent | undefined {
+	for (const entry of entries) {
+		if ("permission" in entry && entry.permission.session_id === sessionId) return entry.permission;
+	}
+}
+
+/** Read a snapshot, or wait for a turn or card to change. Omit the session to read only turns. */
+export async function getChatActive({
+	waitSeconds = 0,
+	signal,
+	sessionId,
+}: { waitSeconds?: number; signal?: AbortSignal; sessionId?: string } = {}): Promise<ChatActiveEntry[]> {
+	const query = new URLSearchParams();
+	if (waitSeconds > 0) query.set("wait_s", String(Math.round(waitSeconds)));
+	if (sessionId) query.set("session_id", sessionId);
+	const search = query.toString();
+	const response = await fetch(`/chat/active${search ? `?${search}` : ""}`, { headers: authHeaders(), signal });
 	if (!response.ok) throw await failure(response);
 	const body = (await response.json()) as unknown;
 	if (!Array.isArray(body)) return [];
 	return body.filter((item): item is ChatActiveEntry => {
 		if (typeof item !== "object" || item === null) return false;
-		if ("user_input" in item) {
-			const request = (item as PendingUserInput).user_input;
-			return typeof request === "object" && request !== null && typeof request.request_id === "number";
+		if ("user_input" in item || "permission" in item) {
+			const request = ("user_input" in item ? item.user_input : item.permission) as CardIdentity | null;
+			return (
+				typeof request === "object" && request !== null && typeof request.request_id === "number" &&
+				typeof request.session_id === "string" && request.session_id === sessionId
+			);
 		}
 		return typeof (item as ActiveTurn).session_id === "string" && typeof (item as ActiveTurn).turn_id === "string";
 	});
@@ -830,16 +825,16 @@ export async function attachChat(
 
 export async function respondPermission(
 	sessionId: string,
+	requestId: number,
 	decision: "allow" | "deny" | "allow_session" | "allow_once" | "ai_decide" | "explain",
-	toolName?: string,
-	callId?: string,
-): Promise<{ success: boolean }> {
+): Promise<void> {
 	const response = await fetch("/chat/permission", {
 		method: "POST",
 		headers: { "Content-Type": "application/json", ...authHeaders() },
-		body: JSON.stringify({ session_id: sessionId, decision, tool_name: toolName, call_id: callId }),
+		body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision }),
 	});
-	return readJson<{ success: boolean }>(response);
+	const body = await readJson<{ success: boolean; error?: string }>(response);
+	if (!body.success) throw new Error(body.error ?? "chat runtime did not accept the permission answer");
 }
 
 export type UserInputResponse =

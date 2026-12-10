@@ -48,7 +48,12 @@ async function writeAgentConfig(): Promise<void> {
 
 async function startWebui(): Promise<void> {
 	const sessionManager = SessionManager.create(cwd);
-	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+	// Reopened runtimes choose their model from these settings, not the launch runtime's model.
+	const settingsManager = SettingsManager.inMemory({
+		defaultProvider: "faux",
+		defaultModel: "alpha",
+		retry: { enabled: false },
+	});
 	const services = await createAgentSessionServices({ cwd, agentDir, settingsManager });
 	const model = services.modelRuntime.getModel("faux", "alpha");
 	if (!model) throw new Error("faux/alpha is missing from the test catalog");
@@ -421,57 +426,64 @@ describe("webui per-session turn lock (#601)", () => {
 		expect(runtime?.session.sessionId).toBe(mainId);
 	});
 
-	it("executes an accepted queued message on the same session (#1026)", async () => {
+	it("executes accepted queued messages in order on the same session (#1026)", async () => {
 		const session = await createSession();
-		// The first turn blocks until the queued message has been accepted; the
-		// second response is immediate, so the only way it runs is via the queue
-		// release at the first turn's unified settle path.
-		const releaseFirst = new AbortController();
+		const releaseFirst = Promise.withResolvers<void>();
 		faux.setResponses([
-			async (_context, _options) => {
-				await delay(25_000, undefined, { signal: releaseFirst.signal });
+			async () => {
+				await releaseFirst.promise;
 				return fauxAssistantMessage("first reply");
 			},
-			fauxAssistantMessage("queued reply"),
+			fauxAssistantMessage("queued reply 1"),
+			fauxAssistantMessage("queued reply 2"),
 		]);
 
-		// Keep the SSE response open: closing it detaches and aborts the turn.
-		const first = await fetch(`${base}/chat`, {
-			method: "POST",
-			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-			body: JSON.stringify({ message: "first", session_id: session, request_id: "turn-a" }),
-		});
-		expect(first.status).toBe(200);
-		const reader = first.body?.getReader();
-		expect(reader).toBeTruthy();
-		void (async () => {
-			while (reader) {
-				const { done } = await reader.read();
-				if (done) break;
+		// Hold the first response until both later prompts are parked, then let it finish normally.
+		let first: Response;
+		try {
+			first = await openTurn({ message: "first", session_id: session, request_id: "turn-a" });
+			expect(first.status).toBe(200);
+			await untilActive((turns) => turns.length === 1);
+			for (const position of [1, 2]) {
+				const queued = await api("/chat", {
+					method: "POST",
+					body: JSON.stringify({
+						message: `queued ${position}`,
+						session_id: session,
+						request_id: `queued-${position}`,
+						queue: true,
+					}),
+				});
+				expect(queued.status).toBe(200);
+				expect(queued.body).toEqual({ queued: true, position });
 			}
-		})();
-		await untilActive((turns) => turns.length === 1);
-		const queued = await api("/chat", {
-			method: "POST",
-			body: JSON.stringify({ message: "queued", session_id: session, request_id: "turn-b", queue: true }),
-		});
-		expect(queued.status).toBe(200);
-		expect(queued.body).toEqual({ queued: true, position: 1 });
-
-		releaseFirst.abort();
-		// The queued turn runs to completion. The transcript is where its answer
-		// lands: there is no SSE reader to attach to a detached turn.
-		const deadline = Date.now() + 10_000;
-		for (;;) {
-			const detail = await api(`/projects/fixture/sessions/${session.slice(0, 8)}`);
-			const text = JSON.stringify(detail.body);
-			if (text.includes("queued") && text.includes("queued reply")) break;
-			if (Date.now() > deadline) throw new Error(`queued message never ran: ${text.slice(0, 500)}`);
-			await new Promise((resolve) => setTimeout(resolve, 50));
+		} finally {
+			releaseFirst.resolve();
 		}
-		expect(faux.state.callCount).toBe(2);
+		expect(await first.text()).toContain('"provider":"faux/alpha"');
 
-		await api("/chat/stop-all", { method: "POST" });
+		// Detached turns have no SSE reader; check the order of prompts and replies in the transcript.
+		const deadline = Date.now() + 5_000;
+		for (;;) {
+			const detail = await api(`/projects/fixture/sessions/${session}`);
+			expect(detail.status).toBe(200);
+			const messages = detail.body.messages as { role: string; content: string }[];
+			if (messages.at(-1)?.content === "queued reply 2") {
+				expect(messages.map(({ role, content }) => [role, content])).toEqual([
+					["user", "seed"],
+					["user", "first"],
+					["assistant", "first reply"],
+					["user", "queued 1"],
+					["assistant", "queued reply 1"],
+					["user", "queued 2"],
+					["assistant", "queued reply 2"],
+				]);
+				break;
+			}
+			if (Date.now() > deadline) throw new Error(`queued replies missing after ${faux.state.callCount} faux calls`);
+			await delay(50);
+		}
+		expect(faux.state.callCount).toBe(3);
 		await untilActive((turns) => turns.length === 0);
 	});
 

@@ -9,9 +9,9 @@
  */
 
 import { type JudgeModel, type JudgeModelRegistry, judgeWithModel } from "./ai-judge.ts";
-import { AskBroker } from "./ask-broker.ts";
+import { AskBroker, type AskBrokerEvent } from "./ask-broker.ts";
 import { type ModeEngine, modeEngine } from "./mode-engine.ts";
-import { PermissionBroker } from "./permissions.ts";
+import { PermissionBroker, type PermissionBrokerEvent } from "./permissions.ts";
 import {
 	type ExtraSettingsPatch,
 	loadExtraSettings,
@@ -42,12 +42,19 @@ export interface BridgeJudgeContext {
 	cwd?: string;
 }
 
+type SessionPrompts = { asks: AskBroker; permissions: PermissionBroker };
+
+type SessionPromptEvent = { sessionId: string } & (
+	| { kind: "ask"; event: AskBrokerEvent }
+	| { kind: "permission"; event: PermissionBrokerEvent }
+);
+
 export class ExtraBridge {
 	readonly available = true as const;
 	readonly engine: ModeEngine = modeEngine;
-	readonly permissions = new PermissionBroker();
-	/** Structured-input channel for webui sessions (see ask-broker.ts). */
-	readonly asks = new AskBroker();
+	private nextPromptId = 1;
+	private readonly prompts = new Map<string, SessionPrompts & { unsubscribe(): void }>();
+	private readonly promptListeners = new Set<(event: SessionPromptEvent) => void>();
 
 	/** Whether a webui server is running and can answer asks/permission cards. */
 	webuiServerActive = false;
@@ -105,17 +112,53 @@ export class ExtraBridge {
 		return this.binding?.hooks.continueSuggestion?.();
 	}
 
-	/**
-	 * Validate and answer the outstanding permission prompt.
-	 *
-	 * `"explain"` is not a decision: it pauses the prompt and asks the model to
-	 * describe the call. It is accepted here only when a permission prompt is
-	 * actually waiting, which `PermissionBroker.answer` checks.
-	 */
-	answerPermission(decision: string, callId: string | undefined, toolName: string | undefined): boolean {
-		if (decision === "explain") return this.permissions.answer(callId, toolName, decision);
-		if (!isPermissionDecision(decision)) return false;
-		return this.permissions.answer(callId, toolName, decision);
+	/** Bind new prompts to their originating session, even when it has no streaming turn. */
+	promptsForSession(sessionId: string): SessionPrompts {
+		const existing = this.prompts.get(sessionId);
+		if (existing) return existing;
+		// A stale card cannot match a different session (or a recreated broker) by id.
+		const allocate = () => this.nextPromptId++;
+		const asks = new AskBroker(allocate);
+		const permissions = new PermissionBroker(allocate);
+		const unsubscribeAsk = asks.subscribe((event) => {
+			for (const listener of this.promptListeners) listener({ sessionId, kind: "ask", event });
+		});
+		const unsubscribePermission = permissions.subscribe((event) => {
+			for (const listener of this.promptListeners) listener({ sessionId, kind: "permission", event });
+		});
+		const prompts = {
+			asks,
+			permissions,
+			unsubscribe() {
+				unsubscribeAsk();
+				unsubscribePermission();
+			},
+		};
+		this.prompts.set(sessionId, prompts);
+		return prompts;
+	}
+
+	findSessionPrompts(sessionId: string): SessionPrompts | undefined {
+		return this.prompts.get(sessionId);
+	}
+
+	answerPermission(sessionId: string, requestId: number, decision: unknown): boolean {
+		if (decision !== "explain" && !isPermissionDecision(decision)) return false;
+		return this.prompts.get(sessionId)?.permissions.answer(requestId, decision) ?? false;
+	}
+
+	clearSessionPrompts(sessionId: string): void {
+		const prompts = this.prompts.get(sessionId);
+		if (!prompts) return;
+		this.prompts.delete(sessionId);
+		prompts.asks.cancelAll();
+		prompts.permissions.cancelAll();
+		prompts.unsubscribe();
+	}
+
+	subscribeSessionPrompts(listener: (event: SessionPromptEvent) => void): () => void {
+		this.promptListeners.add(listener);
+		return () => this.promptListeners.delete(listener);
 	}
 
 	settings(): ResolvedExtraSettings {

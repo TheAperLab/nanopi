@@ -54,11 +54,11 @@ Two related gaps came out with them:
 
 Each fix touches one mechanism; the test for each was checked to fail against the code before it.
 
-**Bash:** `finishOutput()` now takes the display snapshot first (cheap, no file read), flushes the
-write stream with `closeTempFile()`, and only then takes a second snapshot carrying `fullText` for a
-non-zero exit. The success path keeps the first snapshot so `onUpdate`, `structuredOutput` and
-`fullOutputPath` still see the pre-close state; the flush is not moved into `snapshot()` because
-closing deletes nothing but does end the stream, and later callers still read from it.
+**Bash:** `finishOutput()` takes the display snapshot and flushes the write stream. The failure
+formatter then scans the flushed file in UTF-8 chunks, passing complete lines to the same matcher
+used for short, in-memory logs. The log preview and bounded `structuredContent.output` are separate
+from the scan: a diagnostic can be reported even when both previews omit it. Success does not scan
+for diagnostics. Timeout and abort keep their original status and use the same failure formatter.
 
 **Compaction:** `boundedCompactionSettings(settings, contextWindow)` caps the reserve at half the
 window and the recent tail at what remains, returning the settings unchanged when they already fit or
@@ -94,6 +94,9 @@ to withdraw a prompt.
 - **Put `await closeTempFile()` inside `snapshot()`.** It would make every caller correct by accident,
   but `snapshot()` is synchronous and also runs on the streaming `onUpdate` path, where flushing per
   update would end the stream on the first throttle tick.
+- **Read the whole file synchronously after the flush.** That also fixes the write race, but holds
+  the whole log while matching. Splitting decoded chunks at `\n` avoids that allocation and keeps
+  the existing line numbers, including for CRLF and a trailing newline.
 - **Scale `reserveTokens` only, leaving `keepRecentTokens`.** The threshold would fit the window while
   the cut point still could not, which is exactly the `prepareCompaction` → `undefined` path. Both
   numbers have to be bounded together.
@@ -113,8 +116,9 @@ to withdraw a prompt.
 
 ## Consequences
 
-- A failing command's digest now covers the whole log. The success path does one extra cheap snapshot
-  instead of one expensive one, so nothing regresses for the common case.
+- A failing command's digest can inspect the whole log without holding all of its text. The scan
+  still retains the current unfinished line and candidate diagnostics. The structured output cap
+  and the separate full-log path do not change.
 - A small-window session compacts instead of retrying forever. Its kept tail is smaller than the
   configured 20,000, which is the point: the window cannot hold more. Large-window sessions keep the
   configured numbers untouched.
@@ -130,9 +134,12 @@ to withdraw a prompt.
 
 Each case was run against the code before its fix to confirm the test distinguishes the two.
 
-- `packages/coding-agent/test/bash-failure-log-race.test.ts` — a log past the snapshot budget whose
-  diagnostic is the last line; asserts the digest names it. Fails before the flush with a digest line
-  count that stops at the buffer, passes after.
+- `packages/coding-agent/test/bash-failure-log-race.test.ts` — a diagnostic between two blocks that
+  each exceed the rolling buffer and half the structured output cap. The preview omits it, but the
+  digest reports its original line number. The test checks that the failure scanner opens a stream,
+  never reads the log synchronously, and does not scan a successful command's log.
+- `packages/coding-agent/test/failure-digest.test.ts` — compares file and in-memory scans when a
+  UTF-8 marker straddles a chunk boundary and the log contains CRLF.
 - `packages/coding-agent/test/compaction-small-window.test.ts` — asserts an 8,192-token session both
   crosses `shouldCompact()` and yields a preparation with a bounded tail. Before the fix the tail was
   still 20,000.

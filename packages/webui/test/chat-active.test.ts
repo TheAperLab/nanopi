@@ -1,40 +1,66 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { type ChatActiveEntry, type UserInputRequestEvent, activeTurns, pendingUserInput } from "@/lib/api";
-
-// Issue #609: `/chat/active` answers with the running turns plus, at most, one
-// `user_input` entry for a question nobody is streaming. The daemon started
-// listing it after a background `ask_user_question` had no reader; these are the
-// two readers the tab needs, kept in one place so the shapes cannot drift apart.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	type ChatActiveEntry,
+	type PermissionRequestEvent,
+	type UserInputRequestEvent,
+	activeTurns,
+	getChatActive,
+	pendingPermission,
+	pendingUserInput,
+	respondPermission,
+} from "@/lib/api";
 
 const turn = { session_id: "s1", turn_id: "t1", started_at: 1 };
-const request: UserInputRequestEvent = {
+const question: UserInputRequestEvent = {
 	type: "user_input_request",
+	session_id: "s1",
 	request_id: 7,
 	header: "Job",
 	question: "Did the run finish?",
 	mode: "single",
 	options: [{ label: "yes" }, { label: "no" }],
 };
+const permission: PermissionRequestEvent = {
+	type: "permission_request",
+	session_id: "s2",
+	request_id: 8,
+	tool_name: "bash",
+	reason: "A pending command",
+	call_id: "call-1",
+	arguments: { command: "echo hi" },
+	explaining: true,
+};
+const entries: ChatActiveEntry[] = [turn, { user_input: question }, { permission }];
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("chat active entries", () => {
-	it("reports only the turns, so a question is not mistaken for one", () => {
-		const entries: ChatActiveEntry[] = [turn, { user_input: request }, { ...turn, turn_id: "t2" }];
-		expect(activeTurns(entries).map((entry) => entry.turn_id)).toEqual(["t1", "t2"]);
+	it("reports only the turns, not either kind of card", () => {
+		expect(activeTurns(entries)).toEqual([turn]);
 	});
 
-	it("finds the open question, and nothing when the daemon lists none", () => {
-		expect(pendingUserInput([turn, { user_input: request }])).toEqual(request);
-		expect(pendingUserInput([turn])).toBeUndefined();
-		expect(pendingUserInput([])).toBeUndefined();
+	it("selects only cards belonging to the displayed session", () => {
+		expect(pendingUserInput(entries, "s1")).toEqual(question);
+		expect(pendingUserInput(entries, "s2")).toBeUndefined();
+		expect(pendingUserInput(entries, null)).toBeUndefined();
+		expect(pendingPermission(entries, "s1")).toBeUndefined();
+		expect(pendingPermission(entries, "s2")).toEqual(permission);
 	});
 
-	it("is what the composer effect reads, so a reload mid-question still draws the card", () => {
-		// The card is fed by `user_input_request` on the turn's own SSE, which a tab
-		// that reloaded never saw. The background poll is the only other source.
-		const source = readFileSync(join(import.meta.dirname, "..", "src", "lib", "use-chat.ts"), "utf8");
-		expect(source).toContain("pendingUserInput(entries)");
-		expect(source).toContain("setUserInput(");
+	it("requests a scoped snapshot and discards a foreign card from the response", async () => {
+		const fetch = vi.fn(async () => Response.json(entries));
+		vi.stubGlobal("fetch", fetch);
+		await expect(getChatActive({ sessionId: "s2", waitSeconds: 30 })).resolves.toEqual([turn, { permission }]);
+		expect(fetch).toHaveBeenCalledWith("/chat/active?wait_s=30&session_id=s2", expect.anything());
+		await expect(getChatActive()).resolves.toEqual([turn]);
+	});
+
+	it("answers by session and request, and reports a refusal", async () => {
+		const fetch = vi.fn(async () => Response.json({ success: false, error: "no matching request" }));
+		vi.stubGlobal("fetch", fetch);
+		await expect(respondPermission("s2", 8, "explain")).rejects.toThrow("no matching request");
+		expect(fetch).toHaveBeenCalledWith("/chat/permission", expect.objectContaining({
+			body: JSON.stringify({ session_id: "s2", request_id: 8, decision: "explain" }),
+		}));
 	});
 });

@@ -2,7 +2,7 @@ import { type AssistantMessage, createAssistantMessageEventStream, type Model, t
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { agentLoop } from "../src/agent-loop.ts";
-import type { AgentContext, AgentEvent, AgentLoopConfig, AgentMessage, AgentTool } from "../src/types.ts";
+import type { AgentContext, AgentEvent, AgentLoopConfig, AgentTool, SteeringPollResult } from "../src/types.ts";
 
 /**
  * A sequential batch of three calls polls for steering between calls, so it polls twice. The
@@ -51,13 +51,20 @@ function user(text: string): UserMessage {
 }
 
 describe("steering drained between sequential tool calls", () => {
-	it("delivers what every gap drained, not only the last gap's message", async () => {
+	// #1026: a later interrupt skips the third call, not the first gap's already-drained message.
+	it.each([
+		{ scenario: "two ordinary polls", interrupt: false },
+		{ scenario: "an ordinary poll then an interrupt", interrupt: true },
+		{ scenario: "an ordinary poll then a named interrupt", interrupt: true, interruptedToolCallId: "tool-two" },
+	])("delivers both messages with $scenario", async ({ interrupt, interruptedToolCallId }) => {
+		const executed: string[] = [];
 		const echo: AgentTool<typeof toolSchema, { value: string }> = {
 			name: "echo",
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
 			async execute(_toolCallId, params) {
+				executed.push(params.value);
 				return { content: [{ type: "text", text: `ok:${params.value}` }], details: { value: params.value } };
 			},
 		};
@@ -65,7 +72,11 @@ describe("steering drained between sequential tool calls", () => {
 		const context: AgentContext = { messages: [], tools: [echo] };
 		// The gaps drain in this order: the loop's own poll at the top of the turn finds nothing,
 		// then each gap takes one message.
-		const queued: AgentMessage[] = [user("first gap"), user("second gap")];
+		const second = interrupt ? "stop before third call" : "second gap";
+		const queued: SteeringPollResult[] = [
+			[user("first gap")],
+			interrupt ? { messages: [user(second)], interrupt: true, interruptedToolCallId } : [user(second)],
+		];
 		let polls = 0;
 		const steering = [user("start")];
 		let seeSteering: string[] = [];
@@ -77,7 +88,7 @@ describe("steering drained between sequential tool calls", () => {
 			toolExecution: "sequential",
 			getSteeringMessages: async () => {
 				polls++;
-				return polls === 1 ? [] : queued.splice(0, 1);
+				return polls === 1 ? [] : (queued.shift() ?? []);
 			},
 		};
 
@@ -112,12 +123,27 @@ describe("steering drained between sequential tool calls", () => {
 
 		expect(queued).toHaveLength(0);
 		expect(polls).toBeGreaterThanOrEqual(3);
+		expect(executed).toEqual(interrupt ? ["one", "two"] : ["one", "two", "three"]);
+		if (interrupt) {
+			const skipped = events.find(
+				(event) =>
+					event.type === "message_end" &&
+					event.message.role === "toolResult" &&
+					event.message.toolCallId === "tool-three",
+			);
+			expect(skipped).toMatchObject({
+				message: {
+					isError: true,
+					content: [{ type: "text", text: `Operation interrupted by the user before the tool ran: "${second}"` }],
+				},
+			});
+		}
 		const delivered = events.flatMap((event) =>
 			event.type === "message_start" && event.message.role === "user" && event.message.content !== "start"
 				? [event.message.content as string]
 				: [],
 		);
-		expect(delivered).toEqual(["first gap", "second gap"]);
-		expect(seeSteering).toEqual(["start", "first gap", "second gap"]);
+		expect(delivered).toEqual(["first gap", second]);
+		expect(seeSteering).toEqual(["start", "first gap", second]);
 	});
 });

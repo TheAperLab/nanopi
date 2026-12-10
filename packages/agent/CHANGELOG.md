@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A sequential tool batch keeps ordinary user instructions already taken from the queue when a later instruction interrupts the batch. The next request receives both in order, after the tool results.
+
 ## [20261128]
 
 ### Added

@@ -1,48 +1,64 @@
+import * as fs from "node:fs";
 import { readFile, rm } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createBashToolDefinition } from "../src/core/tools/bash.ts";
 
-/**
- * The failure path reads the whole log back from the accumulator's temp file, which is written
- * through a stream. A read taken before the stream is flushed returns only what has landed on
- * disk so far, so the digest the model gets was built from a truncated log.
- *
- * The log has to outgrow the snapshot budget: a shorter one stays in memory, and an in-memory
- * snapshot cannot race a write stream at all.
- */
-const TAIL = "src/main.ts(7,3): error TS2322: Type 'string' is not assignable to type 'number'.\n";
-const FAILING = `${"chatter that fills the log past the snapshot budget\n".repeat(6000)}${TAIL}`;
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof fs>();
+	return { ...actual, createReadStream: vi.fn(actual.createReadStream), readFileSync: vi.fn(actual.readFileSync) };
+});
 
-async function runFailure(stdout: string) {
+const DIAGNOSTIC = "src/main.ts(7,3): error TS2322: Type 'string' is not assignable to type 'number'.";
+// Each side exceeds half the structured output cap (and the rolling/display buffers).
+const PADDING_LINES = 12_000;
+const PADDING = "chatter that fills the log past the snapshot budget\n".repeat(PADDING_LINES);
+const LOG = `${PADDING}${DIAGNOSTIC}\r\n${PADDING}`;
+
+async function runLog(exitCode: number) {
 	const tool = createBashToolDefinition(process.cwd(), {
 		operations: {
 			async exec(_command, _cwd, { onData }) {
-				onData(Buffer.from(stdout));
-				return { exitCode: 1 };
+				onData(Buffer.from(LOG));
+				return { exitCode };
 			},
 		},
 	});
 	return tool.execute("call", { command: "tsc" }, undefined, undefined, undefined as never);
 }
 
-function resultText(result: Awaited<ReturnType<typeof runFailure>>): string {
-	return result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-}
-
 describe("failure summary of a log written to a temp file", () => {
-	it("reads the whole log after the write stream is flushed", async () => {
-		const result = await runFailure(FAILING);
+	it("streams the flushed log and finds a diagnostic missing from the previews", async () => {
+		const result = await runLog(1);
 		const path = result.details?.fullOutputPath;
 		try {
-			expect(Boolean(result.isError)).toBe(true);
-			// The structured output reads the temp file after the flush, so it is whole either way.
-			expect(result.structuredContent).toMatchObject({ output: FAILING, exit_code: 1 });
-			// The digest is built from the same text and, with it, `formatFailure` leaves the tail
-			// out: the digest is the only place the diagnostic can appear. Its line number is the
-			// end of the log, so a read that stopped at the stream buffer loses it.
-			const lastLine = FAILING.trimEnd().split("\n").length;
-			expect(resultText(result)).toContain(`${lastLine} | src/main.ts(7,3): error TS2322`);
-			expect(await readFile(path!, "utf8")).toBe(FAILING);
+			expect(path).toBeDefined();
+			expect(result.isError).toBe(true);
+			expect(result.structuredContent).toMatchObject({
+				truncated: true,
+				output: expect.not.stringContaining("TS2322"),
+				full_output_path: path,
+				exit_code: 1,
+				failures: [{ line: PADDING_LINES + 1, text: DIAGNOSTIC, source: "tsc" }],
+			});
+			expect(result.content[0]).toMatchObject({
+				type: "text",
+				text: expect.stringContaining(`${PADDING_LINES + 1} | ${DIAGNOSTIC}`),
+			});
+			expect(await readFile(path!, "utf8")).toBe(LOG);
+			expect(vi.mocked(fs.readFileSync).mock.calls.map(([file]) => file)).not.toContain(path);
+			expect(vi.mocked(fs.createReadStream).mock.calls.map(([file]) => file)).toContain(path);
+		} finally {
+			if (path) await rm(path, { force: true });
+		}
+	});
+
+	it("does not scan the log of a successful command", async () => {
+		const result = await runLog(0);
+		const path = result.details?.fullOutputPath;
+		try {
+			expect(path).toBeDefined();
+			expect(result.structuredContent).not.toHaveProperty("failures");
+			expect(vi.mocked(fs.createReadStream).mock.calls.map(([file]) => file)).not.toContain(path);
 		} finally {
 			if (path) await rm(path, { force: true });
 		}

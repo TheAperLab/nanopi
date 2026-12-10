@@ -71,6 +71,12 @@ a client may use either.
   `GET|PUT /extra/settings`
 - `GET /health`, `GET /` + static assets
 
+`GET /chat/active` lists running turns across sessions. With a full `session_id`,
+its snapshot also includes that session's pending `user_input` and `permission`
+cards, if any. SSE sends the same cards and replays pending ones on `/chat/attach`.
+Both answer endpoints require the card's `session_id` and `request_id`;
+permission answers use the card's request ID, not `call_id`.
+
 The sidebar terminal is the one route outside that list: it upgrades to a
 WebSocket at `/terminal`, speaks one JSON frame per message, and the token
 arrives as a `?token=` query parameter or a `sec-websocket-protocol` entry

@@ -276,8 +276,6 @@ async function runLoop(
 	// Check for steering messages at start (user may have typed while waiting)
 	let poll = readSteeringPoll(await config.getSteeringMessages?.());
 	let pendingMessages: AgentMessage[] = poll.messages;
-	// Set when the batch itself polled and found interrupting steering: the trailing poll is skipped.
-	let interruptDelivered = false;
 	// An interrupting poll skipped calls of an earlier batch. Those calls are still unanswered, so
 	// the transcript cannot take an input batch until a tool result fills the hole. Loop straight
 	// back to the provider instead.
@@ -387,6 +385,7 @@ async function runLoop(
 			const toolCalls = message.content.filter((c) => c.type === "toolCall");
 
 			const toolResults: ToolResultMessage[] = [];
+			let steeringConsumed: AgentMessage[] | undefined;
 			hasMoreToolCalls = false;
 			if (toolCalls.length > 0) {
 				// A "length" stop means the output was cut off by the token limit, so
@@ -398,16 +397,7 @@ async function runLoop(
 						: await executeToolCalls(currentContext, message, config, signal, emit);
 				toolResults.push(...executedToolBatch.messages);
 				hasMoreToolCalls = !executedToolBatch.terminate;
-				if (executedToolBatch.interrupted) {
-					// The batch stopped early, so these messages must not ride on the trailing poll
-					// below: that poll has already consumed them.
-					poll = readSteeringPoll(executedToolBatch.interrupted);
-					interruptDelivered = true;
-				} else if (executedToolBatch.steeringConsumed) {
-					// Drained at a call boundary, so it is no longer in the queue for the next poll.
-					poll = { messages: executedToolBatch.steeringConsumed };
-					interruptDelivered = true;
-				}
+				steeringConsumed = executedToolBatch.steeringConsumed;
 
 				for (const result of toolResults) {
 					currentContext.messages.push(result);
@@ -432,10 +422,11 @@ async function runLoop(
 			}
 
 			explicitContinuation = decision?.action === "continue";
-			if (!interruptDelivered) {
-				poll = readSteeringPoll(await config.getSteeringMessages?.());
-			}
-			interruptDelivered = false;
+			// A batch that drained messages already supplied results for skipped calls. Deliver
+			// those messages at the next boundary without draining the queue a second time.
+			poll = steeringConsumed
+				? { messages: steeringConsumed }
+				: readSteeringPoll(await config.getSteeringMessages?.());
 			pendingMessages = poll.messages;
 			resumeToolBatch = poll.interrupted;
 			if (hasMoreToolCalls || pendingMessages.length > 0) {
@@ -704,7 +695,7 @@ async function interruptToolBatch(
 	nextIndex: number,
 	queue: InterruptingSteerQueue,
 	emit: AgentEventSink,
-): Promise<{ messages: ToolResultMessage[]; interrupted: InterruptingSteerQueue }> {
+): Promise<ToolResultMessage[]> {
 	const dropped = toolCalls.slice(nextIndex);
 	for (const toolCall of dropped) {
 		await emit({
@@ -724,14 +715,7 @@ async function interruptToolBatch(
 		await emitToolResultMessage(toolResultMessage, emit);
 		messages.push(toolResultMessage);
 	}
-	return {
-		messages,
-		interrupted: {
-			messages: queue.messages,
-			interrupt: true,
-			interruptedToolCallId: queue.interruptedToolCallId,
-		},
-	};
+	return messages;
 }
 
 /** Text of the steering messages, for the tool results that report the interruption. */
@@ -768,9 +752,7 @@ function interruptingSteerQueue(result: SteeringPollResult | undefined): Interru
 type ExecutedToolCallBatch = {
 	messages: ToolResultMessage[];
 	terminate: boolean;
-	/** Interrupting steering found between calls; the loop delivers it instead of polling again. */
-	interrupted?: InterruptingSteerQueue;
-	/** Plain steering drained at one or more call boundaries, which the loop would otherwise lose. */
+	/** Steering drained at call boundaries, ready to follow the batch's tool results. */
 	steeringConsumed?: AgentMessage[];
 };
 
@@ -784,7 +766,6 @@ async function executeToolCallsSequential(
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
-	let interrupted: InterruptingSteerQueue | undefined;
 	const consumed: AgentMessage[] = [];
 
 	for (const [index, toolCall] of toolCalls.entries()) {
@@ -803,8 +784,9 @@ async function executeToolCallsSequential(
 			const queue = interruptingSteerQueue(polled);
 			if (queue) {
 				const skipped = await interruptToolBatch(toolCalls, index, queue, emit);
-				messages.push(...skipped.messages);
-				return { messages, terminate: true, interrupted: skipped.interrupted };
+				messages.push(...skipped);
+				consumed.push(...queue.messages);
+				return { messages, terminate: true, steeringConsumed: consumed };
 			}
 			// The poll consumed what it returned. Hand non-interrupting messages to the loop so they
 			// are delivered at the next turn boundary instead of being dropped. A batch has several
@@ -846,7 +828,6 @@ async function executeToolCallsSequential(
 	return {
 		messages,
 		terminate: shouldTerminateToolBatch(finalizedCalls),
-		...(interrupted === undefined ? {} : { interrupted }),
 		...(consumed.length === 0 ? {} : { steeringConsumed: consumed }),
 	};
 }

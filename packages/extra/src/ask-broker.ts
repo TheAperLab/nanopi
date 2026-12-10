@@ -8,8 +8,8 @@
  * fed by `user_input_request` SSE and answered at `/chat/user-input`); only the
  * daemon-side half was missing.
  *
- * Same shape as PermissionBroker: one outstanding request, answers matched by
- * request id, session shutdown drops the queue.
+ * Like PermissionBroker, it holds one outstanding request per instance. The
+ * bridge owns one instance per session.
  */
 
 /** One question, in the webui's wire shape (see UserInputQuestion in api.ts). */
@@ -50,6 +50,16 @@ export class AskBroker {
 	private queue: BrokerEntry[] = [];
 	private active: BrokerEntry | undefined;
 	private readonly listeners = new Set<(event: AskBrokerEvent) => void>();
+	private readonly allocateRequestId: () => number;
+
+	constructor(allocateRequestId = () => this.nextRequestId++) {
+		this.allocateRequestId = allocateRequestId;
+	}
+
+	get pending(): Extract<AskBrokerEvent, { type: "prompt" }> | undefined {
+		const entry = this.active;
+		return entry ? { type: "prompt", requestId: entry.requestId, questions: entry.questions } : undefined;
+	}
 
 	subscribe(listener: (event: AskBrokerEvent) => void): () => void {
 		this.listeners.add(listener);
@@ -65,7 +75,7 @@ export class AskBroker {
 		if (signal?.aborted) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
 			const entry: BrokerEntry = {
-				requestId: this.nextRequestId++,
+				requestId: this.allocateRequestId(),
 				questions,
 				resolve,
 				signal,

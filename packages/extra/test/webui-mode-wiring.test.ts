@@ -24,6 +24,7 @@ let modeStatus: string | undefined;
 let home = "";
 let previousAgentDir: string | undefined;
 const openSessions = new Set<() => void>();
+let nextSession = 1;
 
 beforeEach(() => {
 	previousAgentDir = process.env.NANOPI_CODING_AGENT_DIR;
@@ -37,7 +38,6 @@ afterEach(() => {
 	for (const shutdown of openSessions) shutdown();
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
-	extraBridge.asks.cancelAll();
 	resetEngine();
 });
 
@@ -51,6 +51,7 @@ function resetEngine(): void {
 
 function fakeApi(flags: Record<string, boolean | string> = {}): {
 	api: ExtraExtensionAPI;
+	sessionId: string;
 	active: () => string[];
 	start: (mode: string, reason?: "startup" | "new" | "reload") => void;
 	shutdown: () => void;
@@ -59,6 +60,7 @@ function fakeApi(flags: Record<string, boolean | string> = {}): {
 	status: () => string | undefined;
 	handlers: () => Map<string, (event: unknown, ctx: ExtraExtensionContext) => unknown>;
 } {
+	const sessionId = `test-${nextSession++}`;
 	let active = [...TOOLS];
 	let sessionContext: ExtraExtensionContext | undefined;
 	const handlers = new Map<string, (event: unknown, ctx: ExtraExtensionContext) => unknown>();
@@ -95,6 +97,7 @@ function fakeApi(flags: Record<string, boolean | string> = {}): {
 	const notes: string[] = [];
 	return {
 		api,
+		sessionId,
 		shutdown,
 		active: () => active,
 		has: (name) => handlers.has(`command:${name}`),
@@ -123,6 +126,7 @@ function fakeApi(flags: Record<string, boolean | string> = {}): {
 			const ctx = {
 				mode,
 				hasUI: false,
+				sessionManager: { getSessionId: () => sessionId },
 				cwd: home,
 				model: undefined,
 				modelRegistry: undefined,
@@ -266,6 +270,36 @@ describe("webui mode switching", () => {
 	});
 });
 
+test("shutting down one webui session dismisses only its pending cards", async () => {
+	const a = fakeApi();
+	const b = fakeApi();
+	createExtraExtension(a.api);
+	createExtraExtension(b.api);
+	a.start("webui");
+	b.start("webui");
+	const first = extraBridge.promptsForSession(a.sessionId);
+	const second = extraBridge.promptsForSession(b.sessionId);
+	const questions: AskBrokerQuestion[] = [
+		{ header: "Plan", question: "Go ahead?", mode: "single", options: [{ label: "yes" }] },
+	];
+	const permission = { callId: "same", toolName: "bash", summary: "echo hi", args: {} };
+	const askA = first.asks.ask(questions);
+	const permissionA = first.permissions.prompter(permission);
+	const askB = second.asks.ask(questions);
+	const permissionB = second.permissions.prompter(permission);
+	const bAskId = second.asks.pending!.requestId;
+	const bPermissionId = second.permissions.pending!.requestId;
+
+	a.shutdown();
+	await expect(askA).resolves.toBeUndefined();
+	await expect(permissionA).resolves.toBeUndefined();
+	expect(extraBridge.findSessionPrompts(a.sessionId)).toBeUndefined();
+	expect(second.asks.answer(bAskId, { type: "batch", answers: [] })).toBe(true);
+	expect(second.permissions.answer(bPermissionId, "deny")).toBe(true);
+	await expect(askB).resolves.toMatchObject({ type: "batch" });
+	await expect(permissionB).resolves.toBe("deny");
+});
+
 describe("plan exit prompt by frontend", () => {
 	const EXIT_OPTIONS = ["Exit plan mode and execute", "Keep planning (type what to change)"];
 
@@ -294,7 +328,7 @@ describe("plan exit prompt by frontend", () => {
 		sent: string[],
 	): Promise<{ requestId: number; questions: AskBrokerQuestion[] }> {
 		const prompt = new Promise<{ requestId: number; questions: AskBrokerQuestion[] }>((resolve) => {
-			const unsubscribe = extraBridge.asks.subscribe((event: AskBrokerEvent) => {
+			const unsubscribe = extraBridge.promptsForSession(fake.sessionId).asks.subscribe((event: AskBrokerEvent) => {
 				if (event.type !== "prompt") return;
 				unsubscribe();
 				resolve({ requestId: event.requestId, questions: event.questions });
@@ -320,7 +354,7 @@ describe("plan exit prompt by frontend", () => {
 			custom: false,
 		});
 
-		extraBridge.asks.answer(requestId, {
+		extraBridge.promptsForSession(fake.sessionId).asks.answer(requestId, {
 			type: "single",
 			answer: { declined: false, selected: [EXIT_OPTIONS[0]], text: null },
 		});
@@ -338,7 +372,7 @@ describe("plan exit prompt by frontend", () => {
 		fake.start("webui");
 
 		const { requestId } = await settleWebuiPlan(fake, sent);
-		extraBridge.asks.answer(requestId, {
+		extraBridge.promptsForSession(fake.sessionId).asks.answer(requestId, {
 			type: "single",
 			answer: { declined: false, selected: [EXIT_OPTIONS[1]], text: null },
 		});

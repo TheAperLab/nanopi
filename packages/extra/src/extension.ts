@@ -316,12 +316,15 @@ function makeDialogExplanationPrompter(ctx: ExtraExtensionContext): PermissionEx
  * type "继续" into: the explanation lands as an assistant message, and the user
  * answers the still-pending card (allow once / allow this session / reject).
  */
-function makeWebuiPrompter(onExplain: (info: PermissionCallInfo) => void): PermissionPrompter {
-	return async (info) => {
-		const choice = await extraBridge.permissions.prompter(info);
+function makeWebuiPrompter(
+	prompt: PermissionPrompter,
+	onExplain: (info: PermissionCallInfo) => void,
+): PermissionPrompter {
+	return async (info, signal) => {
+		const choice = await prompt(info, signal);
 		// The card asked for an explanation: the gate pauses the call on this
 		// answer, queues the next turn, and asks again for the real one.
-		if (choice === "explain") onExplain(info);
+		if (choice === "explain" && !signal?.aborted) onExplain(info);
 		return choice;
 	};
 }
@@ -538,6 +541,7 @@ function assistantMessageAskedUser(content: unknown): boolean {
 export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	const engine = modeEngine;
 	let sessionCtx: ExtraExtensionContext | undefined;
+	let webuiSessionId: string | undefined;
 	let unsubscribeModeChange: (() => void) | undefined;
 	let unbindBridge: (() => void) | undefined;
 	let gate: PermissionGate | undefined;
@@ -1198,21 +1202,17 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// and every subagent (its own `-p` child) could not edit or write a single
 		// file. `gated` carries that fact to the tool_call handler, which is where
 		// the decision belongs; the gate keeps prompting an interactive session.
-		gated = ctx.mode === "webui" || ctx.hasUI;
-		const prompter: PermissionPrompter | undefined =
-			ctx.mode === "webui"
-				? makeWebuiPrompter((info) => explainCall(info, nanopi))
-				: ctx.hasUI
-					? makeDialogPrompter(ctx)
-					: undefined;
-		// The pause needs a second prompt to settle it: without one the gate would
-		// re-ask with the same dialog, and Explain would never resolve.
-		const explanationPrompter: PermissionExplanationPrompter | undefined =
-			ctx.mode === "webui"
-				? extraBridge.permissions.explanationPrompter
-				: ctx.hasUI
-					? makeDialogExplanationPrompter(ctx)
-					: undefined;
+		webuiSessionId = ctx.mode === "webui" ? ctx.sessionManager.getSessionId() : undefined;
+		const broker = webuiSessionId ? extraBridge.promptsForSession(webuiSessionId).permissions : undefined;
+		gated = broker !== undefined || ctx.hasUI;
+		const prompter = broker
+			? makeWebuiPrompter(broker.prompter, (info) => explainCall(info, nanopi))
+			: ctx.hasUI
+				? makeDialogPrompter(ctx)
+				: undefined;
+		// The pause must stay with the same request in the same session as the ordinary prompt.
+		const explanationPrompter =
+			broker?.explanationPrompter ?? (ctx.hasUI ? makeDialogExplanationPrompter(ctx) : undefined);
 		const judge = (info: PermissionCallInfo) => judgeWithModel(info, ctx.model, ctx.modelRegistry, { cwd: ctx.cwd });
 		gate = new PermissionGate(
 			prompter ?? (async () => undefined),
@@ -1248,8 +1248,8 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		unsubscribeModeChange = undefined;
 		unbindBridge?.();
 		unbindBridge = undefined;
-		extraBridge.permissions.cancelAll();
-		extraBridge.asks.cancelAll();
+		if (webuiSessionId) extraBridge.clearSessionPrompts(webuiSessionId);
+		webuiSessionId = undefined;
 		forgetExplainedCalls();
 		sessionCtx = undefined;
 		planIntroActive = false;
@@ -1283,9 +1283,10 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// The webui has no dialog UI, but it has the structured-input card used
 		// by `ask_user_question`. Asking through that bridge keeps the exit
 		// prompt alive in a session where `hasUI` is false.
-		if (ctx.mode === "webui") {
+		if (webuiSessionId) {
+			const { asks } = extraBridge.promptsForSession(webuiSessionId);
 			void (async () => {
-				const resolution = await extraBridge.asks.ask([
+				const resolution = await asks.ask([
 					{
 						header: "Plan ready",
 						question: "Execute it, or keep refining?",
@@ -1349,7 +1350,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	});
 
 	// --- Tool call interception: mode whitelist + permission gate ---
-	nanopi.on("tool_call", async (event: ExtraToolCallEvent): Promise<ExtraToolCallResult | undefined> => {
+	nanopi.on("tool_call", async (event: ExtraToolCallEvent, ctx): Promise<ExtraToolCallResult | undefined> => {
 		// MCP is subagent-only in the main agent, in every mode.
 		if (isMcpToolName(event.toolName)) {
 			return { block: true, reason: MCP_MAIN_AGENT_BLOCK_REASON };
@@ -1394,7 +1395,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// The prompt carries every answer, "explain" included: `check()` pauses the
 		// call on that answer and asks again once the user has read the
 		// explanation, so this is one `check()` from the model's point of view.
-		const outcome = await gate.check(info);
+		const outcome = await gate.check(info, webuiSessionId ? ctx.signal : undefined);
 		if (outcome.action === "deny") {
 			// The model has to learn the rule from the refusal itself: prompt text
 			// alone is what let this happen in the first place.

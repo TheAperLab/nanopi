@@ -223,7 +223,7 @@ export function ChatPane({
 
 						{permission ? (
 							<PermissionCard
-								key={`${permission.callId}-${permission.toolName}`}
+								key={permission.requestId}
 								pending={permission}
 								onAnswer={onAnswerPermission}
 							/>

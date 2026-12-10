@@ -37,7 +37,7 @@ describe("a reopened tab follows a running turn", () => {
 
 	it("streams a running turn into the reopened session instead of leaving it stopped", () => {
 		const source = read("src/lib/use-chat.ts");
-		expect(source).toContain("attachChat(id,");
+		expect(source).toContain("attachChat(detail.id,");
 		// It must find the turn for this session in /chat/active, then mark the view
 		// as streaming so the composer shows Stop instead of Send.
 		expect(source).toContain("activeTurns(entries).find(");

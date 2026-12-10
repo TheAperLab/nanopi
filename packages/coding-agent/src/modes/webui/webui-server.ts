@@ -31,7 +31,7 @@ import {
 } from "@nanopi/pi-ai";
 import { countTextTokens, getCurrentSystemMessage } from "@nanopi/pi-ai/module-surface";
 import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
-import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge } from "@nanopi/pi-extra";
+import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge, type PermissionCallInfo } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
 import { getAgentDir, getPackageDir } from "../../config.ts";
 import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
@@ -291,6 +291,7 @@ interface WebuiTurn {
 	/** Id the browser sent on `/chat`; `/chat/active` reports it and `/chat/stop` matches it. */
 	turnId: string;
 	attach(req: IncomingMessage, res: ServerResponse): void;
+	emitPrompt(event: SseEvent): void;
 	/** Attach a read-only stream to a turn another tab started; never aborts it. */
 	follow(req: IncomingMessage, res: ServerResponse): void;
 	runDetached(): void;
@@ -459,19 +460,13 @@ async function isDirectory(target: string): Promise<boolean> {
  * directory the server started in.
  *
  * The runtime's own factory would still build services for the launch
- * directory; `setServicesHop` is what makes it build them for this one. The
- * module rebind is skipped because `bindModules` starts the session again with
- * the `session_start` event the factory already consumed, and that restart
- * rebuilds cwd-bound state from the runtime's fixed cwd.
+ * directory; `setServicesHop` builds them for this one. The runtime then binds
+ * the new session back to the WebUI.
  *
  * The conversation stays behind in the old transcript. It was about the old
  * directory, and carrying it along would mix two projects into one session.
  */
-async function replaceSessionCwd(
-	runtime: AgentSessionRuntime,
-	cwd: string,
-	bindSession: ((runtime: AgentSessionRuntime) => Promise<void>) | undefined,
-): Promise<void> {
+async function replaceSessionCwd(runtime: AgentSessionRuntime, cwd: string): Promise<void> {
 	const previousSessionFile = runtime.session.sessionFile;
 	const internals = runtime as unknown as {
 		services: AgentSessionServices;
@@ -499,12 +494,7 @@ async function replaceSessionCwd(
 			sessionStartEvent: { type: "session_start", reason: "new", previousSessionFile },
 		}),
 	);
-	runtime.setRebindSession(undefined);
-	try {
-		await internals.finishSessionReplacement();
-	} finally {
-		runtime.setRebindSession(bindSession ? () => bindSession(runtime) : undefined);
-	}
+	await internals.finishSessionReplacement();
 }
 
 /**
@@ -771,21 +761,11 @@ interface OAuthFlowState {
 /** A finished flow is dropped this long after the browser last read it. */
 const OAUTH_FLOW_RETENTION_MS = 60_000;
 
-/**
- * The outstanding structured-input request, in the webui's wire shape.
- *
- * Only one question is outstanding at a time (the broker serializes them), but
- * the question itself does not belong to a turn: a background turn or a job
- * reporting in asks with no request behind it, so the open question is process
- * state that whoever looks next can answer. `/chat/user-input` therefore only
- * needs the request id, and the composer card is fed by the turn's SSE when one
- * is streaming and by `/chat/active` when none is.
- */
+/** A question belongs to its session, even if it is raised between turns. */
 interface PendingUserInput extends Record<string, unknown> {
 	type: "user_input_request";
 	request_id: number;
-	/** The session whose turn raised it, when a turn raised it. */
-	session_id?: string;
+	session_id: string;
 	header: string;
 	question: string;
 	mode: "single" | "multiple" | "text";
@@ -1325,6 +1305,11 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// across a `/cd`; it is the same call switching sessions makes, so it cannot
 	// start the runtime twice.
 	const bindSession = async (target: AgentSessionRuntime): Promise<void> => {
+		const sessionId = target.session.sessionId;
+		// Ask-lite can be loaded without the extra extension's shutdown hook.
+		target.setBeforeSessionInvalidate(() => {
+			if (extraBridge.available) extraBridge.clearSessionPrompts(sessionId);
+		});
 		await target.session.bindModules({ mode: "webui" });
 	};
 	await bindSession(runtime);
@@ -1340,6 +1325,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			modelRuntime: current.modelRuntime,
 			settingsManager: cwd === current.cwd ? current.settingsManager : SettingsManager.create(cwd, next.agentDir),
 			extensionFlagValues: current.extensionFlagValues,
+			resourceLoaderOptions: current.resourceLoaderOptions,
 		});
 		const created = await createAgentSessionFromServices({
 			services,
@@ -1464,42 +1450,15 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// Prompts parked behind a running turn (`/chat` with `queue: true`). Only the
 	// producer that cannot retry later asks for this; see ChatRequestBody.queue.
 	const chatQueue: Array<{ sessionId: string; body: ChatRequestBody }> = [];
-	// Long-poll waiters on `/chat/active`; a turn start or end wakes them so a tab
-	// that did not start the turn learns it settled without polling the daemon.
-	// The snapshot is per turn, so `runDetached` turns (which nobody started from a
-	// request) wake the waiters too.
-	const turnWaiters = new Set<() => void>();
-	/** Wake every `/chat/active` waiter: the answer it is parked on has changed. */
-	function notifyTurnChange(): void {
-		for (const wake of turnWaiters) wake();
-		turnWaiters.clear();
+	// Turn changes are visible to everyone. Card changes only wake the owner's polls.
+	const turnWaiters = new Map<() => void, string | null>();
+	function notifyTurnChange(sessionId?: string): void {
+		for (const [wake, watching] of turnWaiters) {
+			if (sessionId === undefined || watching === sessionId) wake();
+		}
 	}
 	// Browser-driven OAuth login flows (see /extra/oauth/*).
 	const oauthFlows = new Map<string, OAuthFlowState>();
-	// The structured-input request waiting for an answer, if any (see
-	// PendingUserInput). Process-wide, because the ask broker is.
-	let pendingUserInput: PendingUserInput | undefined;
-	// Session whose turn raised `pendingUserInput`, when a turn raised it. Set by
-	// the running turn, cleared when that turn settles.
-	let askSessionId: string | undefined;
-
-	/**
-	 * Claim the questions raised while this session's turn runs.
-	 *
-	 * The broker is process-wide and a question can outlive the turn that started
-	 * it (a background turn, a job reporting in), so the session is attached to the
-	 * question rather than the other way round: the turn that holds the lock is the
-	 * one that answers "which session is this card about". Release restores the
-	 * session that claimed before it, so a stop-and-restart leaves the newer turn's
-	 * claim in place.
-	 */
-	function ownUserInputSession(sessionId: string): () => void {
-		const previous = askSessionId;
-		askSessionId = sessionId;
-		return () => {
-			if (askSessionId === sessionId) askSessionId = previous;
-		};
-	}
 
 	/**
 	 * The browser's view of one broker prompt, in the card's wire shape.
@@ -1508,12 +1467,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * field is inert) and a running turn's stream, so the two cannot disagree about
 	 * what a question looks like.
 	 */
-	function userInputEvent(requestId: number, questions: AskBrokerQuestion[], sessionId?: string): PendingUserInput {
+	function userInputEvent(sessionId: string, requestId: number, questions: AskBrokerQuestion[]): PendingUserInput {
 		const first = questions[0];
 		return {
 			type: "user_input_request",
 			request_id: requestId,
-			...(sessionId ? { session_id: sessionId } : {}),
+			session_id: sessionId,
 			header: first?.header ?? "",
 			question: first?.question ?? "",
 			mode: first?.mode ?? "text",
@@ -1523,25 +1482,53 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		};
 	}
 
-	// Structured input takes one path whether or not a turn is streaming it: the
-	// pending request is process state, `/chat/active` reports it to a tab that is
-	// not attached to the turn that raised it, and the answer is matched by request
-	// id at `/chat/user-input`. Announcing it to running turns is what the turn's
-	// own SSE subscriber does; this listener only keeps the shared state current.
-	//
-	// The listener lives as long as the process does: runWebuiMode serves one port
-	// per process, so there is nothing to tear down.
-	const _unsubscribeAskBroker = extraBridge.available
-		? extraBridge.asks.subscribe((event) => {
-				if (event.type === "prompt") {
-					pendingUserInput = userInputEvent(event.requestId, event.questions, askSessionId);
-				} else if (pendingUserInput?.request_id === event.requestId) {
-					pendingUserInput = undefined;
-				}
-				// The snapshot a `/chat/active` long poll is parked on changed.
-				notifyTurnChange();
-			})
-		: undefined;
+	function permissionEvent(sessionId: string, requestId: number, info: PermissionCallInfo, explaining = false) {
+		return {
+			type: "permission_request",
+			session_id: sessionId,
+			request_id: requestId,
+			tool_name: info.toolName,
+			reason: info.summary,
+			call_id: info.callId,
+			arguments: info.args,
+			explainable: true,
+			explaining,
+		};
+	}
+
+	function pendingCards(sessionId: string) {
+		const prompts = extraBridge.available ? extraBridge.findSessionPrompts(sessionId) : undefined;
+		const ask = prompts?.asks.pending;
+		const permission = prompts?.permissions.pending;
+		return {
+			...(ask ? { user_input: userInputEvent(sessionId, ask.requestId, ask.questions) } : {}),
+			...(permission
+				? { permission: permissionEvent(sessionId, permission.requestId, permission.info, permission.explaining) }
+				: {}),
+		};
+	}
+
+	if (extraBridge.available) {
+		const unsubscribe = extraBridge.subscribeSessionPrompts(({ sessionId, kind, event }) => {
+			const turn = runningTurnObjects.get(sessionId);
+			const identity = { session_id: sessionId, request_id: event.requestId };
+			if (kind === "ask") {
+				turn?.emitPrompt(
+					event.type === "prompt"
+						? userInputEvent(sessionId, event.requestId, event.questions)
+						: { type: "user_input_resolved", ...identity },
+				);
+			} else {
+				turn?.emitPrompt(
+					event.type === "prompt"
+						? permissionEvent(sessionId, event.requestId, event.info)
+						: { type: event.type === "explain" ? "permission_explained" : "permission_resolved", ...identity },
+				);
+			}
+			notifyTurnChange(sessionId);
+		});
+		server.once("close", unsubscribe);
+	}
 
 	function json(res: ServerResponse, status: number, body: unknown): void {
 		res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
@@ -1870,12 +1857,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			}
 		};
 
-		// A turn names the session on the question it surfaces, so the card can be
-		// answered on the session the turn runs on. Whoever prompts last wins: the
-		// turn that no longer holds the lock drops its claim in `detachAll`, and the
-		// next broker prompt re-announces itself.
-		const releaseAskOwner = ownUserInputSession(session.sessionId);
-
 		const eventUnsubscribe = session.subscribe(onEvent);
 		// A webui module has a UI context (for permission prompts), so the subagent
 		// widget channel is live. Only report jobs that belong to this session; the
@@ -1891,51 +1872,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				if (subagentSnapshotSent) sendSubagents();
 			});
-		// Surface extra-module permission prompts as SSE permission_request events;
-		// POST /chat/permission answers them (see handleApi).
-		const unsubscribeBroker = extraBridge.available
-			? extraBridge.permissions.subscribe((event) => {
-					if (event.type === "prompt") {
-						emit({
-							type: "permission_request",
-							session_id: session.sessionId,
-							tool_name: event.info.toolName,
-							reason: event.info.summary,
-							call_id: event.info.callId,
-							arguments: event.info.args,
-							explainable: true,
-						});
-						return;
-					}
-					// The card asked for an explanation: nothing ran, and the card is
-					// still waiting for a real answer once the explanation lands.
-					if (event.type === "explain") {
-						emit({
-							type: "permission_explained",
-							tool_name: event.info.toolName,
-							call_id: event.info.callId,
-						});
-					}
-				})
-			: undefined;
-		// Structured input (ask_user_question) renders in the same composer seat.
-		// The frontend's flat fields mirror questions[0] so a single question needs
-		// no batch protocol; multi-question requests always send `questions`. A
-		// question raised with no turn streaming has no stream to ride and is read
-		// from `/chat/active` instead (see the process-wide subscriber).
-		const unsubscribeAsks = extraBridge.available
-			? extraBridge.asks.subscribe((event) => {
-					if (event.type !== "prompt") return;
-					emit(userInputEvent(event.requestId, event.questions, session.sessionId));
-				})
-			: undefined;
-
 		const detachAll = () => {
 			eventUnsubscribe();
 			unsubscribeSubagents();
-			unsubscribeBroker?.();
-			unsubscribeAsks?.();
-			releaseAskOwner();
 		};
 		const finish = () => {
 			if (state.finished) return;
@@ -1993,6 +1932,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const turn: WebuiTurn = {
 			sessionId: session.sessionId,
 			turnId: opts.turnId,
+			emitPrompt: emit,
 			attach(req, res) {
 				// The SSE head is written with the first event: a queued turn may wait,
 				// and an open response with no body reads as a hang to the browser.
@@ -2016,6 +1956,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					model: model.id,
 				});
 				send({ type: "session_assigned", session_id: session.sessionId });
+				for (const card of Object.values(pendingCards(session.sessionId))) send(card);
 				// A tab that joins mid-turn has never seen the snapshot events; send the
 				// current jobs once so an in-flight delegation is visible after reload.
 				sendSubagents();
@@ -2060,6 +2001,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const model = session.model ?? ({ provider: "", id: "" } as Model<any>);
 				send({ type: "runtime_info", provider: modelKey(model).replace(/^\//, ""), model: model.id });
 				send({ type: "session_assigned", session_id: session.sessionId });
+				for (const card of Object.values(pendingCards(session.sessionId))) send(card);
 				sendSubagents();
 				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
@@ -2642,7 +2584,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const wanted = resolveWorkspacePath(body.working_dir, runtime.cwd);
 				if (wanted && wanted !== sessionCwdOf(runtime) && (await isDirectory(wanted))) {
 					try {
-						await replaceSessionCwd(runtime, wanted, bindSession);
+						await replaceSessionCwd(runtime, wanted);
 					} catch {
 						// Keep serving the current directory.
 					}
@@ -2757,42 +2699,40 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// one) any other way, and a client that sends no `wait_s` keeps the
 			// one-shot behaviour.
 			//
-			// The snapshot carries the open structured-input request as one `user_input`
-			// entry besides the turns. A turn that started the question already shows it
-			// in its own SSE, but a question raised with no turn streaming (a background
-			// turn, a job reporting in) has no stream to ride, and a tab that reloads
-			// mid-turn has no history of the event: the answer is matched by request id,
-			// so the entry is listed once, not per turn.
-			const snapshot = (): Array<TurnHolder | { user_input: PendingUserInput }> => [
-				...runningTurns.values(),
-				...(pendingUserInput ? [{ user_input: pendingUserInput }] : []),
-			];
+			// Only the requested session's cards appear here, including those raised
+			// between turns or when no browser was reading SSE.
+			const sessionId = url.searchParams.get("session_id");
+			const snapshot = () => {
+				const cards = sessionId ? pendingCards(sessionId) : {};
+				return [
+					...runningTurns.values(),
+					...(cards.user_input ? [{ user_input: cards.user_input }] : []),
+					...(cards.permission ? [{ permission: cards.permission }] : []),
+				];
+			};
 			const waitSeconds = Math.min(Math.max(Number(url.searchParams.get("wait_s") ?? "0"), 0), 30);
-			if (!Number.isFinite(waitSeconds) || waitSeconds === 0) {
-				json(res, 200, snapshot());
+			const current = snapshot();
+			// A poll that missed the creation event should still see a blocked card immediately.
+			if (
+				!Number.isFinite(waitSeconds) ||
+				waitSeconds === 0 ||
+				current.some((entry) => "user_input" in entry || "permission" in entry)
+			) {
+				json(res, 200, current);
 				return;
 			}
 			await new Promise<void>((resolve) => {
 				const done = () => {
+					turnWaiters.delete(done);
 					clearTimeout(timer);
 					res.off("close", done);
 					resolve();
 				};
-				const timer = setTimeout(() => {
-					turnWaiters.delete(done);
-					done();
-				}, waitSeconds * 1000);
-				turnWaiters.add(done);
-				// A closed request must not hold a waiter, or a tab that went away
-				// keeps a timer and a listener alive until it fires.
-				res.on("close", () => {
-					// Only the race lost: the waiter may have been cleared by a wake
-					// already, and `done` is idempotent either way.
-					turnWaiters.delete(done);
-					done();
-				});
+				const timer = setTimeout(done, waitSeconds * 1000);
+				turnWaiters.set(done, sessionId);
+				res.on("close", done);
 			});
-			if (res.writableEnded) return;
+			if (res.destroyed || res.writableEnded) return;
 			json(res, 200, snapshot());
 			return;
 		}
@@ -2802,10 +2742,13 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const body = await readBody(req);
-			const decision = typeof body.decision === "string" ? body.decision : "";
-			const callId = typeof body.call_id === "string" ? body.call_id : undefined;
-			const toolName = typeof body.tool_name === "string" ? body.tool_name : undefined;
-			const answered = extraBridge.answerPermission(decision, callId, toolName);
+			const sessionId = typeof body.session_id === "string" ? body.session_id : undefined;
+			const requestId = typeof body.request_id === "number" ? body.request_id : undefined;
+			if (!sessionId || requestId === undefined) {
+				json(res, 200, { success: false, error: "session_id and request_id are required" });
+				return;
+			}
+			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision);
 			json(
 				res,
 				200,
@@ -2819,14 +2762,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const body = await readBody(req);
+			const sessionId = typeof body.session_id === "string" ? body.session_id : undefined;
 			const requestId = typeof body.request_id === "number" ? body.request_id : undefined;
-			if (requestId === undefined) {
-				json(res, 200, { accepted: false, error: "request_id is required" });
+			if (!sessionId || requestId === undefined) {
+				json(res, 200, { accepted: false, error: "session_id and request_id are required" });
 				return;
 			}
-			// The session is advisory: the answer is matched by request id against the
-			// broker's one outstanding question, so a card answered from a tab that
-			// only saw the request through /chat/active still lands.
 			const resolution = Array.isArray(body.responses)
 				? { type: "batch" as const, answers: body.responses as AskBrokerAnswer[] }
 				: {
@@ -2837,9 +2778,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 							text: typeof body.text === "string" ? body.text : null,
 						},
 					};
-			const accepted = extraBridge.asks.answer(requestId, resolution);
-			// The broker's own resolution event clears the shared copy; a refusal here
-			// means the id names nothing outstanding.
+			const accepted = extraBridge.findSessionPrompts(sessionId)?.asks.answer(requestId, resolution);
 			json(res, 200, accepted ? { accepted: true } : { accepted: false, error: "no matching question is pending" });
 			return;
 		}
@@ -3282,7 +3221,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			try {
-				await replaceSessionCwd(runtime, target, bindSession);
+				await replaceSessionCwd(runtime, target);
 			} catch (error) {
 				json(res, 400, {
 					success: false,

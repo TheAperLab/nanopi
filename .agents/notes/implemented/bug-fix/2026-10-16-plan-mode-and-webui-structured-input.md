@@ -31,8 +31,8 @@ event was ever emitted, so the card could never appear.
   pure `planModeVerdict(toolName, input)`, because it is the whole safety
   boundary of plan mode and previously could only be tested through a session.
 - `AskBroker` (packages/extra) is the structured-input counterpart of
-  `PermissionBroker`: one outstanding questionnaire, answered by request id,
-  `cancelAll()` on session shutdown, exposed as `extraBridge.asks`.
+  `PermissionBroker`: one outstanding questionnaire per session, exposed on
+  the [session's prompt bridge](2026-12-10-webui-cards-follow-session.md).
 - The ask-lite tool falls back to that broker when `ctx.ui.custom` is
   unavailable, mapping the WebUI's flat `selected`/`text` answer back onto its
   own `QuestionAnswer` contract. It returns its existing no-UI error when the
@@ -68,12 +68,9 @@ buy much less than it costs.
   mutating tool, and answering a question changes nothing on disk.
 - `nanopi webui` gains working structured input in the composer seat it already
   reserved, including the multi-question stepper the card implements.
-- Print, RPC, and other dialog-less modes now block on the broker rather than
-  failing instantly. A session with no WebUI subscription behind the bridge has
-  nothing to answer it, so a question there waits until the session aborts
-  instead of returning an error immediately. The tool must not silently answer
-  on the user's behalf, and inventing a different timeout per mode would make
-  the failure mode depend on which frontend is attached.
+- The bridge only takes questions from WebUI sessions. A dialog-less session
+  with no receiver [fails immediately](2026-12-09-p1-queue-steering-and-headless-ask.md)
+  instead of queuing a question nobody can answer.
 - `mode: "text"` questions are supported end to end, but the card's text area is
   reachable only for a question with no options; a question with options renders
   the option rows plus the "type your own answer" row.
@@ -103,19 +100,11 @@ the card never appears. A tab that reloads mid-turn never saw the event and has
 no history of it, so it renders nothing while the tool waits — the turn is a
 silent hang.
 
-The request is process state, so the announcement is too. One listener at
-`runWebuiMode` scope keeps `pendingUserInput`, `/chat/active` lists it as a
-`user_input` entry beside the turns, and the turn's own subscriber forwards the
-same object onto its SSE (both come from `userInputEvent`, so they cannot
-disagree). The answer needs no new route: `/chat/user-input` matches by request
-id, and the entry carries the session only as a hint for the tab.
+The question outlives the stream, so `/chat/active` carries it as a `user_input`
+entry besides the turns. `PendingUserInput` carries `type: "user_input_request"`
+because the same object is also an SSE frame. The tab can use the same card
+whether it reads it through the poll or through a stream.
 
-The entry is listed once, not per turn: the id is what the answer matches on, so
-repeating it on every running turn would only let a client render the same card
-twice. `PendingUserInput` carries `type: "user_input_request"` because the
-identical object is also an SSE frame.
-
-`/chat/active` is not only read by the turn watcher: the webui's background poll
-already long-polls it for turn starts and settles, and a reloaded tab now picks
-the question up from the same answer (`pendingUserInput` / `activeTurns` in
-`packages/webui/src/lib/api.ts`, consumed in `use-chat.ts`).
+The first poll implementation held a process-wide pending question and treated
+its session as a hint. [Session-scoped card routing](2026-12-10-webui-cards-follow-session.md)
+replaces that ownership rule without removing detached questions.

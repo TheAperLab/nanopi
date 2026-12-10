@@ -76,6 +76,8 @@ export interface AgentSessionServices {
 	modelRuntime: ModelRuntime;
 	settingsManager: SettingsManager;
 	resourceLoader: ResourceLoader;
+	/** Resource configuration to replay when a host opens another runtime. */
+	resourceLoaderOptions?: CreateAgentSessionServicesOptions["resourceLoaderOptions"];
 	/**
 	 * CLI flag values parsed for module flags (`--<flag>`), kept so session
 	 * replacement (/new, /resume, /fork, /import) can replay them onto fresh
@@ -221,6 +223,7 @@ export async function createAgentSessionServices(
 		modelRuntime,
 		settingsManager,
 		resourceLoader,
+		resourceLoaderOptions: options.resourceLoaderOptions,
 		extensionFlagValues: options.extensionFlagValues,
 		diagnostics,
 	};

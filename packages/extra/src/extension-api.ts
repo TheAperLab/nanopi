@@ -45,6 +45,8 @@ export interface ExtraExtensionContext {
 	mode: string;
 	hasUI: boolean;
 	cwd: string;
+	sessionManager: { getSessionId(): string };
+	signal: AbortSignal | undefined;
 	model: JudgeModel | undefined;
 	modelRegistry: JudgeModelRegistry | undefined;
 	getContextUsage(): { tokens: number | null; percent: number | null; contextWindow: number } | undefined;

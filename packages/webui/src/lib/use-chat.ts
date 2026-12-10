@@ -5,6 +5,7 @@ import {
 	type ApprovalMode,
 	type ChatActiveEntry,
 	type ImageData,
+	type PermissionRequestEvent,
 	type PlanItem,
 	type SessionMessage,
 	type SessionStats,
@@ -20,6 +21,7 @@ import {
 	createSession,
 	getChatActive,
 	getSession,
+	pendingPermission,
 	pendingUserInput,
 	postChatUserInput,
 	respondPermission,
@@ -120,9 +122,9 @@ export interface TurnError {
 
 export interface PendingPermission {
 	sessionId: string;
+	requestId: number;
 	toolName: string;
 	reason: string;
-	callId: string;
 	/** Raw arguments of the call the card is about, shown verbatim. */
 	arguments: unknown;
 	allowAllBash?: boolean;
@@ -130,6 +132,19 @@ export interface PendingPermission {
 	explainable?: boolean;
 	/** An explanation was asked for; the card stays up until it is answered. */
 	explaining?: boolean;
+}
+
+function permissionCard(event: PermissionRequestEvent): PendingPermission {
+	return {
+		sessionId: event.session_id,
+		requestId: event.request_id,
+		toolName: event.tool_name,
+		reason: event.reason,
+		arguments: event.arguments,
+		allowAllBash: event.allow_all_bash,
+		explainable: event.explainable,
+		explaining: event.explaining === true,
+	};
 }
 
 interface UseChatOptions {
@@ -396,6 +411,20 @@ export function useChat({
 		if (alias) void stopChat(owner ?? "", alias).catch(() => {});
 	}, []);
 
+	const syncCards = useCallback((entries: ChatActiveEntry[], id: string | null) => {
+		const asked = pendingUserInput(entries, id);
+		const gated = pendingPermission(entries, id);
+		setUserInput((current) =>
+			asked && current?.request_id === asked.request_id ? current : (asked ?? null),
+		);
+		setPermission((current) => {
+			if (!gated) return null;
+			if (current?.requestId === gated.request_id && current.explaining === (gated.explaining === true)) return current;
+			return permissionCard(gated);
+		});
+		return asked !== undefined || gated !== undefined;
+	}, []);
+
 	const loadSession = useCallback(
 		async (id: string, followRunning = true) => {
 			if (!projectHash) return;
@@ -416,9 +445,11 @@ export function useChat({
 			try {
 				const [detail, entries] = await Promise.all([
 					getSession(projectHash, id),
-					followRunning ? getChatActive() : [],
+					getChatActive({ sessionId: id }),
 				]);
 				if (generationRef.current !== generation) return;
+				setCurrentSession(detail.id);
+				syncCards(entries, detail.id);
 				setMessages(fromSessionMessages(detail.messages));
 				setStats(detail.stats);
 				setStatsUnavailable(detail.stats_unavailable);
@@ -449,7 +480,7 @@ export function useChat({
 					]);
 					setStreaming(true);
 					try {
-						await attachChat(id, (event) => onSseEvent(event, generation, id), controller.signal);
+						await attachChat(detail.id, (event) => onSseEvent(event, generation), controller.signal);
 					} catch {
 						/* a dropped follow just reloads below */
 					} finally {
@@ -475,7 +506,7 @@ export function useChat({
 				if (generationRef.current === generation) setLoading(false);
 			}
 		},
-		[projectHash, setCurrentSession, detachStream, onThinkingLevel],
+		[projectHash, setCurrentSession, detachStream, onThinkingLevel, syncCards],
 	);
 
 	const newSession = useCallback(() => {
@@ -503,11 +534,7 @@ export function useChat({
 		}
 	}, [setCurrentSession, detachStream]);
 
-	const onSseEvent = (
-		event: SSEEvent,
-		generation: number,
-		targetSession: string | null,
-	): void => {
+	const onSseEvent = (event: SSEEvent, generation: number): void => {
 		if (generationRef.current !== generation) return;
 		switch (event.type) {
 			case "session_assigned": {
@@ -631,25 +658,24 @@ export function useChat({
 				);
 				break;
 			case "permission_request":
-				setPermission({
-					sessionId: event.session_id || targetSession || "",
-					toolName: event.tool_name,
-					reason: event.reason,
-					callId: event.call_id,
-					arguments: event.arguments,
-					allowAllBash: event.allow_all_bash,
-					explainable: event.explainable,
-				});
+				if (event.session_id === sessionIdRef.current) setPermission(permissionCard(event));
 				break;
 			case "permission_explained":
-				// The prompt is still pending: the explanation arrives as an assistant
-				// message, and the card is answered once it has been read.
-				setPermission((pending) =>
-					pending && pending.callId === event.call_id ? { ...pending, explaining: true } : pending,
-				);
+			case "permission_resolved":
+				if (event.session_id === sessionIdRef.current) {
+					setPermission((pending) => {
+						if (pending?.requestId !== event.request_id) return pending;
+						return event.type === "permission_resolved" ? null : { ...pending, explaining: true };
+					});
+				}
 				break;
 			case "user_input_request":
-				setUserInput(event);
+				if (event.session_id === sessionIdRef.current) setUserInput(event);
+				break;
+			case "user_input_resolved":
+				if (event.session_id === sessionIdRef.current) {
+					setUserInput((pending) => (pending?.request_id === event.request_id ? null : pending));
+				}
 				break;
 			case "warning":
 				setNotice(event.message);
@@ -689,8 +715,6 @@ export function useChat({
 					setMessages((current) => attachTurnCost(current, cost));
 				}
 				setStreaming(false);
-				setPermission(null);
-				setUserInput(null);
 				window.setTimeout(onSessionsChanged, 250);
 				if (event.stop_reason === "error" && event.message) {
 					setError({ message: event.message, code: event.code, retrying: false });
@@ -786,7 +810,7 @@ export function useChat({
 						images: images.length ? images : undefined,
 						approval_mode: approvalMode,
 					},
-					(event: SSEEvent) => onSseEvent(event, generation, targetSession),
+					(event: SSEEvent) => onSseEvent(event, generation),
 					controller.signal,
 				);
 			} catch (cause) {
@@ -837,10 +861,7 @@ export function useChat({
 	 * session reload is what turns a settled turn into what the user sees. While a
 	 * local turn streams, its own SSE handler already updates the view.
 	 *
-	 * The same poll carries the structured-input question nobody is streaming (issue
-	 * #609): a question raised by a background turn, or raised before this tab
-	 * reloaded, arrives with no `user_input_request` event to place it, and would
-	 * otherwise hang the turn with no card on screen.
+	 * The poll also restores this session's cards, including ones raised without an SSE reader.
 	 */
 	const backgroundWatchRef = useRef<{ busy: boolean; generation: number }>({ busy: false, generation: -1 });
 	useEffect(() => {
@@ -851,10 +872,17 @@ export function useChat({
 		let cancelled = false;
 		let timer: number | undefined;
 		const controller = new AbortController();
+		let waitSeconds = 0;
 		const tick = () => {
-			void getChatActive(BACKGROUND_WAIT_SECONDS, controller.signal)
+			const generation = generationRef.current;
+			const request = getChatActive({ waitSeconds, signal: controller.signal, sessionId: sessionId ?? undefined });
+			waitSeconds = BACKGROUND_WAIT_SECONDS;
+			void request
 				.then((entries) => {
-					if (cancelled) return;
+					if (
+						cancelled || generation !== generationRef.current || sessionId !== sessionIdRef.current ||
+						abortRef.current || attachAbortRef.current
+					) return;
 					// A turn in another session is not this tab's business: the daemon runs
 					// sessions in parallel, so only what happens *here* may reload the view.
 					const mine = sessionIdRef.current;
@@ -863,21 +891,15 @@ export function useChat({
 					const previous = backgroundWatchRef.current;
 					if (previous.busy && !active && previous.generation === generationRef.current) {
 						// The background turn just settled: reload the transcript it wrote.
-						if (mine) void loadSession(mine);
+						if (mine) void loadSession(mine, false);
 						onSessionsChanged();
 					}
 					backgroundWatchRef.current = {
 						busy: active,
 						generation: active ? generationRef.current : backgroundWatchRef.current.generation,
 					};
-					const asked = pendingUserInput(entries);
-					const here = asked && (!asked.session_id || mine === null || asked.session_id === mine);
-					setUserInput((current) => {
-						if (!here || !asked) return current?.request_id === undefined ? current : null;
-						// The same request polled twice must not restart the card (it would drop
-						// a half-typed answer); a newer one replaces it.
-						return current?.request_id === asked.request_id ? current : asked;
-					});
+					// Check promptly for a card answered in another tab between polls.
+					if (syncCards(entries, mine)) waitSeconds = 0;
 				})
 				.catch(() => {
 					/* a watch that drops is not worth a banner; the next one re-establishes it */
@@ -892,7 +914,7 @@ export function useChat({
 			controller.abort();
 			if (timer !== undefined) window.clearTimeout(timer);
 		};
-	}, [streaming, loadSession, onSessionsChanged]);
+	}, [streaming, sessionId, loadSession, onSessionsChanged, syncCards]);
 
 	/**
 	 * Stop this tab's turn, and only this tab's: the daemon matches the request id
@@ -923,33 +945,16 @@ export function useChat({
 	const answerPermission = useCallback(
 		async (decision: PermissionRequest) => {
 			const pending = permission;
-			if (!pending) return;
-			// Explaining is not an answer: the prompt has to stay up for the real
-			// answer once the explanation lands.
-			if (decision === "explain") {
-				try {
-					await respondPermission(
-						pending.sessionId || sessionIdRef.current || "",
-						decision,
-						pending.toolName,
-						pending.callId,
-					);
-					setPermission((current) => (current ? { ...current, explaining: true } : current));
-				} catch (cause) {
-					setError(turnErrorFrom(cause));
-				}
-				return;
-			}
-			setPermission(null);
+			if (!pending || pending.sessionId !== sessionIdRef.current) return;
+			const generation = generationRef.current;
 			try {
-				await respondPermission(
-					pending.sessionId || sessionIdRef.current || "",
-					decision,
-					pending.toolName,
-					pending.callId,
-				);
+				await respondPermission(pending.sessionId, pending.requestId, decision);
+				setPermission((current) => {
+					if (current?.requestId !== pending.requestId) return current;
+					return decision === "explain" ? { ...current, explaining: true } : null;
+				});
 			} catch (cause) {
-				setError(turnErrorFrom(cause));
+				if (generation === generationRef.current) setError(turnErrorFrom(cause));
 			}
 		},
 		[permission],
@@ -958,16 +963,17 @@ export function useChat({
 	const answerUserInput = useCallback(
 		async (answer: UserInputResponse) => {
 			const pending = userInput;
-			if (!pending) return;
-			setUserInput(null);
+			if (!pending || pending.session_id !== sessionIdRef.current) return;
+			const generation = generationRef.current;
 			try {
 				const body =
 					"responses" in answer
 						? { request_id: pending.request_id, responses: answer.responses }
 						: { request_id: pending.request_id, ...answer };
-				await postChatUserInput(pending.session_id || sessionIdRef.current || "", body);
+				await postChatUserInput(pending.session_id, body);
+				setUserInput((current) => (current?.request_id === pending.request_id ? null : current));
 			} catch (cause) {
-				setError(turnErrorFrom(cause));
+				if (generation === generationRef.current) setError(turnErrorFrom(cause));
 			}
 		},
 		[userInput],

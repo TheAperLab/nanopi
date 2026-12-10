@@ -220,11 +220,11 @@ describe("PermissionBroker", () => {
 		await settle();
 		expect(events).toEqual(["prompt"]);
 
-		expect(broker.answer("b", undefined, "allow")).toBe(false); // wrong call id
-		expect(broker.answer("a", undefined, "deny")).toBe(true);
+		expect(broker.answer(2, "allow")).toBe(false); // the queued request is not active
+		expect(broker.answer(1, "deny")).toBe(true);
 		await expect(first).resolves.toBe("deny");
 
-		expect(broker.answer(undefined, "bash", "allow_session")).toBe(true);
+		expect(broker.answer(2, "allow_session")).toBe(true);
 		await expect(second).resolves.toBe("allow_session");
 		expect(events).toEqual(["prompt", "resolved", "prompt", "resolved"]);
 	});
@@ -234,19 +234,20 @@ describe("PermissionBroker", () => {
 		const events: string[] = [];
 		broker.subscribe((event) => events.push(event.type));
 
-		const pending = broker.prompter(info({ callId: "a" }));
+		const request = info({ callId: "a" });
+		const pending = broker.prompter(request);
 		await settle();
 
 		// "explain" reaches the gate as an answer of its own, not as a decision:
 		// the gate pauses on it and asks again through `explanationPrompter`.
-		expect(broker.answer("a", undefined, "explain")).toBe(true);
+		expect(broker.answer(1, "explain")).toBe(true);
 		await expect(pending).resolves.toBe("explain");
-		const paused = broker.explanationPrompter(info({ callId: "a" }));
+		const paused = broker.explanationPrompter(request);
 		// A second explanation on the same prompt would stack turns on one call.
-		expect(broker.answer("a", undefined, "explain")).toBe(false);
+		expect(broker.answer(1, "explain")).toBe(false);
 
 		// The prompt is still outstanding: the answer after the explanation is.
-		expect(broker.answer("a", undefined, "allow_once")).toBe(true);
+		expect(broker.answer(1, "allow_once")).toBe(true);
 		await expect(paused).resolves.toBe("allow_once");
 		expect(events).toEqual(["prompt", "explain", "resolved"]);
 	});
@@ -285,7 +286,7 @@ describe("webui explanation handshake", () => {
 		await settle();
 		expect(events).toEqual(["prompt"]);
 
-		expect(broker.answer("call-1", "bash", "allow_once")).toBe(true);
+		expect(broker.answer(1, "allow_once")).toBe(true);
 		await expect(run).resolves.toEqual({ action: "allow" });
 		expect(events).toEqual(["prompt", "resolved"]);
 	});
@@ -295,14 +296,14 @@ describe("webui explanation handshake", () => {
 		const run = gate.check(info({ callId: "call-1" }));
 		await settle();
 
-		expect(broker.answer("call-1", "bash", "explain")).toBe(true);
+		expect(broker.answer(1, "explain")).toBe(true);
 		await settle();
 		expect(events).toEqual(["prompt", "explain"]);
 		// Nothing ran while the explanation was in flight, and the card cannot
 		// be asked to explain itself twice.
-		expect(broker.answer("call-1", "bash", "explain")).toBe(false);
+		expect(broker.answer(1, "explain")).toBe(false);
 
-		expect(broker.answer("call-1", "bash", "allow_once")).toBe(true);
+		expect(broker.answer(1, "allow_once")).toBe(true);
 		await expect(run).resolves.toEqual({ action: "allow" });
 		expect(events).toEqual(["prompt", "explain", "resolved"]);
 	});
@@ -311,13 +312,13 @@ describe("webui explanation handshake", () => {
 		const { broker, events, gate } = webuiGate();
 		const first = gate.check(info({ callId: "call-1" }));
 		await settle();
-		broker.answer("call-1", "bash", "allow_once");
+		broker.answer(1, "allow_once");
 		await expect(first).resolves.toEqual({ action: "allow" });
 
 		const second = gate.check(info({ callId: "call-2" }));
 		await settle();
 		expect(events).toEqual(["prompt", "resolved", "prompt"]);
-		broker.answer("call-2", "bash", "deny");
+		broker.answer(2, "deny");
 		await expect(second).resolves.toMatchObject({ action: "deny", reason: expect.stringContaining("declined") });
 	});
 
@@ -325,15 +326,15 @@ describe("webui explanation handshake", () => {
 		const { broker, gate } = webuiGate();
 		const first = gate.check(info({ callId: "call-1" }));
 		await settle();
-		broker.answer("call-1", "bash", "explain");
+		broker.answer(1, "explain");
 		await settle();
-		broker.answer("call-1", "bash", "allow_session");
+		broker.answer(1, "allow_session");
 		await expect(first).resolves.toEqual({ action: "allow" });
 		// The answer followed an explanation of *this* call, so the tool is not
 		// whitelisted: the next one asks again rather than running unannounced.
 		const second = gate.check(info({ callId: "call-9" }));
 		await settle();
-		expect(broker.answer("call-9", "bash", "deny")).toBe(true);
+		expect(broker.answer(2, "deny")).toBe(true);
 		await expect(second).resolves.toMatchObject({ action: "deny", reason: expect.stringContaining("declined") });
 	});
 
@@ -341,20 +342,41 @@ describe("webui explanation handshake", () => {
 		const { broker, gate } = webuiGate();
 		const first = gate.check(info({ callId: "call-1" }));
 		await settle();
-		broker.answer("call-1", "bash", "allow_session");
+		broker.answer(1, "allow_session");
 		await expect(first).resolves.toEqual({ action: "allow" });
 		await expect(gate.check(info({ callId: "call-2" }))).resolves.toEqual({ action: "allow" });
+	});
+
+	test("keeps an explanation answer that arrives before the gate starts its second wait", async () => {
+		const { broker, events, gate } = webuiGate();
+		const run = gate.check(info());
+		expect(broker.answer(1, "explain")).toBe(true);
+		expect(broker.answer(1, "allow_once")).toBe(true);
+		await expect(run).resolves.toEqual({ action: "allow" });
+		expect(events).toEqual(["prompt", "explain", "resolved"]);
+	});
+
+	test("aborting an explained prompt settles the gate without re-queuing it", async () => {
+		const { broker, events, gate } = webuiGate();
+		const controller = new AbortController();
+		const run = gate.check(info(), controller.signal);
+		expect(broker.answer(1, "explain")).toBe(true);
+		await settle();
+		controller.abort();
+		await expect(run).resolves.toMatchObject({ action: "deny" });
+		expect(broker.pending).toBeUndefined();
+		expect(events).toEqual(["prompt", "explain", "resolved"]);
 	});
 
 	test("a settled prompt is not paused again", async () => {
 		const { broker, events, gate } = webuiGate();
 		const run = gate.check(info({ callId: "call-1" }));
 		await settle();
-		broker.answer("call-1", "bash", "explain");
+		broker.answer(1, "explain");
 		await settle();
 		// A late "explain" for a prompt that is gone must not start a pause.
 		expect(await gate.explain(info({ callId: "missing" }))).toBeUndefined();
-		expect(broker.answer("call-1", "bash", "allow_once")).toBe(true);
+		expect(broker.answer(1, "allow_once")).toBe(true);
 		await expect(run).resolves.toEqual({ action: "allow" });
 		expect(events).toEqual(["prompt", "explain", "resolved"]);
 	});

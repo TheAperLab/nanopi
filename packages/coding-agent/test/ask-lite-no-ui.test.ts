@@ -69,7 +69,13 @@ describe("ask_user_question without a UI", () => {
 		extraBridge.webuiServerActive = true;
 		try {
 			const { tool, controller } = harness();
-			const ctx = { mode: "webui", hasUI: false, ui: {}, signal: controller.signal };
+			const ctx = {
+				mode: "webui",
+				hasUI: false,
+				ui: {},
+				signal: controller.signal,
+				sessionManager: { getSessionId: () => "test" },
+			};
 			const pending = tool.execute("call-2", PARAMS, controller.signal, undefined, ctx);
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			const settled = pending.then(() => true);
@@ -84,7 +90,7 @@ describe("ask_user_question without a UI", () => {
 			expect(result.content[0]?.text).toContain("question cancelled");
 		} finally {
 			extraBridge.webuiServerActive = previous;
-			extraBridge.asks.cancelAll();
+			extraBridge.clearSessionPrompts("test");
 		}
 	});
 });

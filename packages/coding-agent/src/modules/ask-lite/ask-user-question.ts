@@ -44,6 +44,7 @@ function emitAskUserPromptEvent(pi: ModuleToolsSurface, params: QuestionParams):
  */
 async function askViaWebuiBridge(
 	params: QuestionParams,
+	sessionId: string,
 	signal: AbortSignal | undefined,
 ): Promise<QuestionnaireResult | undefined> {
 	// Lazy: packages/extra is a separate build unit, and a flavor may alias it to
@@ -61,7 +62,7 @@ async function askViaWebuiBridge(
 		options: q.options.map((o) => ({ label: o.label, description: o.description })),
 	}));
 
-	const resolution = await extraBridge.asks.ask(questions, signal);
+	const resolution = await extraBridge.promptsForSession(sessionId).asks.ask(questions, signal);
 	if (!resolution) return undefined;
 
 	const bodies = resolution.type === "batch" ? resolution.answers : [resolution.answer];
@@ -154,7 +155,7 @@ export function registerAskUserQuestionTool(pi: ModuleToolsSurface): void {
 			// parking the run on a promise nothing can settle. Webui has no dialog
 			// either, but its server may be listening on the bridge.
 			if (!ctx.hasUI || ctx.ui.custom === undefined) {
-				const bridged = await askViaWebuiBridge(typed, signal);
+				const bridged = ctx.mode === "webui" ? await askViaWebuiBridge(typed, ctx.sessionManager.getSessionId(), signal) : undefined;
 				if (bridged) return buildQuestionnaireResponse(bridged, typed);
 				const cancelled = signal?.aborted === true;
 				return buildToolResult(cancelled ? ERROR_CANCELLED : ERROR_NO_UI, {

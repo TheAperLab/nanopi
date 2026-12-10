@@ -14,7 +14,7 @@ import {
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
-import { digestFailures, type FailureLine, formatFailureDigest } from "./failure-digest.ts";
+import { digestFailures, digestFailuresFromFile, type FailureLine, formatFailureDigest } from "./failure-digest.ts";
 import { OutputAccumulator } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -440,10 +440,9 @@ export function createShellToolDefinition(
 					exitCode === 0 && config.name === "bash" && BUILD_OR_TEST_COMMAND.test(spawnContext.command.trim());
 				const maxBytes = shortPreview ? SUCCESSFUL_BUILD_PREVIEW_BYTES : undefined;
 				const snapshot = output.snapshot({ persistIfTruncated: true, maxBytes });
-				// Flush the log before reading it from the failure path: the accumulator writes it
-				// through a stream, and whatever the stream still buffers is missing until `end()`.
+				// The failure scan and structured output read from disk only after all writes finish.
 				await output.closeTempFile();
-				return exitCode === 0 ? snapshot : output.snapshot({ persistIfTruncated: true, fullText: true, maxBytes });
+				return snapshot;
 			};
 
 			const formatOutput = (snapshot: Awaited<ReturnType<typeof finishOutput>>) => {
@@ -480,9 +479,12 @@ export function createShellToolDefinition(
 			 * it. A command that matched no rule keeps its log tail instead: there the log is all the
 			 * model has.
 			 */
-			const formatFailure = (snapshot: Awaited<ReturnType<typeof finishOutput>>, status: string) => {
+			const formatFailure = async (snapshot: Awaited<ReturnType<typeof finishOutput>>, status: string) => {
 				const { notice, details } = formatOutput(snapshot);
-				const digest = digestFailures(snapshot.fullText ?? "");
+				// A scan failure must not hide the preview or the command's original status.
+				const digest = snapshot.fullOutputPath
+					? await digestFailuresFromFile(snapshot.fullOutputPath).catch(() => digestFailures(snapshot.content))
+					: digestFailures(snapshot.content);
 				const block = digest
 					? formatFailureDigest(digest, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES })
 					: undefined;
@@ -509,7 +511,7 @@ export function createShellToolDefinition(
 				} catch (err) {
 					const snapshot = await finishOutput();
 					if (err instanceof Error && err.message === "aborted") {
-						const { text } = formatFailure(snapshot, describeAbort(signal, "Command"));
+						const { text } = await formatFailure(snapshot, describeAbort(signal, "Command"));
 						throw new Error(text);
 					}
 					if (err instanceof Error && err.message.startsWith("timeout:")) {
@@ -519,7 +521,7 @@ export function createShellToolDefinition(
 							exitCode === null
 								? `Command timed out after ${timeoutSecs} seconds`
 								: `Command timed out after ${timeoutSecs} seconds and exited with code ${exitCode}`;
-						const { text } = formatFailure(snapshot, status);
+						const { text } = await formatFailure(snapshot, status);
 						throw new Error(text);
 					}
 					throw err;
@@ -530,11 +532,14 @@ export function createShellToolDefinition(
 				const executedOn = (ops as { backend?: string }).backend;
 				const fullOutput = await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);
 				if (exitCode === null) {
-					const { text } = formatFailure(snapshot, "Command terminated without an exit code");
+					const { text } = await formatFailure(snapshot, "Command terminated without an exit code");
 					throw new Error(text);
 				}
 				if (exitCode !== 0) {
-					const { text, details, failures } = formatFailure(snapshot, `Command exited with code ${exitCode}`);
+					const { text, details, failures } = await formatFailure(
+						snapshot,
+						`Command exited with code ${exitCode}`,
+					);
 					return {
 						content: [{ type: "text", text }],
 						details,
