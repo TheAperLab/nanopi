@@ -218,6 +218,9 @@
 		"pi-memory": {
 			"source": "packages/coding-agent/src/modules/pi-memory/src/index.ts"
 		},
+		"quota-guard": {
+			"source": "packages/coding-agent/src/modules/quota-guard/index.ts"
+		},
 		"pi-rewind": {
 			"source": "packages/coding-agent/src/modules/pi-rewind/src/index.ts"
 		},
