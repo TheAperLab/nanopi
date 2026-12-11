@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-// 脚本挂在 pull_request.target 的 endStages：只在 check 红时按提交找同一次 PR 构建、
-// 停 review、@ 作者（带工作模式）。用假 cnb 记录调用，断言判定与参数不偏。
+// 脚本挂在 pull_request.target：按提交找同一次 PR 的 pull_request 构建，读它的
+// pipelinesStatus 里 check 那条流水线的 status 判定成败，红时停 review、@ 作者（带
+// 工作模式）。用假 cnb 记录调用，断言判定来源与参数不偏。
 const script = fileURLToPath(new URL("./ci-failure-notify.mjs", import.meta.url));
 
 function fakeCnb(root, responses) {
@@ -49,6 +50,7 @@ async function fixture(t, name, responses) {
 				...process.env,
 				PATH: `${bin}:${process.env.PATH}`,
 				CNB_REPO_SLUG: "shinytale/nanopi",
+				// 本流水线 stage 的状态故意与 check 相反：判定不能看它。
 				CNB_PIPELINE_STATUS: "error",
 				CNB_EVENT: "pull_request.target",
 				CNB_PULL_REQUEST_IID: "42",
@@ -84,36 +86,42 @@ const prBuilds = {
 		],
 	},
 };
-const buildWithReview = {
+const buildWithReview = (checkStatus) => ({
 	data: {
 		pipelinesStatus: {
 			"cnb-pr-1-001": {
 				id: "cnb-pr-1-001",
+				name: "default",
+				status: "success",
 				stages: [{ name: "install git hooks" }, { name: "review pr" }],
 			},
 			"cnb-pr-1-002": {
 				id: "cnb-pr-1-002",
-				stages: [{ name: "build" }],
+				name: "check",
+				status: checkStatus,
+				stages: [{ name: "build" }, { name: "check" }, { name: "test" }],
 			},
 		},
 	},
-};
-
-test("a green pipeline does nothing", async (t) => {
-	const { run, calls } = await fixture(t, "green", {
-		"get-build-logs": prBuilds,
-		"list-pull-comments": { data: [] },
-	});
-	const result = run({ CNB_PIPELINE_STATUS: "success" });
-	assert.equal(result.status, 0, result.stderr);
-	assert.equal(calls().length, 0);
 });
 
-test("a failed build stops the review pipeline and mentions the author with work mode", async (t) => {
+test("a green check pipeline does nothing even when this stage reports error", async (t) => {
+	const { run, calls } = await fixture(t, "green", {
+		"get-build-logs": prBuilds,
+		"get-build-status": buildWithReview("success"),
+		"list-pull-comments": { data: [] },
+	});
+	const result = run();
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /check pipeline is success/);
+	assert.equal(calls().length, 2, "only build lookup and status read; no notification");
+});
+
+test("a failed check pipeline stops the review pipeline and mentions the author with work mode", async (t) => {
 	const { run, calls } = await fixture(t, "fail", {
 		"get-build-logs": prBuilds,
+		"get-build-status": buildWithReview("error"),
 		"list-pull-comments": { data: [] },
-		"get-build-status": buildWithReview,
 		"stop-build": { data: {} },
 		"post-pull-comment": { data: {} },
 	});
@@ -123,7 +131,7 @@ test("a failed build stops the review pipeline and mentions the author with work
 
 	const stop = calls().find((call) => call[1] === "stop-build");
 	assert.ok(stop, "stop-build must be called");
-	assert.equal(stop[stop.indexOf("--sn") + 1], "cnb-pr-1");
+	assert.equal(stop[stop.indexOf("--sn") + 1], "cnb-pr-1", "stop-build must use the build sn, not pipeline id");
 
 	const comment = calls().find((call) => call[1] === "post-pull-comment");
 	assert.ok(comment, "post-pull-comment must be called");
@@ -137,6 +145,7 @@ test("a failed build stops the review pipeline and mentions the author with work
 test("the same commit is not notified twice", async (t) => {
 	const { run, calls } = await fixture(t, "dedupe", {
 		"get-build-logs": prBuilds,
+		"get-build-status": buildWithReview("error"),
 		"list-pull-comments": { data: [{ body: "<!-- ci-failure 1111111111111111111111111111111111111111 -->" }] },
 	});
 	const result = run();

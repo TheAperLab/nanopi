@@ -20,8 +20,10 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
 通知与终止放在可信事件 `pull_request.target` 的一条新流水线里，由 `scripts/ci-failure-notify.mjs`
 完成：
 
-- 只在 `CNB_PIPELINE_STATUS === "error"` 时动作；按 `CNB_PULL_REQUEST_SHA` 找同一次 PR
-  操作的 `pull_request` 构建，按 PR 号（`eventUrl`）确认，按提交 SHA 在评论里去重。
+- 只在「同一次 PR 操作的 `pull_request` 构建里，`name === "check"` 的流水线 status 为
+  `error`」时动作；按 `CNB_PULL_REQUEST_SHA` 找该构建，按 PR 号（`eventUrl`）确认，
+  按提交 SHA 在评论里去重。详细原因见
+  [失败信号来源的修正](../bug-fix/2026-12-11-pr-failure-notify-status-source.md)。
 - 从该构建的 `pipelinesStatus` 里找 stage 名为 `review pr` 的 pipeline，调
   `cnb build stop-build` 停掉它，避免红构建上还落评审结论。
 - 用 `cnb pulls post-pull-comment --work-mode` @ `CNB_PULL_REQUEST_PROPOSER`。`@` 的是 NPC
