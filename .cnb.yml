@@ -199,11 +199,11 @@ $:
       docker:
         image: node:24
       stages:
-        # 提交审查跑在默认镜像里，没装原生依赖；这里按 GitHub checks.yml 的顺序
-        # 装系统依赖、装依赖，再 build / check / test。pnpm run check 会生成模型目录，
-        # node ./test.mjs 用隔离环境跑非 e2e 测试，不碰真实 provider。
+        # 后面无论分流到哪种检查都要装依赖：yaml 语法检查用 yaml 包、workflow lint
+        # 用 actionlint/shellcheck-wasm、js/mjs 用 biome、ts 的 build/check/test 更不用说。
         # node:24 镜像没有 pnpm，也不读仓库的 packageManager 字段；不先 npm install -g
         # 的话 pnpm install 以 127 结束（Issue #1070）。版本与 GitHub checks.yml 一致。
+        # 系统依赖只在 ts 分支的 check/test 里真的需要，但留在这里让分流脚本保持只读。
         - name: setup pnpm
           script: |
             set -eu
@@ -218,18 +218,17 @@ $:
           script: |
             set -eu
             pnpm install --frozen-lockfile --ignore-scripts
-        - name: build
+        # 按改动文件分流（#1073）：yaml/json 走语法与 workflow lint，js/mjs 走
+        # biome，只有 ts 改动才跑完整 build/check/test。改动文件用 PR 的源提交与
+        # 目标提交取三点 diff，与 check-merge-result 的基线口径一致；脚本内部
+        # 缺哪个 ref 会直接报错，不会静默退化成「全量跑」。
+        - name: route checks by changed files
+          env:
+            PR_BASE_REF: ${CNB_PULL_REQUEST_TARGET_SHA}
+            PR_HEAD_REF: ${CNB_PULL_REQUEST_SHA}
           script: |
             set -eu
-            pnpm run build
-        - name: check
-          script: |
-            set -eu
-            pnpm run check
-        - name: test
-          script: |
-            set -eu
-            node ./test.mjs
+            node scripts/check-pr-changes.mjs
   pull_request.target:
     - name: check-failure-followup
       runner:
