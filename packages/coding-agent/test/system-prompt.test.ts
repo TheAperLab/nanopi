@@ -49,7 +49,7 @@ describe("buildSystemPrompt", () => {
 				skills: [],
 			});
 
-			expect(defaultPrompt.startsWith("You are an expert nanopi coding assistant.")).toBe(true);
+			expect(defaultPrompt.startsWith("You are an expert coding assistant operating inside nanopi")).toBe(true);
 			expect(customPrompt.startsWith("You are Exact.\n\n<cwd>")).toBe(true);
 		});
 
@@ -96,8 +96,8 @@ describe("buildSystemPrompt", () => {
 		});
 
 		test.each([
-			[["powershell"], "Use PowerShell to list, search, and find files"],
-			[["bash", "powershell"], "Use bash or PowerShell to list, search, and find files"],
+			[["powershell"], "Use PowerShell for file operations"],
+			[["bash", "powershell"], "Use bash or PowerShell for file operations"],
 		] as const)("uses shell-specific guidance for %j", (selectedTools, expected) => {
 			const prompt = buildSystemPrompt({
 				selectedTools: [...selectedTools],
@@ -118,9 +118,9 @@ describe("buildSystemPrompt", () => {
 			});
 
 			expect(prompt).toContain(
-				"- Prefer read for file contents, grep for content search, find for filenames, ls for directories over shell equivalents",
+				"- Prefer read for file contents, grep for searching file contents, find for locating files by name, ls for listing directories over shell equivalents",
 			);
-			expect(prompt).toContain("Use the shell to run programs.");
+			expect(prompt).toContain("the shell runs programs, not file inspection");
 			// The shell-only fallback rule and the preference rule are mutually exclusive.
 			expect(prompt).not.toContain("Use bash for file operations");
 		});
@@ -134,7 +134,7 @@ describe("buildSystemPrompt", () => {
 			});
 
 			expect(prompt).toContain("- Prefer read for file contents over shell equivalents");
-			expect(prompt).not.toContain("grep for content search");
+			expect(prompt).not.toContain("grep for searching file contents");
 		});
 
 		test("instructs models to resolve nanopi docs and examples under absolute base paths", () => {

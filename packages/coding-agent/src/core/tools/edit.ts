@@ -21,7 +21,7 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
 const replaceEditSchema = Type.Object(
 	{
-		oldText: Type.String({ description: "Exact text to replace" }),
+		oldText: Type.String({ description: "Exact text to replace, unique in the original file" }),
 		newText: Type.String({ description: "Replacement text" }),
 	},
 	{},
@@ -29,15 +29,15 @@ const replaceEditSchema = Type.Object(
 
 const editSchema = Type.Object(
 	{
-		path: Type.String({ description: "Relative or absolute file path" }),
-		edits: Type.Array(replaceEditSchema, { description: "Replacements" }),
+		path: Type.String({ description: "Path to the file to edit (relative or absolute)" }),
+		edits: Type.Array(replaceEditSchema, { description: "Replacements, each matched against the original file" }),
 	},
 	{},
 );
 
 export const editToolSystemPromptContribution = {
-	snippet: "Replace exact text",
-	guidelines: ["Batch disjoint edits in one call per file."],
+	snippet: "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+	guidelines: ["Use edit for precise changes; batch separate locations in one file into one call"],
 } as const;
 
 export type EditToolInput = Static<typeof editSchema>;
@@ -144,7 +144,7 @@ export function createEditToolDefinition(
 		name: "edit",
 		label: "edit",
 		description:
-			"Edit a file by exact replacement. Each oldText must match a unique region in the original, without overlaps. Merge nearby changes.",
+			"Edit a file by exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file; merge nearby changes into one edit.",
 		promptSnippet: editToolSystemPromptContribution.snippet,
 		promptGuidelines: [...editToolSystemPromptContribution.guidelines],
 		parameters: editSchema,

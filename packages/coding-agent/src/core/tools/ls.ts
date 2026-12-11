@@ -10,10 +10,9 @@ import { lsRenderers } from "./renderers/ls.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
-const DEFAULT_LIMIT = 500;
 const lsSchema = Type.Object({
-	path: Type.Optional(Type.String({ description: "Directory (default cwd)" })),
-	limit: Type.Optional(Type.Number({ description: `Max entries (default ${DEFAULT_LIMIT})` })),
+	path: Type.Optional(Type.String({ description: "Directory to list (default: current directory)" })),
+	limit: Type.Optional(Type.Number({ description: "Maximum number of entries to return (default: 500)" })),
 });
 
 export const lsToolSystemPromptContribution = {
@@ -22,6 +21,8 @@ export const lsToolSystemPromptContribution = {
 } as const;
 
 export type LsToolInput = Static<typeof lsSchema>;
+
+const DEFAULT_LIMIT = 500;
 
 export interface LsToolDetails {
 	truncation?: TruncationResult;
@@ -61,7 +62,7 @@ export function createLsToolDefinition(
 	return {
 		name: "ls",
 		label: "ls",
-		description: `List sorted entries including dotfiles. Directories end in '/'. Output capped at ${DEFAULT_MAX_BYTES / 1024}KB.`,
+		description: `List a directory: entries sorted, dotfiles included, '/' suffix for directories. Truncated to ${DEFAULT_LIMIT} entries or ${DEFAULT_MAX_BYTES / 1024}KB.`,
 		promptSnippet: lsToolSystemPromptContribution.snippet,
 		parameters: lsSchema,
 		async execute(

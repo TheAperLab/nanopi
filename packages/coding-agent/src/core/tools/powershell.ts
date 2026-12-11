@@ -9,7 +9,6 @@ import {
 	type createBashTool,
 	createLocalShellOperations,
 	createShellToolDefinition,
-	SHELL_SESSION_ENV_GUIDELINE,
 	type ShellToolConfig,
 } from "./bash.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -18,7 +17,7 @@ const UTF8_OUTPUT_PREFIX = "try { [Console]::OutputEncoding=[System.Text.Encodin
 
 export const powershellToolSystemPromptContribution = {
 	snippet: "Execute PowerShell commands",
-	guidelines: [SHELL_SESSION_ENV_GUIDELINE],
+	guidelines: ["You can inspect NANOPI_* environment variables for current model and session details."],
 } as const;
 
 export type PowerShellOperations = BashOperations;

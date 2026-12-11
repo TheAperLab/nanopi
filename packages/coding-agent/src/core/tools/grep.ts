@@ -22,15 +22,36 @@ import {
 	truncateLine,
 } from "./truncate.ts";
 
-const DEFAULT_LIMIT = 100;
 const grepSchema = Type.Object({
-	pattern: Type.String({ description: "Regex or literal search pattern" }),
-	path: Type.Optional(Type.String({ description: "File or directory (default cwd)" })),
-	glob: Type.Optional(Type.String({ description: "File glob, e.g. '*.ts' or '**/*.spec.ts'" })),
-	ignoreCase: Type.Optional(Type.Boolean({ description: "Ignore case (default false)" })),
-	literal: Type.Optional(Type.Boolean({ description: "Match literal text (default false)" })),
-	context: Type.Optional(Type.Number({ description: "Lines before and after each match (default 0)" })),
-	limit: Type.Optional(Type.Number({ description: `Max matches (default ${DEFAULT_LIMIT})` })),
+	pattern: Type.String({
+		description: "Search pattern (regex or literal string)",
+	}),
+	path: Type.Optional(
+		Type.String({
+			description: "Directory or file to search (default: current directory)",
+		}),
+	),
+	glob: Type.Optional(
+		Type.String({
+			description: "Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'",
+		}),
+	),
+	ignoreCase: Type.Optional(Type.Boolean({ description: "Case-insensitive search (default: false)" })),
+	literal: Type.Optional(
+		Type.Boolean({
+			description: "Treat pattern as literal string instead of regex (default: false)",
+		}),
+	),
+	context: Type.Optional(
+		Type.Number({
+			description: "Number of lines to show before and after each match (default: 0)",
+		}),
+	),
+	limit: Type.Optional(
+		Type.Number({
+			description: "Maximum number of matches to return (default: 100)",
+		}),
+	),
 });
 
 export const grepToolSystemPromptContribution = {
@@ -39,6 +60,7 @@ export const grepToolSystemPromptContribution = {
 } as const;
 
 export type GrepToolInput = Static<typeof grepSchema>;
+const DEFAULT_LIMIT = 100;
 /** Matches kept for any single file, so one chatty file cannot spend the whole limit. */
 const PER_FILE_LIMIT = 20;
 /** A formatted match line (`path:line: text`), as opposed to a context line (`path-line- text`). */
@@ -161,7 +183,7 @@ export function createGrepToolDefinition(
 	return {
 		name: "grep",
 		label: "grep",
-		description: `Search file contents, respecting .gitignore. Caps output at ${DEFAULT_MAX_BYTES / 1024}KB and lines at ${GREP_MAX_LINE_LENGTH} chars.`,
+		description: `Search file contents; respects .gitignore. Truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB; long lines to ${GREP_MAX_LINE_LENGTH} chars.`,
 		promptSnippet: grepToolSystemPromptContribution.snippet,
 		parameters: grepSchema,
 		async execute(

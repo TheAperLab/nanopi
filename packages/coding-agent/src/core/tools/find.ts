@@ -27,13 +27,12 @@ export function relativizeFindResultPath(
 	return hadTrailingSeparator && !posixPath.endsWith("/") ? `${posixPath}/` : posixPath;
 }
 
-const DEFAULT_LIMIT = 1000;
 const findSchema = Type.Object({
 	pattern: Type.String({
-		description: "Glob, e.g. '*.ts' or 'src/**/*.spec.ts'",
+		description: "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'",
 	}),
-	path: Type.Optional(Type.String({ description: "Search directory (default cwd)" })),
-	limit: Type.Optional(Type.Number({ description: `Max results (default ${DEFAULT_LIMIT})` })),
+	path: Type.Optional(Type.String({ description: "Directory to search in (default: current directory)" })),
+	limit: Type.Optional(Type.Number({ description: "Maximum number of results (default: 1000)" })),
 });
 
 /** fd gained `--no-require-git` in 9.0; 8.x rejects the flag. */
@@ -123,6 +122,7 @@ export const findToolSystemPromptContribution = {
 
 export type FindToolInput = Static<typeof findSchema>;
 
+const DEFAULT_LIMIT = 1000;
 /** Appended when fd is missing and the in-process walker ran instead. */
 const FALLBACK_NOTICE =
 	"fd was not found, so this search used a slower in-process walker with the same ignore rules. Call find normally; install fd to make searches faster";
@@ -209,7 +209,7 @@ export function createFindToolDefinition(
 	return {
 		name: "find",
 		label: "find",
-		description: `Find files by glob. Respects .gitignore. Output capped at ${DEFAULT_MAX_BYTES / 1024}KB.`,
+		description: `Find files by glob pattern; respects .gitignore. Truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB.`,
 		promptSnippet: findToolSystemPromptContribution.snippet,
 		parameters: findSchema,
 		async execute(
