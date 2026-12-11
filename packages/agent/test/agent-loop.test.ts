@@ -2391,13 +2391,14 @@ describe("agentLoop failure handling", () => {
 	// Closing the stream is not enough: a caller that only awaits `result()` got a promise
 	// that never settled, so the failure looked like a hang instead of a finished run.
 	it("settles result() with the messages the run produced when it rejects", async () => {
+		const prompt = createUserMessage("hi");
 		const context: AgentContext = { messages: [], tools: [] };
 		const config: AgentLoopConfig = { model: createModel(), convertToLlm: identityConverter };
-		const stream = agentLoop([createUserMessage("hi")], context, config, undefined, () => {
+		const stream = agentLoop([prompt], context, config, undefined, () => {
 			throw new Error("provider exploded");
 		});
 
-		await expect(stream.result()).resolves.toEqual([createUserMessage("hi")]);
+		await expect(stream.result()).resolves.toEqual([prompt]);
 	});
 
 	it("settles result() when a continued run rejects", async () => {
