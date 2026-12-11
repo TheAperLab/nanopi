@@ -31,8 +31,10 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
 
 `pull_request` 是不可信事件，未开工作模式时 `CNB_TOKEN` 没有 `repo-cnb-trigger:rw`，
 而停构建要这个权限。`.cnb.yml` 里的 `CNB_TOKEN_SCOPE` 声明改不动已下发的临时令牌
-（`#1035`、`#1024` 的实测），所以 check 的 endStages 只做原有的失败报 Issue，
-通知与终止交给可信的 `pull_request.target`。该事件与 `pull_request` 由同一次操作触发、
+（`#1035`、`#1024` 的实测），所以通知与终止交给可信的 `pull_request.target`。
+check 的 endStages 挂的 `report-failed-check` 后来也收窄了：PR 源分支事件不再开 Issue
+（[#1071](../bug-fix/2026-12-11-pr-ci-red-ignored-by-issue-reporter.md)），PR 的红只由这里的
+作者 @ 通知兜底。该事件与 `pull_request` 由同一次操作触发、
 `CNB_PULL_REQUEST_SHA` 相同，按 SHA 定位不会误伤作者随后推的新提交。
 
 ## Alternatives considered
@@ -42,7 +44,8 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
   仍会 403。放弃。
 - **复用已有的 `report-failed-check.mjs`（开 Issue @CodeBuddy）**：它投递的是 Issue，
   不是 PR；而需求明确要 @ PR 作者并终止本轮 review，两者触发关系不同。保留原有钩子，
-  不把它塞进新的语义。
+  不把它塞进新的语义。后来 #1071 进一步把 PR 事件从 report-failed-check 里排除，见
+  [#1071 修复](../bug-fix/2026-12-11-pr-ci-red-ignored-by-issue-reporter.md)。
 
 ## Consequences
 

@@ -197,3 +197,31 @@ test("an event without a source branch reports nothing", async (t) => {
 	assert.match(result.stdout, /no source branch/);
 	assert.equal(calls().some((call) => call[1] === "create-issue"), false);
 });
+
+// #1071：PR 源分支（pull_request 事件）的 check 红了，CNB_BRANCH 是目标分支 main。
+// 这类失败由 pull_request.target 上的 ci-failure-notify @ 作者开工作模式兜底（#1065），
+// 不能再开一条「CI 红：main」Issue——标题既不是出错的源分支，又跟平台的通知重复。
+test("a pull_request build does not open a main issue", async (t) => {
+	const { run, calls } = await fixture(t, "pr-event", { "get-build-logs": failedBuild });
+	const result = run({
+		CNB_EVENT: "pull_request",
+		CNB_PULL_REQUEST_BRANCH: "ci/pr-check-notify-1065",
+		CNB_BRANCH: "main",
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /no source branch/);
+	assert.equal(calls().some((call) => call[1] === "create-issue" || call[1] === "post-issue-comment"), false);
+});
+
+// pull_request.comment@npc 同样带着 CNB_BRANCH=main，但不是源分支的明确信号。
+test("a pull_request comment event does not open a main issue", async (t) => {
+	const { run, calls } = await fixture(t, "pr-comment-event", { "get-build-logs": failedBuild });
+	const result = run({
+		CNB_EVENT: "pull_request.comment@npc",
+		CNB_PULL_REQUEST_BRANCH: "ci/pr-check-notify-1065",
+		CNB_BRANCH: "main",
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /no source branch/);
+	assert.equal(calls().some((call) => call[1] === "create-issue" || call[1] === "post-issue-comment"), false);
+});
