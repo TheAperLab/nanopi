@@ -7,9 +7,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-// 脚本挂在 pull_request.target 的普通 stage：只在目标 check pipeline 红时按提交找
-// 同一次 PR 构建、轮询到 check 终态、停 review、@ 作者（带工作模式）。用假 cnb 记录调用，
-// 断言判定与参数不偏。
+// 脚本挂在 check 流水线自己的 endStages：用 CNB_PIPELINE_STATUS（此时已是 check 的终态）
+// 判定成败，红时 @ 作者（带工作模式）。用假 cnb 记录调用，断言判定来源与参数不偏。
+// 特别守住：不能调 stop-build——它停的是整个构建号，会把失败的 check 一起取消，
+// 把 error 改成 cancel，抹掉 CI 红信号；也不能读构建历史（不可信事件无此权限）。
 const script = fileURLToPath(new URL("./ci-failure-notify.mjs", import.meta.url));
 
 function fakeCnb(root, responses) {
@@ -24,15 +25,8 @@ try { log = JSON.parse(readFileSync(calls, "utf8")); } catch {}
 log.push(process.argv.slice(2));
 writeFileSync(calls, JSON.stringify(log));
 const responses = ${JSON.stringify(responses)};
-const countsFile = ${JSON.stringify(join(root, "counts.json"))};
-const tool = process.argv[3];
-let counts = {};
-try { counts = JSON.parse(readFileSync(countsFile, "utf8")); } catch {}
-const value = responses[tool];
-const hit = Array.isArray(value) ? (value[Math.min(counts[tool] ?? 0, value.length - 1)]) : value;
-counts[tool] = (counts[tool] ?? 0) + 1;
-writeFileSync(countsFile, JSON.stringify(counts));
-process.stdout.write(JSON.stringify({ data: hit?.data ?? null }));
+const hit = responses[process.argv[3]] ?? { data: null };
+process.stdout.write(JSON.stringify({ data: hit.data }));
 `,
 	);
 	chmodSync(file, 0o755);
@@ -57,13 +51,13 @@ async function fixture(t, name, responses) {
 				...process.env,
 				PATH: `${bin}:${process.env.PATH}`,
 				CNB_REPO_SLUG: "shinytale/nanopi",
-				CNB_EVENT: "pull_request.target",
+				CNB_EVENT: "pull_request",
+				// check 自己的 endStages 终态，默认「红了」，个别用例自己改。
+				CNB_PIPELINE_STATUS: "error",
 				CNB_PULL_REQUEST_IID: "42",
 				CNB_PULL_REQUEST_PROPOSER: "CodeBuddy",
 				CNB_PULL_REQUEST_SHA: "1111111111111111111111111111111111111111",
-				// 测试不用真的等 5 分钟。
-				CI_NOTIFY_POLL_INTERVAL_MS: "1",
-				CI_NOTIFY_POLL_TIMEOUT_MS: "2000",
+				CNB_BUILD_WEB_URL: "https://cnb.cool/shinytale/agent/nanopi/-/build/logs/cnb-pr-1",
 				...env,
 			},
 		});
@@ -79,88 +73,43 @@ async function fixture(t, name, responses) {
 	return { root, run, calls: calls_ };
 }
 
-const prBuilds = {
-	data: {
-		data: [
-			{
-				sn: "cnb-pr-1",
-				eventUrl: "https://cnb.cool/shinytale/agent/nanopi/-/pulls/42",
-				buildLogUrl: "https://cnb.cool/shinytale/agent/nanopi/-/build/logs/cnb-pr-1",
-			},
-			{
-				sn: "cnb-other-1",
-				eventUrl: "https://cnb.cool/shinytale/agent/nanopi/-/pulls/99",
-			},
-		],
-	},
-};
-function buildDetail(checkStatus) {
-	return {
-		data: {
-			pipelinesStatus: {
-				"cnb-pr-1-001": {
-					id: "cnb-pr-1-001",
-					name: "pipeline-1",
-					stages: [{ name: "install git hooks" }, { name: "review pr" }],
-				},
-				"cnb-pr-1-002": {
-					id: "cnb-pr-1-002",
-					name: "check",
-					status: checkStatus,
-					stages: [{ name: "route checks by changed files" }],
-				},
-			},
-		},
-	};
-}
-
 test("a green check pipeline does nothing", async (t) => {
-	const { run, calls } = await fixture(t, "green", {
-		"get-build-logs": prBuilds,
-		"list-pull-comments": { data: [] },
-		"get-build-status": buildDetail("success"),
-	});
-	const result = run();
+	const { run, calls } = await fixture(t, "green", {});
+	const result = run({ CNB_PIPELINE_STATUS: "success" });
 	assert.equal(result.status, 0, result.stderr);
-	assert.match(result.stdout, /check pipeline is success; nothing to do/);
-	assert.equal(
-		calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"),
-		false,
-	);
+	assert.match(result.stdout, /check pipeline is success/);
+	assert.equal(calls().length, 0, "no cnb call at all when check is green");
 });
 
-test("a still-running check pipeline times out without notifying", async (t) => {
-	const { run, calls } = await fixture(t, "pending", {
-		"get-build-logs": prBuilds,
-		"list-pull-comments": { data: [] },
-		"get-build-status": buildDetail("start"),
-		CI_NOTIFY_POLL_TIMEOUT_MS: "20",
-	});
-	const result = run();
-	assert.equal(result.status, 0, result.stderr);
-	assert.match(result.stdout, /check pipeline is start; waiting for terminal status/);
-	assert.match(result.stdout, /still start after timeout; nothing to do/);
-	assert.equal(
-		calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"),
-		false,
-	);
+test("a pending or cancelled check pipeline does nothing", async (t) => {
+	for (const status of ["pending", "cancel"]) {
+		const { run, calls } = await fixture(t, status, {});
+		const result = run({ CNB_PIPELINE_STATUS: status });
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, new RegExp(`check pipeline is ${status}`));
+		assert.equal(calls().length, 0);
+	}
 });
 
-test("a failed build stops the review pipeline and mentions the author with work mode", async (t) => {
+test("a failed check pipeline mentions the author with work mode and never stops the build", async (t) => {
 	const { run, calls } = await fixture(t, "fail", {
-		"get-build-logs": prBuilds,
 		"list-pull-comments": { data: [] },
-		"get-build-status": buildDetail("error"),
-		"stop-build": { data: {} },
 		"post-pull-comment": { data: {} },
 	});
 	const result = run();
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /mentioned @CodeBuddy/);
 
-	const stop = calls().find((call) => call[1] === "stop-build");
-	assert.ok(stop, "stop-build must be called");
-	assert.equal(stop[stop.indexOf("--sn") + 1], "cnb-pr-1");
+	// stop-build 停的是整个构建号；一旦调用就会把失败的 check 取消成 cancel。
+	assert.equal(
+		calls().some((call) => call[1] === "stop-build"),
+		false,
+	);
+	// 不可信事件的令牌读不了构建历史；判定只看 CNB_PIPELINE_STATUS。
+	assert.equal(
+		calls().some((call) => call[0] === "build"),
+		false,
+	);
 
 	const comment = calls().find((call) => call[1] === "post-pull-comment");
 	assert.ok(comment, "post-pull-comment must be called");
@@ -169,49 +118,11 @@ test("a failed build stops the review pipeline and mentions the author with work
 	const body = readFileSync(comment[comment.indexOf("--body-file") + 1], "utf8");
 	assert.match(body, /@CodeBuddy/);
 	assert.match(body, /ci-failure 1111111111111111111111111111111111111111/);
-});
-
-test("check status is polled until terminal before notifying", async (t) => {
-	const { run, calls } = await fixture(t, "poll", {
-		"get-build-logs": prBuilds,
-		"list-pull-comments": { data: [] },
-		// 先 pending、再 start、最后 error：旧实现第一次就退出，新实现必须轮询。
-		"get-build-status": [buildDetail("pending"), buildDetail("start"), buildDetail("error")],
-		"stop-build": { data: {} },
-		"post-pull-comment": { data: {} },
-	});
-	const result = run();
-	assert.equal(result.status, 0, result.stderr);
-	assert.match(result.stdout, /check pipeline is pending; waiting for terminal status/);
-	assert.match(result.stdout, /check pipeline is start; waiting for terminal status/);
-	assert.match(result.stdout, /mentioned @CodeBuddy/);
-
-	const statuses = calls().filter((call) => call[1] === "get-build-status");
-	assert.equal(statuses.length, 3, "must poll until check reaches a terminal status");
-	assert.ok(
-		calls().some((call) => call[1] === "stop-build"),
-		"must stop review after check fails",
-	);
-});
-
-test("a cancelled check pipeline does nothing", async (t) => {
-	const { run, calls } = await fixture(t, "cancel", {
-		"get-build-logs": prBuilds,
-		"list-pull-comments": { data: [] },
-		"get-build-status": buildDetail("cancel"),
-	});
-	const result = run();
-	assert.equal(result.status, 0, result.stderr);
-	assert.match(result.stdout, /check pipeline is cancel; nothing to do/);
-	assert.equal(
-		calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"),
-		false,
-	);
+	assert.match(body, /https:\/\/cnb\.cool\/shinytale\/agent\/nanopi\/-\/build\/logs\/cnb-pr-1/);
 });
 
 test("the same commit is not notified twice", async (t) => {
 	const { run, calls } = await fixture(t, "dedupe", {
-		"get-build-logs": prBuilds,
 		"list-pull-comments": { data: [{ body: "<!-- ci-failure 1111111111111111111111111111111111111111 -->" }] },
 	});
 	const result = run();
@@ -223,9 +134,9 @@ test("the same commit is not notified twice", async (t) => {
 	);
 });
 
-test("a non-target event does nothing", async (t) => {
+test("a non-pull_request event does nothing", async (t) => {
 	const { run, calls } = await fixture(t, "event", {});
-	const result = run({ CNB_EVENT: "pull_request" });
+	const result = run({ CNB_EVENT: "pull_request.target" });
 	assert.equal(result.status, 0, result.stderr);
 	assert.equal(calls().length, 0);
 });

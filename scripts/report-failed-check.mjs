@@ -80,9 +80,15 @@ function buildStatus() {
 	}
 }
 
+// 只认「这次失败属于哪条分支」的明确信号：push 的目标分支、pull_request.target
+// 的源分支。绝不回退到 CNB_BRANCH——那是构建 checkout 的目标分支（通常 main），
+// 不是出错的源分支。PR 源分支事件（pull_request / pull_request.comment@npc）里
+// CNB_BRANCH 就是 main，回退到它会把 PR 的红写成「CI 红：main」（#1071）。
+// PR 的红由 pull_request.target 上的 ci-failure-notify @ 作者开工作模式兜底（#1065），
+// 这里不再为它重复开 Issue。
 function sourceBranch() {
 	const fromEvent = { push: process.env.CNB_TARGET_REF, "pull_request.target": process.env.CNB_PULL_REQUEST_BRANCH };
-	return (fromEvent[process.env.CNB_EVENT] ?? process.env.CNB_BRANCH ?? "").replace(/^refs\/heads\//, "");
+	return (fromEvent[process.env.CNB_EVENT] ?? "").replace(/^refs\/heads\//, "");
 }
 
 function logTail() {
