@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed `nanopi webui --token-ttl` without a value throwing a `TypeError` instead of printing the invalid-TTL error (issue [#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))
+
 ### Added
 
 - Added `--token-ttl <duration>` to `nanopi webui`, so the launch URL token can expire after `30s`/`5m`/`2h`/`1d` (issue [#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))

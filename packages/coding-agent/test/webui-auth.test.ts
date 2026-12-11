@@ -41,6 +41,9 @@ describe("webui token TTL", () => {
 	});
 
 	test("rejects malformed, zero, negative, and oversized durations", () => {
+		// Issue #1072 review: `nanopi webui --token-ttl` with no value passes
+		// undefined here; it must reject, not throw from value.trim().
+		expect(parseTokenTtl(undefined)).toBeUndefined();
 		expect(parseTokenTtl("30")).toBeUndefined();
 		expect(parseTokenTtl("0s")).toBeUndefined();
 		expect(parseTokenTtl("-1h")).toBeUndefined();

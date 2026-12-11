@@ -346,7 +346,8 @@ const TOKEN_TTL_UNITS: Record<string, number> = {
 const MAX_TOKEN_TTL_MS = 365 * TOKEN_TTL_UNITS.d;
 
 /** Parse `--token-ttl` (`30s`, `5m`, `2h`, `1d`) into milliseconds; undefined means reject. */
-export function parseTokenTtl(value: string): number | undefined {
+export function parseTokenTtl(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
 	const match = /^([1-9]\d*)([smhd])$/.exec(value.trim());
 	if (!match) return undefined;
 	const unit = TOKEN_TTL_UNITS[match[2]];
