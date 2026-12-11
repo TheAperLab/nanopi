@@ -6,13 +6,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, registerFauxProvider } from "@nanopi/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSession } from "../src/core/agent-session.ts";
-import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
-import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import { AgentSessionRuntime, createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { CURRENT_SESSION_VERSION } from "../src/core/session-store.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
+import { SUBAGENT_VIEW_CHANNEL } from "../src/modules/shared-channels.ts";
 
 // Issue #601: the webui lock was a process-wide boolean, so a turn in one tab
 // refused another tab's turn in a *different* session, `/chat/stop` ignored its
@@ -46,7 +46,7 @@ async function writeAgentConfig(): Promise<void> {
 	await writeFile(join(agentDir, "auth.json"), JSON.stringify({ faux: { type: "api_key", key: "test" } }), "utf8");
 }
 
-async function startWebui(): Promise<void> {
+async function startWebui(sessionIdleTimeoutMs?: number): Promise<void> {
 	const sessionManager = SessionManager.create(cwd);
 	// Reopened runtimes choose their model from these settings, not the launch runtime's model.
 	const settingsManager = SettingsManager.inMemory({
@@ -88,7 +88,9 @@ async function startWebui(): Promise<void> {
 				printedToken: new URL(open[1] as string).searchParams.get("token") ?? "",
 			});
 		};
-		void runWebuiMode(runtime as AgentSessionRuntime, { port: 0, host: "127.0.0.1" }).catch(() => {});
+		void runWebuiMode(runtime as AgentSessionRuntime, { port: 0, host: "127.0.0.1", sessionIdleTimeoutMs }).catch(
+			() => {},
+		);
 	});
 	token = printedToken;
 	base = `http://127.0.0.1:${port}`;
@@ -178,7 +180,6 @@ beforeEach(async () => {
 		}),
 	);
 	await writeAgentConfig();
-	await startWebui();
 });
 
 afterEach(async () => {
@@ -193,6 +194,8 @@ afterEach(async () => {
 });
 
 describe("webui per-session turn lock (#601)", () => {
+	beforeEach(() => startWebui());
+
 	it("accepts the first turn on a session created by POST /sessions (#936)", async () => {
 		// A new session has no transcript until its first message is written. The
 		// SPA echoes the id POST /sessions returned on that first turn; looking it
@@ -271,6 +274,38 @@ describe("webui per-session turn lock (#601)", () => {
 
 		await api("/chat/stop-all", { method: "POST" });
 		await untilActive((turns) => turns.length === 0);
+	});
+
+	it("reserves a normal turn before awaiting its model settings (#601)", async () => {
+		const session = await createSession();
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const setModel = AgentSession.prototype.setModel;
+		vi.spyOn(AgentSession.prototype, "setModel").mockImplementation(async function (
+			this: AgentSession,
+			model,
+			options,
+		) {
+			entered.resolve();
+			await release.promise;
+			return setModel.call(this, model, options);
+		});
+		const starting = openTurn({ message: "first", session_id: session, request_id: "first", provider: "faux/alpha" });
+		try {
+			await entered.promise;
+			const second = await openTurn({ message: "second", session_id: session, request_id: "second" });
+			expect(second.status).toBe(409);
+			expect(await second.json()).toMatchObject({ holder: { turn_id: "first" } });
+		} finally {
+			release.resolve();
+		}
+		expect((await starting).status).toBe(200);
+		expect((await api("/chat/active")).body).toMatchObject([{ session_id: session, turn_id: "first" }]);
+		const stopped = await api("/chat/stop", {
+			method: "POST",
+			body: JSON.stringify({ session_id: session, request_id: "first" }),
+		});
+		expect(stopped.body).toEqual({ stopped: true, turns: ["first"] });
 	});
 
 	it("stops only the turn it is asked to stop", async () => {
@@ -649,5 +684,57 @@ describe("webui per-session turn lock (#601)", () => {
 		expect(stopped.body.stopped).toBe(true);
 		expect([...stopped.body.turns].sort()).toEqual(["turn-a", "turn-b"]);
 		await untilActive((turns) => turns.length === 0);
+	});
+});
+
+describe("idle WebUI session runtimes", () => {
+	it("keeps running turns and pending jobs, then reopens an evicted transcript", async () => {
+		await startWebui(200);
+		const created = await api("/sessions", { method: "POST" });
+		expect(created.status).toBe(200);
+		const id = created.body.id;
+		const bind = vi.spyOn(AgentSession.prototype, "bindModules");
+		const pooledSessions = () =>
+			bind.mock.contexts.filter(
+				(candidate): candidate is AgentSession => candidate instanceof AgentSession && candidate.sessionId === id,
+			);
+		const disposed = Promise.withResolvers<void>();
+		const dispose = AgentSessionRuntime.prototype.dispose;
+		const close = vi.spyOn(AgentSessionRuntime.prototype, "dispose").mockImplementation(async function (
+			this: AgentSessionRuntime,
+		) {
+			await dispose.call(this);
+			if (this.session.sessionId === id) disposed.resolve();
+		});
+		const running = await openTurn({ message: "before eviction", session_id: id });
+		expect(running.status).toBe(200);
+		await delay(450);
+		expect(close).not.toHaveBeenCalled();
+		const session = pooledSessions()[0];
+		if (!session) throw new Error("pooled session did not bind");
+		const channel = session.moduleRegistry.getUIContext().channel(SUBAGENT_VIEW_CHANNEL);
+		channel.update({
+			label: "subagent views",
+			kind: "view",
+			jobs: [{ id: "job", status: "blocked", elapsed: "", scope: "test", detail: "", report: "" }],
+		});
+		await api("/chat/stop-all", { method: "POST" });
+		await running.text();
+		await delay(450);
+		expect(close).not.toHaveBeenCalled();
+		channel.update(undefined);
+		await disposed.promise;
+		faux.setResponses([fauxAssistantMessage("after eviction")]);
+		const resumed = await openTurn({ message: "resume", session_id: id });
+		expect(resumed.status).toBe(200);
+		expect(await resumed.text()).toContain("after eviction");
+		expect(pooledSessions()).toHaveLength(2);
+		const detail = await api(`/projects/fixture/sessions/${id}`);
+		expect(detail.body.messages).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ role: "user", content: "before eviction" }),
+				expect.objectContaining({ role: "assistant", content: "after eviction" }),
+			]),
+		);
 	});
 });

@@ -182,6 +182,13 @@ describe("CombinedAutocompleteProvider", () => {
 			assert.strictEqual(await getSuggestions(provider, [embedded], 0, embedded.length), null);
 		});
 
+		test("finds bracketed filenames from an incomplete @ query", async () => {
+			setupFolder(baseDir, { files: { "[slug]/page.tsx": "x" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			const result = await getSuggestions(provider, ["@["], 0, 2);
+			assert.ok(result?.items.some((item) => item.value === "@[slug]/"));
+		});
+
 		test("preserves CJK characters and embedded @ in attachment paths", async () => {
 			setupFolder(baseDir, {
 				files: { "文档/说明.md": "text", "文档@备份/说明.md": "backup" },

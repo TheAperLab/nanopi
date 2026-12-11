@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { routeChangedFiles } from "./pr-changes-route.mjs";
+import { parseChangedPaths, routeChangedFiles } from "./pr-changes-route.mjs";
 
 const script = fileURLToPath(new URL("./check-pr-changes.mjs", import.meta.url));
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -30,6 +30,17 @@ test("docs-only changes do not trigger full checks", () => {
 	assert.equal(route.fullChecks, false);
 	assert.equal(route.yamlFiles.length, 0);
 	assert.equal(route.jsFiles.length, 0);
+});
+
+test("source deletions and renames still trigger full checks (#1073)", () => {
+	for (const change of ["D\0src/removed.ts\0", "R100\0src/removed.ts\0docs/example.txt\0"]) {
+		const { files, removedFiles } = parseChangedPaths(`${change}D\0old.yml\0D\0old.mjs\0M\0docs/说明.yml\0`);
+		const route = routeChangedFiles(files, removedFiles);
+		assert.equal(route.fullChecks, true);
+		assert.deepEqual(route.tsFiles, ["src/removed.ts"]);
+		assert.deepEqual(route.yamlFiles, ["docs/说明.yml"]);
+		assert.deepEqual(route.jsFiles, []);
+	}
 });
 
 test("valid and invalid YAML are distinguished", () => {

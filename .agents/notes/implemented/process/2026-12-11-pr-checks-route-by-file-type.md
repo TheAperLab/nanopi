@@ -26,12 +26,13 @@ Issue #1073 指出 CNB PR 的 `check` 流水线（#1065 引入）对所有 PR �
   这份配置只 include JS 类扩展名，绕开根 `biome.json` 只覆盖 `packages/*/src/**/*.ts`
   的限制；不复用 `--config-path` 之外的方式，因为显式传入被 `files.includes` 排除的
   文件会被 Biome 静默跳过。
-- `.ts` / `.tsx`：沿用原来的 build / check / test 三步，不缩水。
+- TypeScript：执行原来的 build / check / test 三步。删除或重命名源文件也能让导入失效，因此旧路径参与判断。
 - 其他文件（文档等）不触发上述检查，入口直接通过。
 
 分流判定抽到 `scripts/pr-changes-route.mjs`，入口脚本只负责执行。这样单测能验证
 路由决策，不必真的跑 build 或改动生产配置。`PR_CHANGED_FILES` 环境变量让测试
 跳过 git diff。CI 用 `PR_BASE_REF` / `PR_HEAD_REF` 指向 CNB 的目标/源提交。
+Git diff 以 NUL 分隔状态和路径，保留包含空格和非 ASCII 字符的文件名。旧路径只参与完整检查的判断，文件级检查器读取新树里存在的路径。
 
 ## Alternatives considered
 
@@ -59,7 +60,7 @@ Issue #1073 指出 CNB PR 的 `check` 流水线（#1065 引入）对所有 PR �
 
 ## Verification
 
-- `node --test scripts/check-pr-changes.test.mjs scripts/lint-workflows.test.mjs`：10/10 通过。
+- `node --test scripts/check-pr-changes.test.mjs scripts/lint-workflows.test.mjs` 覆盖文件类型分流、源码删除、改名与工作流语法检查。
 - `node scripts/lint-workflows.mjs`：当前树通过。
 - 手测：改坏的 workflow 触发 shellcheck SC2086；格式错误的 `.mjs` 被 biome 报出；
   文档改动不触发任何重检查。

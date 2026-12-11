@@ -133,46 +133,29 @@ export async function retryProviderRequest<T, TModel = Model<Api>>(
 	let retriesRemaining = maxRetries;
 	const latestErrorByStatus = new Map<number | undefined, ProviderError>();
 
-	const flushErrorResponses = async (): Promise<void> => {
-		for (const error of latestErrorByStatus.values()) {
-			await reportErrorResponse(error, model, options.onErrorResponse);
-		}
-	};
-
-	for (;;) {
-		try {
-			// Each retry is a fresh SDK request, so X-Stainless-Retry-Count remains zero.
-			const result = await request();
-			await flushErrorResponses();
-			return result;
-		} catch (error) {
-			const currentError = isProviderError(error) ? error : undefined;
-
-			if (options.signal?.aborted) {
+	try {
+		for (;;) {
+			try {
+				// Each retry is a fresh SDK request, so X-Stainless-Retry-Count remains zero.
+				return await request();
+			} catch (error) {
+				const currentError = isProviderError(error) ? error : undefined;
 				if (currentError) {
 					latestErrorByStatus.set(currentError.status, currentError);
 				}
-				await flushErrorResponses();
-				throw createAbortError();
-			}
+				if (options.signal?.aborted) throw createAbortError();
+				if (!currentError || retriesRemaining <= 0 || !isRetryableProviderError(currentError)) throw error;
+				if (currentError.status !== undefined && options.noRetryStatuses?.includes(currentError.status))
+					throw error;
 
-			if (!currentError) {
-				throw error;
+				const retryIndex = maxRetries - retriesRemaining;
+				retriesRemaining--;
+				await abortableSleep(getRetryDelayMs(currentError, retryIndex, options.maxRetryDelayMs), options.signal);
 			}
-			latestErrorByStatus.set(currentError.status, currentError);
-
-			if (retriesRemaining <= 0 || !isRetryableProviderError(currentError)) {
-				await flushErrorResponses();
-				throw error;
-			}
-			if (currentError.status !== undefined && options.noRetryStatuses?.includes(currentError.status)) {
-				await flushErrorResponses();
-				throw error;
-			}
-
-			const retryIndex = maxRetries - retriesRemaining;
-			retriesRemaining--;
-			await abortableSleep(getRetryDelayMs(currentError, retryIndex, options.maxRetryDelayMs), options.signal);
+		}
+	} finally {
+		for (const error of latestErrorByStatus.values()) {
+			await reportErrorResponse(error, model, options.onErrorResponse);
 		}
 	}
 }

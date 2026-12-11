@@ -608,7 +608,7 @@ export type SSEEvent =
 	/** A job's final report, carried as a transcript row. */
 	| { type: "subagent_report"; message: SessionMessage }
 	| { type: "tool_start"; id: string; name: string; arguments: unknown }
-	| { type: "tool_output"; chunk: string }
+	| { type: "tool_output"; id: string; output: string }
 	| { type: "tool_progress"; id: string; progress: string }
 	| {
 			type: "tool_result";

@@ -333,6 +333,7 @@ export class ModuleRegistry {
 	private modules: RegisteredModule[];
 	private runtime: ModuleRuntime;
 	private uiContext: ModuleUIContext;
+	private hasInteractiveUI = false;
 	private widgetChannels = new WidgetChannelHost();
 	private mode: ModuleMode = "print";
 	private cwd: string;
@@ -539,7 +540,10 @@ export class ModuleRegistry {
 	}
 
 	setUIContext(uiContext?: ModuleUIContext, mode: ModuleMode = "print"): void {
-		this.uiContext = uiContext ? this.widgetChannels.forContext(uiContext) : noOpUIContext;
+		this.hasInteractiveUI = uiContext !== undefined;
+		// WebUI consumes channel data while dialog and terminal callbacks stay headless.
+		this.uiContext =
+			uiContext || mode === "webui" ? this.widgetChannels.forContext(uiContext ?? noOpUIContext) : noOpUIContext;
 		this.runtime.widgetDraws ??= new Map();
 		this.widgetChannels.useDrawRecords(this.runtime.widgetDraws);
 		this.widgetChannels.bind(uiContext);
@@ -551,7 +555,7 @@ export class ModuleRegistry {
 	}
 
 	hasUI(): boolean {
-		return this.uiContext !== noOpUIContext;
+		return this.hasInteractiveUI;
 	}
 
 	getModuleNames(): string[] {

@@ -30,6 +30,18 @@ session ID still addresses the launch runtime. Same-workspace runtimes share
 the settings manager, so the browser's model and effort updates reach
 the pooled chats without rebinding their runtime services.
 
+Ordinary and queued `/chat` requests reserve the canonical session ID before
+awaiting model settings. A stop during setup records the cancellation and
+lets that setup release its own claim. This prevents another setup from
+changing the same model while the cancelled request is still unwinding.
+
+The server releases reloadable runtimes after 15 minutes of inactivity.
+A saved transcript supplies the next runtime. While shutdown is in progress,
+lookup waits for the old writer. Sessions remain in memory while a turn,
+permission card, queued prompt, or pending subagent needs them. Custom
+session locations, external modules, shell jobs, slash-command state, and
+session-wide permission decisions also keep their runtime resident.
+
 The browser writes full IDs to the URL. Saved transcript lookup accepts a
 prefix only when it identifies one record. The loading flag covers the
 initial transcript request, not the SSE follow or settlement refresh. A tab
@@ -68,3 +80,9 @@ The concurrency and rename invariants are exercised over HTTP in
 `packages/coding-agent/test/webui-session-lock.test.ts`. The loading and
 follow transitions are exercised in `packages/webui/test/chat-usage-refresh.test.ts`
 with the attach and refresh requests deliberately held open.
+
+The same HTTP tests hold model setup open while a second tab sends, then
+check the lock owner and Stop. The pool test keeps a transcript live during
+a turn and a pending job, then verifies the next turn reopens it. A cold
+conversation can report unavailable usage for compacted history until its
+runtime is restored, following the ordinary transcript-only read path.

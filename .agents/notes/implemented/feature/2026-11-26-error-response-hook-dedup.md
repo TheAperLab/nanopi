@@ -11,7 +11,7 @@ Issue #815 讨论把上游 `earendil-works/pi` #12502 的「HTTP 4xx/5xx 也触�
 `packages/ai/src/utils/provider-retry.ts` 的 `retryProviderRequest` 接受独立的 `onErrorResponse` 回调和可选的 `model`：
 
 - `retryProviderRequest` 用 `Map<status, error>` 记录每种 status 的最新失败，请求结束时统一上报。相同 status 再次出现覆盖旧记录，不同 status 各自保留一条，按首次出现的顺序上报。
-- 成功、重试耗尽、不可重试错误、noRetryStatuses、abort 都在退出前上报已记录的失败；`onErrorResponse` 回调抛错会中断请求并返回对应错误。
+- 重试循环退出时统一上报已记录的失败。超过等待上限、等待途中取消或后续请求失败也经过同一个出口。`onErrorResponse` 回调抛错时，请求以回调错误结束。
 - 成功响应不触发该回调；`onErrorResponse` 与 `onResponse` 完全分离，避免失败响应的 header 喂进 `AgentSession` 的模型身份检查导致误触发 re-issue。
 
 类型定义在 `ProviderRequestOptions`，通过 `simple-options.ts` 透传，7 个 `retryProviderRequest` 调用点（openai-completions、openai-responses、azure-openai-responses、anthropic、openrouter-images、classifier-shared、google-shared→google-shared-stream）传入 `model`。用独立的 hook 字段，不改 onResponse 语义。
@@ -26,4 +26,4 @@ Issue #815 讨论把上游 `earendil-works/pi` #12502 的「HTTP 4xx/5xx 也触�
 
 ## Consequences
 
-收益：一次请求对同一错误码最多一条记录，错误码变化仍可逐段观测，且无需触碰模型身份检查逻辑。代价：`ProviderRequestOptions` 和 7 个适配器多了透传字段；重试工具函数内部维护一个 `Map<status, error>`。上报推迟到请求结束，回调读到的是每种错误码的最新 headers，而不是首次失败时的快照。`packages/ai/test/provider-retry.test.ts` 用五个用例钉住去重规则（同状态只报一次、每种状态只报最新一次且保留最新 headers、耗尽后报最后一次、abort 时仍上报）。
+一次请求对同一错误码最多产生一条记录。上报推迟到请求结束，回调读到每种错误码的最新 headers。`packages/ai/test/provider-retry.test.ts` 覆盖去重、重试耗尽、超过等待上限和等待期间取消。

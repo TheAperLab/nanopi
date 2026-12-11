@@ -21,12 +21,14 @@ widget 没地方画；转写读取只认 `message` entry，`custom_message` 被�
   webui 在 `beginTurn` 时订阅 `SUBAGENT_VIEW_CHANNEL`，把 `SubagentViewEntry` 转成 `WebuiSubagentJob`
   后用 `subagents` SSE 事件发给这个会话的所有订阅者。首帧（`attach`/`follow`）各发一次快照，
   之后只在 channel 变化时发；`agent_settled` 再发一次终态，保证收尾状态不会停在 running。
+  WebUI 的 headless 注册表连接同一个数据通道，`hasUI()` 仍表示是否能打开终端对话框。
 - `subagent-complete` custom message 在 `message_end` 上发 `subagent_report`，并在
   `readSessionMessages` 里把 `custom_message` entry 转成 `role: "subagent"` 的转写行。
   只认 `subagent-complete`，`btw` 等其他 custom 类型保持隐藏。
 - 前端把 `subagents` 快照放进一个可折叠卡片（有活跃任务时展开，全收尾后收起），
-  把 `subagent_report` 和重载后的转写行渲染成 assistant 消息里的 `subagent` block：
+  把 `subagent_report` 和重载后的转写行渲染成独立 `subagent` 消息：
   状态、耗时、工具数、最近活动、brief 和报告都能就地展开。
+- 文本增量和本轮用量只更新正在生成的 assistant 消息。`tool_output` 携带调用 ID 与完整输出快照，同一调用的新快照替换旧快照。并行任务的输出按调用 ID 分发。
 
 ## Alternatives considered
 
@@ -49,6 +51,6 @@ widget 没地方画；转写读取只认 `message` entry，`custom_message` 被�
   test harness 都要补一个 no-op 实现（`interactive`/`rpc`/registry no-op/harness 已更新）。
 - 代价：同一份 job 快照可能在 `subagents` 事件和 `subagent_report` 行里各出现一次；
   前者是进度、后者是转写记录，语义不同，前端分别放在卡片和消息里。
-- 验证：`packages/coding-agent/test/webui-subagent-stream.test.ts` 用真实 HTTP/SSE 钉住 `subagents` 事件；
+- 验证：`packages/coding-agent/test/webui-subagent-stream.test.ts` 用 HTTP/SSE 验证非空任务快照和报告；
   `packages/coding-agent/test/webui-subagent-history.test.ts` 钉住 custom message 到转写行的映射；
-  `packages/webui/test/subagent-contract.test.ts` 钉住两端 wire 和渲染入口。
+  `packages/webui/test/chat-usage-refresh.test.ts` 验证两个并行工具的输出和报告之后的模型回复。

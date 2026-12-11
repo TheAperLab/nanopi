@@ -88,7 +88,7 @@ export type UiBlock = TextBlock | ReasoningBlock | ToolBlock | SubagentBlock;
 
 export interface UiMessage {
 	id: string;
-	role: "user" | "assistant" | "system";
+	role: "user" | "assistant" | "system" | "subagent";
 	blocks: UiBlock[];
 	/** `provider/model` that produced an assistant reply, when the transcript knows it. */
 	provider?: string;
@@ -206,7 +206,7 @@ function fromSessionMessages(messages: SessionMessage[]): UiMessage[] {
 			};
 			out.push({
 				id: randomId(),
-				role: "assistant",
+				role: "subagent",
 				blocks: [{ kind: "subagent", job: { ...job, report: message.content || job.report } }],
 				createdAt: message.created_at,
 			});
@@ -308,38 +308,18 @@ function appendStreamBlock(
 	return [...blocks, { kind, text }];
 }
 
-function appendToolOutput(blocks: UiBlock[], chunk: string): UiBlock[] {
-	for (let index = blocks.length - 1; index >= 0; index -= 1) {
-		const block = blocks[index];
-		if (block.kind === "tool" && block.status === "running") {
-			const copy = [...blocks];
-			copy[index] = { ...block, output: block.output + chunk };
-			return copy;
-		}
-	}
-	return blocks;
-}
-
 function finishTool(
 	blocks: UiBlock[],
 	event: { id: string; name: string; output: string; success: boolean; duration_ms: number },
 ): UiBlock[] {
-	let index = blocks.findIndex((block) => block.kind === "tool" && block.id === event.id);
-	if (index < 0) {
-		for (let cursor = blocks.length - 1; cursor >= 0; cursor -= 1) {
-			const block = blocks[cursor];
-			if (block.kind === "tool" && block.name === event.name) {
-				index = cursor;
-				break;
-			}
-		}
-	}
-	if (index < 0) return blocks;
-	const block = blocks[index] as ToolBlock;
+	const index = blocks.findIndex((block) => block.kind === "tool" && block.id === event.id);
+	const block = index < 0
+		? { kind: "tool" as const, id: event.id, name: event.name, args: "", display: "" }
+		: (blocks[index] as ToolBlock);
 	const copy = [...blocks];
-	copy[index] = {
+	copy[index < 0 ? copy.length : index] = {
 		...block,
-		output: event.output || block.output,
+		output: event.output,
 		status: event.success ? "done" : "error",
 		durationMs: event.duration_ms,
 	};
@@ -579,7 +559,7 @@ export function useChat({
 					...current,
 					{
 						id: randomId(),
-						role: "assistant",
+						role: "subagent",
 						blocks: [{ kind: "subagent", job: { ...job, report: reported.content || job.report } }],
 					},
 				]);
@@ -604,7 +584,11 @@ export function useChat({
 			case "tool_output":
 				setMessages((current) =>
 					updateLastAssistant(current, (blocks) =>
-						appendToolOutput(blocks, event.chunk),
+						blocks.map((block) =>
+							block.kind === "tool" && block.id === event.id && block.status === "running"
+								? { ...block, output: event.output }
+								: block,
+						),
 					),
 				);
 				break;
@@ -821,7 +805,9 @@ export function useChat({
 					// *this* session: the prompt was not sent. Say so, and drop the empty
 					// exchange that the optimistic update added.
 					if (cause instanceof ApiError && cause.status === 409) {
-						setError({ ...turnErrorFrom(cause), message: t("该会话正在另一处运行，请等它结束或先停止") });
+						if (cause.code !== "stopped") {
+							setError({ ...turnErrorFrom(cause), message: t("该会话正在另一处运行，请等它结束或先停止") });
+						}
 						setMessages((current) => current.slice(0, -2));
 					} else {
 						setError(turnErrorFrom(cause));

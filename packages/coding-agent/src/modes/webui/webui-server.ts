@@ -95,6 +95,7 @@ export const DEFAULT_WEBUI_PORT = 5335;
 
 /** Bound the ids reserved by clients that never submit a first message. */
 const MAX_SESSION_DRAFTS = 128;
+const SESSION_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 /**
  * Version of the running build, read once for `/health`.
@@ -122,6 +123,8 @@ export interface WebuiModeOptions {
 	projectTrustOverride?: boolean;
 	/** Lifetime of the launch URL token. Omit for a token that never expires. */
 	tokenTtlMs?: number;
+	/** How long an idle, reloadable runtime stays in memory. */
+	sessionIdleTimeoutMs?: number;
 }
 
 interface SessionRuntimeEntry {
@@ -129,6 +132,9 @@ interface SessionRuntimeEntry {
 	workspaceHash: string;
 	pending: Promise<AgentSessionRuntime>;
 	opened?: AgentSessionRuntime;
+	closing?: Promise<void>;
+	lastActivity: number;
+	keepAlive: boolean;
 }
 
 const MIME: Record<string, string> = {
@@ -1450,6 +1456,15 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		reason: "new" | "resume",
 	): Promise<AgentSessionRuntime> {
 		const id = sessionManager.getSessionId();
+		let existing = sessionRuntimes.get(id);
+		while (existing?.closing) {
+			await existing.closing;
+			existing = sessionRuntimes.get(id);
+		}
+		if (existing) {
+			existing.lastActivity = performance.now();
+			return existing.pending;
+		}
 		const cwd = sessionManager.getCwd();
 		const pending = (async () => {
 			const created = await servicesHop({
@@ -1465,11 +1480,22 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return opened;
 		})();
 		// Cache the promise before awaiting it so two tabs cannot open two writers.
-		const entry: SessionRuntimeEntry = { cwd, workspaceHash: projectHash(cwd), pending };
+		const entry: SessionRuntimeEntry = {
+			cwd,
+			workspaceHash: projectHash(cwd),
+			pending,
+			lastActivity: performance.now(),
+			keepAlive: false,
+		};
 		sessionRuntimes.set(id, entry);
 		try {
 			const opened = await pending;
 			entry.opened = opened;
+			opened.session.subscribe((event) => {
+				entry.lastActivity = performance.now();
+				// The shell-job registry, including completed jobs, belongs to this runtime.
+				if (event.type === "tool_execution_start" && event.toolName === "bash_bg") entry.keepAlive = true;
+			});
 			return opened;
 		} catch (error) {
 			sessionRuntimes.delete(id);
@@ -1555,6 +1581,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// process, so two tabs on different sessions both run; a second turn on the
 	// same session is refused because one AgentSession serves one run.
 	const runningTurns = new Map<string, TurnHolder>();
+	// A stop during model setup waits for that setup to relinquish the lock.
+	const cancelledTurnClaims = new WeakSet<TurnHolder>();
 	// The turn objects behind the holders above, so a tab reopening a session can
 	// attach a read-only stream to a turn it did not start. Removed at settle.
 	const runningTurnObjects = new Map<string, WebuiTurn>();
@@ -1567,6 +1595,54 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// Prompts parked behind a running turn (`/chat` with `queue: true`). Only the
 	// producer that cannot retry later asks for this; see ChatRequestBody.queue.
 	const chatQueue: Array<{ sessionId: string; body: ChatRequestBody }> = [];
+	const idleTimeoutMs = options.sessionIdleTimeoutMs ?? SESSION_IDLE_TIMEOUT_MS;
+	const idleSweep = setInterval(
+		() => {
+			const cutoff = performance.now() - idleTimeoutMs;
+			for (const [id, entry] of sessionRuntimes) {
+				if (!entry.opened || entry.closing || entry.keepAlive || entry.lastActivity > cutoff) continue;
+				const { session, services } = entry.opened;
+				if (runningTurns.has(id) || !session.isIdle || session.isBashRunning || session.hasPendingBashMessages)
+					continue;
+				if (session.pendingMessageCount > 0) continue;
+				if (session.moduleRegistry.hasActiveOperation() || chatQueue.some((queued) => queued.sessionId === id))
+					continue;
+				if (
+					!session.sessionFile ||
+					!session.sessionManager.usesDefaultSessionDir() ||
+					!existsSync(session.sessionFile)
+				)
+					continue;
+				// An extension loaded from disk can own background work outside the agent loop.
+				if (services.resourceLoader.getModules().modules.some((module) => module.sourceInfo.source !== "builtin"))
+					continue;
+				const cards = pendingCards(id);
+				if (cards.user_input || cards.permission) continue;
+				let hasSubagents = false;
+				// Subscribing replays the channel's current snapshot synchronously.
+				session.moduleRegistry
+					.getUIContext()
+					.channel(SUBAGENT_VIEW_CHANNEL)
+					.subscribe((content) => {
+						hasSubagents =
+							content?.jobs.some((job) => ["queued", "blocked", "running"].includes(job.status)) ?? false;
+					})();
+				if (hasSubagents) continue;
+				// Keep the entry discoverable during shutdown so a new writer waits for it.
+				entry.closing = entry.opened
+					.dispose()
+					.catch((error: unknown) => {
+						console.error(`Failed to close idle WebUI session ${id}:`, error);
+					})
+					.finally(() => {
+						if (sessionRuntimes.get(id) === entry) sessionRuntimes.delete(id);
+					});
+			}
+		},
+		Math.min(idleTimeoutMs, 60_000),
+	);
+	idleSweep.unref();
+	server.once("close", () => clearInterval(idleSweep));
 	// Turn changes are visible to everyone. Card changes only wake the owner's polls.
 	const turnWaiters = new Map<() => void, string | null>();
 	function notifyTurnChange(sessionId?: string): void {
@@ -1804,11 +1880,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * a second `/chat` on the same session is refused while a turn on another
 	 * session runs normally.
 	 */
-	function beginTurn(
-		target: AgentSessionRuntime,
-		body: ChatRequestBody,
-		opts: { abortOnDetach: boolean; turnId: string; onFinish?: () => void },
-	): WebuiTurn {
+	function beginTurn(target: AgentSessionRuntime, body: ChatRequestBody, holder: TurnHolder): WebuiTurn {
 		const session = target.session;
 		const startedAt = Date.now();
 		const state = {
@@ -1878,9 +1950,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 							lastErrorMessage = undefined;
 							lastErrorCode = undefined;
 						}
-						const custom = subagentMessageOf(message);
-						if (custom) emit({ type: "subagent_report", message: custom });
 					}
+					const report = subagentMessageOf(message);
+					if (report) emit({ type: "subagent_report", message: report });
 					break;
 				}
 				case "tool_execution_start":
@@ -1893,14 +1965,14 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					break;
 				case "tool_execution_update": {
 					const partial = event.partialResult as { content?: unknown } | undefined;
-					const chunk =
+					const output =
 						partial && Array.isArray(partial.content)
 							? partial.content
 									.filter((part) => (part as { type?: string }).type === "text")
 									.map((part) => (part as { text?: string }).text ?? "")
 									.join("")
 							: "";
-					if (chunk) emit({ type: "tool_output", chunk });
+					emit({ type: "tool_output", id: event.toolCallId, output });
 					emit({ type: "tool_progress", id: event.toolCallId, progress: "" });
 					break;
 				}
@@ -2006,16 +2078,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 			}
 			detachAll();
-			// Only the turn that holds the lock may release it: a stop-and-restart can
-			// leave an older turn settling after its session already accepted a new one.
-			if (runningTurns.get(session.sessionId)?.turn_id === opts.turnId) {
-				runningTurns.delete(session.sessionId);
-				runningTurnObjects.delete(session.sessionId);
-			}
-			// Wake `/chat/active` long polls: the snapshot they are parked on changed.
-			notifyTurnChange();
+			const released = releaseTurn(holder);
 			endTurn();
-			opts.onFinish?.();
+			if (released) void releaseQueuedTurn(holder.session_id);
 		};
 
 		const images: ImageContent[] | undefined = body.images?.map((image) => ({
@@ -2044,7 +2109,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		const turn: WebuiTurn = {
 			sessionId: session.sessionId,
-			turnId: opts.turnId,
+			turnId: holder.turn_id,
 			emitPrompt: emit,
 			attach(req, res) {
 				// The SSE head is written with the first event: a queued turn may wait,
@@ -2070,9 +2135,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				});
 				send({ type: "session_assigned", session_id: session.sessionId });
 				for (const card of Object.values(pendingCards(session.sessionId))) send(card);
-				// A tab that joins mid-turn has never seen the snapshot events; send the
-				// current jobs once so an in-flight delegation is visible after reload.
-				sendSubagents();
+				send({ type: "subagents", jobs: [...currentSubagents.values()] });
 				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
 				void cleared.then(() => {
@@ -2082,7 +2145,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				// Only a client that leaves mid-turn aborts the run, and only for a turn
 				// this request started: a background turn belongs to whoever started it.
 				req.on("close", () => {
-					if (state.finished || !opts.abortOnDetach) {
+					if (state.finished) {
 						unsubscribe();
 						return;
 					}
@@ -2115,7 +2178,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				send({ type: "runtime_info", provider: modelKey(model).replace(/^\//, ""), model: model.id });
 				send({ type: "session_assigned", session_id: session.sessionId });
 				for (const card of Object.values(pendingCards(session.sessionId))) send(card);
-				sendSubagents();
+				send({ type: "subagents", jobs: [...currentSubagents.values()] });
 				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
 				const finishFollow = () => {
@@ -2150,19 +2213,19 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		if (!next) return;
 		const holder = claimTurn(next.sessionId, next.body);
 		try {
-			await startTurnFor(next.sessionId, next.body, holder.turn_id);
+			await startTurnFor(holder, next.body);
 		} catch {
 			// startTurnFor already released the claimed turn.
 		}
 		// A later queued prompt stays in chatQueue until this turn settles, so it
 		// cannot start a second run on the same session while this one is loading.
-		await releaseQueuedTurn(next.sessionId);
+		await releaseQueuedTurn(holder.session_id);
 	}
 
 	/** Resolve the launch session, a reserved first turn, or a saved session. */
 	async function runtimeFor(id: string): Promise<AgentSessionRuntime | undefined> {
 		if (id === runtime.session.sessionId) return runtime;
-		const existing = sessionRuntimes.get(id)?.pending;
+		const existing = await cachedRuntimeFor(id);
 		if (existing) return existing;
 		const draft = sessionDrafts.get(id);
 		if (draft) {
@@ -2173,7 +2236,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		const info = await sessionFiles.find(id);
 		if (!info) return undefined;
 		if (info.id === runtime.session.sessionId) return runtime;
-		return sessionRuntimes.get(info.id)?.pending ?? openSessionRuntime(SessionManager.open(info.path), "resume");
+		return (await cachedRuntimeFor(info.id)) ?? openSessionRuntime(SessionManager.open(info.path), "resume");
+	}
+
+	async function cachedRuntimeFor(id: string): Promise<AgentSessionRuntime | undefined> {
+		let entry = sessionRuntimes.get(id);
+		while (entry?.closing) {
+			await entry.closing;
+			entry = sessionRuntimes.get(id);
+		}
+		if (!entry) return undefined;
+		entry.lastActivity = performance.now();
+		return entry.pending;
 	}
 
 	/**
@@ -2221,18 +2295,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	/** Start a turn on an already-resolved runtime and session id. */
-	function startTurnOn(target: AgentSessionRuntime, key: string, body: ChatRequestBody): WebuiTurn {
-		const turnId = body.request_id ?? randomBytes(8).toString("hex");
-		runningTurns.set(key, { turn_id: turnId, session_id: key, started_at: Date.now() });
-		notifyTurnChange();
-		const turn = beginTurn(target, body, {
-			abortOnDetach: true,
-			turnId,
-			onFinish: () => {
-				void releaseQueuedTurn(key);
-			},
-		});
-		runningTurnObjects.set(key, turn);
+	function startTurnOn(target: AgentSessionRuntime, holder: TurnHolder, body: ChatRequestBody): WebuiTurn {
+		const entry = sessionRuntimes.get(holder.session_id);
+		// Slash commands may keep their own in-memory state (for example /btw).
+		if (entry && body.message?.startsWith("/")) entry.keepAlive = true;
+		const turn = beginTurn(target, body, holder);
+		runningTurnObjects.set(holder.session_id, turn);
 		return turn;
 	}
 
@@ -2252,62 +2320,38 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		return holder;
 	}
 
+	function releaseTurn(holder: TurnHolder): boolean {
+		const key = holder.session_id;
+		if (runningTurns.get(key) !== holder) return false;
+		runningTurns.delete(key);
+		runningTurnObjects.delete(key);
+		notifyTurnChange();
+		return true;
+	}
+
 	/** Run a queued prompt on the session it was queued for, under the lock taken by the producer. */
-	async function startTurnFor(sessionId: string, body: ChatRequestBody, claimedTurnId: string): Promise<void> {
-		const target = await runtimeFor(sessionId);
-		// The claim was taken before this first await. A new `/chat` or `/chat/stop`
-		// may have replaced or released the holder while the runtime was loading. In
-		// that case the lock now belongs to someone else: leave it alone and do not
-		// start a turn, or we would clear the new turn's lock and run two turns on the
-		// same transcript.
-		const holder = runningTurns.get(sessionId);
-		if (holder?.turn_id !== claimedTurnId) return;
-		if (!target) {
-			runningTurns.delete(sessionId);
-			notifyTurnChange();
-			return;
-		}
-		// `runtimeFor` can resolve an alias to the runtime's canonical id. `beginTurn`
-		// keys the lock and `onFinish` on `target.session.sessionId`, so re-key the
-		// claim before starting or a later queued turn never dequeues.
-		const canonicalId = target.session.sessionId;
-		if (canonicalId !== sessionId) {
-			if (runningTurns.has(canonicalId)) {
-				// A turn with the canonical id took the lock during the lookup. Requeue
-				// rather than overwrite it and run two turns on one transcript.
-				runningTurns.delete(sessionId);
-				chatQueue.push({ sessionId: canonicalId, body });
-				notifyTurnChange();
-				return;
-			}
-			runningTurns.delete(sessionId);
-			runningTurns.set(canonicalId, {
-				turn_id: claimedTurnId,
-				session_id: canonicalId,
-				started_at: holder.started_at,
-			});
-			notifyTurnChange();
-		}
+	async function startTurnFor(holder: TurnHolder, body: ChatRequestBody): Promise<void> {
+		let started = false;
 		try {
-			await applyTurnSettings(target, body);
-			// Settings loading is another await; recheck that our claim still owns the
-			// lock before beginTurn, for the same reason as above.
-			if (runningTurns.get(canonicalId)?.turn_id !== claimedTurnId) return;
-			const turn = beginTurn(target, body, {
-				abortOnDetach: true,
-				turnId: claimedTurnId,
-				onFinish: () => {
-					void releaseQueuedTurn(canonicalId);
-				},
-			});
-			runningTurnObjects.set(canonicalId, turn);
-		} catch (error) {
-			// No turn ever started: release the lock so the session is not wedged.
-			if (runningTurns.get(canonicalId)?.turn_id === claimedTurnId) {
-				runningTurns.delete(canonicalId);
+			const target = await runtimeFor(holder.session_id);
+			if (!target || cancelledTurnClaims.has(holder)) return;
+			const canonicalId = target.session.sessionId;
+			if (canonicalId !== holder.session_id) {
+				if (runningTurns.has(canonicalId)) {
+					chatQueue.push({ sessionId: canonicalId, body });
+					return;
+				}
+				runningTurns.delete(holder.session_id);
+				holder.session_id = canonicalId;
+				runningTurns.set(canonicalId, holder);
 				notifyTurnChange();
 			}
-			throw error;
+			await applyTurnSettings(target, body);
+			if (cancelledTurnClaims.has(holder)) return;
+			startTurnOn(target, holder, body);
+			started = true;
+		} finally {
+			if (!started) releaseTurn(holder);
 		}
 	}
 
@@ -2315,6 +2359,20 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	async function runtimeForRunningTurn(sessionId: string): Promise<AgentSessionRuntime | undefined> {
 		if (sessionId === runtime.session.sessionId) return runtime;
 		return sessionRuntimes.get(sessionId)?.pending.catch(() => undefined);
+	}
+
+	async function stopTurn(holder: TurnHolder): Promise<boolean> {
+		const id = holder.session_id;
+		if (runningTurns.get(id) !== holder) return false;
+		if (!runningTurnObjects.has(id)) {
+			cancelledTurnClaims.add(holder);
+			return true;
+		}
+		const target = await runtimeForRunningTurn(id);
+		if (!target || runningTurns.get(id) !== holder) return false;
+		await target.session.abort();
+		if (releaseTurn(holder)) void releaseQueuedTurn(id);
+		return true;
 	}
 
 	/** Whether two session ids name the same session, allowing the short id a tab keeps. */
@@ -2666,9 +2724,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				const content = await readFile(info.path, "utf8");
 				const liveSession =
-					runtime.session.sessionId === info.id
-						? runtime.session
-						: (await sessionRuntimes.get(info.id)?.pending)?.session;
+					runtime.session.sessionId === info.id ? runtime.session : (await cachedRuntimeFor(info.id))?.session;
 				const detail = readSessionMessages(
 					content,
 					liveSession
@@ -2719,8 +2775,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					}
 					// Append on the live writer when there is one; a second manager
 					// would append from a different leaf while that turn persists.
-					const opened =
-						info.id === runtime.session.sessionId ? runtime : await sessionRuntimes.get(info.id)?.pending;
+					const opened = info.id === runtime.session.sessionId ? runtime : await cachedRuntimeFor(info.id);
 					if (opened) opened.session.setSessionName(name);
 					else SessionManager.open(info.path).appendSessionInfo(name);
 				}
@@ -2743,7 +2798,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				if (info.id === runtime.session.sessionId) {
 					await runtime.newSession();
 				} else {
-					const opened = await sessionRuntimes.get(info.id)?.pending;
+					const opened = await cachedRuntimeFor(info.id);
 					await opened?.dispose();
 				}
 				await rm(info.path, { force: true });
@@ -2809,20 +2864,30 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				});
 				return;
 			}
-			// The provider adapters drop images for a model without image input and
-			// send a placeholder instead (transform-messages.ts), so a turn with an
-			// attachment on such a model costs tokens and answers nothing. Refuse it
-			// here, where the browser can say which model to switch to.
-			await applyTurnSettings(target, chatBody);
-			const turnModel = target.session.model;
-			if (chatBody.images?.length && turnModel && !turnModel.input.includes("image")) {
-				json(res, 400, {
-					error: `${turnModel.id} does not accept images; switch to a vision model and resend`,
-					code: "model_without_image",
-				});
-				return;
+			const holder = claimTurn(targetId, chatBody);
+			let started = false;
+			try {
+				await applyTurnSettings(target, chatBody);
+				if (res.destroyed) return;
+				if (cancelledTurnClaims.has(holder)) {
+					json(res, 409, { error: "turn was stopped before it started", code: "stopped" });
+					return;
+				}
+				// Reject unsupported attachments before the turn reaches the provider.
+				const turnModel = target.session.model;
+				if (chatBody.images?.length && turnModel && !turnModel.input.includes("image")) {
+					json(res, 400, {
+						error: `${turnModel.id} does not accept images; switch to a vision model and resend`,
+						code: "model_without_image",
+					});
+					return;
+				}
+				const turn = startTurnOn(target, holder, chatBody);
+				started = true;
+				turn.attach(req, res);
+			} finally {
+				if (!started && releaseTurn(holder)) void releaseQueuedTurn(targetId);
 			}
-			startTurnOn(target, targetId, chatBody).attach(req, res);
 			return;
 		}
 		// Follow a turn another tab started, without owning it. A tab reopened
@@ -2861,14 +2926,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			for (const [sessionId, holder] of [...runningTurns]) {
 				if (wantedSession && !sameSessionId(sessionId, wantedSession)) continue;
 				if (wantedTurn && holder.turn_id !== wantedTurn) continue;
-				const target = await runtimeForRunningTurn(sessionId);
-				if (!target) continue;
-				stopped.push(holder.turn_id);
-				await target.session.abort();
-				// `abort()` waits for the settle, so the normal path already released the
-				// lock; clearing it here keeps a turn that never emits `agent_settled`
-				// from wedging its session.
-				if (runningTurns.get(sessionId)?.turn_id === holder.turn_id) runningTurns.delete(sessionId);
+				if (await stopTurn(holder)) stopped.push(holder.turn_id);
 			}
 			json(res, 200, { stopped: stopped.length > 0, turns: stopped });
 			return;
@@ -2877,12 +2935,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// really running are touched, so this never wakes an idle runtime.
 		if (path === "/chat/stop-all" && req.method === "POST") {
 			const stopped: string[] = [];
-			for (const [sessionId, holder] of [...runningTurns]) {
-				const target = await runtimeForRunningTurn(sessionId);
-				if (!target) continue;
-				stopped.push(holder.turn_id);
-				await target.session.abort();
-				if (runningTurns.get(sessionId)?.turn_id === holder.turn_id) runningTurns.delete(sessionId);
+			for (const holder of [...runningTurns.values()]) {
+				if (await stopTurn(holder)) stopped.push(holder.turn_id);
 			}
 			json(res, 200, { stopped: stopped.length > 0, turns: stopped });
 			return;
@@ -2946,6 +3000,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision);
+			const entry = sessionRuntimes.get(sessionId);
+			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
+				entry.keepAlive = true;
+			}
 			json(
 				res,
 				200,
@@ -3443,8 +3501,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			let scoped = runtime;
 			if (hash && hash !== projectHash(sessionCwdOf(runtime))) {
 				let openingCwd: string | undefined;
-				for (const { workspaceHash, cwd, opened } of sessionRuntimes.values()) {
-					if (workspaceHash !== hash) continue;
+				for (const { workspaceHash, cwd, opened, closing } of sessionRuntimes.values()) {
+					if (workspaceHash !== hash || closing) continue;
 					if (opened && projectHash(sessionCwdOf(opened)) === hash) {
 						scoped = opened;
 						break;

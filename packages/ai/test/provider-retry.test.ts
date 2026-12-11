@@ -47,11 +47,16 @@ describe("provider request retries", () => {
 
 	it("rejects a provider-requested retry delay above the limit", async () => {
 		const request = vi.fn<() => Promise<string>>().mockRejectedValue(providerError(429, { "retry-after": "277403" }));
+		const onErrorResponse = vi.fn();
 
-		await expect(retryProviderRequest(request, { maxRetries: 1, maxRetryDelayMs: 1000 })).rejects.toThrow(
-			"Server requested 277403s retry delay (max: 1s)",
-		);
+		await expect(
+			retryProviderRequest(request, { maxRetries: 1, maxRetryDelayMs: 1000, onErrorResponse }, "test-model"),
+		).rejects.toThrow("Server requested 277403s retry delay (max: 1s)");
 		expect(request).toHaveBeenCalledTimes(1);
+		expect(onErrorResponse).toHaveBeenCalledExactlyOnceWith(
+			{ status: 429, headers: { "retry-after": "277403" } },
+			"test-model",
+		);
 	});
 
 	it("allows disabling the provider-requested retry delay cap", async () => {
@@ -74,8 +79,13 @@ describe("provider request retries", () => {
 		vi.useFakeTimers();
 		const controller = new AbortController();
 		const request = vi.fn<() => Promise<string>>().mockRejectedValue(providerError(429, { "retry-after": "277403" }));
+		const onErrorResponse = vi.fn();
 
-		const result = retryProviderRequest(request, { maxRetries: 2, maxRetryDelayMs: 0, signal: controller.signal });
+		const result = retryProviderRequest(
+			request,
+			{ maxRetries: 2, maxRetryDelayMs: 0, signal: controller.signal, onErrorResponse },
+			"test-model",
+		);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(request).toHaveBeenCalledTimes(1);
 		expect(vi.getTimerCount()).toBe(1);
@@ -85,6 +95,10 @@ describe("provider request retries", () => {
 		await expect(result).rejects.toMatchObject({ name: "AbortError" });
 		expect(request).toHaveBeenCalledTimes(1);
 		expect(vi.getTimerCount()).toBe(0);
+		expect(onErrorResponse).toHaveBeenCalledExactlyOnceWith(
+			{ status: 429, headers: { "retry-after": "277403" } },
+			"test-model",
+		);
 	});
 });
 

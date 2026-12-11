@@ -9,6 +9,7 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { SessionManager } from "../src/core/session-manager.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 import { enabledModules } from "../src/modules/index.ts";
+import { SUBAGENT_VIEW_CHANNEL } from "../src/modules/shared-channels.ts";
 
 // Issue #978: the subagent widget channel had no browser consumer. Drive the
 // real webui turn and assert a `subagents` snapshot reaches the SSE stream.
@@ -139,4 +140,45 @@ describe("webui subagent snapshots", () => {
 		expect(usage).not.toHaveProperty("messages");
 		expect(events.slice(0, -1).some((event) => event.type === "done")).toBe(true);
 	}, 40_000);
+
+	it("streams a completion report as a message during the turn (#978)", async () => {
+		if (!faux || !runtime) throw new Error("missing webui fixture");
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		faux.setResponses([
+			async () => {
+				entered.resolve();
+				await release.promise;
+				return fauxAssistantMessage("first reply");
+			},
+			fauxAssistantMessage("second reply"),
+		]);
+		const response = await fetch(`${base}/chat`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+			body: JSON.stringify({ message: "hello" }),
+		});
+		try {
+			await entered.promise;
+			expect(runtime.session.moduleRegistry.hasUI()).toBe(false);
+			runtime.session.moduleRegistry
+				.getUIContext()
+				.channel(SUBAGENT_VIEW_CHANNEL)
+				.update({
+					label: "subagent views",
+					kind: "view",
+					jobs: [{ id: "fixture", status: "running", elapsed: "", scope: "test", detail: "", report: "" }],
+				});
+			await runtime.session.sendCustomMessage(
+				{ customType: "subagent-complete", content: "report fixture", display: true },
+				{ triggerTurn: true },
+			);
+		} finally {
+			release.resolve();
+		}
+		const stream = await response.text();
+		expect(stream).toContain('"type":"subagents","jobs":[{"id":"fixture","status":"running"');
+		expect(stream).toContain('"type":"subagent_report","message":{"role":"subagent","content":"report fixture"');
+		expect(stream).toContain("second reply");
+	});
 });

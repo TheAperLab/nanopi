@@ -181,6 +181,29 @@ describe("chat usage refresh", () => {
 		expect(renderChat().stats).toEqual(stats);
 		expect(renderChat().error).toBeNull();
 	});
+
+	it("replaces tool snapshots by call id and keeps streamed replies separate from subagent reports (#978)", async () => {
+		vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) => {
+			onEvent({ type: "tool_start", id: "a", name: "bash", arguments: {} });
+			onEvent({ type: "tool_start", id: "b", name: "bash", arguments: {} });
+			onEvent({ type: "tool_output", id: "a", output: "A" });
+			onEvent({ type: "tool_output", id: "a", output: "AB" });
+			onEvent({ type: "subagent_report", message: { role: "subagent", content: "report" } });
+			onEvent({ type: "text", content: "reply" });
+			onEvent(done);
+		});
+		await renderChat().send("hello");
+		const chat = renderChat();
+		const [, reply, report] = chat.messages;
+		expect(reply?.blocks).toMatchObject([
+			{ id: "a", output: "AB" },
+			{ id: "b", output: "" },
+			{ kind: "text", text: "reply" },
+		]);
+		expect(reply?.usage).toEqual(chat.lastCost?.usage);
+		expect(report).toMatchObject({ role: "subagent", blocks: [{ kind: "subagent", job: { report: "report" } }] });
+		expect(report?.usage).toBeUndefined();
+	});
 });
 
 describe("following a running session", () => {

@@ -190,4 +190,25 @@ describe("webui provider account add", () => {
 		expect(named.status).toBe(200);
 		expect(await turn("gw2/stub-model")).toContain('"content":"pong"');
 	}, 60_000);
+
+	it("preserves both accounts when two creates read and update the same file", async () => {
+		const responses = await Promise.all(
+			["left", "right"].map((id) =>
+				api("/provider-accounts", {
+					method: "POST",
+					body: JSON.stringify({
+						id,
+						provider: "openai-compatible",
+						base_url: stubBaseUrl,
+						models: [{ model: "stub-model" }],
+					}),
+				}),
+			),
+		);
+		expect(responses.map(({ status }) => status)).toEqual([200, 200]);
+		const file = JSON.parse(await readFile(join(agentDir, "models.json"), "utf8")) as {
+			providers: Record<string, unknown>;
+		};
+		expect(Object.keys(file.providers).sort()).toEqual(["left", "right"]);
+	}, 60_000);
 });

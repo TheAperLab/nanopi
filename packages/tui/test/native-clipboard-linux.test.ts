@@ -17,6 +17,20 @@ const nativeSources = fileURLToPath(new URL("../native/src/", import.meta.url));
 const WORKER_BLOCK_START = "#define WORKER_WAIT_SECONDS";
 const WORKER_BLOCK_END = "static void read_clipboard(clipboard_job* job) {\n    x11_clipboard clipboard;";
 const supported = process.platform === "linux" && ["arm64", "x64"].includes(process.arch);
+const canInspectElf =
+	process.platform === "linux" && spawnSync("readelf", ["--version"], { stdio: "ignore" }).status === 0;
+
+it("links libxcb in both shipped Linux clipboard prebuilds", { skip: !canInspectElf }, () => {
+	for (const arch of ["x64", "arm64"]) {
+		const artifact = join(native, "prebuilds", `linux-${arch}`, "tui-platform.node");
+		const dynamic = execFileSync("readelf", ["-d", artifact], {
+			encoding: "utf8",
+			env: { ...process.env, LC_ALL: "C" },
+		});
+		assert.match(dynamic, /\(NEEDED\).*\[libxcb\.so\.1\]/, artifact);
+	}
+});
+
 const dependenciesAvailable =
 	supported &&
 	spawnSync("sh", ["-c", "command -v cc && command -v Xvfb && command -v xclip && pkg-config --exists xcb"], {

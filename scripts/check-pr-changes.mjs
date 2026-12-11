@@ -22,7 +22,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
-import { routeChangedFiles } from "./pr-changes-route.mjs";
+import { parseChangedPaths, routeChangedFiles } from "./pr-changes-route.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = process.env.PR_WORKSPACE ?? join(scriptDir, "..");
@@ -50,7 +50,7 @@ function fail(message) {
 
 function changedFiles() {
 	if (process.env.PR_CHANGED_FILES !== undefined) {
-		return process.env.PR_CHANGED_FILES.split("\n");
+		return { files: process.env.PR_CHANGED_FILES.split("\n").map((path) => path.trim()), removedFiles: [] };
 	}
 	// CNB passes SHAs, which a shallow checkout may not have as local objects.
 	// Fetch both sides from origin first; an already-complete checkout or an
@@ -60,11 +60,11 @@ function changedFiles() {
 	}
 	const result = spawnSync(
 		"git",
-		["diff", "--name-only", "--diff-filter=ACMRT", `${options.base}...${options.head}`],
+		["diff", "--name-status", "-z", "--find-renames", "--diff-filter=ACDMRT", `${options.base}...${options.head}`],
 		{ cwd: repoRoot, encoding: "utf8" },
 	);
 	if (result.status !== 0) fail(`git diff failed: ${result.stderr.trim()}`);
-	return result.stdout.split("\n");
+	return parseChangedPaths(result.stdout);
 }
 
 function run(command, args) {
@@ -92,7 +92,8 @@ function lintYamlAsJson(paths) {
 	return errors;
 }
 
-const route = routeChangedFiles(changedFiles());
+const { files, removedFiles } = changedFiles();
+const route = routeChangedFiles(files, removedFiles);
 let failures = 0;
 
 if (route.yamlFiles.length > 0) {
