@@ -2,7 +2,7 @@
 
 Status: implemented
 
-Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921, [GitHub PR #66](https://github.com/NekoSekaiMoe/nanopi/pull/66)
+Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921, shinytale/agent/nanopi#1064, [GitHub PR #66](https://github.com/NekoSekaiMoe/nanopi/pull/66)
 
 Related: [Baseten GLM text-only fix](2026-11-29-baseten-glm-text-only-follows-catalog.md), [Qwen token plan effort drift](2026-11-29-qwen-token-plan-deepseek-low-effort-drift.md)
 
@@ -45,6 +45,13 @@ The retired IDs and their replacements:
   their own `gemini-2.5-flash` entries.
 - `groq:qwen/qwen3.6-27b`: replaced by `qwen/qwen3.8-27b` in both the test and the generator's
   `applyThinkingLevelMetadata` override; otherwise the override would silently stop applying.
+- `github-copilot:kimi-k3`: models.dev marks this entry `deprecated`, so the generator skips it and
+  the built-in catalog has no model to look up. Two `providers.test.ts` cases still listed it as a
+  mid-conversation-system-message model and asserted it lacked tool additions; both references are
+  removed with no replacement because Copilot serves no current Kimi K3 entry. The matching
+  `applyOpenAICompletionsTranscriptMetadata` branch is removed too: it can never match a generated
+  model. The OpenCode and Moonshot K3 assertions remain, so the tool-addition transport distinction
+  stays covered.
 - `zai-coding-cn:glm-4.6v`: the China Coding Plan catalog no longer carries it, so the catalog
   coverage test moves to `glm-5.3-flash` with its current metadata. The zero-cost test checks
   `zai:glm-5.2-highspeed` and `zai:glm-5.3-highspeed`. `glm-5.4` has a matching API reference
@@ -100,7 +107,9 @@ throw, and the test requires empty stderr so caught fetch failures cannot silent
 
 - `pnpm check` passes on a fresh checkout: type checking sees only generated IDs, so no `TS2345`
   from retired model names. Vitest passes too: `providers.test.ts` no longer dereferences a
-  missing model from the retargeted capability tuples.
+  missing model from the retargeted capability tuples. When Copilot retires a model without naming
+  a successor, the assertion is dropped instead of pointing at a different vendor's Kimi K3: a
+  different transport has different verified capabilities and would assert a fact nobody checked.
 - E2E coverage that needs credentials still skips without API keys, but the selected IDs now exist
   in the generated catalogs; budget-based thinking and Groq Qwen reasoning-override coverage are
   preserved on models that still ship those behaviors.
