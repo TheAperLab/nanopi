@@ -2,9 +2,11 @@
 
 Status: implemented
 
-> 部分更正：停止 review 的做法后来被推翻，以
-> [CI 失败通知保住红信号](2026-12-11-ci-notify-keeps-red-by-not-stopping-build.md) 为准。
-> 本 note 关于「check 成败读流水线 status、不看 CNB_PIPELINE_STATUS」的部分仍然成立。
+> 部分取代：停止 review 的做法以
+> [CI 失败通知保住红信号](2026-12-11-ci-notify-keeps-red-by-not-stopping-build.md) 为准；
+> 判定时机与信号来源以
+> [失败通知改挂到 check 的 endStages](2026-12-11-pr-check-notify-runs-after-terminal-status.md)
+> 为准——本 note 的「读 pipelinesStatus」方案有 target stage 抢跑的时序问题。
 
 ## Problem
 

@@ -14,7 +14,8 @@
 # .github/workflows/sync-to-cnb.yml。为避免互相覆盖，两侧都不用 force push。
 # GH_KEY 由密钥仓库 shinytale/keys 的 env.yml 注入。
 
-# 每个 job 的 endStages 都用这一段（锚点在 YAML 里必须先定义后引用）。
+# 除 check 流水线之外的 job，endStages 都用这一段（锚点在 YAML 里必须先定义后引用）。
+# check 有自己的作者通知钩子，见 x-notify-pr-author。
 # allowFailure：钩子自己出错不能把构建状态改成失败，更不能盖掉原来的失败信息。
 #
 # 脚本要用 cnb 读构建状态、写 Issue，所以先装 cnb；node 由 node:24 镜像自带
@@ -35,6 +36,18 @@ x-notify-failure: &notify-failure
       set -eu
       npm install -g @cnbcool/cnb-cli
       node scripts/report-failed-check.mjs
+
+# PR 的 check 流水线失败时 @ 作者（带工作模式）来修，挂在 check 自己的 endStages。
+# 不可信事件 pull_request 的 CNB_TOKEN 默认带 repo-notes:rw（读写评论），写 PR 评论
+# 不需要额外 scope；判定用 endStages 给的 CNB_PIPELINE_STATUS，不读构建历史。
+x-notify-pr-author: &notify-pr-author
+  - name: notify-pr-failure
+    allowFailure: true
+    image: node:24
+    script: |
+      set -eu
+      npm install -g @cnbcool/cnb-cli
+      node scripts/ci-failure-notify.mjs
 
 # nightly 的 bundle 发 AtomGit 只在 GitHub Actions 里跑（.github/workflows/nightly.yml），
 # CNB 上曾经留过一条同时间的 crontab 兜底，已去掉（#497）：它每次都要在 CNB 上重新
@@ -188,10 +201,12 @@ $:
               仓库：${CNB_REPO_SLUG}
               评审结论必须用 cnb pulls submit-review 提交；仅发评论不算完成。
     # PR 的构建/检查/测试（#1065）。与上面的自动审查同属 pull_request 事件，
-    # 两条流水线并行跑在同一个构建号下；check 红了由其 endStages 报出来，
-    # @ 作者通知交给可信的 pull_request.target（见下方同名 job）。不在通知脚本里
-    # 停 review：stop-build 只接受 --sn，停的是整个构建号，会把失败的 check 一起
-    # 取消成 cancel，抹掉 error 红信号。
+    # 两条流水线并行跑在同一个构建号下；check 红了由它自己 endStages 里的
+    # notify-pr-failure @ 作者（带工作模式）。判定放在 check 自己的 endStages，
+    # 读到的 CNB_PIPELINE_STATUS 已是终态，不会像 pull_request.target 普通 stage
+    # 那样在 check 还 pending 时抢跑判定。不在通知脚本里停 review：stop-build
+    # 只接受 --sn，停的是整个构建号，会把失败的 check 一起取消成 cancel，抹掉
+    # error 红信号。
     # 4c8g：runner.cpus: 4（内存 = 核数 × 2 GiB）。这里不能沿用 NPC 事件的 2c4g：
     # 整条 `pnpm run check` 在本机峰值约 3.8 GiB，CNB 的 2c4g 容器跑到 typecheck 时
     # 被 OOM kill（退出码 137，见 #1074）；4c8g 给出必要余量，同时显式写默认架构，
@@ -200,7 +215,7 @@ $:
       runner:
         tags: cnb:arch:amd64
         cpus: 4
-      endStages: *notify-failure
+      endStages: *notify-pr-author
       docker:
         image: node:24
       stages:
@@ -235,26 +250,6 @@ $:
           script: |
             set -eu
             node ./test.mjs
-  pull_request.target:
-    - name: check-failure-followup
-      runner:
-        tags: cnb:arch:amd64
-        cpus: 2
-      endStages: *notify-failure
-      docker:
-        image: node:24
-      stages:
-        # pull_request.target 是可信事件，CNB_TOKEN 自带 repo-cnb-history:r /
-        # repo-cnb-detail:r，能读构建历史与状态；CNB_TOKEN_SCOPE 声明改不动临时令牌，
-        # 所以不在这里申请 scope。脚本按 CNB_PULL_REQUEST_SHA 找对应构建，从
-        # pipelinesStatus 里按 name=check 判定成败，按提交去重；不停构建，避免把
-        # error 改成 cancel。
-        - name: notify-pr-failure
-          allowFailure: true
-          script: |
-            set -eu
-            npm install -g @cnbcool/cnb-cli
-            node scripts/ci-failure-notify.mjs
   pull_request.merged:
     - endStages: *notify-failure
 

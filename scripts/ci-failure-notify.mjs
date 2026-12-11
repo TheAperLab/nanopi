@@ -1,24 +1,21 @@
 #!/usr/bin/env node
 
-// PR 的 check 流水线失败后，@ 作者（工作模式）来修。
+// check 流水线失败后，@ 作者（工作模式）来修。
 //
 // Usage: node scripts/ci-failure-notify.mjs
 //
-// 为什么挂在 pull_request.target 而不是 pull_request：
-//   - pull_request.target 是可信事件，CNB_TOKEN 自带 repo-cnb-history:r /
-//     repo-cnb-detail:r，能读构建历史与状态；CNB_TOKEN_SCOPE 声明改不动已下发的
-//     临时令牌，所以不在这里申请 scope。
-//   - target 与 pull_request 由同一次 PR 操作触发，CNB_PULL_REQUEST_SHA 相同，
-//     据此能从构建历史里精确找到同一次操作的 pull_request 构建，不会误伤新提交。
+// 放在 $ 下 pull_request 事件 check 流水线的 endStages：endStages 在 stages 全部结束后
+// 才跑，读 CNB_PIPELINE_STATUS 拿到的就是 check 自己的终态，不存在「读早了还是 pending」
+// 的时序问题。判定与通知都在 check 这一条流水线上，不再由 pull_request.target 的并行
+// stage 抢跑判定。
 //
-// 判定「check 红了」不能看本流水线的 CNB_PIPELINE_STATUS：它反映 target 构建自身，
-// 与 check 所属的另一条构建无关（check 跑在 pull_request 事件下）。这里读同一次操作
-// 的 pull_request 构建的 pipelinesStatus，按 name === "check" 找那条流水线，用它的
-// status 判定。脚本终态一律以 0 退出，失败判定不影响构建结论。
+// pull_request 是不可信事件，CNB_TOKEN 没有 repo-cnb-history:r，所以脚本不读构建历史，
+// 只用 CNB_PULL_REQUEST_* 环境变量拼链接。写 PR 评论的 repo-notes:rw 不可信事件本就有
+// （见官方文档 build-in-env 权限表），CNB_TOKEN_SCOPE 改不动临时令牌，不在 job 里申请。
 //
-// 不在这里停 review：cnb build stop-build 只接受 --sn，停的是整个构建号。check 与
-// review pr 并行跑在同一个构建号下，停构建会连刚判定失败的 check 一起取消，把 error
-// 改成 cancel，抹掉 CI 红信号；平台也没有按 pipeline id 停的接口。
+// 不停 review：cnb build stop-build 只接受 --sn，停的是整个构建号。check 与 review pr
+// 并行跑在同一个构建号下，停构建会连刚失败的 check 一起取消，把 error 改成 cancel。
+// 脚本终态一律以 0 退出；判定不改构建结论。
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -40,47 +37,23 @@ function writeBody(body) {
 }
 
 const event = process.env.CNB_EVENT ?? "";
+const status = process.env.CNB_PIPELINE_STATUS ?? "";
 const iid = process.env.CNB_PULL_REQUEST_IID ?? "";
 const sha = process.env.CNB_PULL_REQUEST_SHA ?? "";
 const repo = process.env.CNB_REPO_SLUG ?? "";
 const author = process.env.CNB_PULL_REQUEST_PROPOSER ?? "";
-if (event !== "pull_request.target" || !iid || !sha || !repo || !author) {
-	console.log(`not a target pipeline of a PR (event=${event}, iid=${iid}, sha=${sha}); nothing to do`);
+if (event !== "pull_request" || !iid || !sha || !repo || !author) {
+	console.log(`not a pull_request pipeline (event=${event}, iid=${iid}, sha=${sha}); nothing to do`);
+	process.exit(0);
+}
+// endStages 跑在 check 流水线 stages/failStages 之后，CNB_PIPELINE_STATUS 是这条
+// 流水线自己的终态。只有 error 才算红；取消的构建没人要修，绿的构建不报。
+if (status !== "error") {
+	console.log(`check pipeline is ${status || "unset"}; nothing to do`);
 	process.exit(0);
 }
 
 const marker = `<!-- ci-failure ${sha} -->`;
-
-// 同一次 PR 操作的 pull_request 构建：按事件 + SHA 找，PR 号再从 eventUrl 确认。
-let prBuild = null;
-try {
-	const page = api("build", "get-build-logs", ["--repo", repo, "--event", "pull_request", "--sha", sha, "--page-size", "100"]);
-	const rows = page?.data ?? page ?? [];
-	prBuild = rows.find((row) => String(row.eventUrl ?? "").endsWith(`/-/pulls/${iid}`)) ?? null;
-} catch (error) {
-	console.log(`cannot read PR builds (${error.message.split("\n")[0]}); nothing to do`);
-	process.exit(0);
-}
-if (!prBuild?.sn) {
-	console.log(`no pull_request build for PR ${iid} at ${sha}; nothing to do`);
-	process.exit(0);
-}
-
-// check 的成败只认那条流水线自己的 status；构建整体状态此时可能还是 pending，
-// 而本流水线 stage 的 CNB_PIPELINE_STATUS 说的是 target 构建，都不是 check 的结论。
-let pipelinesStatus = {};
-try {
-	const detail = api("build", "get-build-status", ["--repo", repo, "--sn", prBuild.sn]);
-	pipelinesStatus = detail.pipelinesStatus ?? {};
-} catch (error) {
-	console.log(`cannot read build ${prBuild.sn} (${error.message.split("\n")[0]}); nothing to do`);
-	process.exit(0);
-}
-const checkPipeline = Object.values(pipelinesStatus).find((pipeline) => pipeline?.name === "check");
-if (checkPipeline?.status !== "error") {
-	console.log(`check pipeline is ${checkPipeline?.status ?? "absent"}; nothing to do`);
-	process.exit(0);
-}
 
 // 同一提交的通知只发一次；commit 变了新的，会再发一次。
 try {
@@ -99,7 +72,7 @@ const body = [
 	`@${author} PR 的构建/检查/测试失败了，来修一下。`,
 	"",
 	`- 提交：\`${sha}\``,
-	`- 构建链接：${prBuild?.buildLogUrl ?? "同一次 PR 操作的 pull_request 构建"}`,
+	`- 构建：${process.env.CNB_BUILD_WEB_URL ?? "本次 check 流水线"}`,
 	"",
 	marker,
 ].join("\n");
@@ -118,4 +91,3 @@ try {
 } catch (error) {
 	console.log(`cannot mention PR author (${error.message.split("\n")[0]})`);
 }
-

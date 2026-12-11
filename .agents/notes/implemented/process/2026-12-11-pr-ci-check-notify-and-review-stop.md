@@ -2,9 +2,11 @@
 
 Status: implemented
 
-> 部分取代：停止 review 的做法已被推翻，`pull_request.target` 令牌 scope 的推断也已更正。
-> 以 [CI 失败通知保住红信号](../bug-fix/2026-12-11-ci-notify-keeps-red-by-not-stopping-build.md) 为准。
-> 本 note 关于流水线形状、可信事件选型、work-mode 理由的部分仍然成立。
+> 部分取代：停止 review 的做法以
+> [CI 失败通知保住红信号](../bug-fix/2026-12-11-ci-notify-keeps-red-by-not-stopping-build.md) 为准；
+> 通知位置从 `pull_request.target` 改到 check 自己的 endStages，以
+> [失败通知改挂到 check 的 endStages](../bug-fix/2026-12-11-pr-check-notify-runs-after-terminal-status.md)
+> 为准。本 note 关于流水线形状与 work-mode 理由的部分仍然成立。
 
 ## Problem
 
