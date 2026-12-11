@@ -202,6 +202,12 @@ $:
         # 提交审查跑在默认镜像里，没装原生依赖；这里按 GitHub checks.yml 的顺序
         # 装系统依赖、装依赖，再 build / check / test。pnpm run check 会生成模型目录，
         # node ./test.mjs 用隔离环境跑非 e2e 测试，不碰真实 provider。
+        # node:24 镜像没有 pnpm，也不读仓库的 packageManager 字段；不先 npm install -g
+        # 的话 pnpm install 以 127 结束（Issue #1070）。版本与 GitHub checks.yml 一致。
+        - name: setup pnpm
+          script: |
+            set -eu
+            npm install -g pnpm@12.15.0
         - name: install system dependencies
           script: |
             set -eu
