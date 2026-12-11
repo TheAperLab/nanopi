@@ -360,6 +360,26 @@ export function tokenWithinTtl(now: number, issuedAt: number, ttlMs: number | un
 	return ttlMs === undefined || now - issuedAt < ttlMs;
 }
 
+/** Node clamps setTimeout to 2^31-1 ms; longer waits must be rescheduled. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/**
+ * Call `log` once when `expiresAt` passes. Waits in bounded slices so a TTL
+ * longer than setTimeout's signed-32-bit limit does not fire immediately.
+ * Exported for tests; the timer is unref'd so it never keeps the process up.
+ */
+export function scheduleTokenExpiryLog(expiresAt: number, log: () => void): void {
+	const tick = () => {
+		const remaining = expiresAt - Date.now();
+		if (remaining <= 0) {
+			log();
+			return;
+		}
+		setTimeout(tick, Math.min(remaining, MAX_TIMER_DELAY_MS)).unref();
+	};
+	tick();
+}
+
 function modelKey(model: Model<any>): string {
 	return `${model.provider}/${model.id}`;
 }
@@ -1476,18 +1496,23 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			socket.write(`HTTP/1.1 ${status} ${message}\r\nconnection: close\r\n\r\n`);
 			socket.destroy();
 		};
+		// Expiry gates every credential form below, not just the Authorization
+		// header; browsers normally present the token as a query parameter.
+		if (!tokenValid()) {
+			reject(401, "Unauthorized");
+			return;
+		}
 		// Browsers cannot set headers on a WebSocket, so the token may also arrive
 		// as the `token` query parameter (the SPA keeps it in session storage) or
 		// as a subprotocol entry.
 		const offered =
-			tokenValid() &&
-			(req.headers.authorization && bearerTokenMatches(token, req.headers.authorization)
+			req.headers.authorization && bearerTokenMatches(token, req.headers.authorization)
 				? true
 				: url.searchParams.get("token") === token ||
 					(req.headers["sec-websocket-protocol"] ?? "")
 						.split(",")
 						.map((entry) => entry.trim())
-						.includes(token));
+						.includes(token);
 		if (!offered) {
 			reject(401, "Unauthorized");
 			return;
@@ -3620,12 +3645,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			lines.push(`Open: ${url}/?token=${token}`);
 			if (options.tokenTtlMs !== undefined) {
 				lines.push(`Token expires at ${new Date(tokenIssuedAt + options.tokenTtlMs).toISOString()}.`);
-				const remaining = tokenIssuedAt + options.tokenTtlMs - Date.now();
-				if (remaining > 0) {
-					setTimeout(() => {
-						console.log("nanopi webui token expired; restart `nanopi webui` for a new URL.");
-					}, remaining).unref();
-				}
+				scheduleTokenExpiryLog(tokenIssuedAt + options.tokenTtlMs, () => {
+					console.log("nanopi webui token expired; restart `nanopi webui` for a new URL.");
+				});
 			}
 			lines.push("Press Ctrl+C to stop.");
 			console.log(lines.join("\n"));

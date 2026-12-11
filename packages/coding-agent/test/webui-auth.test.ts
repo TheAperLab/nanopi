@@ -1,9 +1,10 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	bearerTokenMatches,
 	describeProviderError,
 	parseTokenTtl,
 	reasoningEffortOf,
+	scheduleTokenExpiryLog,
 	tokenWithinTtl,
 } from "../src/modes/webui/webui-server.ts";
 
@@ -53,6 +54,39 @@ describe("webui token TTL", () => {
 		expect(tokenWithinTtl(issuedAt + 29_999, issuedAt, 30_000)).toBe(true);
 		expect(tokenWithinTtl(issuedAt + 30_000, issuedAt, 30_000)).toBe(false);
 		expect(tokenWithinTtl(issuedAt + 10 * 86_400_000, issuedAt, undefined)).toBe(true);
+	});
+});
+
+describe("webui token expiry log", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	// Issue #1072 review: a one-year TTL is ~3.15e10 ms, past setTimeout's
+	// signed-32-bit limit, so a single setTimeout would log "expired" at boot.
+	test("does not log early for a TTL beyond setTimeout's 2^31-1 ms limit", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const log = vi.fn();
+		const expiresAt = 365 * 86_400_000;
+		scheduleTokenExpiryLog(expiresAt, log);
+		vi.advanceTimersByTime(2 ** 31 - 1);
+		expect(log).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(expiresAt - (2 ** 31 - 1));
+		expect(log).toHaveBeenCalledTimes(1);
+	});
+
+	test("logs exactly once at expiry", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const log = vi.fn();
+		scheduleTokenExpiryLog(30_000, log);
+		vi.advanceTimersByTime(29_999);
+		expect(log).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(log).toHaveBeenCalledTimes(1);
+		vi.advanceTimersByTime(60_000);
+		expect(log).toHaveBeenCalledTimes(1);
 	});
 });
 
