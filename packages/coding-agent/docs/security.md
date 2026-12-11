@@ -87,6 +87,7 @@ These practices do not replace isolation, but they reduce exposure or make recov
 - Prefer narrowly scoped, short-lived credentials.
 - Review diffs and generated output before applying results to another system.
 - Review sessions before exporting or sharing them. They can contain prompts, tool arguments, command output, file contents, and credentials exposed during the conversation.
+- Reach the browser UI through an encrypted tunnel instead of binding the webui daemon to a public interface. The launch token is the only check on it and it cannot be revoked or scoped. See [Reach the webui from another device](webui-remote.md).
 
 ## Report a security issue
 

@@ -18,6 +18,7 @@
 
 ### Changed
 
+- Documented how to reach the webui from another device through Tailscale, Cloudflare Tunnel, SSH forwarding, or a reverse proxy, and why the daemon is not a public bind (issue [#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))
 - Devin model and thinking-level choices follow the signed-in account's plan. `--list-models` includes a `quota` column with the plan and per-model credit rate when available. A failed refresh keeps the last-known catalog or falls back to the packaged list ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
 - Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, and Sign in with ChatGPT complete OAuth through a local callback instead of asking for a pasted redirect URL. Anthropic copy-code login is unchanged ([#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))
 - The Antigravity catalog adds Gemini 4 Neon and Carbon, Gemini 3.8 Flash, and the Claude 5.5 pair, and offers only thinking levels accepted by the Antigravity CLI. The default is `gemini-4-neon` ([#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
