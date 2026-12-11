@@ -67,20 +67,22 @@ function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 }
 
 const bashSchema = Type.Object({
-	command: Type.String({ description: "Command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (no default)" })),
+	command: Type.String({ description: "Command" }),
+	timeout: Type.Optional(Type.Number({ description: "Seconds (no default)" })),
 });
 
+export const SHELL_SESSION_ENV_GUIDELINE = "Inspect NANOPI_* for model and session details.";
+
 export const bashToolSystemPromptContribution = {
-	snippet: "Execute shell commands (builds, tests, git, package managers)",
+	snippet: "Run shell commands",
 	guidelines: [
-		"You can inspect NANOPI_* environment variables for current model and session details.",
-		"Chain shell commands instead of asking the user to run them",
+		SHELL_SESSION_ENV_GUIDELINE,
+		"Chain commands yourself.",
 		// Without this the shell reports the printer's exit code: `pnpm test | tail -50` exits 0
 		// because `tail` did, and the failure disappears from both the status and the digest. No
 		// pipefail countermeasure: asserting the exit status of each stage (`$?` / `PIPESTATUS`) makes
 		// the shell, not the test runner, exit non-zero, and the digest then reads the failures as prose.
-		"Never pipe a command whose exit status matters into `tail`/`head`/`grep`: the pipeline reports the last command's status, so a failed test looks like a pass. Output is already truncated to its tail.",
+		"Never pipe to tail/head/grep when exit status matters. Output is already tailed.",
 	],
 } as const;
 
@@ -357,7 +359,7 @@ export function createShellToolDefinition(
 		// a shell-only build, which has no tool list in the system prompt. Keep it
 		// to what the call has to know: where it runs, what comes back, and how the
 		// output is bounded.
-		description: `Run a ${config.shellName} command in the cwd. Returns stdout and stderr, truncated to the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB; the full output is saved to a temp file.`,
+		description: `Run ${config.shellName} in cwd. Stdout/stderr tail: ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. Full log in a temp file if truncated.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,

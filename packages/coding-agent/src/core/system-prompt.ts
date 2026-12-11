@@ -118,11 +118,11 @@ function buildRules(
 
 	if (hasShell && !hasRead && !hasGrep && !hasFind && !hasLs) {
 		if (selectedTools.includes("bash") && selectedTools.includes("powershell")) {
-			addRule("Use bash or PowerShell for file operations like listing, searching, and finding files");
+			addRule("Use bash or PowerShell to list, search, and find files.");
 		} else if (selectedTools.includes("powershell")) {
-			addRule("Use PowerShell for file operations like listing, searching, and finding files");
+			addRule("Use PowerShell to list, search, and find files.");
 		} else {
-			addRule("Use bash for file operations like ls, rg, find");
+			addRule("Use bash for file operations (ls, rg, find).");
 		}
 	} else if (hasRead || hasGrep || hasFind || hasLs) {
 		// The dedicated tools exist, so name them: without this the model keeps
@@ -130,14 +130,14 @@ function buildRules(
 		// and loses gitignore handling, truncation notices, and stable line numbers.
 		const preferred: string[] = [];
 		if (hasRead) preferred.push("read for file contents");
-		if (hasGrep) preferred.push("grep for searching file contents");
-		if (hasFind) preferred.push("find for locating files by name");
-		if (hasLs) preferred.push("ls for listing directories");
+		if (hasGrep) preferred.push("grep for content search");
+		if (hasFind) preferred.push("find for filenames");
+		if (hasLs) preferred.push("ls for directories");
 		// `rg`, `fd`, `cat`, `sed`, and `grep` keep their non-read uses (package
 		// scripts, pipes, process output), so this is a preference, not a ban.
 		if (preferred.length > 0) {
 			addRule(
-				`Prefer ${preferred.join(", ")} over shell equivalents (cat, head, tail, sed -n, grep, rg, find, fd); the shell runs programs, not file inspection`,
+				`Prefer ${preferred.join(", ")} over shell equivalents (cat, head, tail, sed -n, grep, rg, find, fd). Use the shell to run programs.`,
 			);
 		}
 	}
@@ -183,19 +183,18 @@ function buildSystemPromptSections(input: BuildSystemPromptOptions): SystemPromp
 		// already carries the description and schema. Listing it again, restating
 		// the truncation behavior, and pointing at docs and examples the build does
 		// not ship would cost more prompt than the tool itself.
-		promptSections.preamble =
-			"You are an expert coding assistant operating inside nanopi, a coding agent harness. You work through the shell tool.";
+		promptSections.preamble = "You are an expert nanopi coding assistant. Use the shell tool.";
 		promptSections.rules = buildRules(declaredTools, toolGuidelines, promptGuidelines);
 		appendGuidelineSections(promptSections, guidelineSections);
 		// The sections filled below (addendum, project context, skills, cwd, custom
 		// sections) apply to both preambles, so the shell-only branch only differs in
 		// what it leaves out: the tool list and the docs section.
 	} else {
-		promptSections.preamble = "You are an expert coding assistant operating inside nanopi, a coding agent harness.";
+		promptSections.preamble = "You are an expert nanopi coding assistant.";
 		const visibleTools = declaredTools.filter((name) => !!toolSnippets[name]);
 		const tools =
 			visibleTools.length > 0 ? visibleTools.map((name) => `- ${name}: ${toolSnippets[name]}`).join("\n") : "(none)";
-		promptSections.tools = `${tools}\n\nMore tools may be registered by the project.`;
+		promptSections.tools = `${tools}\n\nProjects may register more tools.`;
 		promptSections.rules = buildRules(declaredTools, toolGuidelines, promptGuidelines);
 		appendGuidelineSections(promptSections, guidelineSections);
 		// A flavor that drops the docs and examples trees has no files to point

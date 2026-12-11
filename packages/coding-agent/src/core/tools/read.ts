@@ -18,12 +18,10 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
 const readSchema = Type.Object({
-	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
-	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
-	limit: Type.Optional(Type.Number({ description: "Maximum number of lines to read" })),
-	full: Type.Optional(
-		Type.Boolean({ description: "Force the full text even if this file was already read unchanged." }),
-	),
+	path: Type.String({ description: "Relative or absolute file path" }),
+	offset: Type.Optional(Type.Number({ description: "Start line (1-based)" })),
+	limit: Type.Optional(Type.Number({ description: "Max lines" })),
+	full: Type.Optional(Type.Boolean({ description: "Return text even if unchanged" })),
 });
 
 export const readToolSystemPromptContribution = {
@@ -164,7 +162,7 @@ export function createReadToolDefinition(
 	return {
 		name: "read",
 		label: "read",
-		description: `Read a file. Text is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB; page large files with offset/limit. Images (jpg, png, gif, webp, bmp) are sent as attachments.`,
+		description: `Read text (up to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB, page with offset/limit) or attach images (jpg, png, gif, webp, bmp).`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,

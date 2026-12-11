@@ -10,13 +10,13 @@ import { writeRenderers } from "./renderers/write.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
 const writeSchema = Type.Object({
-	path: Type.String({ description: "Path to the file to write (relative or absolute)" }),
-	content: Type.String({ description: "Content to write to the file" }),
+	path: Type.String({ description: "Relative or absolute file path" }),
+	content: Type.String({ description: "Full file content" }),
 });
 
 export const writeToolSystemPromptContribution = {
 	snippet: "Create or overwrite files",
-	guidelines: ["Use write only for new files or complete rewrites."],
+	guidelines: ["Use write only for new files or full rewrites."],
 } as const;
 
 export type WriteToolInput = Static<typeof writeSchema>;
@@ -50,7 +50,7 @@ export function createWriteToolDefinition(
 	return {
 		name: "write",
 		label: "write",
-		description: "Write content to a file, creating parent directories; overwrites an existing file.",
+		description: "Create or overwrite a file. Creates parent directories.",
 		promptSnippet: writeToolSystemPromptContribution.snippet,
 		promptGuidelines: [...writeToolSystemPromptContribution.guidelines],
 		parameters: writeSchema,

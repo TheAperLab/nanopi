@@ -60,6 +60,7 @@ describe("task network: prompt surface of a request", () => {
 
 		const toolList = head.sections?.tools ?? "";
 		for (const name of harness.session.getActiveToolNames()) expect(toolList).toContain(`- ${name}:`);
+		expect(head.sections?.rules).toContain("Batch disjoint edits in one call per file.");
 		expect(head.sections?.cwd).toContain(harness.tempDir.replace(/\\/g, "/"));
 	});
 
@@ -104,7 +105,7 @@ describe("task network: prompt surface of a request", () => {
 		expect(declaredNames).not.toContain("edit");
 		expect(head.sections?.tools).toContain("file_edit");
 		expect(head.sections?.tools).not.toContain("- edit:");
-		expect(head.sections?.rules).not.toContain("Batch separate locations in one file into one edit call");
+		expect(head.sections?.rules).not.toContain("Batch disjoint edits in one call per file.");
 		expect(harness.session.systemPrompt).not.toContain("- edit:");
 	});
 

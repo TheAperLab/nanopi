@@ -44,6 +44,7 @@
 - Compaction preparation indexes context edits once. Request preparation only counts token growth for messages a hook adds, removes, or replaces.
 - The webui locates saved sessions by their JSONL headers instead of scanning every transcript. Short IDs still resolve only when unambiguous.
 - Successful Bash build and test commands can return a shorter model-facing tail with a path to the full log. Standalone compaction previews large tool arguments and references the original session entries.
+- Shortened the default prompt and built-in tool descriptions. The full built-in tool sets measure 243 tokens for `minimal` and 997 for `base`, including the system prompt.
 
 ### Fixed
 
