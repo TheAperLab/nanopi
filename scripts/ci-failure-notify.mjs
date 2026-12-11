@@ -52,7 +52,16 @@ const marker = `<!-- ci-failure ${sha} -->`;
 // 同一次 PR 操作的 pull_request 构建：按事件 + SHA 找，PR 号再从 eventUrl 确认。
 let prBuild = null;
 try {
-	const page = api("build", "get-build-logs", ["--repo", repo, "--event", "pull_request", "--sha", sha, "--page-size", "100"]);
+	const page = api("build", "get-build-logs", [
+		"--repo",
+		repo,
+		"--event",
+		"pull_request",
+		"--sha",
+		sha,
+		"--page-size",
+		"100",
+	]);
 	const rows = page?.data ?? page ?? [];
 	prBuild = rows.find((row) => String(row.eventUrl ?? "").endsWith(`/-/pulls/${iid}`)) ?? null;
 } catch (error) {
@@ -99,15 +108,7 @@ const body = [
 ].join("\n");
 
 try {
-	api("pulls", "post-pull-comment", [
-		"--repo",
-		repo,
-		"--number",
-		iid,
-		"--work-mode",
-		"--body-file",
-		writeBody(body),
-	]);
+	api("pulls", "post-pull-comment", ["--repo", repo, "--number", iid, "--work-mode", "--body-file", writeBody(body)]);
 	console.log(`mentioned @${author} with work mode on PR ${iid}`);
 } catch (error) {
 	console.log(`cannot mention PR author (${error.message.split("\n")[0]})`);

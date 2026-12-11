@@ -4,8 +4,8 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 // 脚本挂在 pull_request.target 的 endStages：只在 check 红时按提交找同一次 PR 构建、
 // 停 review、@ 作者（带工作模式）。用假 cnb 记录调用，断言判定与参数不偏。
@@ -142,7 +142,10 @@ test("the same commit is not notified twice", async (t) => {
 	const result = run();
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /already notified/);
-	assert.equal(calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"), false);
+	assert.equal(
+		calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"),
+		false,
+	);
 });
 
 test("a non-target event does nothing", async (t) => {
