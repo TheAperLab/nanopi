@@ -295,6 +295,10 @@ export interface SubagentJob {
 	recentActivities?: readonly string[];
 }
 
+export function isActiveSubagent(job: SubagentJob): boolean {
+	return job.status === "running" || job.status === "queued";
+}
+
 export interface SessionMessage {
 	role: "system" | "user" | "assistant" | "tool" | "subagent";
 	content: string;
@@ -664,8 +668,12 @@ export interface ActiveTurn {
 	started_at: number;
 }
 
-/** `/chat/active` includes all turns, plus the requested session's open cards. */
-export type ChatActiveEntry = ActiveTurn | { user_input: UserInputRequestEvent } | { permission: PermissionRequestEvent };
+/** `/chat/active` includes all turns and the requested session's cards and subagent jobs. */
+export type ChatActiveEntry =
+	| ActiveTurn
+	| { user_input: UserInputRequestEvent }
+	| { permission: PermissionRequestEvent }
+	| { session_id: string; subagents: SubagentJob[] };
 
 export function activeTurns(entries: ChatActiveEntry[]): ActiveTurn[] {
 	return entries.filter((entry): entry is ActiveTurn => "turn_id" in entry);
@@ -680,6 +688,12 @@ export function pendingUserInput(entries: ChatActiveEntry[], sessionId: string |
 export function pendingPermission(entries: ChatActiveEntry[], sessionId: string | null): PermissionRequestEvent | undefined {
 	for (const entry of entries) {
 		if ("permission" in entry && entry.permission.session_id === sessionId) return entry.permission;
+	}
+}
+
+export function sessionSubagents(entries: ChatActiveEntry[], sessionId: string | null): SubagentJob[] | undefined {
+	for (const entry of entries) {
+		if ("subagents" in entry && entry.session_id === sessionId) return entry.subagents;
 	}
 }
 
@@ -699,6 +713,9 @@ export async function getChatActive({
 	if (!Array.isArray(body)) return [];
 	return body.filter((item): item is ChatActiveEntry => {
 		if (typeof item !== "object" || item === null) return false;
+		if ("subagents" in item) {
+			return sessionId !== undefined && "session_id" in item && item.session_id === sessionId && Array.isArray(item.subagents);
+		}
 		if ("user_input" in item || "permission" in item) {
 			const request = ("user_input" in item ? item.user_input : item.permission) as CardIdentity | null;
 			return (

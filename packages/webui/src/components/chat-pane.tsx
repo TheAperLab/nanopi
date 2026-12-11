@@ -7,16 +7,17 @@ import { MessageItem } from "@/components/message-item";
 import { PermissionCard } from "@/components/permission-card";
 import { PlanCard } from "@/components/plan-card";
 import { UserInputCard } from "@/components/user-input-card";
-import type {
-	ApprovalMode,
-	ContextSegment,
-	ImageData,
-	ModelInfo,
-	PlanItem,
-	SessionStats,
-	SubagentJob,
-	UserInputRequestEvent,
-	UserInputResponse,
+import {
+	type ApprovalMode,
+	type ContextSegment,
+	type ImageData,
+	type ModelInfo,
+	type PlanItem,
+	type SessionStats,
+	type SubagentJob,
+	type UserInputRequestEvent,
+	type UserInputResponse,
+	isActiveSubagent,
 } from "@/lib/api";
 import type { TextAttachment } from "@/lib/attachments";
 import { type Poem, randomPoem } from "@/lib/greeting";
@@ -514,56 +515,46 @@ function Welcome({
  * that finished does not sit in the composer dock forever.
  */
 export function SubagentCard({ jobs }: { jobs: SubagentJob[] }) {
-	const [reopened, setReopened] = useState(false);
-	const active = jobs.filter((job) => job.status === "running" || job.status === "queued");
 	if (jobs.length === 0) return null;
-	const collapsed = active.length === 0 && !reopened;
+	const active = jobs.filter(isActiveSubagent);
+	const completed = jobs.filter((job) => job.status === "completed").length;
 
 	return (
 		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
-			<div className="rounded-2xl border border-border bg-card p-3.5">
-				<button
-					type="button"
-					onClick={() => setReopened((value) => !value)}
-					aria-expanded={!collapsed}
-					className="flex w-full items-center gap-2 text-left text-control text-cop-title"
-				>
+			<details open={active.length > 0} className="group rounded-2xl border border-border bg-card px-3.5">
+				<summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-control text-cop-title [&::-webkit-details-marker]:hidden">
 					{active.length > 0 ? (
 						<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" />
 					) : null}
 					<span className="min-w-0 flex-1 truncate">
-						{t("子代理")} {active.length > 0 ? active.map((job) => job.scope).join(" · ") : `${jobs.length} ${t("个任务已完成")}`}
+						{t("子代理")} {active.length > 0 ? active.map((job) => job.scope || job.id).join(" · ") : `${completed}/${jobs.length} ${t("个任务成功")}`}
 					</span>
-					<ChevronRight className={cn("size-4 shrink-0 transition-transform", !collapsed && "rotate-90")} strokeWidth={1.75} />
-				</button>
-				{!collapsed ? (
-					<div className="mt-2 space-y-1">
-						{jobs.map((job) => (
-							<div key={job.id} className="rounded-xl bg-muted px-3 py-2">
-								<div className="flex items-center gap-2 text-caption text-muted-foreground">
-									<span className="font-mono">{job.id}</span>
-									<span>{job.status}</span>
-									{job.elapsed ? <span>{job.elapsed}</span> : null}
-									{job.toolUses !== undefined ? <span>{job.toolUses} tools</span> : null}
-								</div>
-								<p className="mt-1 text-control text-foreground whitespace-pre-wrap break-words">
-									{job.scope}
-								</p>
-								{job.recentActivities?.length ? (
-									<p className="mt-1 text-caption text-muted-foreground whitespace-pre-wrap break-words">
-										{job.recentActivities.at(-1)}
-									</p>
-								) : null}
-								{job.report ? (
-									<pre className="mt-1 max-h-48 overflow-auto text-caption leading-[1.6] text-muted-foreground whitespace-pre-wrap break-words">
-										{job.report}
-									</pre>
-								) : null}
+					<ChevronRight className="size-4 shrink-0 transition-transform group-open:rotate-90" strokeWidth={1.75} />
+				</summary>
+				<div className="max-h-[min(18rem,calc(var(--app-height,100dvh)*0.3))] space-y-1 overflow-y-auto overscroll-y-contain pb-3.5">
+					{jobs.map((job) => (
+						<div key={job.id} className="rounded-xl bg-muted px-3 py-2">
+							<div className="flex items-center gap-2 text-caption text-muted-foreground">
+								<span className="font-mono">{job.id}</span>
+								<span>{job.status}</span>
+								{job.elapsed ? <span>{job.elapsed}</span> : null}
+								{job.toolUses !== undefined ? <span>{job.toolUses} tools</span> : null}
 							</div>
-						))}
-					</div>
-				) : null}
-			</div>
+							<p className="mt-1 text-control text-foreground whitespace-pre-wrap break-words">{job.scope}</p>
+							{job.recentActivities?.length ? (
+								<p className="mt-1 text-caption text-muted-foreground whitespace-pre-wrap break-words">
+									{job.recentActivities.at(-1)}
+								</p>
+							) : null}
+							{job.report ? (
+								<pre className="mt-1 max-h-48 overflow-auto text-caption leading-[1.6] text-muted-foreground whitespace-pre-wrap break-words">
+									{job.report}
+								</pre>
+							) : null}
+						</div>
+					))}
+				</div>
+			</details>
 		</div>
 	);
 }

@@ -191,7 +191,7 @@ interface WebuiSessionMeta {
 /**
  * One subagent job as the browser sees it. Progress and completion reports ride
  * the widget channel `pi-subagent-mini` already writes; webui has no terminal
- * widget, so it forwards the same snapshots over the turn's SSE stream.
+ * widget, so it exposes the snapshots through SSE and `/chat/active`.
  */
 export interface WebuiSubagentJob {
 	id: string;
@@ -890,6 +890,18 @@ function subagentJobOf(job: SubagentViewEntry): WebuiSubagentJob {
 		...(job.tokens !== undefined ? { tokens: job.tokens } : {}),
 		...(job.recentActivities !== undefined ? { recentActivities: job.recentActivities } : {}),
 	};
+}
+
+/** Subscribing replays the current snapshot synchronously. */
+function readSubagentJobs(session: AgentSession): readonly SubagentViewEntry[] {
+	let jobs: readonly SubagentViewEntry[] = [];
+	session.moduleRegistry
+		.getUIContext()
+		.channel(SUBAGENT_VIEW_CHANNEL)
+		.subscribe((content) => {
+			jobs = content?.jobs ?? [];
+		})();
+	return jobs;
 }
 
 /** `subagent-complete` custom messages are the reports a job actually delivered. */
@@ -1618,15 +1630,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					continue;
 				const cards = pendingCards(id);
 				if (cards.user_input || cards.permission) continue;
-				let hasSubagents = false;
-				// Subscribing replays the channel's current snapshot synchronously.
-				session.moduleRegistry
-					.getUIContext()
-					.channel(SUBAGENT_VIEW_CHANNEL)
-					.subscribe((content) => {
-						hasSubagents =
-							content?.jobs.some((job) => ["queued", "blocked", "running"].includes(job.status)) ?? false;
-					})();
+				const hasSubagents = readSubagentJobs(session).some((job) =>
+					["queued", "blocked", "running"].includes(job.status),
+				);
 				if (hasSubagents) continue;
 				// Keep the entry discoverable during shutdown so a new writer waits for it.
 				entry.closing = entry.opened
@@ -2950,15 +2956,27 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// one) any other way, and a client that sends no `wait_s` keeps the
 			// one-shot behaviour.
 			//
-			// Only the requested session's cards appear here, including those raised
-			// between turns or when no browser was reading SSE.
+			// Cards and subagent jobs belong to the requested session, even between
+			// turns. Read the open runtime without extending its idle lifetime.
 			const sessionId = url.searchParams.get("session_id");
 			const snapshot = () => {
 				const cards = sessionId ? pendingCards(sessionId) : {};
+				const entry = sessionId ? sessionRuntimes.get(sessionId) : undefined;
+				const launchSession = runtime.session;
+				const owner =
+					sessionId === launchSession.sessionId
+						? launchSession
+						: entry?.closing
+							? undefined
+							: entry?.opened?.session;
+				const jobs = owner ? readSubagentJobs(owner) : [];
 				return [
 					...runningTurns.values(),
 					...(cards.user_input ? [{ user_input: cards.user_input }] : []),
 					...(cards.permission ? [{ permission: cards.permission }] : []),
+					...(owner && jobs.length > 0
+						? [{ session_id: owner.sessionId, subagents: jobs.map(subagentJobOf) }]
+						: []),
 				];
 			};
 			const waitSeconds = Math.min(Math.max(Number(url.searchParams.get("wait_s") ?? "0"), 0), 30);

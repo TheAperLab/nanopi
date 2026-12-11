@@ -207,6 +207,20 @@ describe("chat usage refresh", () => {
 });
 
 describe("following a running session", () => {
+	it("restores subagent progress without a parent turn and clears it on session switch (#978)", async () => {
+		const job = { id: "sa-1", status: "running", elapsed: "2s", scope: "review", detail: "", report: "" };
+		vi.mocked(api.getChatActive).mockResolvedValueOnce([{ session_id: detail.id, subagents: [job] }]);
+		await renderChat().loadSession(detail.id);
+		expect(renderChat().subagents).toEqual([job]);
+		expect(renderChat().streaming).toBe(false);
+		expect(api.attachChat).not.toHaveBeenCalled();
+
+		const otherId = "session-b";
+		vi.mocked(api.getSession).mockResolvedValueOnce({ ...detail, id: otherId });
+		await renderChat().loadSession(otherId);
+		expect(renderChat().subagents).toEqual([]);
+	});
+
 	it("shows history and streamed text before the follow request settles (#938)", async () => {
 		const attached = Promise.withResolvers<void>();
 		const settled = Promise.withResolvers<void>();

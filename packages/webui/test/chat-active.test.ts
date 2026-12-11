@@ -8,6 +8,7 @@ import {
 	pendingPermission,
 	pendingUserInput,
 	respondPermission,
+	sessionSubagents,
 } from "@/lib/api";
 
 const turn = { session_id: "s1", turn_id: "t1", started_at: 1 };
@@ -52,6 +53,18 @@ describe("chat active entries", () => {
 		vi.stubGlobal("fetch", fetch);
 		await expect(getChatActive({ sessionId: "s2", waitSeconds: 30 })).resolves.toEqual([turn, { permission }]);
 		expect(fetch).toHaveBeenCalledWith("/chat/active?wait_s=30&session_id=s2", expect.anything());
+		await expect(getChatActive()).resolves.toEqual([turn]);
+	});
+
+	it("keeps a subagent snapshot scoped to its session (#978)", async () => {
+		const job = { id: "sa-1", status: "running", elapsed: "2s", scope: "review", detail: "", report: "" };
+		const snapshot = { session_id: "s1", subagents: [job] };
+		vi.stubGlobal("fetch", vi.fn(async () => Response.json([...entries, snapshot])));
+		const scoped = await getChatActive({ sessionId: "s1" });
+		expect(activeTurns(scoped)).toEqual([turn]);
+		expect(sessionSubagents(scoped, "s1")).toEqual([job]);
+		expect(sessionSubagents(scoped, "s2")).toBeUndefined();
+		await expect(getChatActive({ sessionId: "s2" })).resolves.toEqual([turn, { permission }]);
 		await expect(getChatActive()).resolves.toEqual([turn]);
 	});
 

@@ -713,21 +713,31 @@ describe("idle WebUI session runtimes", () => {
 		const session = pooledSessions()[0];
 		if (!session) throw new Error("pooled session did not bind");
 		const channel = session.moduleRegistry.getUIContext().channel(SUBAGENT_VIEW_CHANNEL);
+		const job = { id: "job", status: "blocked", elapsed: "", scope: "test", detail: "", report: "" };
 		channel.update({
 			label: "subagent views",
 			kind: "view",
-			jobs: [{ id: "job", status: "blocked", elapsed: "", scope: "test", detail: "", report: "" }],
+			jobs: [job],
 		});
 		await api("/chat/stop-all", { method: "POST" });
 		await running.text();
 		await delay(450);
 		expect(close).not.toHaveBeenCalled();
+		// #978: reloading a pooled session between turns still shows its jobs.
+		expect((await api(`/chat/active?session_id=${id}`)).body).toEqual([{ session_id: id, subagents: [job] }]);
 		channel.update(undefined);
 		await disposed.promise;
 		faux.setResponses([fauxAssistantMessage("after eviction")]);
 		const resumed = await openTurn({ message: "resume", session_id: id });
 		expect(resumed.status).toBe(200);
-		expect(await resumed.text()).toContain("after eviction");
+		const reply = (await resumed.text())
+			.split("\n")
+			.filter((line) => line.startsWith("data: "))
+			.map((line) => JSON.parse(line.slice("data: ".length)) as { type: string; content?: string })
+			.filter((event) => event.type === "text")
+			.map((event) => event.content)
+			.join("");
+		expect(reply).toBe("after eviction");
 		expect(pooledSessions()).toHaveLength(2);
 		const detail = await api(`/projects/fixture/sessions/${id}`);
 		expect(detail.body.messages).toEqual(

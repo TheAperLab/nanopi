@@ -23,6 +23,7 @@
 - Opening an existing session shows its thinking blocks again. A tab that opens a running session shows the history and displays new text as it arrives (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938)).
 - Starting a chat in another tab no longer stops the session that was already replying. Session links use full IDs to distinguish chats created moments apart.
 - Saved sessions can be renamed without resuming them. Selecting a skill inserts its `/skill:name` command, and the code block copy button shows its translated label.
+- Subagent progress survives a reload between parent turns. The progress card can be collapsed while jobs run, counts successful jobs accurately, and scrolls within the mobile viewport.
 
 ## [20261128]
 

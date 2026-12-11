@@ -112,15 +112,17 @@ export function AppClient() {
 		};
 	}, []);
 
+	const restoreThinkingLevel = useCallback((level: string | undefined) => {
+		if (level) setEffort(level);
+	}, []);
+
 	const chat = useChat({
 		projectHash,
 		workingDir,
 		provider,
 		onSessionsChanged: refreshSessions,
 		onTurnDone: notifyTurnDone,
-		onThinkingLevel: (level) => {
-			if (level) setEffort(level);
-		},
+		onThinkingLevel: restoreThinkingLevel,
 	});
 
 	// Boot: project + model catalog.
@@ -235,7 +237,6 @@ export function AppClient() {
 		return () => {
 			cancelled = true;
 		};
-		// chat.loadSession is stable enough for the one-shot URL restore.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [projectHash]);
 
@@ -243,8 +244,7 @@ export function AppClient() {
 		if (!pendingSession || !projectHash) return;
 		setPendingSession(null);
 		void chat.loadSession(pendingSession);
-		// chat.loadSession is intentionally excluded: it changes every render,
-		// and this effect must fire once per pending session.
+		// Run once per pending session.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [pendingSession, projectHash]);
 

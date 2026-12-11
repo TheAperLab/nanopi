@@ -282,7 +282,7 @@ const EN: Record<string, string> = {
 	"上下文压缩过，会话累计无法从记录重建":
 		"The context was compacted, so the session total cannot be rebuilt from the transcript",
 	"子代理": "Agents",
-	"个任务已完成": "jobs finished",
+	"个任务成功": "jobs succeeded",
 };
 
 export function t(zh: string): string {

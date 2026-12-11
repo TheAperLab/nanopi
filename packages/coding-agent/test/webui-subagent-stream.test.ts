@@ -114,6 +114,30 @@ afterEach(() => {
 });
 
 describe("webui subagent snapshots", () => {
+	it("returns current subagent jobs for an idle parent session (#978)", async () => {
+		if (!runtime) throw new Error("missing webui fixture");
+		const sessionId = runtime.session.sessionId;
+		const channel = runtime.session.moduleRegistry.getUIContext().channel(SUBAGENT_VIEW_CHANNEL);
+		const job = { id: "sa-1", status: "running", elapsed: "2s", scope: "review", detail: "", report: "" };
+		const active = async (id?: string) => {
+			const query = id ? `?session_id=${encodeURIComponent(id)}` : "";
+			const response = await fetch(`${base}/chat/active${query}`, { headers: { authorization: `Bearer ${token}` } });
+			expect(response.status).toBe(200);
+			return response.json();
+		};
+
+		channel.update({ label: "subagent views", kind: "view", jobs: [job] });
+		expect(await active(sessionId)).toEqual([{ session_id: sessionId, subagents: [job] }]);
+		expect(await active("another-session")).toEqual([]);
+		expect(await active()).toEqual([]);
+
+		const failed = { ...job, status: "failed", elapsed: "4s", report: "fixture error" };
+		channel.update({ label: "subagent views", kind: "view", jobs: [failed] });
+		expect(await active(sessionId)).toEqual([{ session_id: sessionId, subagents: [failed] }]);
+		channel.update(undefined);
+		expect(await active(sessionId)).toEqual([]);
+	});
+
 	it("streams subagent snapshots and live usage without sending messages again", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([fauxAssistantMessage("done")]);

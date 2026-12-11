@@ -21,10 +21,12 @@ import {
 	createSession,
 	getChatActive,
 	getSession,
+	isActiveSubagent,
 	pendingPermission,
 	pendingUserInput,
 	postChatUserInput,
 	respondPermission,
+	sessionSubagents,
 	setApprovalMode as putApprovalMode,
 	stopChat,
 	streamApprovalMode,
@@ -391,9 +393,11 @@ export function useChat({
 		if (alias) void stopChat(owner ?? "", alias).catch(() => {});
 	}, []);
 
-	const syncCards = useCallback((entries: ChatActiveEntry[], id: string | null) => {
+	const syncSessionActivity = useCallback((entries: ChatActiveEntry[], id: string | null) => {
 		const asked = pendingUserInput(entries, id);
 		const gated = pendingPermission(entries, id);
+		const jobs = sessionSubagents(entries, id);
+		setSubagents((current) => jobs ?? (current.length > 0 ? [] : current));
 		setUserInput((current) =>
 			asked && current?.request_id === asked.request_id ? current : (asked ?? null),
 		);
@@ -402,7 +406,7 @@ export function useChat({
 			if (current?.requestId === gated.request_id && current.explaining === (gated.explaining === true)) return current;
 			return permissionCard(gated);
 		});
-		return asked !== undefined || gated !== undefined;
+		return asked !== undefined || gated !== undefined || (jobs?.some(isActiveSubagent) ?? false);
 	}, []);
 
 	const loadSession = useCallback(
@@ -415,7 +419,7 @@ export function useChat({
 			setPermission(null);
 			setUserInput(null);
 			setPlan([]);
-			setSubagents([]);
+			if (sessionIdRef.current !== id) setSubagents([]);
 			setError(null);
 			setLastCost(null);
 			artifactRef.current = null;
@@ -429,7 +433,7 @@ export function useChat({
 				]);
 				if (generationRef.current !== generation) return;
 				setCurrentSession(detail.id);
-				syncCards(entries, detail.id);
+			syncSessionActivity(entries, detail.id);
 				setMessages(fromSessionMessages(detail.messages));
 				setStats(detail.stats);
 				setStatsUnavailable(detail.stats_unavailable);
@@ -486,7 +490,7 @@ export function useChat({
 				if (generationRef.current === generation) setLoading(false);
 			}
 		},
-		[projectHash, setCurrentSession, detachStream, onThinkingLevel, syncCards],
+		[projectHash, setCurrentSession, detachStream, onThinkingLevel, syncSessionActivity],
 	);
 
 	const newSession = useCallback(() => {
@@ -847,7 +851,7 @@ export function useChat({
 	 * session reload is what turns a settled turn into what the user sees. While a
 	 * local turn streams, its own SSE handler already updates the view.
 	 *
-	 * The poll also restores this session's cards, including ones raised without an SSE reader.
+	 * The poll also keeps this session's cards and subagent progress current between turns.
 	 */
 	const backgroundWatchRef = useRef<{ busy: boolean; generation: number }>({ busy: false, generation: -1 });
 	useEffect(() => {
@@ -855,6 +859,7 @@ export function useChat({
 			backgroundWatchRef.current = { busy: false, generation: generationRef.current };
 			return;
 		}
+		if (loading) return;
 		let cancelled = false;
 		let timer: number | undefined;
 		const controller = new AbortController();
@@ -862,7 +867,6 @@ export function useChat({
 		const tick = () => {
 			const generation = generationRef.current;
 			const request = getChatActive({ waitSeconds, signal: controller.signal, sessionId: sessionId ?? undefined });
-			waitSeconds = BACKGROUND_WAIT_SECONDS;
 			void request
 				.then((entries) => {
 					if (
@@ -884,8 +888,8 @@ export function useChat({
 						busy: active,
 						generation: active ? generationRef.current : backgroundWatchRef.current.generation,
 					};
-					// Check promptly for a card answered in another tab between polls.
-					if (syncCards(entries, mine)) waitSeconds = 0;
+					// Refresh promptly while there is a pending card or an active job.
+					waitSeconds = syncSessionActivity(entries, mine) ? 0 : BACKGROUND_WAIT_SECONDS;
 				})
 				.catch(() => {
 					/* a watch that drops is not worth a banner; the next one re-establishes it */
@@ -900,7 +904,7 @@ export function useChat({
 			controller.abort();
 			if (timer !== undefined) window.clearTimeout(timer);
 		};
-	}, [streaming, sessionId, loadSession, onSessionsChanged, syncCards]);
+	}, [streaming, loading, sessionId, loadSession, onSessionsChanged, syncSessionActivity]);
 
 	/**
 	 * Stop this tab's turn, and only this tab's: the daemon matches the request id
