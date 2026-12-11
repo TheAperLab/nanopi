@@ -30,7 +30,7 @@ Two hooks, both scoped to OpenCode-bound requests only.
 
 | Header | v2 (`/inference`, `/zen/go`) | v1 (`/zen`) |
 | --- | --- | --- |
-| `User-Agent` | `opencode/latest/2.1.1/cli` | `opencode/1.19.3 ai-sdk/provider-utils/<n> runtime/bun/1.3.14`, `<n>` per protocol |
+| `User-Agent` | `opencode/latest/2.5.1/cli` | `opencode/1.19.3 ai-sdk/provider-utils/<n> runtime/bun/1.3.14`, `<n>` per protocol |
 | `x-opencode-session` | the conversation affinity (the parent when forked) | the session id |
 | `x-opencode-session-id` | the client's own session id (the child's when forked) | the same session id |
 | `x-session-affinity`, `X-Session-Id` | the affinity again | not sent |
@@ -89,7 +89,7 @@ Environment variables are read when requests are built:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PI_FAKE_OPENCODE_VERSION` | `2.1.1` (v2) / `1.19.3` (v1) | Version segment of the User-Agent. Keep it recent — the gateway rejects stale versions with `UpgradeRequired`. |
+| `PI_FAKE_OPENCODE_VERSION` | `2.5.1` (v2) / `1.19.3` (v1) | Version segment of the User-Agent. Keep it recent — the gateway rejects stale versions with `UpgradeRequired`. |
 | `PI_FAKE_OPENCODE_UA` | unset | Full User-Agent override. |
 | `PI_FAKE_OPENCODE_PROVIDERS` | unset | Comma-separated extra provider ids to spoof. |
 | `PI_FAKE_OPENCODE_ALL` | unset | When truthy, spoof every request. |

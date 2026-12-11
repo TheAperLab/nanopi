@@ -21,7 +21,7 @@
  *
  * Identity headers set here (mirroring each lane's own request path):
  *
- *   User-Agent:             opencode/latest/2.1.1/cli            (v2)
+ *   User-Agent:             opencode/latest/{v}/cli              (v2)
  *                           opencode/1.19.3 ai-sdk/… runtime/bun/…  (v1, per api)
  *   x-opencode-session:     conversation affinity, parent when forked
  *   x-opencode-session-id:  the client's own session (the child's)
