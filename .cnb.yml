@@ -189,7 +189,9 @@ $:
               评审结论必须用 cnb pulls submit-review 提交；仅发评论不算完成。
     # PR 的构建/检查/测试（#1065）。与上面的自动审查同属 pull_request 事件，
     # 两条流水线并行跑在同一个构建号下；check 红了由其 endStages 报出来，
-    # 通知和终止 review 交给可信的 pull_request.target（见下方同名 job）。
+    # @ 作者通知交给可信的 pull_request.target（见下方同名 job）。不在通知脚本里
+    # 停 review：stop-build 只接受 --sn，停的是整个构建号，会把失败的 check 一起
+    # 取消成 cancel，抹掉 error 红信号。
     # 4c8g：runner.cpus: 4（内存 = 核数 × 2 GiB）。这里不能沿用 NPC 事件的 2c4g：
     # 整条 `pnpm run check` 在本机峰值约 3.8 GiB，CNB 的 2c4g 容器跑到 typecheck 时
     # 被 OOM kill（退出码 137，见 #1074）；4c8g 给出必要余量，同时显式写默认架构，
@@ -242,10 +244,11 @@ $:
       docker:
         image: node:24
       stages:
-        # pull_request.target 是可信事件，CNB_TOKEN 带 repo-cnb-trigger:rw，
-        # 能停掉同一次 PR 操作里并行跑的 review pipeline；不可信的 pull_request
-        # 拿不到这个权限，CNB_TOKEN_SCOPE 声明也改不动临时令牌。
-        # 脚本按 CNB_PULL_REQUEST_SHA 找对应构建，按提交去重，2c4g 跑。
+        # pull_request.target 是可信事件，CNB_TOKEN 自带 repo-cnb-history:r /
+        # repo-cnb-detail:r，能读构建历史与状态；CNB_TOKEN_SCOPE 声明改不动临时令牌，
+        # 所以不在这里申请 scope。脚本按 CNB_PULL_REQUEST_SHA 找对应构建，从
+        # pipelinesStatus 里按 name=check 判定成败，按提交去重；不停构建，避免把
+        # error 改成 cancel。
         - name: notify-pr-failure
           allowFailure: true
           script: |

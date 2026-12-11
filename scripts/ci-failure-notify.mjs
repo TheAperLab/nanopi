@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 
-// PR 的 check 流水线失败后，@ 作者（工作模式）并终止本轮自动 review。
+// PR 的 check 流水线失败后，@ 作者（工作模式）来修。
 //
 // Usage: node scripts/ci-failure-notify.mjs
 //
 // 为什么挂在 pull_request.target 而不是 pull_request：
-//   - check 跑在 pull_request（不可信事件），拿不到停构建所需的 repo-cnb-trigger:rw，
-//     CNB_TOKEN_SCOPE 声明改不动已下发的临时令牌；pull_request.target 是可信事件，
-//     有该权限。
+//   - pull_request.target 是可信事件，CNB_TOKEN 自带 repo-cnb-history:r /
+//     repo-cnb-detail:r，能读构建历史与状态；CNB_TOKEN_SCOPE 声明改不动已下发的
+//     临时令牌，所以不在这里申请 scope。
 //   - target 与 pull_request 由同一次 PR 操作触发，CNB_PULL_REQUEST_SHA 相同，
 //     据此能从构建历史里精确找到同一次操作的 pull_request 构建，不会误伤新提交。
 //
@@ -15,6 +15,10 @@
 // 与 check 所属的另一条构建无关（check 跑在 pull_request 事件下）。这里读同一次操作
 // 的 pull_request 构建的 pipelinesStatus，按 name === "check" 找那条流水线，用它的
 // status 判定。脚本终态一律以 0 退出，失败判定不影响构建结论。
+//
+// 不在这里停 review：cnb build stop-build 只接受 --sn，停的是整个构建号。check 与
+// review pr 并行跑在同一个构建号下，停构建会连刚判定失败的 check 一起取消，把 error
+// 改成 cancel，抹掉 CI 红信号；平台也没有按 pipeline id 停的接口。
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -89,25 +93,10 @@ try {
 	console.log(`cannot read PR comments (${error.message.split("\n")[0]}); skipping dedupe`);
 }
 
-// 停掉同一次操作里跑自动审查的那条 pipeline。构建整体状态此时未必是终态，
-// 按 stage 名（review pr）认，而不是按 pipeline 状态；stop-build 的 --sn 是构建号
-// （prBuild.sn），不是带 -001 后缀的流水线号。
-let stopped = 0;
-for (const pipeline of Object.values(pipelinesStatus)) {
-	const stages = pipeline?.stages ?? [];
-	if (!stages.some((stage) => stage?.name === "review pr") || !pipeline.id) continue;
-	try {
-		api("build", "stop-build", ["--repo", repo, "--sn", prBuild.sn]);
-		stopped += 1;
-	} catch (error) {
-		console.log(`cannot stop review pipeline (${error.message.split("\n")[0]})`);
-	}
-}
-
 // @ 作者并开工作模式：作者是 NPC 时，这是它拿到 repo-code:rw 推代码的前提；
 // 作者是人时这个标志无副作用。
 const body = [
-	`@${author} PR 的构建/检查/测试失败了，来修一下（已终止本轮 review）。`,
+	`@${author} PR 的构建/检查/测试失败了，来修一下。`,
 	"",
 	`- 提交：\`${sha}\``,
 	`- 构建链接：${prBuild?.buildLogUrl ?? "同一次 PR 操作的 pull_request 构建"}`,
@@ -130,4 +119,3 @@ try {
 	console.log(`cannot mention PR author (${error.message.split("\n")[0]})`);
 }
 
-console.log(`stopped ${stopped} review pipeline(s)`);
