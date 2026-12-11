@@ -724,9 +724,15 @@ describe("idle WebUI session runtimes", () => {
 		await delay(450);
 		expect(close).not.toHaveBeenCalled();
 		// #978: reloading a pooled session between turns still shows its jobs.
-		expect((await api(`/chat/active?session_id=${id}`)).body).toEqual([{ session_id: id, subagents: [job] }]);
+		const settlement = { session_id: id, settled_turn_revision: 1 };
+		expect((await api(`/chat/active?session_id=${id}`)).body).toEqual([
+			settlement,
+			{ session_id: id, subagents: [job] },
+		]);
 		channel.update(undefined);
 		await disposed.promise;
+		expect((await api(`/chat/active?session_id=${id}`)).body).toEqual([settlement]);
+		expect((await api("/chat/active")).body).toEqual([]);
 		faux.setResponses([fauxAssistantMessage("after eviction")]);
 		const resumed = await openTurn({ message: "resume", session_id: id });
 		expect(resumed.status).toBe(200);
@@ -740,6 +746,7 @@ describe("idle WebUI session runtimes", () => {
 		expect(reply).toBe("after eviction");
 		expect(pooledSessions()).toHaveLength(2);
 		const detail = await api(`/projects/fixture/sessions/${id}`);
+		expect(detail.body.settled_turn_revision).toBe(2);
 		expect(detail.body.messages).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({ role: "user", content: "before eviction" }),

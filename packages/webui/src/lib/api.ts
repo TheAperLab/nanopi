@@ -327,6 +327,8 @@ export interface SessionDetail {
 	created_at: number;
 	updated_at: number;
 	message_count: number;
+	/** Latest settled turn when the server began reading the transcript. */
+	settled_turn_revision?: number;
 	/** Thinking level recorded in the transcript; resumes with the session. */
 	thinking_level?: string;
 	messages: SessionMessage[];
@@ -633,12 +635,13 @@ export type SSEEvent =
 			tokens: unknown;
 			tool_calls: unknown;
 			session_id: string;
+			settled_turn_revision?: number;
 			stats?: TurnStats;
 			stop_reason?: string;
 			message?: string;
 			code?: number;
 	  }
-	| { type: "stopped" }
+	| { type: "stopped"; settled_turn_revision?: number }
 	/** Live session totals once the turn has settled, separate from per-turn cost. */
 	| { type: "session_usage"; stats?: SessionStats }
 	| { type: "error"; message: string; code?: number; retrying?: boolean }
@@ -668,11 +671,12 @@ export interface ActiveTurn {
 	started_at: number;
 }
 
-/** `/chat/active` includes all turns and the requested session's cards and subagent jobs. */
+/** Running turns and the requested session's settlement revision, cards, and subagent jobs. */
 export type ChatActiveEntry =
 	| ActiveTurn
 	| { user_input: UserInputRequestEvent }
 	| { permission: PermissionRequestEvent }
+	| { session_id: string; settled_turn_revision: number }
 	| { session_id: string; subagents: SubagentJob[] };
 
 export function activeTurns(entries: ChatActiveEntry[]): ActiveTurn[] {
@@ -713,8 +717,11 @@ export async function getChatActive({
 	if (!Array.isArray(body)) return [];
 	return body.filter((item): item is ChatActiveEntry => {
 		if (typeof item !== "object" || item === null) return false;
-		if ("subagents" in item) {
-			return sessionId !== undefined && "session_id" in item && item.session_id === sessionId && Array.isArray(item.subagents);
+		if ("subagents" in item || "settled_turn_revision" in item) {
+			if (sessionId === undefined || !("session_id" in item) || item.session_id !== sessionId) return false;
+			return "subagents" in item
+				? Array.isArray(item.subagents)
+				: typeof item.settled_turn_revision === "number" && Number.isSafeInteger(item.settled_turn_revision) && item.settled_turn_revision > 0;
 		}
 		if ("user_input" in item || "permission" in item) {
 			const request = ("user_input" in item ? item.user_input : item.permission) as CardIdentity | null;

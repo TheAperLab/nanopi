@@ -162,7 +162,13 @@ describe("webui subagent snapshots", () => {
 			stats: { input: recorded?.tokens.input, output: recorded?.tokens.output },
 		});
 		expect(usage).not.toHaveProperty("messages");
-		expect(events.slice(0, -1).some((event) => event.type === "done")).toBe(true);
+		// #978: a streaming tab can acknowledge the same revision that idle tabs poll.
+		expect(events.slice(0, -1)).toContainEqual(
+			expect.objectContaining({
+				type: "done",
+				settled_turn_revision: 1,
+			}),
+		);
 	}, 40_000);
 
 	it("streams a completion report as a message during the turn (#978)", async () => {

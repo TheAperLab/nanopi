@@ -56,11 +56,13 @@ describe("chat active entries", () => {
 		await expect(getChatActive()).resolves.toEqual([turn]);
 	});
 
-	it("keeps a subagent snapshot scoped to its session (#978)", async () => {
+	it("keeps subagent snapshots and settlement revisions scoped to their session (#978)", async () => {
 		const job = { id: "sa-1", status: "running", elapsed: "2s", scope: "review", detail: "", report: "" };
 		const snapshot = { session_id: "s1", subagents: [job] };
-		vi.stubGlobal("fetch", vi.fn(async () => Response.json([...entries, snapshot])));
+		const settlement = { session_id: "s1", settled_turn_revision: 1 };
+		vi.stubGlobal("fetch", vi.fn(async () => Response.json([...entries, snapshot, settlement])));
 		const scoped = await getChatActive({ sessionId: "s1" });
+		expect(scoped).toContainEqual(settlement);
 		expect(activeTurns(scoped)).toEqual([turn]);
 		expect(sessionSubagents(scoped, "s1")).toEqual([job]);
 		expect(sessionSubagents(scoped, "s2")).toBeUndefined();

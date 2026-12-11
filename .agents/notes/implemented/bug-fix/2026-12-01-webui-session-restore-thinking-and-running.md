@@ -78,8 +78,9 @@ and the post-turn session refresh stay consistent.
 - Benefit: reopened sessions render their real thinking blocks, and a tab
   opened mid-run shows the live answer as running with a working Stop button
   that detaches just that view.
-- Cost: `/chat/active` is now read on every `loadSession()` (one extra small
-  request); `GET /chat/attach` and the `reasoning` message field are new wire
+- Cost: opening a session reads `/chat/active` (one extra small request).
+  [Settlement refreshes](2026-12-11-webui-subagent-polling.md) read the transcript.
+  `GET /chat/attach` and the `reasoning` message field are new wire
   surface shared by the webui package and the webui daemon.
 - A follower that disconnects leaves the run to its owner; only `stop` /
   `stop-all` with the owning request id actually ends it.

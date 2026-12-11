@@ -373,6 +373,7 @@ export function useChat({
 	const requestIdRef = useRef<string | null>(null);
 	const sessionIdRef = useRef<string | null>(null);
 	const generationRef = useRef(0);
+	const loadedTurnRevisionRef = useRef(0);
 	const artifactRef = useRef<{ lang: string; buffer: string } | null>(null);
 	const setCurrentSession = useCallback((id: string | null) => {
 		sessionIdRef.current = id;
@@ -416,8 +417,10 @@ export function useChat({
 			generationRef.current = generation;
 			detachStream();
 			setStreaming(false);
-			setPermission(null);
-			setUserInput(null);
+			if (followRunning) {
+				setPermission(null);
+				setUserInput(null);
+			}
 			setPlan([]);
 			if (sessionIdRef.current !== id) setSubagents([]);
 			setError(null);
@@ -429,11 +432,13 @@ export function useChat({
 			try {
 				const [detail, entries] = await Promise.all([
 					getSession(projectHash, id),
-					getChatActive({ sessionId: id }),
+					followRunning ? getChatActive({ sessionId: id }) : [],
 				]);
 				if (generationRef.current !== generation) return;
 				setCurrentSession(detail.id);
-			syncSessionActivity(entries, detail.id);
+				// The watcher owns live activity while a background refresh reads history.
+				if (followRunning) syncSessionActivity(entries, detail.id);
+				loadedTurnRevisionRef.current = detail.settled_turn_revision ?? 0;
 				setMessages(fromSessionMessages(detail.messages));
 				setStats(detail.stats);
 				setStatsUnavailable(detail.stats_unavailable);
@@ -495,6 +500,7 @@ export function useChat({
 
 	const newSession = useCallback(() => {
 		generationRef.current += 1;
+		loadedTurnRevisionRef.current = 0;
 		detachStream();
 		setLoading(false);
 		setStreaming(false);
@@ -520,6 +526,13 @@ export function useChat({
 
 	const onSseEvent = (event: SSEEvent, generation: number): void => {
 		if (generationRef.current !== generation) return;
+		if (
+			(event.type === "done" || event.type === "stopped") &&
+			event.settled_turn_revision === loadedTurnRevisionRef.current + 1
+		) {
+			// A gap means the stream skipped an earlier turn from another tab.
+			loadedTurnRevisionRef.current = event.settled_turn_revision;
+		}
 		switch (event.type) {
 			case "session_assigned": {
 				setCurrentSession(event.session_id);
@@ -844,23 +857,15 @@ export function useChat({
 	/**
 	 * Follow a turn this tab did not ask for.
 	 *
-	 * A background turn (a job reporting in, a prompt queued behind the running one)
-	 * has no HTTP response behind it: its events go nowhere, so the report only lands
-	 * in the transcript and the chat sits unchanged until a reload. `/chat/active`
-	 * long-polls the daemon, which answers as soon as a turn starts or settles, and a
-	 * session reload is what turns a settled turn into what the user sees. While a
-	 * local turn streams, its own SSE handler already updates the view.
+	 * A turn can settle between activity polls. Compare the latest settled turn
+	 * with the transcript already on screen and refresh once the session is idle.
 	 *
 	 * The poll also keeps this session's cards and subagent progress current between turns.
 	 */
-	const backgroundWatchRef = useRef<{ busy: boolean; generation: number }>({ busy: false, generation: -1 });
 	useEffect(() => {
-		if (streaming) {
-			backgroundWatchRef.current = { busy: false, generation: generationRef.current };
-			return;
-		}
-		if (loading) return;
+		if (streaming || loading) return;
 		let cancelled = false;
+		let refreshing = false;
 		let timer: number | undefined;
 		const controller = new AbortController();
 		let waitSeconds = 0;
@@ -876,20 +881,20 @@ export function useChat({
 					// A turn in another session is not this tab's business: the daemon runs
 					// sessions in parallel, so only what happens *here* may reload the view.
 					const mine = sessionIdRef.current;
-					const turns = activeTurns(entries);
-					const active = mine !== null && turns.some((turn) => turn.session_id === mine);
-					const previous = backgroundWatchRef.current;
-					if (previous.busy && !active && previous.generation === generationRef.current) {
-						// The background turn just settled: reload the transcript it wrote.
-						if (mine) void loadSession(mine, false);
-						onSessionsChanged();
-					}
-					backgroundWatchRef.current = {
-						busy: active,
-						generation: active ? generationRef.current : backgroundWatchRef.current.generation,
-					};
+					const settlement = entries.find((entry) => "settled_turn_revision" in entry);
 					// Refresh promptly while there is a pending card or an active job.
 					waitSeconds = syncSessionActivity(entries, mine) ? 0 : BACKGROUND_WAIT_SECONDS;
+					if (
+						!refreshing && mine !== null && settlement?.session_id === mine &&
+						settlement.settled_turn_revision > loadedTurnRevisionRef.current &&
+						!activeTurns(entries).some((turn) => turn.session_id === mine)
+					) {
+						refreshing = true;
+						void loadSession(mine, false).finally(() => {
+							refreshing = false;
+						});
+						onSessionsChanged();
+					}
 				})
 				.catch(() => {
 					/* a watch that drops is not worth a banner; the next one re-establishes it */

@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/api";
 import { useChat } from "@/lib/use-chat";
 
-// Exercise the hook callbacks with stable state/ref slots. Effects (background
-// polling and the mode stream) are unrelated to local turn settlement.
+// Exercise the hook with stable state/ref slots. Tests start the watcher explicitly.
 const hooks = vi.hoisted(() => ({
 	state: [] as unknown[],
 	refs: [] as { current: unknown }[],
+	effects: [] as Array<() => void | (() => void)>,
 	stateIndex: 0,
 	refIndex: 0,
 }));
@@ -27,7 +27,7 @@ vi.mock("react", () => ({
 		return hooks.refs[index];
 	},
 	useCallback: <T>(callback: T) => callback,
-	useEffect: () => {},
+	useEffect: (effect: () => void | (() => void)) => hooks.effects.push(effect),
 }));
 
 vi.mock("@/lib/api", { spy: true });
@@ -70,6 +70,7 @@ const done: api.SSEEvent = {
 function renderChat() {
 	hooks.stateIndex = 0;
 	hooks.refIndex = 0;
+	hooks.effects = [];
 	return useChat({
 		projectHash: "project",
 		workingDir: "/workspace",
@@ -273,5 +274,86 @@ describe("following a running session", () => {
 		expect(fresh.loading).toBe(false);
 		expect(fresh.sessionId).toBeNull();
 		expect(fresh.messages).toEqual([]);
+	});
+});
+
+describe("watching an idle session", () => {
+	const job = { id: "sa-1", status: "running", elapsed: "2s", scope: "review", detail: "", report: "" };
+	const running = { session_id: detail.id, subagents: [job] };
+	const completed = { session_id: detail.id, subagents: [{ ...job, status: "completed" }] };
+	const settlement = { session_id: detail.id, settled_turn_revision: 1 };
+	let stopWatching: void | (() => void);
+
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		Object.assign(window, { setTimeout, clearTimeout });
+	});
+
+	afterEach(() => {
+		stopWatching?.();
+		stopWatching = undefined;
+		vi.useRealTimers();
+	});
+
+	function watch() {
+		renderChat();
+		stopWatching = hooks.effects.at(-1)?.();
+	}
+
+	it("refreshes history after a turn that starts and settles between subagent polls (#978)", async () => {
+		vi.mocked(api.getChatActive).mockResolvedValue([running]);
+		await renderChat().loadSession(detail.id);
+		watch();
+		await vi.advanceTimersByTimeAsync(0);
+
+		const reply = { role: "assistant" as const, content: "short reply" };
+		vi.mocked(api.getSession).mockResolvedValue({ ...detail, settled_turn_revision: 1, messages: [reply] });
+		vi.mocked(api.getChatActive).mockResolvedValue([running, settlement]);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(renderChat().messages.at(-1)?.blocks).toEqual([{ kind: "text", text: reply.content }]);
+		expect(api.getChatActive).toHaveBeenLastCalledWith(expect.objectContaining({ waitSeconds: 0 }));
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(api.getSession).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a newer subagent snapshot while the settled transcript loads (#978)", async () => {
+		await renderChat().loadSession(detail.id);
+		vi.mocked(api.getChatActive).mockResolvedValue([running, settlement]);
+		const pending = Promise.withResolvers<api.SessionDetail>();
+		vi.mocked(api.getSession).mockReturnValueOnce(pending.promise);
+		watch();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(renderChat().subagents).toEqual(running.subagents);
+
+		vi.mocked(api.getChatActive).mockResolvedValue([completed, settlement]);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(renderChat().subagents).toEqual(completed.subagents);
+		expect(api.getChatActive).toHaveBeenCalledTimes(3);
+		expect(api.getSession).toHaveBeenCalledTimes(2);
+		pending.resolve({ ...detail, settled_turn_revision: 1 });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(renderChat().subagents).toEqual(completed.subagents);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(api.getChatActive).toHaveBeenLastCalledWith(expect.objectContaining({ waitSeconds: 30 }));
+		expect(api.getSession).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		{ localRevision: 1, transcriptReads: 1 },
+		{ localRevision: 2, transcriptReads: 2 },
+	])("uses the stream's revision $localRevision only when the previous turn was loaded (#978)", async ({
+		localRevision,
+		transcriptReads,
+	}) => {
+		await renderChat().loadSession(detail.id);
+		vi.mocked(api.streamChat).mockImplementation(async (_body, onEvent) =>
+			onEvent({ ...done, settled_turn_revision: localRevision }),
+		);
+		await renderChat().send("hello");
+		vi.mocked(api.getChatActive).mockResolvedValue([{ ...settlement, settled_turn_revision: localRevision }]);
+		vi.mocked(api.getSession).mockResolvedValue({ ...detail, settled_turn_revision: localRevision });
+		watch();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(api.getSession).toHaveBeenCalledTimes(transcriptReads);
 	});
 });

@@ -73,10 +73,12 @@ a client may use either.
 
 `GET /chat/active` lists running turns across sessions. With a full `session_id`,
 its snapshot also includes that session's pending `user_input` and `permission`
-cards and any subagent jobs in its open runtime. The browser reads this snapshot
-when opening a session and polls it every second while subagents are still active
-between turns. SSE sends the same cards and jobs during a turn and replays them
-on `/chat/attach`.
+cards, any subagent jobs in its open runtime, and its latest `settled_turn_revision`
+if a turn has finished. The browser reads this snapshot when opening a session
+and polls it every second while subagents are still active between turns. The
+revision also accompanies session detail and the SSE `done` and `stopped` events.
+This lets an idle tab refresh the transcript when a turn finishes between polls.
+SSE sends the same cards and jobs during a turn and replays them on `/chat/attach`.
 Both answer endpoints require the card's `session_id` and `request_id`;
 permission answers use the card's request ID, not `call_id`.
 

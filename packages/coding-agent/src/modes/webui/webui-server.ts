@@ -311,6 +311,7 @@ type SseEvent = Record<string, unknown> & { type: string };
  */
 interface WebuiTurn {
 	sessionId: string;
+	revision: number;
 	/** Id the browser sent on `/chat`; `/chat/active` reports it and `/chat/stop` matches it. */
 	turnId: string;
 	attach(req: IncomingMessage, res: ServerResponse): void;
@@ -1593,6 +1594,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// process, so two tabs on different sessions both run; a second turn on the
 	// same session is refused because one AgentSession serves one run.
 	const runningTurns = new Map<string, TurnHolder>();
+	// Keep the latest settled turn visible even between polls and after idle eviction.
+	const settledTurnRevisions = new Map<string, number>();
 	// A stop during model setup waits for that setup to relinquish the lock.
 	const cancelledTurnClaims = new WeakSet<TurnHolder>();
 	// The turn objects behind the holders above, so a tab reopening a session can
@@ -1889,6 +1892,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	function beginTurn(target: AgentSessionRuntime, body: ChatRequestBody, holder: TurnHolder): WebuiTurn {
 		const session = target.session;
 		const startedAt = Date.now();
+		const revision = (settledTurnRevisions.get(session.sessionId) ?? 0) + 1;
 		const state = {
 			ended: false,
 			// Set once the turn is over, so a request closing afterwards (the normal
@@ -2025,13 +2029,14 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					state.ended = true;
 					sendSubagents();
 					if (event.aborted) {
-						emit({ type: "stopped" });
+						emit({ type: "stopped", settled_turn_revision: revision });
 					} else {
 						emit({
 							type: "done",
 							tokens: null,
 							tool_calls: null,
 							session_id: session.sessionId,
+							settled_turn_revision: revision,
 							stop_reason: lastStopReason ?? undefined,
 							message: lastErrorMessage ?? undefined,
 							code: lastErrorCode ?? undefined,
@@ -2115,6 +2120,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		const turn: WebuiTurn = {
 			sessionId: session.sessionId,
+			revision,
 			turnId: holder.turn_id,
 			emitPrompt: emit,
 			attach(req, res) {
@@ -2329,6 +2335,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	function releaseTurn(holder: TurnHolder): boolean {
 		const key = holder.session_id;
 		if (runningTurns.get(key) !== holder) return false;
+		const turn = runningTurnObjects.get(key);
+		if (turn) settledTurnRevisions.set(key, turn.revision);
 		runningTurns.delete(key);
 		runningTurnObjects.delete(key);
 		notifyTurnChange();
@@ -2728,6 +2736,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					json(res, 404, { error: "session not found" });
 					return;
 				}
+				// A turn settling during the file read stays eligible for the next refresh.
+				const settledTurnRevision = settledTurnRevisions.get(info.id);
 				const content = await readFile(info.path, "utf8");
 				const liveSession =
 					runtime.session.sessionId === info.id ? runtime.session : (await cachedRuntimeFor(info.id))?.session;
@@ -2756,6 +2766,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					created_at: info.created.getTime(),
 					updated_at: info.modified.getTime(),
 					message_count: info.messageCount,
+					...(settledTurnRevision === undefined ? {} : { settled_turn_revision: settledTurnRevision }),
 					thinking_level: level,
 					messages,
 					...(stats ? { stats } : {}),
@@ -2809,6 +2820,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				await rm(info.path, { force: true });
 				sessionRuntimes.delete(info.id);
+				settledTurnRevisions.delete(info.id);
 				json(res, 200, {});
 				return;
 			}
@@ -2956,12 +2968,13 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// one) any other way, and a client that sends no `wait_s` keeps the
 			// one-shot behaviour.
 			//
-			// Cards and subagent jobs belong to the requested session, even between
-			// turns. Read the open runtime without extending its idle lifetime.
+			// Include the requested session's latest settled turn and scoped cards.
+			// Read subagent jobs from the open runtime without extending its idle lifetime.
 			const sessionId = url.searchParams.get("session_id");
 			const snapshot = () => {
 				const cards = sessionId ? pendingCards(sessionId) : {};
 				const entry = sessionId ? sessionRuntimes.get(sessionId) : undefined;
+				const revision = sessionId ? settledTurnRevisions.get(sessionId) : undefined;
 				const launchSession = runtime.session;
 				const owner =
 					sessionId === launchSession.sessionId
@@ -2974,6 +2987,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					...runningTurns.values(),
 					...(cards.user_input ? [{ user_input: cards.user_input }] : []),
 					...(cards.permission ? [{ permission: cards.permission }] : []),
+					...(revision === undefined ? [] : [{ session_id: sessionId, settled_turn_revision: revision }]),
 					...(owner && jobs.length > 0
 						? [{ session_id: owner.sessionId, subagents: jobs.map(subagentJobOf) }]
 						: []),

@@ -25,6 +25,7 @@ widget 没地方画；转写读取只认 `message` entry，`custom_message` 被�
 - 子任务可以在父回合结束后继续运行。`GET /chat/active?session_id=…` 从该会话已打开的运行时读取同一份快照，
   供加载会话和空闲时更新。读取不启动运行时，也不延长运行时的空闲回收时限。浏览器发现运行中或排队的任务时，
   用现有的一秒轮询更新进度。没有活跃任务时恢复长轮询。回合内的更新仍走 SSE。
+  轮询同时追踪[会话已结束的回合](../bug-fix/2026-12-11-webui-subagent-polling.md)，避免短回合从两次快照之间漏掉。
 - `subagent-complete` custom message 在 `message_end` 上发 `subagent_report`，并在
   `readSessionMessages` 里把 `custom_message` entry 转成 `role: "subagent"` 的转写行。
   只认 `subagent-complete`，`btw` 等其他 custom 类型保持隐藏。
