@@ -78,15 +78,7 @@ const body = [
 ].join("\n");
 
 try {
-	api("pulls", "post-pull-comment", [
-		"--repo",
-		repo,
-		"--number",
-		iid,
-		"--work-mode",
-		"--body-file",
-		writeBody(body),
-	]);
+	api("pulls", "post-pull-comment", ["--repo", repo, "--number", iid, "--work-mode", "--body-file", writeBody(body)]);
 	console.log(`mentioned @${author} with work mode on PR ${iid}`);
 } catch (error) {
 	console.log(`cannot mention PR author (${error.message.split("\n")[0]})`);

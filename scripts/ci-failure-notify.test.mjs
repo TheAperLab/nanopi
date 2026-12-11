@@ -4,8 +4,8 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 // 脚本挂在 check 流水线自己的 endStages：用 CNB_PIPELINE_STATUS（此时已是 check 的终态）
 // 判定成败，红时 @ 作者（带工作模式）。用假 cnb 记录调用，断言判定来源与参数不偏。
@@ -101,9 +101,15 @@ test("a failed check pipeline mentions the author with work mode and never stops
 	assert.match(result.stdout, /mentioned @CodeBuddy/);
 
 	// stop-build 停的是整个构建号；一旦调用就会把失败的 check 取消成 cancel。
-	assert.equal(calls().some((call) => call[1] === "stop-build"), false);
+	assert.equal(
+		calls().some((call) => call[1] === "stop-build"),
+		false,
+	);
 	// 不可信事件的令牌读不了构建历史；判定只看 CNB_PIPELINE_STATUS。
-	assert.equal(calls().some((call) => call[0] === "build"), false);
+	assert.equal(
+		calls().some((call) => call[0] === "build"),
+		false,
+	);
 
 	const comment = calls().find((call) => call[1] === "post-pull-comment");
 	assert.ok(comment, "post-pull-comment must be called");
@@ -122,7 +128,10 @@ test("the same commit is not notified twice", async (t) => {
 	const result = run();
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /already notified/);
-	assert.equal(calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"), false);
+	assert.equal(
+		calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"),
+		false,
+	);
 });
 
 test("a non-pull_request event does nothing", async (t) => {
