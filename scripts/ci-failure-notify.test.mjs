@@ -102,7 +102,7 @@ const buildWithReview = {
 test("a green pipeline does nothing", async (t) => {
 	const { run, calls } = await fixture(t, "green", {
 		"get-build-logs": prBuilds,
-		"list-issue-comments": { data: [] },
+		"list-pull-comments": { data: [] },
 	});
 	const result = run({ CNB_PIPELINE_STATUS: "success" });
 	assert.equal(result.status, 0, result.stderr);
@@ -112,7 +112,7 @@ test("a green pipeline does nothing", async (t) => {
 test("a failed build stops the review pipeline and mentions the author with work mode", async (t) => {
 	const { run, calls } = await fixture(t, "fail", {
 		"get-build-logs": prBuilds,
-		"list-issue-comments": { data: [] },
+		"list-pull-comments": { data: [] },
 		"get-build-status": buildWithReview,
 		"stop-build": { data: {} },
 		"post-pull-comment": { data: {} },
@@ -123,7 +123,7 @@ test("a failed build stops the review pipeline and mentions the author with work
 
 	const stop = calls().find((call) => call[1] === "stop-build");
 	assert.ok(stop, "stop-build must be called");
-	assert.equal(stop[stop.indexOf("--sn") + 1], "cnb-pr-1-001");
+	assert.equal(stop[stop.indexOf("--sn") + 1], "cnb-pr-1");
 
 	const comment = calls().find((call) => call[1] === "post-pull-comment");
 	assert.ok(comment, "post-pull-comment must be called");
@@ -137,7 +137,7 @@ test("a failed build stops the review pipeline and mentions the author with work
 test("the same commit is not notified twice", async (t) => {
 	const { run, calls } = await fixture(t, "dedupe", {
 		"get-build-logs": prBuilds,
-		"list-issue-comments": { data: [{ body: "<!-- ci-failure 1111111111111111111111111111111111111111 -->" }] },
+		"list-pull-comments": { data: [{ body: "<!-- ci-failure 1111111111111111111111111111111111111111 -->" }] },
 	});
 	const result = run();
 	assert.equal(result.status, 0, result.stderr);

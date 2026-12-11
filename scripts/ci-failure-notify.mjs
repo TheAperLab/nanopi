@@ -61,7 +61,7 @@ try {
 
 // 同一提交的通知只发一次；commit 变了新的，会再发一次。
 try {
-	const comments = api("pulls", "list-issue-comments", ["--repo", repo, "--number", iid, "--page-size", "100"]);
+	const comments = api("pulls", "list-pull-comments", ["--repo", repo, "--number", iid, "--page-size", "100"]);
 	if ((comments ?? []).some((comment) => (comment.body ?? "").includes(marker))) {
 		console.log(`PR ${iid} already notified for ${sha}; nothing to do`);
 		process.exit(0);
@@ -79,7 +79,7 @@ if (prBuild?.sn) {
 		for (const pipeline of Object.values(detail.pipelinesStatus ?? {})) {
 			const stages = pipeline?.stages ?? [];
 			if (!stages.some((stage) => stage?.name === "review pr") || !pipeline.id) continue;
-			api("build", "stop-build", ["--repo", repo, "--sn", pipeline.id]);
+			api("build", "stop-build", ["--repo", repo, "--sn", prBuild.sn]);
 			stopped += 1;
 		}
 	} catch (error) {
