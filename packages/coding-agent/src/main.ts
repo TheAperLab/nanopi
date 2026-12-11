@@ -85,7 +85,14 @@ import { SettingsManager } from "./core/settings-manager.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
 import { hasTrustRequiringProjectResources, isMcpModuleConfigured, ProjectTrustStore } from "./core/trust-manager.ts";
 import { runMigrations, showDeprecationWarnings } from "./migrations.ts";
-import { DEFAULT_WEBUI_PORT, InteractiveMode, runPrintMode, runRpcMode, runWebuiMode } from "./modes/index.ts";
+import {
+	DEFAULT_WEBUI_PORT,
+	InteractiveMode,
+	parseTokenTtl,
+	runPrintMode,
+	runRpcMode,
+	runWebuiMode,
+} from "./modes/index.ts";
 import { initTheme } from "./modes/interactive/theme/theme.ts";
 import { enabledModules } from "./modules/index.ts";
 import { isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
@@ -760,6 +767,7 @@ export async function main(args: string[], options?: MainOptions) {
 	// WebUI subcommand: `nanopi webui [-p <port>]` serves the browser UI.
 	let webuiRequested = false;
 	let webuiPort = DEFAULT_WEBUI_PORT;
+	let webuiTokenTtlMs: number | undefined;
 	if (args[0] === "webui") {
 		if (!isBuildComponentEnabled("webui")) {
 			console.error(
@@ -776,9 +784,10 @@ export async function main(args: string[], options?: MainOptions) {
 			if (arg === "--help" || arg === "-h") {
 				console.log(`Start the nanopi browser UI on a loopback port.`);
 				console.log(``);
-				console.log(`Usage: ${APP_NAME} webui [-p <port>]`);
+				console.log(`Usage: ${APP_NAME} webui [-p <port>] [--token-ttl <duration>]`);
 				console.log(``);
 				console.log(`  -p, --port <port>   Port to listen on (default ${DEFAULT_WEBUI_PORT})`);
+				console.log(`  --token-ttl <dur>   Expire the launch URL token after 30s/5m/2h/1d (default: never)`);
 				process.exit(0);
 			}
 			let portValue: string | undefined;
@@ -788,6 +797,20 @@ export async function main(args: string[], options?: MainOptions) {
 				portValue = arg.slice("--port=".length);
 			} else if (arg.startsWith("-p=")) {
 				portValue = arg.slice("-p=".length);
+			} else if (arg === "--token-ttl") {
+				const ttlValue = args[++i];
+				webuiTokenTtlMs = parseTokenTtl(ttlValue);
+				if (webuiTokenTtlMs === undefined) {
+					console.error(chalk.red(`Invalid webui token TTL: ${ttlValue}`));
+					process.exit(1);
+				}
+			} else if (arg.startsWith("--token-ttl=")) {
+				const ttlValue = arg.slice("--token-ttl=".length);
+				webuiTokenTtlMs = parseTokenTtl(ttlValue);
+				if (webuiTokenTtlMs === undefined) {
+					console.error(chalk.red(`Invalid webui token TTL: ${ttlValue}`));
+					process.exit(1);
+				}
 			} else {
 				rest.push(arg);
 			}
@@ -1149,7 +1172,11 @@ export async function main(args: string[], options?: MainOptions) {
 		await runRpcMode(runtime);
 	} else if (appMode === "webui") {
 		printTimings();
-		await runWebuiMode(runtime, { port: webuiPort, projectTrustOverride: parsed.projectTrustOverride });
+		await runWebuiMode(runtime, {
+			port: webuiPort,
+			projectTrustOverride: parsed.projectTrustOverride,
+			...(webuiTokenTtlMs !== undefined ? { tokenTtlMs: webuiTokenTtlMs } : {}),
+		});
 	} else if (appMode === "interactive") {
 		const interactiveMode = new InteractiveMode(runtime, {
 			migratedProviders,

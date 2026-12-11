@@ -120,6 +120,8 @@ export interface WebuiModeOptions {
 	port: number;
 	host?: string;
 	projectTrustOverride?: boolean;
+	/** Lifetime of the launch URL token. Omit for a token that never expires. */
+	tokenTtlMs?: number;
 }
 
 interface SessionRuntimeEntry {
@@ -330,6 +332,53 @@ export function bearerTokenMatches(expected: string, authorization: string | und
 	const presented = Buffer.from(authorization.slice("Bearer ".length));
 	const wanted = Buffer.from(expected);
 	return presented.length === wanted.length && timingSafeEqual(presented, wanted);
+}
+
+/** Unit suffixes accepted by `--token-ttl`, normalized to milliseconds. */
+const TOKEN_TTL_UNITS: Record<string, number> = {
+	s: 1_000,
+	m: 60_000,
+	h: 3_600_000,
+	d: 86_400_000,
+};
+
+/** Longest lifetime accepted by `--token-ttl`: one year. */
+const MAX_TOKEN_TTL_MS = 365 * TOKEN_TTL_UNITS.d;
+
+/** Parse `--token-ttl` (`30s`, `5m`, `2h`, `1d`) into milliseconds; undefined means reject. */
+export function parseTokenTtl(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	const match = /^([1-9]\d*)([smhd])$/.exec(value.trim());
+	if (!match) return undefined;
+	const unit = TOKEN_TTL_UNITS[match[2]];
+	if (!unit) return undefined;
+	const ms = Number(match[1]) * unit;
+	return Number.isSafeInteger(ms) && ms <= MAX_TOKEN_TTL_MS ? ms : undefined;
+}
+
+/** Whether a token issued at `issuedAt` is still usable at `now`; no TTL never expires. */
+export function tokenWithinTtl(now: number, issuedAt: number, ttlMs: number | undefined): boolean {
+	return ttlMs === undefined || now - issuedAt < ttlMs;
+}
+
+/** Node clamps setTimeout to 2^31-1 ms; longer waits must be rescheduled. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/**
+ * Call `log` once when `expiresAt` passes. Waits in bounded slices so a TTL
+ * longer than setTimeout's signed-32-bit limit does not fire immediately.
+ * Exported for tests; the timer is unref'd so it never keeps the process up.
+ */
+export function scheduleTokenExpiryLog(expiresAt: number, log: () => void): void {
+	const tick = () => {
+		const remaining = expiresAt - Date.now();
+		if (remaining <= 0) {
+			log();
+			return;
+		}
+		setTimeout(tick, Math.min(remaining, MAX_TIMER_DELAY_MS)).unref();
+	};
+	tick();
 }
 
 function modelKey(model: Model<any>): string {
@@ -1313,6 +1362,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	const host = options.host ?? "127.0.0.1";
 	const port = options.port;
 	const token = randomBytes(24).toString("hex");
+	const tokenIssuedAt = Date.now();
+	const tokenValid = () => tokenWithinTtl(Date.now(), tokenIssuedAt, options.tokenTtlMs);
 	// Headless ask_user_question checks this before parking on the broker: in
 	// print/RPC there is no server to answer the card.
 	extraBridge.webuiServerActive = true;
@@ -1446,6 +1497,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			socket.write(`HTTP/1.1 ${status} ${message}\r\nconnection: close\r\n\r\n`);
 			socket.destroy();
 		};
+		// Expiry gates every credential form below, not just the Authorization
+		// header; browsers normally present the token as a query parameter.
+		if (!tokenValid()) {
+			reject(401, "Unauthorized");
+			return;
+		}
 		// Browsers cannot set headers on a WebSocket, so the token may also arrive
 		// as the `token` query parameter (the SPA keeps it in session storage) or
 		// as a subprotocol entry.
@@ -1596,7 +1653,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	function authorized(req: IncomingMessage): boolean {
-		return bearerTokenMatches(token, req.headers.authorization);
+		return tokenValid() && bearerTokenMatches(token, req.headers.authorization);
 	}
 
 	async function serveStatic(res: ServerResponse, pathname: string): Promise<void> {
@@ -3587,6 +3644,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				lines.push("webui assets are missing; run `pnpm --filter @nanopi/webui run build` and restart.");
 			}
 			lines.push(`Open: ${url}/?token=${token}`);
+			if (options.tokenTtlMs !== undefined) {
+				lines.push(`Token expires at ${new Date(tokenIssuedAt + options.tokenTtlMs).toISOString()}.`);
+				scheduleTokenExpiryLog(tokenIssuedAt + options.tokenTtlMs, () => {
+					console.log("nanopi webui token expired; restart `nanopi webui` for a new URL.");
+				});
+			}
 			lines.push("Press Ctrl+C to stop.");
 			console.log(lines.join("\n"));
 		});
