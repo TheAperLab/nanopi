@@ -56,7 +56,7 @@ is the one place that knows the difference:
 
 | Header | v2 | v1 |
 | --- | --- | --- |
-| `User-Agent` | `opencode/latest/2.1.1/cli` | `opencode/1.19.3 ai-sdk/provider-utils/<per api> runtime/bun/1.3.14` |
+| `User-Agent` | `opencode/latest/{v}/cli` | `opencode/1.19.3 ai-sdk/provider-utils/<per api> runtime/bun/1.3.14` |
 | `x-opencode-session` | affinity (parent when forked) | the session id |
 | `x-opencode-session-id` | the client's own session id (child when forked) | the same session id |
 | `x-session-affinity`, `X-Session-Id` | affinity | absent |

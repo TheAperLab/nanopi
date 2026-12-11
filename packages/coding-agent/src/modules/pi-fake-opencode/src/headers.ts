@@ -53,13 +53,12 @@ export type GatewayLane = "v1" | "v2";
  * OpenCode client version to impersonate.
  *
  * The gateway rejects stale versions with `UpgradeRequired`, so this must
- * track a recent OpenCode release (the 2.1.1 CLI is the one opencode2api
- * replays). Override at runtime with the
+ * track a recent OpenCode release. Override at runtime with the
  * `PI_FAKE_OPENCODE_VERSION` env var, or replace the whole User-Agent via
  * `PI_FAKE_OPENCODE_UA`, when the gateway starts rejecting older
  * fingerprints.
  */
-export const DEFAULT_OPENCODE_VERSION = "2.1.1";
+export const DEFAULT_OPENCODE_VERSION = "2.5.1";
 
 /**
  * `ai-sdk/provider-utils` versions embedded in the 1.x User-Agent, one per
@@ -196,7 +195,7 @@ function identifierBody(descending: boolean): string {
  *
  * Both forms are captured from the official clients:
  *
- *   v2 — `opencode/latest/2.1.1/cli`, the composite form the 2.x CLI sends on
+ *   v2 — `opencode/latest/{v}/cli`, the composite form the 2.x CLI sends on
  *        `/inference` and `/zen/go`.
  *   v1 — `opencode/1.19.3 ai-sdk/provider-utils/<n> runtime/bun/1.3.14`, the
  *        1.x model-request form on `/zen`: the client version, then the AI SDK
