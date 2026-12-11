@@ -420,10 +420,10 @@ export function useChat({
 			if (followRunning) {
 				setPermission(null);
 				setUserInput(null);
+				setError(null);
 			}
 			setPlan([]);
 			if (sessionIdRef.current !== id) setSubagents([]);
-			setError(null);
 			setLastCost(null);
 			artifactRef.current = null;
 			// A settlement refresh already has a transcript on screen.
@@ -488,7 +488,8 @@ export function useChat({
 					return;
 				}
 			} catch (cause) {
-				if (generationRef.current === generation) {
+				// The watcher retries background refreshes on the next activity poll.
+				if (followRunning && generationRef.current === generation) {
 					setError(turnErrorFrom(cause));
 				}
 			} finally {

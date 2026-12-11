@@ -311,7 +311,6 @@ type SseEvent = Record<string, unknown> & { type: string };
  */
 interface WebuiTurn {
 	sessionId: string;
-	revision: number;
 	/** Id the browser sent on `/chat`; `/chat/active` reports it and `/chat/stop` matches it. */
 	turnId: string;
 	attach(req: IncomingMessage, res: ServerResponse): void;
@@ -1389,6 +1388,17 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	const distDir = getWebuiDistDir();
 	const distExists = existsSync(join(distDir, "index.html"));
 
+	// Each HTTP turn locks only the session it runs on.
+	const runningTurns = new Map<string, TurnHolder>();
+	// Retain the latest settled turn between polls and after idle eviction.
+	const settledTurnRevisions = new Map<string, number>();
+	const turnWaiters = new Map<() => void, string | null>();
+	function notifyTurnChange(sessionId?: string): void {
+		for (const [wake, watching] of turnWaiters) {
+			if (sessionId === undefined || watching === sessionId) wake();
+		}
+	}
+
 	// Extensions run headless in webui mode: no UI context, but a mode marker so
 	// the extra module routes permission prompts through the bridge below.
 	// Modules are rebound on every session replacement, and the webui's own
@@ -1397,12 +1407,26 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// across a `/cd`; it is the same call switching sessions makes, so it cannot
 	// start the runtime twice.
 	const bindSession = async (target: AgentSessionRuntime): Promise<void> => {
-		const sessionId = target.session.sessionId;
+		const session = target.session;
+		const sessionId = session.sessionId;
+		// Listen before modules can start runs and before SSE reads the settled revision.
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type !== "agent_settled") return;
+			settledTurnRevisions.set(sessionId, (settledTurnRevisions.get(sessionId) ?? 0) + 1);
+			// HTTP turns wake polls when they release their lock.
+			if (!runningTurns.has(sessionId)) notifyTurnChange(sessionId);
+		});
 		// Ask-lite can be loaded without the extra extension's shutdown hook.
 		target.setBeforeSessionInvalidate(() => {
+			unsubscribe();
 			if (extraBridge.available) extraBridge.clearSessionPrompts(sessionId);
 		});
-		await target.session.bindModules({ mode: "webui" });
+		try {
+			await session.bindModules({ mode: "webui" });
+		} catch (error) {
+			unsubscribe();
+			throw error;
+		}
 	};
 	await bindSession(runtime);
 	const trustStore = new ProjectTrustStore(runtime.services.agentDir);
@@ -1590,12 +1614,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		})();
 	});
 
-	// Turns in flight, keyed by session id. The lock is per session, not per
-	// process, so two tabs on different sessions both run; a second turn on the
-	// same session is refused because one AgentSession serves one run.
-	const runningTurns = new Map<string, TurnHolder>();
-	// Keep the latest settled turn visible even between polls and after idle eviction.
-	const settledTurnRevisions = new Map<string, number>();
 	// A stop during model setup waits for that setup to relinquish the lock.
 	const cancelledTurnClaims = new WeakSet<TurnHolder>();
 	// The turn objects behind the holders above, so a tab reopening a session can
@@ -1652,13 +1670,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	);
 	idleSweep.unref();
 	server.once("close", () => clearInterval(idleSweep));
-	// Turn changes are visible to everyone. Card changes only wake the owner's polls.
-	const turnWaiters = new Map<() => void, string | null>();
-	function notifyTurnChange(sessionId?: string): void {
-		for (const [wake, watching] of turnWaiters) {
-			if (sessionId === undefined || watching === sessionId) wake();
-		}
-	}
 	// Browser-driven OAuth login flows (see /extra/oauth/*).
 	const oauthFlows = new Map<string, OAuthFlowState>();
 
@@ -1892,7 +1903,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	function beginTurn(target: AgentSessionRuntime, body: ChatRequestBody, holder: TurnHolder): WebuiTurn {
 		const session = target.session;
 		const startedAt = Date.now();
-		const revision = (settledTurnRevisions.get(session.sessionId) ?? 0) + 1;
 		const state = {
 			ended: false,
 			// Set once the turn is over, so a request closing afterwards (the normal
@@ -2027,6 +2037,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				case "agent_settled": {
 					if (state.ended) return;
 					state.ended = true;
+					const revision = settledTurnRevisions.get(session.sessionId);
 					sendSubagents();
 					if (event.aborted) {
 						emit({ type: "stopped", settled_turn_revision: revision });
@@ -2120,7 +2131,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		const turn: WebuiTurn = {
 			sessionId: session.sessionId,
-			revision,
 			turnId: holder.turn_id,
 			emitPrompt: emit,
 			attach(req, res) {
@@ -2335,8 +2345,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	function releaseTurn(holder: TurnHolder): boolean {
 		const key = holder.session_id;
 		if (runningTurns.get(key) !== holder) return false;
-		const turn = runningTurnObjects.get(key);
-		if (turn) settledTurnRevisions.set(key, turn.revision);
 		runningTurns.delete(key);
 		runningTurnObjects.delete(key);
 		notifyTurnChange();

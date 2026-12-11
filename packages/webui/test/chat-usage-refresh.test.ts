@@ -339,6 +339,33 @@ describe("watching an idle session", () => {
 	});
 
 	it.each([
+		{ existingError: null },
+		{ existingError: { message: "previous turn error", retrying: false } },
+	])("retries a failed history refresh and preserves the existing error $existingError (#978)", async ({
+		existingError,
+	}) => {
+		await renderChat().loadSession(detail.id);
+		renderChat().setError(existingError);
+		vi.mocked(api.getChatActive).mockResolvedValue([running, settlement]);
+		const reply = { role: "assistant" as const, content: "background reply" };
+		vi.mocked(api.getSession)
+			.mockRejectedValueOnce(new Error("history read failed"))
+			.mockResolvedValue({ ...detail, settled_turn_revision: 1, messages: [reply] });
+
+		watch();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(renderChat().error).toEqual(existingError);
+		expect(renderChat().messages).toEqual([]);
+		expect(api.getSession).toHaveBeenCalledTimes(2);
+
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(renderChat().error).toEqual(existingError);
+		expect(renderChat().messages.at(-1)?.blocks).toEqual([{ kind: "text", text: reply.content }]);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(api.getSession).toHaveBeenCalledTimes(3);
+	});
+
+	it.each([
 		{ localRevision: 1, transcriptReads: 1 },
 		{ localRevision: 2, transcriptReads: 2 },
 	])("uses the stream's revision $localRevision only when the previous turn was loaded (#978)", async ({

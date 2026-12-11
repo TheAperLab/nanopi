@@ -25,7 +25,7 @@ let previousOffline: string | undefined;
 let faux: ReturnType<typeof registerFauxProvider> | undefined;
 
 async function startWebui(): Promise<void> {
-	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
+	const sessionManager = SessionManager.create(cwd);
 	const services = await createAgentSessionServices({
 		cwd,
 		agentDir,
@@ -68,6 +68,13 @@ async function startWebui(): Promise<void> {
 	});
 	token = printedToken;
 	base = `http://127.0.0.1:${port}`;
+}
+
+async function active(sessionId?: string): Promise<unknown> {
+	const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+	const response = await fetch(`${base}/chat/active${query}`, { headers: { authorization: `Bearer ${token}` } });
+	expect(response.status).toBe(200);
+	return response.json();
 }
 
 beforeEach(async () => {
@@ -119,12 +126,6 @@ describe("webui subagent snapshots", () => {
 		const sessionId = runtime.session.sessionId;
 		const channel = runtime.session.moduleRegistry.getUIContext().channel(SUBAGENT_VIEW_CHANNEL);
 		const job = { id: "sa-1", status: "running", elapsed: "2s", scope: "review", detail: "", report: "" };
-		const active = async (id?: string) => {
-			const query = id ? `?session_id=${encodeURIComponent(id)}` : "";
-			const response = await fetch(`${base}/chat/active${query}`, { headers: { authorization: `Bearer ${token}` } });
-			expect(response.status).toBe(200);
-			return response.json();
-		};
 
 		channel.update({ label: "subagent views", kind: "view", jobs: [job] });
 		expect(await active(sessionId)).toEqual([{ session_id: sessionId, subagents: [job] }]);
@@ -199,10 +200,12 @@ describe("webui subagent snapshots", () => {
 					kind: "view",
 					jobs: [{ id: "fixture", status: "running", elapsed: "", scope: "test", detail: "", report: "" }],
 				});
-			await runtime.session.sendCustomMessage(
-				{ customType: "subagent-complete", content: "report fixture", display: true },
-				{ triggerTurn: true },
-			);
+			expect(
+				await runtime.session.deliverCustomMessage(
+					{ customType: "subagent-complete", content: "report fixture", display: true },
+					{ startTurn: true },
+				),
+			).toBe("queued");
 		} finally {
 			release.resolve();
 		}
@@ -210,5 +213,47 @@ describe("webui subagent snapshots", () => {
 		expect(stream).toContain('"type":"subagents","jobs":[{"id":"fixture","status":"running"');
 		expect(stream).toContain('"type":"subagent_report","message":{"role":"subagent","content":"report fixture"');
 		expect(stream).toContain("second reply");
+		expect(await active(runtime.session.sessionId)).toContainEqual({
+			session_id: runtime.session.sessionId,
+			settled_turn_revision: 1,
+		});
 	});
+
+	it("advances the transcript revision when a report starts a run after the parent settles (#978)", async () => {
+		if (!faux || !runtime) throw new Error("missing webui fixture");
+		const session = runtime.session;
+		const sessionId = session.sessionId;
+		const headers = { authorization: `Bearer ${token}` };
+		faux.setResponses([fauxAssistantMessage("parent reply"), fauxAssistantMessage("reply to late report")]);
+		const parent = await fetch(`${base}/chat`, {
+			method: "POST",
+			headers: { ...headers, "content-type": "application/json" },
+			body: JSON.stringify({ message: "hello" }),
+		});
+		expect(parent.status).toBe(200);
+		expect(await parent.text()).toContain('"settled_turn_revision":1');
+		expect(await active(sessionId)).toEqual([{ session_id: sessionId, settled_turn_revision: 1 }]);
+
+		expect(
+			await session.deliverCustomMessage(
+				{ customType: "subagent-complete", content: "late subagent report", display: true },
+				{ startTurn: true },
+			),
+		).toBe("started");
+		await session.waitForIdle();
+		expect(await active(sessionId)).toEqual([{ session_id: sessionId, settled_turn_revision: 2 }]);
+
+		const project = await fetch(`${base}/project`, { headers });
+		expect(project.status).toBe(200);
+		const { project_hash: hash } = (await project.json()) as { project_hash: string };
+		const response = await fetch(`${base}/projects/${hash}/sessions/${sessionId}`, { headers });
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			settled_turn_revision: 2,
+			messages: expect.arrayContaining([
+				expect.objectContaining({ role: "subagent", content: "late subagent report" }),
+				expect.objectContaining({ role: "assistant", content: "reply to late report" }),
+			]),
+		});
+	}, 40_000);
 });
