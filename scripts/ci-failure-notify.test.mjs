@@ -7,8 +7,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-// 脚本挂在 pull_request.target 的 endStages：只在 check 红时按提交找同一次 PR 构建、
-// 停 review、@ 作者（带工作模式）。用假 cnb 记录调用，断言判定与参数不偏。
+// 脚本挂在 pull_request.target 的普通 stage：只在目标 check pipeline 红时按提交找
+// 同一次 PR 构建、停 review、@ 作者（带工作模式）。用假 cnb 记录调用，断言判定与参数不偏。
 const script = fileURLToPath(new URL("./ci-failure-notify.mjs", import.meta.url));
 
 function fakeCnb(root, responses) {
@@ -49,7 +49,6 @@ async function fixture(t, name, responses) {
 				...process.env,
 				PATH: `${bin}:${process.env.PATH}`,
 				CNB_REPO_SLUG: "shinytale/nanopi",
-				CNB_PIPELINE_STATUS: "error",
 				CNB_EVENT: "pull_request.target",
 				CNB_PULL_REQUEST_IID: "42",
 				CNB_PULL_REQUEST_PROPOSER: "CodeBuddy",
@@ -84,36 +83,61 @@ const prBuilds = {
 		],
 	},
 };
-const buildWithReview = {
-	data: {
-		pipelinesStatus: {
-			"cnb-pr-1-001": {
-				id: "cnb-pr-1-001",
-				stages: [{ name: "install git hooks" }, { name: "review pr" }],
-			},
-			"cnb-pr-1-002": {
-				id: "cnb-pr-1-002",
-				stages: [{ name: "build" }],
+function buildDetail(checkStatus) {
+	return {
+		data: {
+			pipelinesStatus: {
+				"cnb-pr-1-001": {
+					id: "cnb-pr-1-001",
+					name: "pipeline-1",
+					stages: [{ name: "install git hooks" }, { name: "review pr" }],
+				},
+				"cnb-pr-1-002": {
+					id: "cnb-pr-1-002",
+					name: "check",
+					status: checkStatus,
+					stages: [{ name: "route checks by changed files" }],
+				},
 			},
 		},
-	},
-};
+	};
+}
 
-test("a green pipeline does nothing", async (t) => {
+test("a green check pipeline does nothing", async (t) => {
 	const { run, calls } = await fixture(t, "green", {
 		"get-build-logs": prBuilds,
 		"list-pull-comments": { data: [] },
+		"get-build-status": buildDetail("success"),
 	});
-	const result = run({ CNB_PIPELINE_STATUS: "success" });
+	const result = run();
 	assert.equal(result.status, 0, result.stderr);
-	assert.equal(calls().length, 0);
+	assert.match(result.stdout, /check pipeline is success; nothing to do/);
+	assert.equal(
+		calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"),
+		false,
+	);
+});
+
+test("a still-running check pipeline does nothing", async (t) => {
+	const { run, calls } = await fixture(t, "pending", {
+		"get-build-logs": prBuilds,
+		"list-pull-comments": { data: [] },
+		"get-build-status": buildDetail("start"),
+	});
+	const result = run();
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /check pipeline is start; nothing to do/);
+	assert.equal(
+		calls().some((call) => call[1] === "stop-build" || call[1] === "post-pull-comment"),
+		false,
+	);
 });
 
 test("a failed build stops the review pipeline and mentions the author with work mode", async (t) => {
 	const { run, calls } = await fixture(t, "fail", {
 		"get-build-logs": prBuilds,
 		"list-pull-comments": { data: [] },
-		"get-build-status": buildWithReview,
+		"get-build-status": buildDetail("error"),
 		"stop-build": { data: {} },
 		"post-pull-comment": { data: {} },
 	});

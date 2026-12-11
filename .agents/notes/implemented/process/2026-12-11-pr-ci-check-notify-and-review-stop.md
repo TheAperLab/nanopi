@@ -20,8 +20,10 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
 通知与终止放在可信事件 `pull_request.target` 的一条新流水线里，由 `scripts/ci-failure-notify.mjs`
 完成：
 
-- 只在 `CNB_PIPELINE_STATUS === "error"` 时动作；按 `CNB_PULL_REQUEST_SHA` 找同一次 PR
-  操作的 `pull_request` 构建，按 PR 号（`eventUrl`）确认，按提交 SHA 在评论里去重。
+- 失败判定读同一次 PR 构建详情里名为 `check` 的 pipeline 状态，仅当其 `status === "error"`
+  时动作；按 `CNB_PULL_REQUEST_SHA` 找 `pull_request` 构建，按 PR 号（`eventUrl`）确认，
+  按提交 SHA 在评论里去重。不能读本流水线的 `CNB_PIPELINE_STATUS`：那是平台给 endStages
+  的变量，普通 stage 里不注入（评审指出此脚本挂在普通 stage，旧写法必然提前退出）。
 - 从该构建的 `pipelinesStatus` 里找 stage 名为 `review pr` 的 pipeline，调
   `cnb build stop-build` 停掉它，避免红构建上还落评审结论。
 - 用 `cnb pulls post-pull-comment --work-mode` @ `CNB_PULL_REQUEST_PROPOSER`。`@` 的是 NPC
@@ -43,6 +45,9 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
 - **复用已有的 `report-failed-check.mjs`（开 Issue @CodeBuddy）**：它投递的是 Issue，
   不是 PR；而需求明确要 @ PR 作者并终止本轮 review，两者触发关系不同。保留原有钩子，
   不把它塞进新的语义。
+- **读本流水线的 `CNB_PIPELINE_STATUS`**：该变量是 endStages 专属，普通 stage 里没有；
+  旧实现据此判定会一直提前退出，通知和停 review 从不触发。改为从目标 `pull_request`
+  构建的 `get-build-status` 详情里看 `check` pipeline 的终态，与停 review 复用同一次请求。
 
 ## Consequences
 

@@ -4,13 +4,16 @@
 //
 // Usage: node scripts/ci-failure-notify.mjs
 //
-// 为什么挂在 pull_request.target 的 endStages：
+// 为什么挂在 pull_request.target 的一条普通 stage：
 //   - check 跑在 pull_request（不可信事件），拿不到停构建所需的 repo-cnb-trigger:rw，
 //     CNB_TOKEN_SCOPE 声明改不动已下发的临时令牌；pull_request.target 是可信事件，
 //     有该权限。
 //   - target 与 pull_request 由同一次 PR 操作触发，CNB_PULL_REQUEST_SHA 相同，
 //     据此能从构建历史里精确找到同一次操作的 pull_request 构建，不会误伤新提交。
-// endStages 自身失败不影响构建状态，所有判定失败都以 0 退出。
+//
+// 失败判定不能读 CNB_PIPELINE_STATUS：那是平台给 endStages 的变量，普通 stage 里
+// 不会注入。改为从同一次 PR 构建的详情里看名为 check 的 pipeline 状态。
+// 所有判定失败都以 0 退出，不让通知脚本改掉构建结果。
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -29,12 +32,6 @@ function writeBody(body) {
 	const file = join(mkdtempSync(join(tmpdir(), "ci-failure-")), "body.md");
 	writeFileSync(file, body);
 	return file;
-}
-
-const status = process.env.CNB_PIPELINE_STATUS ?? "";
-if (status !== "error") {
-	console.log(`pipeline status is ${status || "unset"}; nothing to do`);
-	process.exit(0);
 }
 
 const event = process.env.CNB_EVENT ?? "";
@@ -79,13 +76,30 @@ try {
 	console.log(`cannot read PR comments (${error.message.split("\n")[0]}); skipping dedupe`);
 }
 
+// 从 PR 构建详情里读 check pipeline 的状态。通知挂在 pull_request.target 的普通
+// stage，拿不到 endStages 专属的 CNB_PIPELINE_STATUS，只能看目标构建自己。
+// terminal 态才算结论：pending / start 时 check 还没跑完，不能当失败。
+let detail = null;
+if (prBuild?.sn) {
+	try {
+		detail = api("build", "get-build-status", ["--repo", repo, "--sn", prBuild.sn]);
+	} catch (error) {
+		console.log(`cannot read PR build status (${error.message.split("\n")[0]})`);
+	}
+}
+const pipelines = Object.values(detail?.pipelinesStatus ?? {});
+const check = pipelines.find((pipeline) => pipeline?.name === "check");
+if (check?.status !== "error") {
+	console.log(`PR ${iid} check pipeline is ${check?.status ?? "missing"}; nothing to do`);
+	process.exit(0);
+}
+
 // 停掉同一次操作里跑自动审查的那条 pipeline。构建整体状态此时未必是终态，
 // 按 stage 名（review pr）认，而不是按 pipeline 状态。
 let stopped = 0;
 if (prBuild?.sn) {
 	try {
-		const detail = api("build", "get-build-status", ["--repo", repo, "--sn", prBuild.sn]);
-		for (const pipeline of Object.values(detail.pipelinesStatus ?? {})) {
+		for (const pipeline of pipelines) {
 			const stages = pipeline?.stages ?? [];
 			if (!stages.some((stage) => stage?.name === "review pr") || !pipeline.id) continue;
 			api("build", "stop-build", ["--repo", repo, "--sn", prBuild.sn]);
