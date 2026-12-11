@@ -24,6 +24,12 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
   时动作；按 `CNB_PULL_REQUEST_SHA` 找 `pull_request` 构建，按 PR 号（`eventUrl`）确认，
   按提交 SHA 在评论里去重。不能读本流水线的 `CNB_PIPELINE_STATUS`：那是平台给 endStages
   的变量，普通 stage 里不注入（评审指出此脚本挂在普通 stage，旧写法必然提前退出）。
+- target 与 pull_request 由同一次操作几乎同时触发，本 stage 秒级就跑到判定点，而 check
+  此时在 pending/start（还在装 pnpm、装系统依赖、pnpm install、分流检查）。脚本必须轮询
+  同一次构建的 `get-build-status`，直到 `check` 进入终态（success/error/cancel）再判定；
+  pending/start 直接退出会把「还没跑完」当成「不用通知」，导致失败时既不 @ 也不停 review。
+  轮询有总时长上限（默认 30min），超时放弃，避免 API 异常把 stage 永久挂住。测试用
+  `CI_NOTIFY_POLL_INTERVAL_MS` / `CI_NOTIFY_POLL_TIMEOUT_MS` 提速。
 - 从该构建的 `pipelinesStatus` 里找 stage 名为 `review pr` 的 pipeline，调
   `cnb build stop-build` 停掉它，避免红构建上还落评审结论。
 - 用 `cnb pulls post-pull-comment --work-mode` @ `CNB_PULL_REQUEST_PROPOSER`。`@` 的是 NPC
@@ -48,6 +54,14 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
 - **读本流水线的 `CNB_PIPELINE_STATUS`**：该变量是 endStages 专属，普通 stage 里没有；
   旧实现据此判定会一直提前退出，通知和停 review 从不触发。改为从目标 `pull_request`
   构建的 `get-build-status` 详情里看 `check` pipeline 的终态，与停 review 复用同一次请求。
+- **target 侧第一次读到 check 是 pending/start 就当无事可做退出**：target 与 pull_request
+  同时触发，本 stage 跑得比 check 快，必然一上来就命中「nothing to do」提前退出；
+  check 真红时也收不到通知、review 不会被终止（评审在本 PR 的第三轮指出）。改为轮询到
+  终态再判定。
+- **把通知放进 check pipeline 的 endStages 读 `CNB_PIPELINE_STATUS`**：endStages 确实在
+  stages 跑完后执行、能拿到本流水线终态，但 `pull_request` 是不可信事件，令牌没有
+  `repo-cnb-trigger:rw`，停 review 的 `stop-build` 会 403；scope 声明改不动内置令牌。
+  保持通知在可信的 target 侧，靠轮询解决时序。
 
 ## Consequences
 

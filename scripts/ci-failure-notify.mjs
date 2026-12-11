@@ -11,14 +11,22 @@
 //   - target 与 pull_request 由同一次 PR 操作触发，CNB_PULL_REQUEST_SHA 相同，
 //     据此能从构建历史里精确找到同一次操作的 pull_request 构建，不会误伤新提交。
 //
-// 失败判定不能读 CNB_PIPELINE_STATUS：那是平台给 endStages 的变量，普通 stage 里
-// 不会注入。改为从同一次 PR 构建的详情里看名为 check 的 pipeline 状态。
-// 所有判定失败都以 0 退出，不让通知脚本改掉构建结果。
+// 失败判定：target 侧 stage 启动秒级就到，而 check 与 review 并行、同属一个
+// pull_request 构建，此时 check 还在装依赖（pending/start）。脚本必须轮询到 check
+// 进入终态再判定，不能把 pending/start 当成「无事可做」提前退出，否则失败通知与
+// 停 review 永远不会触发。终态是 success / error / cancel，其余状态继续等。
+// 轮询有总时长上限，超时就放弃，避免依赖异常时 stage 永久挂住。
+// 所有判定失败都以 0 退出，不让通知脚本改掉构建状态。
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// 默认 5s / 30min；测试里用同名环境变量提速。
+const POLL_INTERVAL_MS = Number(process.env.CI_NOTIFY_POLL_INTERVAL_MS ?? 5_000);
+const POLL_TIMEOUT_MS = Number(process.env.CI_NOTIFY_POLL_TIMEOUT_MS ?? 30 * 60_000);
+const CHECK_TERMINAL_STATUSES = new Set(["success", "error", "cancel"]);
 
 function run(command, args) {
 	return execFileSync(command, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
@@ -32,6 +40,11 @@ function writeBody(body) {
 	const file = join(mkdtempSync(join(tmpdir(), "ci-failure-")), "body.md");
 	writeFileSync(file, body);
 	return file;
+}
+
+function sleep(ms) {
+	// Atomics.wait 能在主线程同步阻塞，不需要额外的 sleep 依赖或 top-level await。
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 const event = process.env.CNB_EVENT ?? "";
@@ -76,38 +89,57 @@ try {
 	console.log(`cannot read PR comments (${error.message.split("\n")[0]}); skipping dedupe`);
 }
 
-// 从 PR 构建详情里读 check pipeline 的状态。通知挂在 pull_request.target 的普通
-// stage，拿不到 endStages 专属的 CNB_PIPELINE_STATUS，只能看目标构建自己。
-// terminal 态才算结论：pending / start 时 check 还没跑完，不能当失败。
+if (!prBuild?.sn) {
+	console.log(`PR ${iid} pull_request build not found; nothing to do`);
+	process.exit(0);
+}
+
+// target 与 pull_request 几乎同时触发：本 stage 跑到这里时 check 很可能还在
+// pending/start。轮询同一次构建的详情，等到名为 check 的 pipeline 进入终态再判定。
+// 复用最后一次详情做停 review，不额外请求。
+const deadline = Date.now() + POLL_TIMEOUT_MS;
 let detail = null;
-if (prBuild?.sn) {
+let pipelines = [];
+let check = null;
+while (true) {
 	try {
 		detail = api("build", "get-build-status", ["--repo", repo, "--sn", prBuild.sn]);
 	} catch (error) {
 		console.log(`cannot read PR build status (${error.message.split("\n")[0]})`);
+		process.exit(0);
 	}
+	pipelines = Object.values(detail?.pipelinesStatus ?? {});
+	check = pipelines.find((pipeline) => pipeline?.name === "check");
+	if (check && CHECK_TERMINAL_STATUSES.has(check.status)) break;
+	if (!check) {
+		console.log(`PR ${iid} check pipeline missing in build; nothing to do`);
+		process.exit(0);
+	}
+	if (Date.now() >= deadline) {
+		console.log(`PR ${iid} check pipeline still ${check.status} after timeout; nothing to do`);
+		process.exit(0);
+	}
+	console.log(`PR ${iid} check pipeline is ${check.status}; waiting for terminal status`);
+	sleep(POLL_INTERVAL_MS);
 }
-const pipelines = Object.values(detail?.pipelinesStatus ?? {});
-const check = pipelines.find((pipeline) => pipeline?.name === "check");
-if (check?.status !== "error") {
-	console.log(`PR ${iid} check pipeline is ${check?.status ?? "missing"}; nothing to do`);
+
+if (check.status !== "error") {
+	console.log(`PR ${iid} check pipeline is ${check.status}; nothing to do`);
 	process.exit(0);
 }
 
 // 停掉同一次操作里跑自动审查的那条 pipeline。构建整体状态此时未必是终态，
 // 按 stage 名（review pr）认，而不是按 pipeline 状态。
 let stopped = 0;
-if (prBuild?.sn) {
-	try {
-		for (const pipeline of pipelines) {
-			const stages = pipeline?.stages ?? [];
-			if (!stages.some((stage) => stage?.name === "review pr") || !pipeline.id) continue;
-			api("build", "stop-build", ["--repo", repo, "--sn", prBuild.sn]);
-			stopped += 1;
-		}
-	} catch (error) {
-		console.log(`cannot stop review pipeline (${error.message.split("\n")[0]})`);
+try {
+	for (const pipeline of pipelines) {
+		const stages = pipeline?.stages ?? [];
+		if (!stages.some((stage) => stage?.name === "review pr") || !pipeline.id) continue;
+		api("build", "stop-build", ["--repo", repo, "--sn", prBuild.sn]);
+		stopped += 1;
 	}
+} catch (error) {
+	console.log(`cannot stop review pipeline (${error.message.split("\n")[0]})`);
 }
 
 // @ 作者并开工作模式：作者是 NPC 时，这是它拿到 repo-code:rw 推代码的前提；
