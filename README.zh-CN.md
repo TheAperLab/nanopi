@@ -73,6 +73,12 @@ Debian / Ubuntu 用户（需 `nodejs >= 24`）也可以直接安装 GitHub Relea
 sudo apt install ./nanopi_*.deb
 ```
 
+## 浏览器界面
+
+运行 `nanopi webui` 会把浏览器界面开在 `127.0.0.1:5335`。启动输出里带一个含随机 token 的 URL；界面把 token 存进 session storage，所有 API 调用和终端连接都需要它。加 `--token-ttl 1h` 可让这个 URL 过期。
+
+要从另一台机器访问，请保持 loopback 绑定，把服务放到 HTTPS 隧道或反向代理后面。nanopi 不内置 relay、配对或证书管理。参见[远程访问 WebUI](packages/coding-agent/docs/webui-remote.md)。
+
 ## 会话导出
 
 `/export [path]`（或 `nanopi --export <session.jsonl> [path]`）导出当前会话，路径的扩展名决定格式。

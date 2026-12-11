@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added `--token-ttl <duration>` to `nanopi webui`, so the launch URL token can expire after `30s`/`5m`/`2h`/`1d` (issue [#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))
 - Added [`/review`](docs/slash-commands.md#sessions-and-context), a Codex-style read-only code review of uncommitted changes, a base-branch diff, a commit, or custom instructions (issue [#1048](https://cnb.cool/shinytale/agent/nanopi/-/issues/1048))
 - Added `/newtree` to start a new session in a freshly created git worktree beside the repository, detached at HEAD; `/new` still reuses the current worktree (issue [#1047](https://cnb.cool/shinytale/agent/nanopi/-/issues/1047))
 - Restored `minimax` and `minimax-cn` as selectable built-in providers, with `MiniMax-M2.7` as the default model and `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` environment variable support (issue [#1022](https://cnb.cool/shinytale/agent/nanopi/-/issues/1022))

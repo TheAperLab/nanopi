@@ -34,7 +34,7 @@ Run nanopi, after Security), from `docs/index.md`, and from the
 The page covers Tailscale (`serve` / `funnel`), Cloudflare Tunnel, SSH `-L`, and
 a Caddy `reverse_proxy`, because each is one command against a port and none
 requires code here. It also states the properties that do **not** exist and
-which the flag would not have added: the token has no expiry, cannot be scoped,
+which the flag would not have added: the token cannot be scoped,
 and cannot be revoked without restarting the daemon; two browsers sharing a
 token are indistinguishable, and the token is the only check on `/fs/write`,
 `/cd`, `/terminal`, and the provider-account routes alike.
@@ -58,18 +58,12 @@ behind that single check, so a leaked token is `bash` as the nanopi user, not
 "read my chat". A flag that is safe only behind someone else's TLS terminator
 should be documented as a tunnel, not exposed as a bind.
 
-### Expiring tokens (`--token-ttl`) on top of the current bind
+### Expiring tokens on top of the current bind
 
-Its strongest case: #1072's own proposal names it as the cheap half of the maka
-comparison — one `Map<token, expiresAt>`, no new dependency, no OS integration.
-It bounds exposure of a leaked URL without requiring a tunnel.
-
-Not done here, and not refused forever: expiry fixes one property (a leaked
-token stops working) and leaves transport in the clear, so on its own it does
-not make a public bind defensible. Adding it now would also touch the WebSocket
-`?token=` path and `packages/webui/src/lib/api.ts`'s `sessionStorage` handoff —
-a wire-contract change that wants its own issue rather than a rider on a docs
-PR. Until then, restart is the revocation story and the page says so.
+Deferred when this page was written, then implemented in
+[WebUI remote access and expiring launch token](../feature/2026-12-11-webui-remote-token-ttl.md).
+Expiry bounds one property (a leaked URL stops working) but leaves transport in
+the clear, so it does not make a public bind defensible.
 
 ### Build a relay and pairing flow like maka
 
@@ -86,20 +80,24 @@ this repository, and the user pays for it with a dependency they already have.
 - The user-facing answer to "how do I use this from my phone" is a page, not a
   flag. It costs a tunnel dependency, which is the same dependency they would
   need for any other local service.
-- `nanopi webui` keeps one honest security story: one token, one lifetime, one
-  bind address. There is no configuration that narrows what a leaked token can
-  do, which is why the page tells users to restart rather than to revoke.
+- `nanopi webui` keeps one honest security story: one token, one bind address,
+  and an optional lifetime (`--token-ttl`). Nothing narrows what a valid token
+  can do, which is why the page tells users to restart for immediate revocation.
 - The page is where the next person looks before proposing `--host`. A PR that
   adds it should have to contradict this note rather than slip in as ordinary
   work.
+- `--token-ttl` now gives the token a finite lifetime; the tunnel-vs-bind
+  decision stays unchanged.
 - `WebuiModeOptions.host` remains unreachable from the CLI. If remote access
-  ever grows a real transport, the natural first step is expiring tokens, then
-  TLS, and the note above says which property each one buys.
+  ever grows a real transport, TLS is the next property to add; the note above
+  says what expiry already buys.
 
 ## Testing
 
-Documentation only — no behaviour changed. `pnpm run check` covers formatting,
-`verify:agent-notes` covers this note's structure, and every command in the page
+The page was documentation-only; `pnpm run check` covers formatting and
+`verify:agent-notes` covers this note's structure. The token expiry added later
+is tested in `packages/coding-agent/test/webui-auth.test.ts`; see the linked
+feature note. Every command in the page
 was checked against the flags the tools actually ship (`nanopi webui -p`,
 `tailscale serve`/`funnel`, `cloudflared tunnel --url`, `ssh -L`,
 Caddy `reverse_proxy`) and against the auth paths in

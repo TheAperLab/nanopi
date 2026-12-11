@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { bearerTokenMatches, describeProviderError, reasoningEffortOf } from "../src/modes/webui/webui-server.ts";
+import {
+	bearerTokenMatches,
+	describeProviderError,
+	parseTokenTtl,
+	reasoningEffortOf,
+	tokenWithinTtl,
+} from "../src/modes/webui/webui-server.ts";
 
 describe("webui bearerTokenMatches", () => {
 	const token = "a".repeat(48);
@@ -19,6 +25,34 @@ describe("webui bearerTokenMatches", () => {
 		// timingSafeEqual throws on length mismatch; the helper must guard it.
 		expect(bearerTokenMatches(token, "Bearer short")).toBe(false);
 		expect(bearerTokenMatches("short", `Bearer ${token}`)).toBe(false);
+	});
+});
+
+describe("webui token TTL", () => {
+	// Issue #1072: the launch URL may carry a short-lived token when the webui
+	// sits behind a remote tunnel, so an old URL stops working on its own.
+	test("parses durations with unit suffixes", () => {
+		expect(parseTokenTtl("30s")).toBe(30_000);
+		expect(parseTokenTtl("5m")).toBe(300_000);
+		expect(parseTokenTtl("2h")).toBe(7_200_000);
+		expect(parseTokenTtl("1d")).toBe(86_400_000);
+		expect(parseTokenTtl(" 2h ")).toBe(7_200_000);
+	});
+
+	test("rejects malformed, zero, negative, and oversized durations", () => {
+		expect(parseTokenTtl("30")).toBeUndefined();
+		expect(parseTokenTtl("0s")).toBeUndefined();
+		expect(parseTokenTtl("-1h")).toBeUndefined();
+		expect(parseTokenTtl("2w")).toBeUndefined();
+		expect(parseTokenTtl("1.5h")).toBeUndefined();
+		expect(parseTokenTtl("366d")).toBeUndefined();
+	});
+
+	test("expires only after the lifetime has elapsed", () => {
+		const issuedAt = 1_000_000;
+		expect(tokenWithinTtl(issuedAt + 29_999, issuedAt, 30_000)).toBe(true);
+		expect(tokenWithinTtl(issuedAt + 30_000, issuedAt, 30_000)).toBe(false);
+		expect(tokenWithinTtl(issuedAt + 10 * 86_400_000, issuedAt, undefined)).toBe(true);
 	});
 });
 

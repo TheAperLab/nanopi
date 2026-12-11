@@ -112,15 +112,23 @@ So the remote path only holds up if the transport is encrypted:
 | Tailscale / SSH forwarding | Yes | Your devices / your ssh key |
 | Cloudflare Tunnel / Caddy | Yes | Whoever has the URL and token |
 
-What a tunnel does **not** give you:
+A tunnel does not give you per-device identity: two browsers sharing a token
+are indistinguishable in the daemon. It also does not revoke a token that is
+already in use. `nanopi webui --token-ttl 1h` bounds how long a leaked URL keeps
+working — the accepted units are `s`, `m`, `h`, and `d` (up to one year) — while
+a restart remains the immediate way to invalidate every existing tab.
 
-- **No revocation.** To invalidate a leaked token, restart `nanopi webui` and
-  every tab has to be opened again from the new URL.
-- **No expiry.** The token is valid for the process's lifetime.
-- **No per-device identity.** Two browsers sharing a token are indistinguishable
-  in the daemon.
+## Expire the launch URL
 
-If a token may have leaked, restart the daemon; there is no milder fix.
+```bash
+nanopi webui --token-ttl 1h
+```
+
+Without `--token-ttl`, the token lives for the process's lifetime. With it, the
+launch output prints the expiry time and logs once when the token passes it.
+HTTP API calls and the `/terminal` WebSocket both reject the token after that
+point; a shell session already open is not torn down. Restarting `nanopi webui`
+still issues a new token, which is the immediate revocation story.
 
 ## Keep the surface small
 
