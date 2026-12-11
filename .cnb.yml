@@ -190,11 +190,14 @@ $:
     # PR 的构建/检查/测试（#1065）。与上面的自动审查同属 pull_request 事件，
     # 两条流水线并行跑在同一个构建号下；check 红了由其 endStages 报出来，
     # 通知和终止 review 交给可信的 pull_request.target（见下方同名 job）。
-    # 2c4g：runner.cpus: 2（内存 = 核数 × 2 GiB），显式写默认架构，防止退回 8c16g。
+    # 4c8g：runner.cpus: 4（内存 = 核数 × 2 GiB）。这里不能沿用 NPC 事件的 2c4g：
+    # 整条 `pnpm run check` 在本机峰值约 3.8 GiB，CNB 的 2c4g 容器跑到 typecheck 时
+    # 被 OOM kill（退出码 137，见 #1074）；4c8g 给出必要余量，同时显式写默认架构，
+    # 防止退回 8c16g 白付核时。
     - name: check
       runner:
         tags: cnb:arch:amd64
-        cpus: 2
+        cpus: 4
       endStages: *notify-failure
       docker:
         image: node:24
