@@ -187,8 +187,62 @@ $:
               作者：${CNB_PULL_REQUEST_PROPOSER}
               仓库：${CNB_REPO_SLUG}
               评审结论必须用 cnb pulls submit-review 提交；仅发评论不算完成。
+    # PR 的构建/检查/测试（#1065）。与上面的自动审查同属 pull_request 事件，
+    # 两条流水线并行跑在同一个构建号下；check 红了由其 endStages 报出来，
+    # 通知和终止 review 交给可信的 pull_request.target（见下方同名 job）。
+    # 2c4g：runner.cpus: 2（内存 = 核数 × 2 GiB），显式写默认架构，防止退回 8c16g。
+    - name: check
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 2
+      endStages: *notify-failure
+      docker:
+        image: node:24
+      stages:
+        # 提交审查跑在默认镜像里，没装原生依赖；这里按 GitHub checks.yml 的顺序
+        # 装系统依赖、装依赖，再 build / check / test。pnpm run check 会生成模型目录，
+        # node ./test.mjs 用隔离环境跑非 e2e 测试，不碰真实 provider。
+        - name: install system dependencies
+          script: |
+            set -eu
+            apt-get update
+            apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep debhelper
+            ln -s "$(command -v fdfind)" /usr/local/bin/fd
+        - name: install dependencies
+          script: |
+            set -eu
+            pnpm install --frozen-lockfile --ignore-scripts
+        - name: build
+          script: |
+            set -eu
+            pnpm run build
+        - name: check
+          script: |
+            set -eu
+            pnpm run check
+        - name: test
+          script: |
+            set -eu
+            node ./test.mjs
   pull_request.target:
-    - endStages: *notify-failure
+    - name: check-failure-followup
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 2
+      endStages: *notify-failure
+      docker:
+        image: node:24
+      stages:
+        # pull_request.target 是可信事件，CNB_TOKEN 带 repo-cnb-trigger:rw，
+        # 能停掉同一次 PR 操作里并行跑的 review pipeline；不可信的 pull_request
+        # 拿不到这个权限，CNB_TOKEN_SCOPE 声明也改不动临时令牌。
+        # 脚本按 CNB_PULL_REQUEST_SHA 找对应构建，按提交去重，2c4g 跑。
+        - name: notify-pr-failure
+          allowFailure: true
+          script: |
+            set -eu
+            npm install -g @cnbcool/cnb-cli
+            node scripts/ci-failure-notify.mjs
   pull_request.merged:
     - endStages: *notify-failure
 
