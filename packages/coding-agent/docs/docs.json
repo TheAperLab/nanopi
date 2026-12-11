@@ -40,6 +40,10 @@
               "path": "security.md"
             },
             {
+              "title": "Reach the Web UI Remotely",
+              "path": "webui-remote.md"
+            },
+            {
               "title": "Isolate nanopi",
               "path": "containerization.md"
             },
