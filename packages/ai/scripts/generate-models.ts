@@ -1411,9 +1411,8 @@ function applyOpenAIToolSearchMetadata(model: Model<Api>): void {
 
 // Moonshot Kimi K2.6/K2.7 accept system text after the conversation starts but reject
 // tool-bearing system messages. Kimi K3 accepts both forms; Fireworks and OpenCode pass
-// its tool-bearing form through. GitHub Copilot forwards K3 text but silently drops its
-// tool-bearing message. DeepSeek V4 Pro and OpenAI models behind OpenRouter also accept
-// plain system text in place.
+// its tool-bearing form through. DeepSeek V4 Pro and OpenAI models behind OpenRouter also
+// accept plain system text in place.
 function applyOpenAICompletionsTranscriptMetadata(model: Model<Api>): void {
 	if (model.api !== "openai-completions") return;
 	const isKimiK3 =
@@ -1425,7 +1424,6 @@ function applyOpenAICompletionsTranscriptMetadata(model: Model<Api>): void {
 		(model.id === "kimi-k2.6" || model.id === "kimi-k2.7-code" || model.id === "kimi-k2.7-code-highspeed");
 	const isTextOnly =
 		isMoonshotKimiK2 ||
-		(model.provider === "github-copilot" && model.id === "kimi-k3") ||
 		(model.provider === "deepseek" && model.id === "deepseek-v4-pro") ||
 		(model.provider === "openrouter" &&
 			model.id.startsWith("openai/") &&
