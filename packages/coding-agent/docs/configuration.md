@@ -53,7 +53,7 @@ The preset file is read when the session loads resources, so editing it takes ef
 A module that ships with the CLI itself is compiled in. A project that wants its module inside the binary adds it where the module list is written:
 
 1. Put the module under `packages/coding-agent/src/` and export a `SessionModule` (`{ name, factory }`).
-2. Import it from `packages/coding-agent/src/modules/index.ts` and add it to `BUILTIN_MODULES`.
+2. Import it from `packages/coding-agent/src/modules/registry.ts` and add it to `BUILTIN_MODULES`.
 3. Add a `module/<name>` component and a `moduleBundles` entry to the root `buildconfig.json`; `validateFlavorModules()` fails the build without them.
 
 A module outside `packages/coding-agent/src/` cannot be compiled into the CLI: `tsconfig.build.json` sets `rootDir: "src"`, so tsc rejects any file above it. Importing one type-checks and runs from source, but the build stops at `TS6059`. That is why this repository's own `import-repro`, `prompt-url-widget`, and `redraws` live in `.agents/extensions/` and load from disk: set `$NANOPI_EXTENSIONS=.agents/extensions` and a development build picks them up without recompiling.

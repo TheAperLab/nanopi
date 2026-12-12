@@ -55,10 +55,23 @@ describe("package root barrel", () => {
 		// storage seams (`SettingsStorage`), and file-format details (`POWERSHELL_ARGS`).
 		//
 		// Checked by reading the sources rather than by importing the root, so the test fails on the
-		// edit that breaks the rule and not on a missing build.
-		const sources = reExports().star.map((spec) =>
-			readFileSync(fileURLToPath(new URL(`../src/${spec.replace(/\.\//, "")}`, import.meta.url)), "utf8"),
-		);
+		// edit that breaks the rule and not on a missing build. Follow every `export *` hop: the
+		// modules barrel is itself one line of `export * from "./registry.ts"`, so reading only the
+		// files the root names directly misses a name that leaks through the intermediate layer
+		// (issue #1085).
+		const sources: string[] = [];
+		const seen = new Set<string>();
+		const visit = (absolutePath: string): void => {
+			if (seen.has(absolutePath)) return;
+			seen.add(absolutePath);
+			const source = readFileSync(absolutePath, "utf8");
+			sources.push(source);
+			const base = pathToFileURL(absolutePath);
+			for (const match of source.matchAll(/^export \* from "([^"]+)";$/gm)) {
+				visit(fileURLToPath(new URL(match[1], base)));
+			}
+		};
+		for (const spec of reExports().star) visit(fileURLToPath(new URL(`../src/${spec}`, import.meta.url)));
 		const declaredAt = sources.join("\n");
 		for (const name of [
 			"DEFAULT_COMPACTION_SETTINGS",

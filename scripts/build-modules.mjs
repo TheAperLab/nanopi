@@ -2,7 +2,7 @@
  * esbuild wiring for the `module/<name>` buildconfig.json components.
  *
  * The coding-agent registers its built-in modules eagerly (see
- * packages/coding-agent/src/modules/index.ts), so a flavor that drops a module
+ * packages/coding-agent/src/modules/registry.ts), so a flavor that drops a module
  * has to keep its code out of the bundle. Two pieces of work:
  *
  * - `specifierFor(packageDir, path)` turns a source path in buildconfig.json

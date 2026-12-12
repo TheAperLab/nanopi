@@ -11,7 +11,7 @@ Three places, depending on what you are building:
 | You are... | Add the module by | Documented in |
 |---|---|---|
 | Writing an app that embeds nanopi | passing `modules: [myModule]` to `createAgentSession()` or `DefaultResourceLoader` | [SDK modules](sdk.md#modules) |
-| Working inside this repository | putting the source under `packages/coding-agent/src/`, importing it in `src/modules/index.ts`, and adding a `module/<name>` component to `buildconfig.json` | [Repo-local modules](configuration.md#repo-local-modules), [Build flavors](sdk.md#build-flavors) |
+| Working inside this repository | putting the source under `packages/coding-agent/src/`, importing it in `src/modules/registry.ts`, and adding a `module/<name>` component to `buildconfig.json` | [Repo-local modules](configuration.md#repo-local-modules), [Build flavors](sdk.md#build-flavors) |
 
 A published package ships every built-in module. `--modules a,b` narrows that list for one run; it cannot add a module the binary does not carry.
 
