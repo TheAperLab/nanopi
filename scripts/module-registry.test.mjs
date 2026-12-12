@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { readBuiltinModuleNames } from "./module-registry.mjs";
 
-let roots = [];
+const roots = [];
 
 /** A repo root whose modules barrel holds `source`. */
 function repoWith(source, { file = "index.ts" } = {}) {
@@ -35,12 +35,18 @@ describe("readBuiltinModuleNames", () => {
 		// Regression: #1084 moved BUILTIN_MODULES to registry.ts so modules/index.ts
 		// could become a single `export *`. The parser still read the barrel and
 		// failed every bundle/single-file build before esbuild started.
-		const root = repoWith(`export const BUILTIN_MODULES: SessionModule[] = [
+		const root = repoWith(
+			`export const BUILTIN_MODULES: SessionModule[] = [
 	{ name: "ask-lite", factory: askLite },
 	{ name: "pi-ui", factory: piUi, hidden: true },
 ];
-`, { file: "registry.ts" });
-		writeFileSync(join(root, "packages", "coding-agent", "src", "modules", "index.ts"), 'export * from "./registry.ts";\n');
+`,
+			{ file: "registry.ts" },
+		);
+		writeFileSync(
+			join(root, "packages", "coding-agent", "src", "modules", "index.ts"),
+			'export * from "./registry.ts";\n',
+		);
 		strictEqual(readBuiltinModuleNames(root).join(","), "ask-lite,pi-ui");
 	});
 
