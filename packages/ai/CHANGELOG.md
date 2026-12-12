@@ -6,6 +6,10 @@
 
 - Added the `claudeCodeToolNames` option (`anthropicProvider({ claudeCodeToolNames: false })`, `anthropicMessagesApi(settings)`, or per request on `AnthropicOptions`) to send tools under their own names with an Anthropic OAuth token instead of Claude Code's (`read` instead of `Read`). Default: renamed, as before. ([#1086](https://cnb.cool/shinytale/agent/nanopi/-/issues/1086), upstream `4377bdf8`, `Earendil-Works/pi#13015`)
 
+### Fixed
+
+- Retargeted tests to current OpenAI model IDs after the upstream catalog retired the original GPT-5 family, so `pnpm check` and `node test.mjs` pass on a fresh checkout ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))
+
 ## [20261212]
 
 ### Added

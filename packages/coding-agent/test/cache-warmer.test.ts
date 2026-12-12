@@ -34,7 +34,7 @@ const budgetModel: Model<Api> = {
 	promptCache: { short: 300, long: 3600 },
 };
 const openaiModel: Model<Api> = {
-	...getBuiltinModel("openai", "gpt-5"),
+	...getBuiltinModel("openai", "gpt-5.5"),
 	promptCache: { short: 300, long: 86_400 },
 };
 const unknownModel: Model<Api> = { ...adaptiveModel, promptCache: undefined };

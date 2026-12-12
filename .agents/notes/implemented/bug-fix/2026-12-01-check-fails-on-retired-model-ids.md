@@ -2,7 +2,7 @@
 
 Status: implemented
 
-Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921, shinytale/agent/nanopi#1064, [GitHub PR #66](https://github.com/NekoSekaiMoe/nanopi/pull/66)
+Ref: shinytale/agent/nanopi#919, shinytale/agent/nanopi#921, shinytale/agent/nanopi#1064, shinytale/agent/nanopi#1090, [GitHub PR #66](https://github.com/NekoSekaiMoe/nanopi/pull/66)
 
 Related: [Baseten GLM text-only fix](2026-11-29-baseten-glm-text-only-follows-catalog.md), [Qwen token plan effort drift](2026-11-29-qwen-token-plan-deepseek-low-effort-drift.md)
 
@@ -58,6 +58,38 @@ The retired IDs and their replacements:
   price, so both regional catalogs belong in the reference-price test rather than the zero-cost
   test. Coding Plan access is subscription-backed, but `processZaiModels` uses the exact model
   ID's API price when available and falls back to the plan entry's own price otherwise.
+
+## OpenAI GPT-5 family rotation (issue #1090)
+
+The models.dev snapshot dropped the original `openai` GPT-5 family
+(`gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`). Fresh generation left
+only `gpt-5-chat-latest`, `gpt-5.1`, `gpt-5.2+`, `gpt-6.x`, and two
+`gpt-daybreak-*` aliases, so twelve typed lookups failed `tsc` and five
+vitest cases dereferenced `undefined`.
+
+The replacements follow the same behavior-preserving rule:
+
+- Generic OpenAI Responses E2E probes move to `gpt-5.6-luna`: a reasoning
+  model that accepts image tool results, tool calls, and `low` effort. Test
+  labels and the cross-provider fixture label follow the new ID.
+- The signed-in ChatGPT catalog test uses `gpt-5.6-luna` instead of
+  `gpt-5-mini` in the fake plan catalog; it still proves the plan filter
+  keeps only IDs the account advertises.
+- The "xhigh unsupported" cases use `gpt-5.1`, whose thinking-level map has
+  `xhigh: null`. The `gpt-5.1` responses request rejects the effort, so the
+  assertion and the hand-built completions-model variant still exercise the
+  unsupported-level path. Using a current model that maps `xhigh` would
+  silently turn the test into a success-path check.
+- The "off unsupported" table uses the four current responses models whose
+  map has `off: null` (`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra` and
+  `gpt-6.3-astra`). The three pro models in the table already had that
+  property upstream.
+- The cache-warmer fixture's OpenAI model becomes `gpt-5.5`. The fixture
+  overrides `promptCache` itself, and the cache functions only read that
+  field plus the API kind, so the concrete ID is irrelevant to the assertion.
+
+Plain literal strings in mock model objects, non-catalog fixtures, and
+unrelated assertions keep their old GPT-5 IDs.
 
 ## Decision
 
