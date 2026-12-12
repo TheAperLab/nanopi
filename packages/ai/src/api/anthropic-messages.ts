@@ -28,6 +28,7 @@ import type {
 	Model,
 	ProviderEnv,
 	ProviderHeaders,
+	ProviderStreams,
 	SimpleStreamOptions,
 	StopReason,
 	StreamFunction,
@@ -308,7 +309,16 @@ export interface AnthropicOptions extends StreamOptions {
 	 * `AnthropicVertex` that shares the same messaging API.
 	 */
 	client?: Anthropic;
+	/**
+	 * With an OAuth token (Claude Pro/Max), send tools under Claude Code's names (`bash` as `Bash`, `read` as
+	 * `Read`, ...), so the model sees those names. Tool calls in the reply are mapped back to the request's tool names.
+	 * Default: true.
+	 */
+	claudeCodeToolNames?: boolean;
 }
+
+/** Settings applied to every request of `anthropicMessagesStreams()`; a request's own options win. */
+export type AnthropicMessagesSettings = Pick<AnthropicOptions, "claudeCodeToolNames">;
 
 function mergeHeaders(...headerSources: (ProviderHeaders | undefined)[]): ProviderHeaders {
 	const merged: ProviderHeaders = {};
@@ -660,6 +670,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				client = created.client;
 				isOAuth = created.isOAuthToken;
 			}
+			const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
 			let disablePreferredStrictTools = false;
 			let response: Response;
 			for (;;) {
@@ -796,7 +807,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						const block: Block = {
 							type: "toolCall",
 							id: event.content_block.id,
-							name: isOAuth
+							name: claudeCodeToolNames
 								? fromClaudeCodeName(event.content_block.name, currentTools)
 								: event.content_block.name,
 							arguments: (event.content_block.input as Record<string, any>) ?? {},
@@ -1012,16 +1023,31 @@ function mapThinkingLevelToEffort(
 	}
 }
 
-export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOptions> = (
+export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOptions> = (model, context, options) =>
+	streamSimpleWith(model, context, {}, options);
+
+/** `stream` and `streamSimple` with `settings` applied to every request; a request's own options win. */
+export function anthropicMessagesStreams(settings: AnthropicMessagesSettings): ProviderStreams {
+	return {
+		stream: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: AnthropicOptions) =>
+			stream(model, context, { ...settings, ...options }),
+		streamSimple: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: SimpleStreamOptions) =>
+			streamSimpleWith(model, context, settings, options),
+	};
+}
+
+function streamSimpleWith(
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
+	settings: AnthropicMessagesSettings,
 	options?: SimpleStreamOptions,
-): AssistantMessageEventStream => {
+): AssistantMessageEventStream {
 	if (!getAnthropicFederation(model, options?.apiKey, options?.headers, options?.env)) {
 		assertRequestAuth(model.provider, options?.apiKey, options?.headers);
 	}
 
 	const base = {
+		...settings,
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		toolChoice: options?.toolChoice,
 	} satisfies AnthropicOptions;
@@ -1060,7 +1086,7 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 		thinkingEnabled: true,
 		thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
 	} satisfies AnthropicOptions);
-};
+}
 
 function isOAuthToken(apiKey: string): boolean {
 	return apiKey.includes("sk-ant-oat");
@@ -1217,6 +1243,7 @@ function buildParams(
 ): { params: MessageCreateParamsStreaming; hasPreferredStrictTools: boolean } {
 	const { cacheControl } = getCacheControl(model, options?.cacheRetention, options?.env);
 	const compat = getAnthropicCompat(model);
+	const claudeCodeToolNames = isOAuthToken && options?.claudeCodeToolNames !== false;
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
 	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
@@ -1229,7 +1256,7 @@ function buildParams(
 	const convertToolDefinitions = (tools: Tool[], toolCacheControl?: CacheControlEphemeral): BetaTool[] => {
 		const definitions = convertTools(
 			tools,
-			isOAuthToken,
+			claudeCodeToolNames,
 			compat.supportsEagerToolInputStreaming,
 			compat.supportsStrictTools,
 			toolCacheControl,
@@ -1250,7 +1277,7 @@ function buildParams(
 		compat.supportsMidConvoSystemMessages && compat.supportsMidConvoToolChanges && initialTools.length > 0;
 	const converted = convertMessages(
 		conversationMessages,
-		isOAuthToken,
+		claudeCodeToolNames,
 		cacheControl,
 		compat.allowEmptySignature,
 		model.compat?.supportsMidConvoEffort === true ? model.provider : undefined,
@@ -1403,7 +1430,7 @@ interface ConvertedAnthropicMessages {
 
 function convertMessages(
 	transformedMessages: Message[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	cacheControl?: CacheControlEphemeral,
 	allowEmptySignature = false,
 	managedProvider?: string,
@@ -1443,7 +1470,7 @@ function convertMessages(
 					if (redefined.has(tool.name)) continue;
 					systemBlocks.push({
 						type: "tool_removal",
-						tool: { type: "tool_reference", name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name },
+						tool: { type: "tool_reference", name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name },
 					});
 				}
 				for (const definition of convertToolDefinitions(added)) {
@@ -1535,7 +1562,7 @@ function convertMessages(
 					blocks.push({
 						type: "tool_use",
 						id: block.id,
-						name: isOAuthToken ? toClaudeCodeName(block.name) : block.name,
+						name: claudeCodeToolNames ? toClaudeCodeName(block.name) : block.name,
 						input: block.arguments ?? {},
 					});
 				}
@@ -1683,7 +1710,7 @@ function inlinedProperties(parameters: Tool["parameters"]): unknown {
 
 function convertTools(
 	tools: Tool[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
 	cacheControl?: CacheControlEphemeral,
@@ -1717,7 +1744,7 @@ function convertTools(
 				: legacyInputSchema;
 
 		return {
-			name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
+			name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
 			description: tool.description,
 			...(supportsEagerToolInputStreaming ? { eager_input_streaming: true } : {}),
 			...(strict === true ? { strict: true } : {}),
