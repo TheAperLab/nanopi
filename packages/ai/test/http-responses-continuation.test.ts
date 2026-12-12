@@ -6,6 +6,7 @@ import {
 	httpResponsesContinuationDelta,
 	isPreviousResponseNotFoundError,
 	setHttpResponsesContinuation,
+	withoutPreviousResponseId,
 } from "../src/api/http-responses-continuation.ts";
 
 const scope = buildHttpResponsesContinuationScope({
@@ -83,6 +84,21 @@ describe("http responses continuation", () => {
 	it("reads the window id from request metadata", () => {
 		expect(getHttpResponsesWindowId({ "nanopi.requestIdentity": { windowId: "s1:2" } })).toBe("s1:2");
 		expect(getHttpResponsesWindowId({})).toBe("");
+	});
+
+	it("strips previous_response_id from baselines and comparisons", () => {
+		const full = { ...body, previous_response_id: "resp_stale" };
+		expect(withoutPreviousResponseId(full)).toEqual(body);
+		setHttpResponsesContinuation(scope, "resp_1", full, responseItems);
+		const next = {
+			...body,
+			previous_response_id: "resp_stale",
+			input: [...body.input, ...responseItems, { role: "user", content: "next" }],
+		};
+		expect(httpResponsesContinuationDelta(scope, next)).toEqual({
+			previousResponseId: "resp_1",
+			input: [{ role: "user", content: "next" }],
+		});
 	});
 
 	it("recognizes a previous-response-not-found error", () => {

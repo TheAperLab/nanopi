@@ -107,8 +107,7 @@ export function setHttpResponsesContinuation(
 	body: Record<string, unknown>,
 	responseItems: unknown[],
 ): void {
-	const storedBody = { ...body };
-	delete storedBody.previous_response_id;
+	const storedBody = withoutPreviousResponseId(body);
 	continuations.set(scopeKey(scope), {
 		responseId,
 		scope: { ...scope },
@@ -119,6 +118,17 @@ export function setHttpResponsesContinuation(
 
 export function clearHttpResponsesContinuation(scope: HttpResponsesContinuationScope): void {
 	continuations.delete(scopeKey(scope));
+}
+
+/**
+ * Strip the response chain id from a full request body. `previous_response_id`
+ * belongs to a continuation request, never to the baseline used for matching or
+ * for a full replay fallback.
+ */
+export function withoutPreviousResponseId(body: Record<string, unknown>): Record<string, unknown> {
+	const sanitized = { ...body };
+	delete sanitized.previous_response_id;
+	return sanitized;
 }
 
 /**
@@ -134,8 +144,7 @@ export function httpResponsesContinuationDelta(
 	const entry = continuations.get(scopeKey(scope));
 	if (!entry?.responseId) return undefined;
 
-	const current = { ...body };
-	delete current.previous_response_id;
+	const current = withoutPreviousResponseId(body);
 	const baseline = { ...entry.body };
 	delete baseline.input;
 	const currentWithoutInput = { ...current };

@@ -30,8 +30,10 @@ HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不�
 
 三条 HTTP 线在拿到成功响应后按 `response.id` 存检查点；下一轮命中则带 `previous_response_id` 只发新增尾部。
 服务端回 400/404 的 `previous_response_not_found` 时，清状态并用完整 input 重试一次——`store: false`
-下服务端不保证保留响应，全量回退是必须的安全网。Codex 的 WebSocket 线仍用原来的连接作用域续接，
-这条 HTTP 路径只在 `transport: sse` 上启用，两者不混用。
+下服务端不保证保留响应，全量回退是必须的安全网。全量请求基线在进入续接判定前先剥掉 `previous_response_id`
+（`withoutPreviousResponseId`），所以 `onPayload` 或调用方即使带来上一轮的 id，404 回退也不会把失效 id
+再发一次。Codex 的 WebSocket 线仍用原来的连接作用域续接，这条 HTTP 路径只在 `transport: sse` 上启用，
+两者不混用。
 
 `store` 保持 `false`，不新增开关：Codex 端点明确拒 `store: true`，其它线的服务端存储属于隐私语义变更。
 
@@ -45,6 +47,8 @@ HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不�
   下一轮全量重放的字节。对两次转换取差集才能避免 `previous_response_id` 配上错位前缀导致 400。
 - 404 直接失败。 `store: false` 时响应随时可能被服务端回收，直接失败会把可自愈的续接变成用户可见错误。
   一次全量重试的代价远小于失败。
+- 回退时保留 `fullParams` 原样（含 `previous_response_id`）。评审复现指出 `onPayload` 能把上一轮 id
+  带进基线，回退请求会重复失效 id；这等于没回退。基线只描述一条独立请求，因此必须在进入判定前剥离。
 
 ## Consequences
 

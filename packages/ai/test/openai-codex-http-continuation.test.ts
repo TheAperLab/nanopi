@@ -26,7 +26,7 @@ const token = (() => {
 })();
 
 const sseEvent = (id: string, text: string) =>
-	[
+	`${[
 		`data: ${JSON.stringify({ type: "response.created", response: { id } })}`,
 		`data: ${JSON.stringify({
 			type: "response.output_item.done",
@@ -44,7 +44,7 @@ const sseEvent = (id: string, text: string) =>
 			response: { id, status: "completed", usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 } },
 		})}`,
 		"data: [DONE]",
-	].join("\n\n") + "\n\n";
+	].join("\n\n")}\n\n`;
 
 function decodeBody(body: RequestInit["body"] | undefined): Record<string, unknown> {
 	if (typeof body === "string") return JSON.parse(body);
@@ -69,12 +69,14 @@ function mockFetch(responses: Array<{ status: number; body: string }>) {
 const request = (
 	messages: Parameters<typeof normalizeContext>[0]["messages"],
 	identity: { turnId: string; startedAt: number },
+	onPayload?: (payload: unknown) => unknown,
 ) =>
 	streamOpenAICodexResponses(model, normalizeContext({ messages }), {
 		apiKey: token,
 		sessionId: "codex-continuation-session",
 		cacheRetention: "short",
 		transport: "sse",
+		onPayload,
 		metadata: {
 			"nanopi.requestIdentity": {
 				sessionId: "codex-continuation-session",
@@ -110,6 +112,7 @@ describe("Codex SSE HTTP continuation", () => {
 		const second = await request(
 			[user1, first as AssistantMessage, { role: "user", content: "next", timestamp: 2 }],
 			{ turnId: "turn-2", startedAt: 2000 },
+			(payload) => ({ ...(payload as object), previous_response_id: "resp_stale" }),
 		);
 		expect(second.stopReason).toBe("stop");
 		expect(sent).toHaveLength(3);

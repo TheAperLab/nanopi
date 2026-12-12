@@ -32,6 +32,7 @@ import {
 	httpResponsesContinuationDelta,
 	isPreviousResponseNotFoundError,
 	setHttpResponsesContinuation,
+	withoutPreviousResponseId,
 } from "./http-responses-continuation.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
@@ -231,7 +232,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				sessionId: cacheSessionId,
 				metadata: options?.metadata,
 			});
-			const fullParams = params as unknown as Record<string, unknown>;
+			const fullParams = withoutPreviousResponseId(params as unknown as Record<string, unknown>);
 			const delta = httpResponsesContinuationDelta(continuationScope, fullParams);
 			const create = async (requestParams: ResponseCreateParamsStreaming) =>
 				retryProviderRequest(

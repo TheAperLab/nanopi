@@ -48,6 +48,7 @@ import {
 	httpResponsesContinuationDelta,
 	isPreviousResponseNotFoundError as isHttpPreviousResponseNotFoundError,
 	setHttpResponsesContinuation,
+	withoutPreviousResponseId,
 } from "./http-responses-continuation.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
@@ -450,7 +451,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				requestIdentity,
 			);
 			const websocketOwnerKey = getWebSocketOwnerKey(websocketUrl, websocketHeaders);
-			const fullBody = body;
+			const fullBody = withoutPreviousResponseId(body as unknown as Record<string, unknown>) as RequestBody;
 			// Codex request metadata carries per-turn ids and timestamps. The WebSocket
 			// continuation already excludes it from comparison; do the same for HTTP so a
 			// later turn in the same window can continue the stored response. Full replays

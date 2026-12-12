@@ -30,7 +30,7 @@ const metadata = {
 };
 
 const completedEvent = (id: string, text: string) =>
-	[
+	`${[
 		`data: ${JSON.stringify({ type: "response.created", response: { id } })}`,
 		`data: ${JSON.stringify({
 			type: "response.output_item.done",
@@ -48,7 +48,7 @@ const completedEvent = (id: string, text: string) =>
 			response: { id, status: "completed", usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 } },
 		})}`,
 		"data: [DONE]",
-	].join("\n\n") + "\n\n";
+	].join("\n\n")}\n\n`;
 
 function mockFetch(responses: Array<string | { status: number; body: string }>) {
 	const sent: Array<Record<string, unknown>> = [];
@@ -65,23 +65,13 @@ function mockFetch(responses: Array<string | { status: number; body: string }>) 
 	return sent;
 }
 
-async function request(messages: Parameters<typeof normalizeContext>[0]["messages"]) {
-	return streamAzureResponses(model, normalizeContext({ messages }), {
-		apiKey: "test-key",
-		sessionId,
-		cacheRetention: "short",
-		azureApiVersion: "2025-04-01-preview",
-		metadata,
-	}).result();
-}
-
 afterEach(() => {
 	cleanupSessionResources();
 	vi.restoreAllMocks();
 });
 
 describe("Azure OpenAI Responses HTTP continuation", () => {
-	it("continues with previous_response_id and falls back on not-found", async () => {
+	it("continues with previous_response_id and falls back without a stale id on not-found", async () => {
 		const sent = mockFetch([
 			completedEvent("resp_1", "hello"),
 			{
@@ -90,9 +80,25 @@ describe("Azure OpenAI Responses HTTP continuation", () => {
 			},
 			completedEvent("resp_2", "recovered"),
 		]);
-		const first = await request([{ role: "user", content: "hi", timestamp: 1 }]);
+		let injectStaleId = false;
+		const requestWithStaleId = (messages: Parameters<typeof normalizeContext>[0]["messages"]) =>
+			streamAzureResponses(model, normalizeContext({ messages }), {
+				apiKey: "test-key",
+				sessionId,
+				cacheRetention: "short",
+				azureApiVersion: "2025-04-01-preview",
+				metadata,
+				onPayload: (payload) =>
+					injectStaleId ? { ...(payload as object), previous_response_id: "resp_stale" } : payload,
+			}).result();
+		const first = await requestWithStaleId([{ role: "user", content: "hi", timestamp: 1 }]);
 		const user1 = { role: "user" as const, content: "hi", timestamp: 1 };
-		const second = await request([user1, first as AssistantMessage, { role: "user", content: "next", timestamp: 2 }]);
+		injectStaleId = true;
+		const second = await requestWithStaleId([
+			user1,
+			first as AssistantMessage,
+			{ role: "user", content: "next", timestamp: 2 },
+		]);
 		expect(second.stopReason).toBe("stop");
 		expect(sent).toHaveLength(3);
 		expect(sent[0].previous_response_id).toBeUndefined();

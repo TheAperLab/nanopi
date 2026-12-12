@@ -107,7 +107,7 @@ describe("OpenAI Responses HTTP continuation", () => {
 		expect(sent[1].previous_response_id).toBeUndefined();
 	});
 
-	it("falls back to the full input when the stored response is not found", async () => {
+	it("falls back to a full input without previous_response_id when the stored response is not found", async () => {
 		const sent = mockFetch([
 			completedEvent("resp_1", "hello"),
 			{
@@ -118,11 +118,27 @@ describe("OpenAI Responses HTTP continuation", () => {
 			},
 			completedEvent("resp_2", "recovered"),
 		]);
-		const first = await request([{ role: "user", content: "hi", timestamp: 1 }]);
+		let injectStaleId = false;
+		const requestWithStaleId = (messages: Parameters<typeof normalizeContext>[0]["messages"]) =>
+			streamOpenAIResponses(model, normalizeContext({ systemPrompt, messages }), {
+				apiKey: "sk-test-key",
+				sessionId,
+				cacheRetention: "short",
+				metadata: windowMetadata,
+				onPayload: (payload) =>
+					injectStaleId ? { ...(payload as object), previous_response_id: "resp_stale" } : payload,
+			}).result();
+		const first = await requestWithStaleId([{ role: "user", content: "hi", timestamp: 1 }]);
 		const user1 = { role: "user" as const, content: "hi", timestamp: 1 };
-		const second = await request([user1, first as AssistantMessage, { role: "user", content: "next", timestamp: 2 }]);
+		injectStaleId = true;
+		const second = await requestWithStaleId([
+			user1,
+			first as AssistantMessage,
+			{ role: "user", content: "next", timestamp: 2 },
+		]);
 		expect(second.stopReason).toBe("stop");
 		expect(sent).toHaveLength(3);
+		expect(sent[0].previous_response_id).toBeUndefined();
 		expect(sent[1].previous_response_id).toBe("resp_1");
 		expect(sent[2].previous_response_id).toBeUndefined();
 		expect((sent[2].input as unknown[]).length).toBeGreaterThan(1);
