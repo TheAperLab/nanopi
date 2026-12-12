@@ -375,6 +375,9 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			stopReason: "pending",
 			timestamp: Date.now(),
 		};
+		// Last server-requested retry delay on this stream, carried to the final failed turn
+		// so agent-level retries can honor it when provider-level retries are exhausted.
+		let lastRetryAfterMs: number | undefined;
 
 		try {
 			const apiKey = options?.apiKey;
@@ -578,6 +581,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					const errorText = await response.text();
 					if (attempt < maxRetries && isRetryableError(response.status, errorText)) {
 						const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
+						if (retryAfterDelayMs !== undefined) lastRetryAfterMs = retryAfterDelayMs;
 						const delayMs =
 							retryAfterDelayMs === undefined
 								? BASE_DELAY_MS * 2 ** attempt
@@ -586,6 +590,9 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						await sleep(delayMs, options?.signal ?? NEVER_ABORTED);
 						continue;
 					}
+
+					const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
+					if (retryAfterDelayMs !== undefined) lastRetryAfterMs = retryAfterDelayMs;
 
 					// Parse error for friendly message on final attempt or non-retryable error
 					const fakeResponse = new Response(errorText, {
@@ -644,6 +651,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
+			if (output.stopReason === "error" && lastRetryAfterMs !== undefined) {
+				// Carry the server hint to the failed turn so agent-level retries can honor it.
+				// Provider-level retries that succeeded never reach this catch; when they are
+				// exhausted, the last hint is exactly what the agent needs to wait for.
+				output.retryAfterMs = lastRetryAfterMs;
+			}
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();
 		}

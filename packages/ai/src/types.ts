@@ -701,6 +701,12 @@ export interface AssistantMessage {
 	stopReason: StopReason;
 	deferred?: DeferredHandle;
 	errorMessage?: string;
+	/**
+	 * Server-requested retry delay in milliseconds, read from a rate-limit response (`retry-after`
+	 * / `retry-after-ms`). Present only on failed turns. The agent retry backoff takes the larger of
+	 * this hint and its exponential delay, so a short wait never retries before the server allowed.
+	 */
+	retryAfterMs?: number;
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.

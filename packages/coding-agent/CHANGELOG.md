@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Auto-retry now waits for a rate-limit server hint when one is present on the failed response, instead of retrying after a shorter fixed backoff (issue [#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
 - Fixed `nanopi webui --token-ttl` without a value throwing a `TypeError` instead of printing the invalid-TTL error (issue [#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))
 
 ### Added

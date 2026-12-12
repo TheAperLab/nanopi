@@ -60,11 +60,13 @@ describe("AgentSession retry", () => {
 		maxRetries?: number;
 		maxAgentDelayMs?: number;
 		delayAssistantMessageEndMs?: number;
+		retryAfterMs?: number;
 	}) {
 		const failCount = options?.failCount ?? 1;
 		const maxRetries = options?.maxRetries ?? 3;
 		const maxAgentDelayMs = options?.maxAgentDelayMs ?? 60000;
 		const delayAssistantMessageEndMs = options?.delayAssistantMessageEndMs ?? 0;
+		const retryAfterMs = options?.retryAfterMs;
 		let callCount = 0;
 
 		const model = getModel("anthropic", "claude-sonnet-4-6")!;
@@ -79,6 +81,7 @@ describe("AgentSession retry", () => {
 						const msg = createAssistantMessage("", {
 							stopReason: "error",
 							errorMessage: "overloaded_error",
+							retryAfterMs,
 						});
 						stream.push({ type: "start", partial: msg });
 						stream.push({ type: "error", reason: "error", error: msg });
@@ -181,6 +184,20 @@ describe("AgentSession retry", () => {
 		await created.session.prompt("Test");
 
 		expect(delays).toEqual([1, 2, 4, 5]);
+	});
+
+	it("waits for a server retry hint instead of the shorter backoff", async () => {
+		// Issue #1080: a 30s server hint must win over the 1ms test backoff and the cap.
+		const created = await createSession({ failCount: 1, maxRetries: 1, retryAfterMs: 30 });
+		const delays: number[] = [];
+		created.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") delays.push(event.delayMs);
+		});
+
+		await created.session.prompt("Test");
+
+		expect(delays).toEqual([30]);
+		expect(created.getCallCount()).toBe(2);
 	});
 
 	it("prompt waits for retry completion even when assistant message_end handling is delayed", async () => {

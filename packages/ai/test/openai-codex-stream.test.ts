@@ -2866,6 +2866,47 @@ describe("openai-codex streaming", () => {
 		expect(codexRequests).toBe(2);
 	});
 
+	it("exposes the HTTP retry hint on the failed turn when provider retries are off", async () => {
+		// Issue #1080: the agent-level backoff cannot see HTTP retry-after headers unless the
+		// adapter copies the hint onto the failed AssistantMessage.
+		const token = mockToken();
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "rate limited" } }), {
+					status: 429,
+					headers: { "content-type": "application/json", "retry-after-ms": "30000" },
+				}),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+
+		const model: Model<"openai-codex-responses"> = {
+			id: "gpt-5.1-codex",
+			name: "GPT-5.1 Codex",
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://chatgpt.com/backend-api",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 400000,
+			maxTokens: 128000,
+		};
+		const context = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [{ role: "user", content: "Say hello", timestamp: Date.now() }],
+		});
+
+		const result = await streamOpenAICodexResponses(model, context, {
+			apiKey: token,
+			transport: "sse",
+			maxRetries: 0,
+		}).result();
+
+		expect(result.stopReason).toBe("error");
+		expect(result.retryAfterMs).toBe(30000);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
 	it.each([429, 503])("fails immediately when a %i retry delay exceeds the limit", async (status) => {
 		const token = mockToken();
 		const fetchMock = vi.fn(
