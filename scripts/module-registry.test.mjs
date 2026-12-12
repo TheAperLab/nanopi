@@ -8,12 +8,12 @@ import { readBuiltinModuleNames } from "./module-registry.mjs";
 let roots = [];
 
 /** A repo root whose modules barrel holds `source`. */
-function repoWith(source) {
+function repoWith(source, { file = "index.ts" } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "nanopi-module-registry-test-"));
 	roots.push(root);
 	const dir = join(root, "packages", "coding-agent", "src", "modules");
 	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "index.ts"), source);
+	writeFileSync(join(dir, file), source);
 	return root;
 }
 
@@ -28,6 +28,19 @@ describe("readBuiltinModuleNames", () => {
 	{ name: "pi-ui", factory: piUi, hidden: true },
 ];
 `);
+		strictEqual(readBuiltinModuleNames(root).join(","), "ask-lite,pi-ui");
+	});
+
+	it("reads the registry moved out of the barrel by #1084", () => {
+		// Regression: #1084 moved BUILTIN_MODULES to registry.ts so modules/index.ts
+		// could become a single `export *`. The parser still read the barrel and
+		// failed every bundle/single-file build before esbuild started.
+		const root = repoWith(`export const BUILTIN_MODULES: SessionModule[] = [
+	{ name: "ask-lite", factory: askLite },
+	{ name: "pi-ui", factory: piUi, hidden: true },
+];
+`, { file: "registry.ts" });
+		writeFileSync(join(root, "packages", "coding-agent", "src", "modules", "index.ts"), 'export * from "./registry.ts";\n');
 		strictEqual(readBuiltinModuleNames(root).join(","), "ask-lite,pi-ui");
 	});
 

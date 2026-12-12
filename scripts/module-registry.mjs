@@ -1,6 +1,11 @@
 /**
- * Reads the built-in module list out of packages/coding-agent/src/modules/index.ts
- * so the build scripts do not keep a second copy of it.
+ * Reads the built-in module list out of packages/coding-agent/src/modules so the
+ * build scripts do not keep a second copy of it.
+ *
+ * #1084 moved the registry from `modules/index.ts` into `modules/registry.ts`
+ * so the barrel could become a single `export *`. The parser looks there first,
+ * then falls back to the old barrel for source checkouts that still declare the
+ * table in place, so neither layout breaks a build.
  *
  * The file is parsed, not imported: importing it would pull the whole
  * coding-agent graph (and @nanopi/pi-extra, which a flavor may be excluding)
@@ -11,12 +16,13 @@
  * "<x>"`, so `extra` is a module the config has to know about like any other.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { specifierFor } from "./build-modules.mjs";
 
 const codingAgentDir = join("packages", "coding-agent");
 const codingAgentSrcDir = join(codingAgentDir, "src");
+const modulesDir = join(codingAgentSrcDir, "modules");
 
 const LITERAL_NAME = /\{\s*name: "([^"]+)"/g;
 
@@ -29,12 +35,20 @@ const LITERAL_NAME = /\{\s*name: "([^"]+)"/g;
  * @returns {string[]}
  */
 export function readBuiltinModuleNames(repoRoot) {
-	const path = join(repoRoot, codingAgentSrcDir, "modules", "index.ts");
-	const source = readFileSync(path, "utf8");
+	// #1084 moved the table into registry.ts. Fall back to the barrel for
+	// checkouts that still declare it there, so the build survives either shape.
+	const registry = join(repoRoot, modulesDir, "registry.ts");
+	const barrel = join(repoRoot, modulesDir, "index.ts");
 	// The table is declared `export const` in older sources and as a bare
 	// `const` paired with `export { BUILTIN_MODULES }` after issue #517; both
 	// spellings hold the same array, so match the declaration itself.
-	const declaration = /(?:export )?const BUILTIN_MODULES\b[^=\n]*=\s*\[/.exec(source);
+	const declarationPattern = /(?:export )?const BUILTIN_MODULES\b[^=\n]*=\s*\[/;
+	const registrySource = existsSync(registry) ? readFileSync(registry, "utf8") : null;
+	const registryDeclaration = registrySource && declarationPattern.exec(registrySource);
+	const path = registryDeclaration ? registry : barrel;
+	const source = registryDeclaration ? registrySource : readFileSync(barrel, "utf8");
+	// Re-exec on `source`: the match indexes differ between the two files.
+	const declaration = registryDeclaration ?? declarationPattern.exec(source);
 	if (declaration === null) throw new Error(`${path} no longer declares the BUILTIN_MODULES array`);
 	const start = declaration.index;
 	const end = source.indexOf("\n];", start);
