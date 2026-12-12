@@ -34,7 +34,9 @@ HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不�
 
 三条 HTTP 线在拿到成功响应后按 `response.id` 存检查点；下一轮命中则带 `previous_response_id` 只发新增尾部。
 服务端回 400/404 的 `previous_response_not_found` 时，清状态并用完整 input 重试一次——`store: false`
-下服务端不保证保留响应，全量回退是必须的安全网。全量请求基线在进入续接判定前先剥掉 `previous_response_id`
+下服务端不保证保留响应，全量回退是必须的安全网。Codex SSE 不把循环计数退回：回退本身算一次请求，
+后续错误只能消耗剩余重试预算。默认 `maxRetries` 为 0 时仍保留一次额外尝试，否则全量回退永远不会发出。
+全量请求基线在进入续接判定前先剥掉 `previous_response_id`
 （`withoutPreviousResponseId`），所以 `onPayload` 或调用方即使带来上一轮的 id，404 回退也不会把失效 id
 再发一次。Codex 的 WebSocket 线仍用原来的连接作用域续接，这条 HTTP 路径只在 `transport: sse` 上启用，
 两者不混用。
@@ -56,6 +58,10 @@ HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不�
   一次全量重试的代价远小于失败。
 - 回退时保留 `fullParams` 原样（含 `previous_response_id`）。评审复现指出 `onPayload` 能把上一轮 id
   带进基线，回退请求会重复失效 id；这等于没回退。基线只描述一条独立请求，因此必须在进入判定前剥离。
+- Codex SSE 回退后执行 `attempt--` 恢复完整重试预算。评审指出一次性标记只阻止再次回退，却挡不住后续 retry
+  继续全量重发；持续错误时单个 turn 会成倍放大请求。回退本身就是一次正常请求，应消耗预算。
+- 直接删掉 `attempt--` 后 `continue`。默认 `maxRetries` 为 0，循环随即结束，全量回退永远不会发出；
+  原有用例会失败。因此只在预算已耗尽时留一个一次性额外尝试，既不丢回退，也不重开预算。
 
 ## Consequences
 
@@ -69,6 +75,7 @@ HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不�
 - `packages/ai/test/http-responses-continuation.test.ts` 验证作用域、前缀匹配、404/400 识别。
 - `packages/ai/test/openai-responses-continuation.test.ts`、`packages/ai/test/azure-openai-responses-continuation.test.ts`、
   `packages/ai/test/openai-codex-http-continuation.test.ts` 验证增量发送、window 变化失效与服务端丢响应的全量回退；
-  Codex SSE 用例用 `nanopi.requestIdentity` metadata 覆盖真实 agent 每轮换 turn id / startedAt 的路径。
+  Codex SSE 用例用 `nanopi.requestIdentity` metadata 覆盖真实 agent 每轮换 turn id / startedAt 的路径；
+  另有一例用 `maxRetries: 2` 断言全量回退后只再消耗一次重试预算；默认 0 次预算时的回退由既有用例覆盖。
   另有一例用 `github-copilot` `gpt-6-sol` + `reasoningEffort` 覆盖 `configuration_update` 开启时的增量续接：
   断言续接请求只带新 user turn 和新的末尾 effort 标记，且命中 `previous_response_id`。

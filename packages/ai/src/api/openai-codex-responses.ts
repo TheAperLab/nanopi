@@ -574,13 +574,18 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				sseBody = compressedBody;
 			}
 			let retriedMissingContinuation = false;
+			// The full replay must run even when no retries are configured. Reserve one
+			// extra attempt for it only when the fallback happens at the last budgeted
+			// attempt; never refund the budget the way `attempt--` did.
+			let allowFallbackAttempt = false;
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
 			let lastError: Error | undefined;
 			const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
 
-			for (let attempt = 0; attempt <= maxRetries; attempt++) {
+			for (let attempt = 0; attempt <= maxRetries || allowFallbackAttempt; attempt++) {
+				if (attempt > maxRetries) allowFallbackAttempt = false;
 				if (options?.signal?.aborted) {
 					throw new Error("Request was aborted");
 				}
@@ -635,7 +640,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 							sseHeaders.delete("content-encoding");
 							sseBody = fullJson;
 						}
-						attempt--;
+						if (attempt >= maxRetries) allowFallbackAttempt = true;
 						continue;
 					}
 					if (attempt < maxRetries && isRetryableError(response.status, errorText)) {

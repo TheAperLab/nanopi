@@ -54,14 +54,17 @@ function decodeBody(body: RequestInit["body"] | undefined): Record<string, unkno
 	throw new Error("unexpected body type");
 }
 
-function mockFetch(responses: Array<{ status: number; body: string }>) {
+function mockFetch(responses: Array<{ status: number; body: string; headers?: Record<string, string> }>) {
 	const sent: Array<Record<string, unknown>> = [];
 	let index = 0;
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
 		sent.push(decodeBody(init?.body));
 		const value = responses[Math.min(index, responses.length - 1)];
 		index++;
-		return new Response(value.body, { status: value.status, headers: { "content-type": "text/event-stream" } });
+		return new Response(value.body, {
+			status: value.status,
+			headers: { "content-type": "text/event-stream", ...value.headers },
+		});
 	});
 	return sent;
 }
@@ -70,6 +73,7 @@ const request = (
 	messages: Parameters<typeof normalizeContext>[0]["messages"],
 	identity: { turnId: string; startedAt: number },
 	onPayload?: (payload: unknown) => unknown,
+	options?: { maxRetries?: number; windowId?: string },
 ) =>
 	streamOpenAICodexResponses(model, normalizeContext({ messages }), {
 		apiKey: token,
@@ -77,11 +81,12 @@ const request = (
 		cacheRetention: "short",
 		transport: "sse",
 		onPayload,
+		maxRetries: options?.maxRetries,
 		metadata: {
 			"nanopi.requestIdentity": {
 				sessionId: "codex-continuation-session",
 				threadId: "codex-continuation-thread",
-				windowId: "codex-continuation-session:0",
+				windowId: options?.windowId ?? "codex-continuation-session:0",
 				requestKind: "turn",
 				...identity,
 			},
@@ -121,6 +126,39 @@ describe("Codex SSE HTTP continuation", () => {
 		expect(sent[1].previous_response_id).toBe("resp_1");
 		expect((sent[1].client_metadata as Record<string, string>).turn_id).toBe("turn-2");
 		expect((sent[1].input as unknown[]).length).toBeLessThan((sent[2].input as unknown[]).length);
+		expect(sent[2].previous_response_id).toBeUndefined();
+	});
+
+	it("does not restore the retry budget after the one full replay fallback", async () => {
+		const notFound = JSON.stringify({
+			error: { code: "previous_response_not_found", message: "service unavailable" },
+		});
+		const sent = mockFetch([
+			{ status: 200, body: sseEvent("resp_1", "Hello") },
+			{ status: 404, body: notFound },
+			{ status: 404, body: notFound, headers: { "retry-after-ms": "0" } },
+			{ status: 404, body: notFound, headers: { "retry-after-ms": "0" } },
+			{ status: 404, body: notFound, headers: { "retry-after-ms": "0" } },
+		]);
+		const first = await request([{ role: "user", content: "hi", timestamp: 1 }], {
+			turnId: "turn-1",
+			startedAt: 1000,
+		});
+		const user1 = { role: "user" as const, content: "hi", timestamp: 1 };
+
+		const second = await request(
+			[user1, first as AssistantMessage, { role: "user", content: "next", timestamp: 2 }],
+			{ turnId: "turn-2", startedAt: 2000 },
+			undefined,
+			{ maxRetries: 2 },
+		);
+		expect(second.stopReason).toBe("error");
+		expect(second.errorMessage).toBe("service unavailable");
+
+		// 1 initial + 1 delta + 1 full replay fallback + 1 retry for the persistent
+		// error. The fallback does not restore the two-retry budget.
+		expect(sent).toHaveLength(4);
+		expect(sent[1].previous_response_id).toBe("resp_1");
 		expect(sent[2].previous_response_id).toBeUndefined();
 	});
 });
