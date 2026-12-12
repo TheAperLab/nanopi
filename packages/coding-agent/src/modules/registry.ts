@@ -39,7 +39,7 @@ import websearch from "./websearch/src/index.ts";
 
 /** Modules compiled into every nanopi build. Order matters: `extra` loads
  * first so it can answer `project_trust` for `--yolo` before anything else. */
-export const BUILTIN_MODULES: SessionModule[] = [
+const BUILTIN_MODULES: SessionModule[] = [
 	// Modes/permissions module (packages/extra). Build flavors excluding the
 	// "module/extra" component alias @nanopi/pi-extra to an inert stub whose
 	// factory registers nothing.
@@ -77,3 +77,8 @@ export const BUILTIN_MODULES: SessionModule[] = [
 export function enabledModules(): SessionModule[] {
 	return BUILTIN_MODULES.filter((module) => isBuildComponentEnabled(`module/${module.name}`));
 }
+
+// Package-internal: `enabledModules()` is the one entry point; the unfiltered table is what it
+// filters, and the paired export keeps `BUILTIN_MODULES` off the package root, which reaches this
+// file through `export *` in the modules barrel.
+export { BUILTIN_MODULES };
