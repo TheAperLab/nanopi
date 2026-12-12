@@ -214,9 +214,9 @@ export const DEFAULT_MAX_AGENT_RETRY_DELAY_MS = 60_000;
 
 /**
  * Exponential delay for an attempt, floored by any structured server hint carried on the failed
- * turn. A finite, non-negative `retryAfterMs` is honored even when shorter than the backoff; it is
- * ignored otherwise. The agent cap still applies, so a server hint above the cap cannot extend the
- * wait past it.
+ * turn. A finite, non-negative `retryAfterMs` extends the wait when it is longer than the backoff;
+ * a shorter hint does not shorten the wait, and other values are ignored. The agent cap still
+ * applies, so a server hint above the cap cannot extend the wait past it.
  */
 export function retryDelayMs(
 	policy: Pick<RetryPolicy, "baseDelayMs" | "maxAgentDelayMs">,
