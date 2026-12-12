@@ -18,7 +18,12 @@ export { Type } from "typebox";
 // and `createFauxCore` as nothing until someone noticed. So the rule is the
 // opposite of "list what looks safe": every line below is named for a reason
 // visible in the comment next to it.
-export type { AnthropicEffort, AnthropicOptions, AnthropicThinkingDisplay } from "./api/anthropic-messages.ts";
+export type {
+	AnthropicEffort,
+	AnthropicMessagesSettings,
+	AnthropicOptions,
+	AnthropicThinkingDisplay,
+} from "./api/anthropic-messages.ts";
 export type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
 export type { BedrockOptions, BedrockThinkingDisplay } from "./api/bedrock-converse-stream.ts";
 export type { GoogleOptions } from "./api/google-generative-ai.ts";
