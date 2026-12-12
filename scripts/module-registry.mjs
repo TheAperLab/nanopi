@@ -86,9 +86,10 @@ function readHelperModuleName(source, path, helper) {
 /**
  * Module descriptors for the stub plugin: name plus the import specifiers
  * the coding-agent may write for it, taken from buildconfig.json's
- * `moduleBundles`. Two spellings are listed because the bundle can see the
- * compiled output either way: `../modules/x/index.js` from the modules barrel,
- * `../../modules/x/index.js` from an importer two levels below src.
+ * `moduleBundles`. Three spellings are listed because the bundle can see the
+ * compiled output from several importers: `../modules/x/index.js` from the
+ * modules barrel, `../../modules/x/index.js` from an importer two levels below
+ * src, and `./x/index.js` from `modules/registry.ts` itself after #1084.
  *
  * A module that lives outside the coding-agent package (`@nanopi/pi-extra`) is
  * imported by package name, so its specifier is the name itself and its stub
@@ -103,16 +104,23 @@ export function resolveModuleBundles(repoRoot, config) {
 		if (bundle.package !== undefined) {
 			return { name, source, specifiers: [bundle.package], exportNames: bundle.exportNames ?? [] };
 		}
+		const specifiers = [
+			// The modules barrel sits one directory below src, so it writes
+			// `../modules/x/index.js`; an importer at the src root writes
+			// `./modules/x/index.js`. Both spellings point at the same file.
+			specifierFor(join(repoRoot, codingAgentSrcDir), source),
+			specifierFor(join(repoRoot, codingAgentSrcDir), source, 2),
+		];
+		// #1084 moved the registry beside the module directories. Its compiled
+		// imports read `./x/index.js`, so a stub needs that specifier too or
+		// a flavor that disables the module still bundles its real code.
+		const modulesSrcDir = join(repoRoot, modulesDir);
+		const localSpecifier = specifierFor(modulesSrcDir, source)?.replace(/^\.\.\//, "./");
+		if (localSpecifier !== undefined) specifiers.push(localSpecifier);
 		return {
 			name,
 			source,
-			specifiers: [
-				// The modules barrel sits one directory below src, so it writes
-				// `../modules/x/index.js`; an importer at the src root writes
-				// `./modules/x/index.js`. Both spellings point at the same file.
-				specifierFor(join(repoRoot, codingAgentSrcDir), source),
-				specifierFor(join(repoRoot, codingAgentSrcDir), source, 2),
-			].filter((specifier) => specifier !== undefined),
+			specifiers: [...new Set(specifiers)],
 		};
 	});
 }

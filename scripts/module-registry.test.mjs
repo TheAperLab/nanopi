@@ -1,9 +1,9 @@
-import { strictEqual } from "node:assert";
+import { deepStrictEqual, strictEqual } from "node:assert";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { readBuiltinModuleNames } from "./module-registry.mjs";
+import { readBuiltinModuleNames, resolveModuleBundles } from "./module-registry.mjs";
 
 const roots = [];
 
@@ -117,5 +117,26 @@ function extraModule(): SessionModule[] {
 			message = error.message;
 		}
 		strictEqual(message?.includes("cannot read the module name out of extraModule()"), true, message);
+	});
+});
+
+describe("resolveModuleBundles", () => {
+	it("includes the same-directory specifier used by modules/registry.ts", () => {
+		// Regression: #1084 moved the registry into modules/, so its imports are
+		// `./<name>/index.js`. Without that specifier the stub plugin misses the
+		// import and a flavor that disables the module still bundles its code.
+		const root = "/repo";
+		const config = {
+			moduleBundleNames: ["ask-lite", "mcp-lite"],
+			moduleBundles: {
+				"ask-lite": { source: "packages/coding-agent/src/modules/ask-lite/index.ts" },
+				"mcp-lite": { source: "packages/coding-agent/src/modules/mcp-lite/src/index.ts" },
+			},
+		};
+		const specifiers = resolveModuleBundles(root, config).map((module) => module.specifiers);
+		deepStrictEqual(specifiers, [
+			["../modules/ask-lite/index.js", "../../modules/ask-lite/index.js", "./ask-lite/index.js"],
+			["../modules/mcp-lite/src/index.js", "../../modules/mcp-lite/src/index.js", "./mcp-lite/src/index.js"],
+		]);
 	});
 });
