@@ -37,7 +37,7 @@ curl -fsSL https://atomgit.com/NanoPi/NanoPi/raw/main/install.js | node - --mirr
 curl -fsSLO https://atomgit.com/nanopi/releases-assets/raw/main/nightly/nanopi.js
 ```
 
-The AtomGit source repository is a mirror, and the release notes, source archive and npm packages stay on GitHub.
+The AtomGit source repository mirrors GitHub, which hosts the release notes and source archives.
 
 That installs the `full` bundle as `~/.local/bin/nanopi.js` and puts a `nanopi` shim beside it, so `nanopi` runs once `~/.local/bin` is on `PATH` (`install.js` says so when it is not).
 `install.js` takes the same arguments either way:

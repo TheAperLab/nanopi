@@ -328,64 +328,6 @@ jobs:
             exit 1
           fi
 
-  # npm 包发到 GitHub Packages（npm.pkg.github.com）。位置在 stage 之后、公开
-  # release 之前：包先上 registry，release 才对外，中途失败不会留下「已发布但装
-  # 不上」的状态。GitHub 的 registry 要求包名带 owner scope，所以 tarball 里的
-  # 名字是 @nekosekaimoe/nanopi（scripts/make-github-package.mjs），bin 仍是 nanopi。
-  publish-github-packages:
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - stage-github-release
-    permissions:
-      contents: read
-      packages: write
-    env:
-      PACKAGE_NAME: "@nekosekaimoe/nanopi"
-      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup pnpm
-        run: npm install -g pnpm@12.15.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24.22.2'
-          registry-url: 'https://npm.pkg.github.com'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Generate release model data
-        run: pnpm run generate:models
-
-      - name: Build packages
-        run: pnpm run build
-
-      - name: Repack under the GitHub Packages name
-        run: node scripts/make-github-package.mjs --out "${RUNNER_TEMP}/github-package"
-
-      - name: Publish package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        working-directory: ${{ runner.temp }}/github-package
-        run: |
-          set -euo pipefail
-
-          VERSION="$(node -p "require('./package.json').version")"
-          # 原生 registry 不提供 provenance（只对 npmjs 描述），所以这里不带
-          # --provenance；重新打标签不会重复发布。
-          if npm view "${PACKAGE_NAME}@${VERSION}" version >/dev/null 2>&1; then
-            echo "${PACKAGE_NAME}@${VERSION} is already published; skipping."
-            exit 0
-          fi
-          npm publish --ignore-scripts
-
   # 容器镜像走 ghcr.io（GitHub 文档里 container registry 用 ghcr.io，
   # docker.pkg.github.com 已废弃）。bundle 直接取构建 job 的产物，不在镜像里
   # 重新构建；只出 full 一套 tag：三个口味的差异在 bundle 内部，镜像的增量

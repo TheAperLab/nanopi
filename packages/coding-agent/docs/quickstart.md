@@ -16,18 +16,6 @@ curl -fsSL https://raw.githubusercontent.com/NekoSekaiMoe/nanopi/main/install.js
 It writes the bundle and a `nanopi` shim into `~/.local/bin`; the installer prints a
 note when that directory is not on `PATH`.
 
-The npm package lives in GitHub Packages, which only serves authenticated clients.
-To install that way, put the registry and a token with `read:packages` in `~/.npmrc`:
-
-```text
-@nekosekaimoe:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
-```
-
-```bash
-npm install -g --ignore-scripts @nekosekaimoe/nanopi
-```
-
 Docker users can pull `ghcr.io/nekosekaimoe/nanopi` instead; see
 [Containerization](containerization.md).
 
@@ -37,7 +25,8 @@ Debian and Ubuntu users (with `nodejs >= 24`) can install the `nanopi_<version>_
 sudo apt install ./nanopi_*.deb
 ```
 
-nanopi does not require dependency lifecycle scripts for a normal npm installation.
+If you installed an older version with npm, [uninstall the old package](#uninstall-nanopi)
+before switching to the bundle or Debian package.
 
 Verify the installation:
 
@@ -125,7 +114,7 @@ Start with the least powerful mechanism that meets your need:
 
 ## Uninstall nanopi
 
-If you installed nanopi with npm, run:
+To remove an older npm installation, run this command.
 
 ```bash
 npm uninstall -g @nekosekaimoe/nanopi

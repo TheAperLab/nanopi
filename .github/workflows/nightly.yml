@@ -1,10 +1,7 @@
 name: Nightly
 
-# 每天从 main 构建一次：npm 包以 nightly dist-tag 发到 GitHub Packages，镜像以
-# nightly tag 发到 GHCR，三个口味的 bundle 以 nightly 这个 tag 发到 AtomGit 的
-# 发行仓库（国内下载走那条路，见 .agents/notes 里的 atomgit-release-assets 记录）。
-# 不建 GitHub Release、不打 git tag —— 日期 tag 属于正式版本，nightly 的可变引用
-# 只有 registry 上的 dist-tag、镜像 tag 和发行仓库里的 nightly tag。
+# 每天从 main 构建一次。镜像发到 GHCR，三个口味的 bundle 和 Debian 包发到
+# AtomGit 的发行仓库，两处都更新 nightly tag。
 #
 # cron 走 UTC：0:00 UTC 是北京时间 08:00，要北京时间 0:00 就写 '0 16 * * *'。
 #
@@ -12,7 +9,7 @@ name: Nightly
 # GitHub 的 schedule 停掉时 nightly 就是停掉，不会再有第二条流水线补发。
 #
 # 这里的 schedule 用 ATOMGIT_KEY，所以只在「仓库自己的 schedule 还跑得动」时发
-# AtomGit：fork、手动触发、key 没配都会跳过这一步，但 nightly 的包与镜像照发。
+# AtomGit：有 key 时发 bundle，无论是否配置 key 都发 GHCR 镜像。
 
 on:
   schedule:
@@ -54,8 +51,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,8 +65,7 @@ jobs:
         with:
           node-version: '24.22.2'
 
-      # nightly 版本号 = 当前包版本 + 日期，registry 上每天唯一，semver 上仍排在
-      # 对应的正式版本之下。同一天重跑会因为已存在而跳过发布。
+      # 镜像标签和 Debian 版本号使用同一个 UTC 日期。
       - name: Resolve nightly version
         id: version
         run: |
@@ -232,56 +226,3 @@ jobs:
             --work "${RUNNER_TEMP}/atomgit-assets" \
             --token-env ATOMGIT_KEY \
             --push
-
-  publish-npm:
-    name: Publish nightly npm package
-    runs-on: ubuntu-latest
-    needs: build
-    permissions:
-      contents: read
-      packages: write
-    env:
-      PACKAGE_NAME: "@nekosekaimoe/nanopi"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup pnpm
-        run: npm install -g pnpm@12.15.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24.22.2'
-          registry-url: 'https://npm.pkg.github.com'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Generate release model data
-        run: pnpm run generate:models
-
-      - name: Build packages
-        run: pnpm run build
-
-      - name: Repack under the GitHub Packages name
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: node scripts/make-github-package.mjs --out "$RUNNER_TEMP/github-package" --version "$VERSION"
-
-      - name: Publish package
-        working-directory: ${{ runner.temp }}/github-package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          set -euo pipefail
-
-          if npm view "$PACKAGE_NAME@$VERSION" version >/dev/null 2>&1; then
-            echo "$PACKAGE_NAME@$VERSION is already published; skipping."
-            exit 0
-          fi
-          # nightly 只动 nightly dist-tag，latest 留给正式发布。
-          npm publish --ignore-scripts --tag nightly

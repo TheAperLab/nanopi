@@ -37,7 +37,7 @@ curl -fsSL https://atomgit.com/NanoPi/NanoPi/raw/main/install.js | node - --mirr
 curl -fsSLO https://atomgit.com/nanopi/releases-assets/raw/main/nightly/nanopi.js
 ```
 
-AtomGit 上的源码仓是镜像，发布说明、源码包和 npm 包仍以 GitHub 为准。
+AtomGit 上的源码仓是镜像。发布说明和源码包以 GitHub 为准。
 
 这会把 `full` 包安装为 `~/.local/bin/nanopi.js`，并在旁边放一个 `nanopi` 垫片；只要 `~/.local/bin` 在 `PATH` 里，`nanopi` 就能直接运行（不在 `PATH` 里时 `install.js` 会提示）。两种用法下 `install.js` 的参数一致：
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- Stopped publishing the CLI to GitHub Packages for releases and nightly builds. Existing npm users can switch to the [single-file installer or Debian package](docs/quickstart.md#1-install-nanopi).
+
 ## [20261212]
 
 ### New Features
