@@ -24,6 +24,7 @@
 
 ### Fixed
 
+- Agent retry backoff now honors a server-provided retry delay: a failed response can carry `retryAfterMs`, and `retryDelayMs()` waits for at least that long instead of only its exponential backoff (issue [#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
 - Bedrock `ThrottlingException` (`Throttling error: ...`) is now retried instead of reported as a terminal failure (upstream `84975815b`)
 - A native Google `MALFORMED_RESPONSE` stop is now retried; other Google stops such as `SAFETY` and `MALFORMED_FUNCTION_CALL` stay terminal (upstream `db5ee1b18`)
 - Gateway errors worded `upstream SSE stream failed` are now retried (upstream `e67240c1f`)

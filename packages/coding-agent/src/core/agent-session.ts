@@ -4823,7 +4823,7 @@ export class AgentSession {
 			return false;
 		}
 
-		const delayMs = retryDelayMs(settings, this._retryAttempt);
+		const delayMs = retryDelayMs(settings, this._retryAttempt, message.retryAfterMs);
 
 		this._emit({
 			type: "auto_retry_start",

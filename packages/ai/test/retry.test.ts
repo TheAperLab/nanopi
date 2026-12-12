@@ -1,6 +1,7 @@
 import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
+import type { AssistantMessage } from "../src/types.ts";
 import {
 	isRetryableAssistantError,
 	isTerminalFinishReason,
@@ -342,11 +343,59 @@ describe("retryDelayMs", () => {
 		expect(retryDelayMs({ baseDelayMs: 2000, maxAgentDelayMs: 5000 }, 5)).toBe(5000);
 		expect(retryDelayMs({ baseDelayMs: 2000, maxAgentDelayMs: 0 }, 5)).toBe(0);
 	});
+
+	it("floors backoff with the server retry hint", () => {
+		// Issue #1080: a 429 asking to wait 30s must not be retried after the 15s backoff.
+		const policy = { baseDelayMs: 15000, maxAgentDelayMs: 60000 };
+		expect(retryDelayMs(policy, 1, 30000)).toBe(30000);
+		expect(retryDelayMs(policy, 2, 30000)).toBe(30000);
+		expect(retryDelayMs(policy, 3, 30000)).toBe(60000);
+		// A shorter hint never shortens the backoff.
+		expect(retryDelayMs(policy, 1, 1000)).toBe(15000);
+		// The cap still wins over an oversized hint.
+		expect(retryDelayMs(policy, 1, 120000)).toBe(60000);
+	});
+
+	it("ignores invalid server retry hints", () => {
+		const policy = { baseDelayMs: 15000, maxAgentDelayMs: 60000 };
+		for (const hint of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+			expect(retryDelayMs(policy, 1, hint)).toBe(15000);
+		}
+	});
 });
 
 describe("retryAssistantCall", () => {
 	const disabled: RetryPolicy = { enabled: false, maxRetries: 3, baseDelayMs: 0 };
 	const enabled: RetryPolicy = { enabled: true, maxRetries: 3, baseDelayMs: 0 };
+
+	it("waits for the server hint on a failed turn", async () => {
+		// Issue #1080: retryAssistantCall must read the structured field on the response,
+		// not just the exponential policy, or a 30s rate limit is retried after 15s.
+		const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void) => {
+			callback();
+			return 0 as unknown as ReturnType<typeof setTimeout>;
+		}) as typeof setTimeout);
+		const scheduled: number[] = [];
+		const failed: AssistantMessage = {
+			...fauxAssistantMessage("", { stopReason: "error", errorMessage: "rate limit" }),
+			retryAfterMs: 30000,
+		};
+		const produce = vi
+			.fn<() => Promise<typeof failed>>()
+			.mockResolvedValueOnce(failed)
+			.mockResolvedValueOnce(fauxAssistantMessage("ok"));
+
+		const res = await retryAssistantCall(produce, { enabled: true, maxRetries: 1, baseDelayMs: 15000 }, undefined, {
+			onRetryScheduled: (_attempt, _max, delayMs) => {
+				scheduled.push(delayMs);
+			},
+		});
+
+		expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 30000);
+		setTimeoutSpy.mockRestore();
+		expect(scheduled).toEqual([30000]);
+		expect(res.content).toEqual([{ type: "text", text: "ok" }]);
+	});
 
 	it("returns a successful response immediately without retrying", async () => {
 		const produce = vi.fn(async () => fauxAssistantMessage("ok"));
