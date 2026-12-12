@@ -25,6 +25,15 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { getDeclaredTools, resolveTranscript, resolveTranscriptTools } from "../utils/transcript.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
+import {
+	buildHttpResponsesContinuationScope,
+	clearHttpResponsesContinuation,
+	httpResponsesAssistantItems,
+	httpResponsesContinuationDelta,
+	isPreviousResponseNotFoundError,
+	setHttpResponsesContinuation,
+	withoutPreviousResponseId,
+} from "./http-responses-continuation.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
@@ -214,16 +223,45 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
-			const { data: openaiStream, response } = await retryProviderRequest(
-				() => client.responses.create(params, requestOptions).withResponse(),
-				{
-					maxRetries: options?.maxRetries,
-					maxRetryDelayMs: options?.maxRetryDelayMs,
-					signal: options?.signal,
-					onErrorResponse: options?.onErrorResponse,
-				},
-				model,
-			);
+			const continuationScope = buildHttpResponsesContinuationScope({
+				api: model.api,
+				baseUrl: model.baseUrl,
+				model: model.id,
+				apiKey,
+				headers: options?.headers,
+				sessionId: cacheSessionId,
+				metadata: options?.metadata,
+			});
+			const fullParams = withoutPreviousResponseId(params as unknown as Record<string, unknown>);
+			const delta = httpResponsesContinuationDelta(continuationScope, fullParams);
+			const create = async (requestParams: ResponseCreateParamsStreaming) =>
+				retryProviderRequest(
+					() => client.responses.create(requestParams, requestOptions).withResponse(),
+					{
+						maxRetries: options?.maxRetries,
+						maxRetryDelayMs: options?.maxRetryDelayMs,
+						signal: options?.signal,
+						onErrorResponse: options?.onErrorResponse,
+					},
+					model,
+				);
+			let created: Awaited<ReturnType<typeof create>> | undefined;
+			if (delta) {
+				params = {
+					...params,
+					previous_response_id: delta.previousResponseId,
+					input: delta.input,
+				} as ResponseCreateParamsStreaming;
+				try {
+					created = await create(params);
+				} catch (error) {
+					if (!isPreviousResponseNotFoundError(error)) throw error;
+					clearHttpResponsesContinuation(continuationScope);
+					params = fullParams as unknown as ResponseCreateParamsStreaming;
+				}
+			}
+			if (!created) created = await create(params);
+			const { data: openaiStream, response } = created;
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
 
@@ -245,6 +283,28 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
 
+			if (output.responseId && options?.cacheRetention !== "none") {
+				setHttpResponsesContinuation(
+					continuationScope,
+					output.responseId,
+					fullParams,
+					httpResponsesAssistantItems(
+						model,
+						{ ...normalizedContext, messages: [...normalizedContext.messages, output] },
+						normalizedContext,
+						OPENAI_TOOL_CALL_PROVIDERS,
+						{
+							supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
+							grammarToolInputProperties,
+							configurationUpdateEffort,
+						},
+					),
+				);
+			} else {
+				// The delta consumed the stored response; without a new id there is no
+				// continuation point for the next turn.
+				clearHttpResponsesContinuation(continuationScope);
+			}
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
