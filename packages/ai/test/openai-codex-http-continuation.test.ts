@@ -66,12 +66,24 @@ function mockFetch(responses: Array<{ status: number; body: string }>) {
 	return sent;
 }
 
-const request = (messages: Parameters<typeof normalizeContext>[0]["messages"]) =>
+const request = (
+	messages: Parameters<typeof normalizeContext>[0]["messages"],
+	identity: { turnId: string; startedAt: number },
+) =>
 	streamOpenAICodexResponses(model, normalizeContext({ messages }), {
 		apiKey: token,
 		sessionId: "codex-continuation-session",
 		cacheRetention: "short",
 		transport: "sse",
+		metadata: {
+			"nanopi.requestIdentity": {
+				sessionId: "codex-continuation-session",
+				threadId: "codex-continuation-thread",
+				windowId: "codex-continuation-session:0",
+				requestKind: "turn",
+				...identity,
+			},
+		},
 	}).result();
 
 afterEach(() => {
@@ -89,14 +101,22 @@ describe("Codex SSE HTTP continuation", () => {
 			},
 			{ status: 200, body: sseEvent("resp_2", "Recovered") },
 		]);
-		const first = await request([{ role: "user", content: "hi", timestamp: 1 }]);
+		const first = await request([{ role: "user", content: "hi", timestamp: 1 }], {
+			turnId: "turn-1",
+			startedAt: 1000,
+		});
 		expect(first.stopReason).toBe("stop");
 		const user1 = { role: "user" as const, content: "hi", timestamp: 1 };
-		const second = await request([user1, first as AssistantMessage, { role: "user", content: "next", timestamp: 2 }]);
+		const second = await request(
+			[user1, first as AssistantMessage, { role: "user", content: "next", timestamp: 2 }],
+			{ turnId: "turn-2", startedAt: 2000 },
+		);
 		expect(second.stopReason).toBe("stop");
 		expect(sent).toHaveLength(3);
 		expect(sent[0].previous_response_id).toBeUndefined();
+		expect((sent[0].client_metadata as Record<string, string>).turn_id).toBe("turn-1");
 		expect(sent[1].previous_response_id).toBe("resp_1");
+		expect((sent[1].client_metadata as Record<string, string>).turn_id).toBe("turn-2");
 		expect((sent[1].input as unknown[]).length).toBeLessThan((sent[2].input as unknown[]).length);
 		expect(sent[2].previous_response_id).toBeUndefined();
 	});

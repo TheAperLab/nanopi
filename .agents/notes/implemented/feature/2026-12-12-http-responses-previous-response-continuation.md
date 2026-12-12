@@ -21,6 +21,10 @@ credential 指纹、model、windowId、sessionId 组成。任一项变化就是�
 credential 只存 `shortHash`，不落原文。状态不跨进程，这是本方案与落盘提案的分界线；会话销毁时通过 `registerSessionResourceCleanup` 释放该会话的检查点。
 
 续接判定要求除 `input` 外整个 body 一致，且当前 `input` 以「上次完整 input + 上次响应输出」为前缀。
+Codex 的 `client_metadata` 是例外：它每轮带 `turn_id`、`turn_started_at_unix_ms` 和
+`x-codex-turn-metadata`，放进判定基线会让同一窗口内的下一轮永远无法命中。续接状态只存去掉
+`client_metadata` 的 body，实际发送仍带原 metadata；WebSocket 线早就把这个字段排除在比较外，
+HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不能借旧 response id 续接。
 响应输出用「带/不带该 assistant 消息各转换一次 transcript 再取差集」得到，保证位置派生的消息 id
 （`msg_pi_<n>`）和工具项与下一轮全量重放逐字节相同。前缀不匹配就全量重发，不猜。
 
@@ -53,4 +57,5 @@ credential 只存 `shortHash`，不落原文。状态不跨进程，这是本方
 
 - `packages/ai/test/http-responses-continuation.test.ts` 验证作用域、前缀匹配、404/400 识别。
 - `packages/ai/test/openai-responses-continuation.test.ts`、`packages/ai/test/azure-openai-responses-continuation.test.ts`、
-  `packages/ai/test/openai-codex-http-continuation.test.ts` 验证增量发送、window 变化失效与服务端丢响应的全量回退。
+  `packages/ai/test/openai-codex-http-continuation.test.ts` 验证增量发送、window 变化失效与服务端丢响应的全量回退；
+  Codex SSE 用例用 `nanopi.requestIdentity` metadata 覆盖真实 agent 每轮换 turn id / startedAt 的路径。

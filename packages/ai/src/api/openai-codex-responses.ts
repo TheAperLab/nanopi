@@ -451,6 +451,12 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			);
 			const websocketOwnerKey = getWebSocketOwnerKey(websocketUrl, websocketHeaders);
 			const fullBody = body;
+			// Codex request metadata carries per-turn ids and timestamps. The WebSocket
+			// continuation already excludes it from comparison; do the same for HTTP so a
+			// later turn in the same window can continue the stored response. Full replays
+			// still send `fullBody`, which keeps the real metadata.
+			const { client_metadata: _continuationMetadata, ...continuationBodyRest } = fullBody;
+			const continuationBody = continuationBodyRest as unknown as Record<string, unknown>;
 			const continuationScope = buildHttpResponsesContinuationScope({
 				api: model.api,
 				baseUrl: model.baseUrl,
@@ -464,9 +470,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			// WebSocket has its own connection-scoped continuation. The HTTP helper applies
 			// only on the SSE transport, where every turn is otherwise a full replay.
 			const sseDelta =
-				transport === "sse"
-					? httpResponsesContinuationDelta(continuationScope, fullBody as unknown as Record<string, unknown>)
-					: undefined;
+				transport === "sse" ? httpResponsesContinuationDelta(continuationScope, continuationBody) : undefined;
 			if (sseDelta) {
 				body = {
 					...body,
@@ -699,7 +703,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				setHttpResponsesContinuation(
 					continuationScope,
 					output.responseId,
-					fullBody as unknown as Record<string, unknown>,
+					continuationBody,
 					httpResponsesAssistantItems(
 						model,
 						{ ...normalizedContext, messages: [...normalizedContext.messages, output] },
