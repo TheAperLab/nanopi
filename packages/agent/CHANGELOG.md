@@ -2,9 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added a host-side `observeRequest` hook for cache diagnostics. A custom `StreamFn` can report its effective request settings through the optional `onRequestPrepared` callback.
+
+### Changed
+
+- `convertToLlm` and `transformContext` must return a new message object when changing its content or tool declarations so request diagnostics can reuse fingerprints by message identity.
+
 ### Fixed
 
-- A sequential tool batch keeps ordinary user instructions already taken from the queue when a later instruction interrupts the batch. The next request receives both in order, after the tool results.
+- A sequential tool batch delivers all queued user instructions in order after its tool results, even when a later instruction interrupts the batch.
+- If a run rejects, `agentLoop()` and `agentLoopContinue()` resolve `result()` with the messages produced so far.
 
 ## [20261128]
 

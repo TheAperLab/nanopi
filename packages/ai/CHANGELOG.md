@@ -4,7 +4,7 @@
 
 ### Added
 
-- HTTP Responses adapters (`openai-responses`, `azure-openai-responses`, Codex SSE) now send only the new input tail with `previous_response_id` when the transcript continues a stored response, scoped to the same credential, base URL, model and window; a missing stored response falls back to a full replay (issue [#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
+- HTTP Responses adapters (`openai-responses`, `azure-openai-responses`, Codex SSE) send only new input with `previous_response_id` when continuing a stored response in the same session, context window, model, credential, and base URL. If the stored response is missing, they retry with the full input and omit the stale ID ([#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
 - Restored the `minimax` and `minimax-cn` built-in providers using the Anthropic Messages API, with `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` discovery and the direct MiniMax model catalog (issue [#1022](https://cnb.cool/shinytale/agent/nanopi/-/issues/1022))
 - Added the `devin` provider for SWE models over the unofficial Devin Connect API. Run `nanopi auth login --provider devin` to sign in through a local browser callback, then select a model such as `devin/swe-2`. Sign in again if you used the earlier dashboard flow ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988)) ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - Added `openai-codex-images` and its `gpt-image-1` catalog entry for image generation with a Codex subscription. The request runs the hosted image tool on the chat model supplied in `ImagesOptions.carrierModel`, or `gpt-6.1-sol` when no matching carrier is supplied ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))
@@ -25,7 +25,7 @@
 
 ### Fixed
 
-- Agent retry backoff now honors a server-provided retry delay: a failed response can carry `retryAfterMs`, and `retryDelayMs()` waits for at least that long instead of only its exponential backoff (issue [#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
+- A failed response can carry `retryAfterMs`. `retryDelayMs()` uses the greater of that hint and exponential backoff, subject to the configured maximum delay ([#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
 - Bedrock `ThrottlingException` (`Throttling error: ...`) is now retried instead of reported as a terminal failure (upstream `84975815b`)
 - A native Google `MALFORMED_RESPONSE` stop is now retried; other Google stops such as `SAFETY` and `MALFORMED_FUNCTION_CALL` stay terminal (upstream `db5ee1b18`)
 - Gateway errors worded `upstream SSE stream failed` are now retried (upstream `e67240c1f`)
@@ -39,7 +39,12 @@
 - Devin Connect rejects unsupported tool choices instead of silently treating them as `auto` ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
 - Devin Connect reports unrecognized upstream error codes instead of a generic rejection, without echoing the upstream message ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
 - Fixed Devin Free sign-in leaving no selectable models. Discovery uses the Devin CLI catalog and lists enabled reasoning levels such as SWE-2 Flash Medium. A response without any selectors does not replace the cached catalog.
-- Fixed Codex image generation by using standard Responses for the hosted image tool and decoding SSE responses even when `Content-Type` is missing.
+- Fixed Codex image generation by using standard Responses for the hosted image tool and decoding SSE responses even when `Content-Type` is missing ([#1017](https://cnb.cool/shinytale/agent/nanopi/-/issues/1017))
+- Copilot Free and Student accounts keep the Auto model picker when the upstream catalog hides all individual models. Login no longer enables hidden model policies for those accounts ([#1005](https://cnb.cool/shinytale/agent/nanopi/-/issues/1005))
+- Bedrock returns an explicit error when a caller supplies an unsupported custom `fetch` ([#1046](https://cnb.cool/shinytale/agent/nanopi/-/issues/1046))
+- Bedrock includes cache reads and writes in its fallback token total. OpenRouter image responses count cache reads and writes separately.
+- Anthropic streams preserve previously reported cache counters when later usage updates omit fields. Anthropic-compatible and OpenAI-compatible gateways can report cache writes while the read count stays unknown.
+- `onErrorResponse` reports the last failure for each HTTP status even when a provider's retry wait exceeds the configured limit or is cancelled.
 
 ## [20261128]
 

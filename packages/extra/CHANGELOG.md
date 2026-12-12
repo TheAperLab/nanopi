@@ -12,6 +12,7 @@
 - Permission prompts cover subagent delegation and `lsp_edit` calls that apply edits. Read-only LSP previews do not ask for approval ([#965](https://cnb.cool/shinytale/agent/nanopi/-/issues/965))
 - “Let the AI decide” sends its permission rules as a system prompt ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - Starting with `--yolo` or using `/plan` no longer calls actions on an uninitialized or unloaded `extra` module. Session shutdown detaches its mode listener and browser bridge actions ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Pending questions are dismissed when their request is cancelled. Headless runs with no interface to answer fail promptly.
 
 ## [20261128]
 

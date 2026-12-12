@@ -18,6 +18,8 @@
 - TUI now uses 256 colors under GNU screen when an inherited `COLORTERM` advertises truecolor, since screen drops 24-bit color unless its `truecolor` option is on; `NANOPI_TRUE_COLOR=1` still opts in (upstream `d87e3273f`)
 - Blockquote color is kept after list bullets inside blockquotes, and HTML and LaTeX blocks inside blockquotes no longer take the default message color (upstream `be59c5cff`)
 - In the main screen, `Ran` replaces `Running` in place even on terminals that display ambiguous-width characters as wide. Automatic wrapping is off while the TUI draws rows and restored afterward.
+- Fixed native clipboard reads on Linux ARM64 by linking the shipped add-on with `libxcb`.
+- Attachment autocomplete treats characters such as `[` as literal text, so `@[` can find names such as `[slug]`.
 
 ## [20261128]
 

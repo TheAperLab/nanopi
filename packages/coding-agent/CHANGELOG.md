@@ -2,25 +2,33 @@
 
 ## [Unreleased]
 
-### Fixed
+### New Features
 
-- Auto-retry now waits for a rate-limit server hint when one is present on the failed response, instead of retrying after a shorter fixed backoff (issue [#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
-- Fixed `nanopi webui --token-ttl` without a value throwing a `TypeError` instead of printing the invalid-TTL error (issue [#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))
+- Use [`/review`](docs/slash-commands.md#sessions-and-context) to review uncommitted changes, a branch diff, or a commit with a read-only reviewer.
+- Use [`/newtree`](docs/slash-commands.md#sessions-and-context) to start a session in a separate Git worktree.
+- Check subscription quota and reset times with [`/usage`](docs/slash-commands.md#sessions-and-context). The terminal footer warns when supported quotas run low, and the quota guard blocks new prompts at 1% remaining.
+- Follow [live subagent jobs in WebUI](../webui/README.md#backend-contract) and read their reports in the conversation.
+- [Sign in to Devin](docs/models.md#authenticate) with `nanopi auth login --provider devin` to use the SWE models and thinking levels available on your plan.
+- Use [`generate_image`](docs/models.md#use-image-models) with Codex OAuth to generate images through your subscription.
 
 ### Added
 
 - Added `--token-ttl <duration>` to `nanopi webui`, so the launch URL token can expire after `30s`/`5m`/`2h`/`1d` (issue [#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))
 - Added [`/review`](docs/slash-commands.md#sessions-and-context), a Codex-style read-only code review of uncommitted changes, a base-branch diff, a commit, or custom instructions (issue [#1048](https://cnb.cool/shinytale/agent/nanopi/-/issues/1048))
-- Added `/newtree` to start a new session in a freshly created git worktree beside the repository, detached at HEAD; `/new` still reuses the current worktree (issue [#1047](https://cnb.cool/shinytale/agent/nanopi/-/issues/1047))
+- Added [`/newtree`](docs/slash-commands.md#sessions-and-context) to start a new session in a Git worktree beside the repository, detached at HEAD. If the session switch fails, the terminal reports the error and the new worktree's path ([#1047](https://cnb.cool/shinytale/agent/nanopi/-/issues/1047))
 - Restored `minimax` and `minimax-cn` as selectable built-in providers, with `MiniMax-M2.7` as the default model and `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` environment variable support (issue [#1022](https://cnb.cool/shinytale/agent/nanopi/-/issues/1022))
 - Added [`/usage`](docs/slash-commands.md#sessions-and-context), a read-only subscription report for Grok Build, OpenAI Codex, Anthropic, OpenCode Go, Antigravity, and Devin CLI. Grok Build shows monthly and, when available, on-demand usage ([#990](https://cnb.cool/shinytale/agent/nanopi/-/issues/990))
 - Added the `devin` provider for SWE models. Run `nanopi auth login --provider devin` to sign in through a local browser callback, then select a model such as `devin/swe-2`. Sign in again if you used the earlier dashboard flow ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988)) ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - Codex sessions signed in with Codex OAuth can use [`generate_image`](docs/models.md#use-image-models) with their subscription. The hosted image tool uses the selected Codex chat model ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))
-- The webui shows live subagent jobs and their final reports: progress snapshots ride the turn stream, delivered reports are kept as transcript rows, and a reloaded session still shows them (issue [#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
+- WebUI shows live subagent jobs and saves their reports in the transcript. An open tab refreshes the transcript when a subagent report starts and finishes a background turn between polls ([#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
 - Added [`modules.disabled`](docs/settings.md#modules) in `settings.json` to skip built-in or disk modules at startup, including their tools, commands, flags, and event handlers (issue [#952](https://cnb.cool/shinytale/agent/nanopi/-/issues/952))
 - Added [`/subagents`](src/modules/pi-ui/README.md#subagent-viewer) to open the read-only task viewer in the terminal. Down also opens it from an empty, focused editor ([#928](https://cnb.cool/shinytale/agent/nanopi/-/issues/928))
 - Added a `getConfigProviderIds()` accessor on `ModelRuntime` so the webui can identify models defined in `models.json` (issue [#926](https://cnb.cool/shinytale/agent/nanopi/-/issues/926))
 - Release and nightly builds include an architecture-independent [Debian package](docs/quickstart.md#1-install-nanopi) for systems with Node.js 24 or newer
+- The terminal footer warns when a supported subscription quota runs low. The quota guard blocks new terminal and WebUI prompts at 1% remaining and accepts them again once the affected quota reaches 85% ([#1056](https://cnb.cool/shinytale/agent/nanopi/-/issues/1056))
+- `/session` shows prompt-cache miss reasons, warm hit rate, estimated cache costs, and compaction costs. `/status` includes monthly cache diagnostics.
+- OpenAI Responses, Azure OpenAI Responses, and Codex over HTTP can reuse a stored response and send only new input. If the stored response is missing, the turn retries with the full input ([#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
+- The package root now exports mode helpers such as `readSessionMessages()` and RPC types such as `RpcSlashCommand` ([#1084](https://cnb.cool/shinytale/agent/nanopi/-/issues/1084))
 
 ### Changed
 
@@ -45,6 +53,14 @@
 - Compaction preparation indexes context edits once. Request preparation only counts token growth for messages a hook adds, removes, or replaces.
 - The webui locates saved sessions by their JSONL headers instead of scanning every transcript. Short IDs still resolve only when unambiguous.
 - Successful Bash build and test commands can return a shorter model-facing tail with a path to the full log. Standalone compaction previews large tool arguments and references the original session entries.
+- Compaction preserves the first user request verbatim, uses first-person summaries, and keeps references stable for identical truncated tool results. The default `compaction.growthGateTokens` is 22,500 ([compaction docs](docs/compaction.md#when-it-triggers))
+- Repeated full `read` calls in the same session and context generation return a short notice if the file has not changed. Pass `full: true` to get the file contents again ([#1010](https://cnb.cool/shinytale/agent/nanopi/-/issues/1010))
+- TypeScript language server detection tries `tsgo`, then `tsrs`, `typescript-language-server`, and `vtsls` ([#1054](https://cnb.cool/shinytale/agent/nanopi/-/issues/1054))
+- MCP and Git tools give delegated subagents up to 600 seconds to finish.
+- Single-file builds compress the tokenizer data, reducing the size of the full build by about 1.6 MiB.
+- The terminal reuses rendered scrollback rows when only the latest output changes.
+- WebUI releases idle session runtimes that can be reopened from their saved transcript.
+- Antigravity request headers and OAuth scopes follow the `agy` 1.5.27 CLI ([#1031](https://cnb.cool/shinytale/agent/nanopi/-/issues/1031))
 
 ### Fixed
 
@@ -70,7 +86,7 @@
 - Nanopi subagent children run with `--no-session` unless resuming a specific session, so a child does not leave its brief in a stray transcript regardless of the parent's session policy ([#953](https://cnb.cool/shinytale/agent/nanopi/-/issues/953), [#993](https://cnb.cool/shinytale/agent/nanopi/-/issues/993))
 - `modules.disabled` in `settings.json` now skips modules loaded before the project-trust decision and works for SDK callers using `DefaultResourceLoader` (issue [#966](https://cnb.cool/shinytale/agent/nanopi/-/issues/966))
 - Permission checks cover subagent calls and LSP edits that write changes, including in the webui. Read-only LSP previews do not require approval ([#965](https://cnb.cool/shinytale/agent/nanopi/-/issues/965))
-- A queued WebUI prompt claims the session lock before loading its model settings, so a new request cannot start in the gap and displace the queued turn.
+- Queued WebUI prompts run in order. New and queued requests reserve the full session ID before loading model settings, so another tab cannot claim the same session during setup.
 - In-context compaction no longer records a `prefix_mismatch` when a provider reports cache writes but omits read counts; only an explicit zero read counts as a mismatch.
 - “Let the AI decide” sends its permission rules as a system prompt. Starting with `--yolo` or using `/plan` no longer calls actions on an uninitialized or unloaded module ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - The webui session reader keeps a model's thinking blocks on the wire, and a new read-only `GET /chat/attach` lets a reopened tab follow a turn another tab started without aborting it (issue [#938](https://cnb.cool/shinytale/agent/nanopi/-/issues/938))
@@ -97,6 +113,22 @@
 - Codex image results show `(auto model)` instead of presenting a catalog ID as the model that drew the image.
 - Bash streams the complete log when extracting failure diagnostics, so an error outside both output previews can still appear in the summary without loading the entire log into memory.
 - WebUI questions and permission cards stay with their originating session, including when tabs run in parallel or reopen a pending turn. Stopping one turn does not dismiss prompts in other sessions.
+- Auto-retry uses the longer of the server's rate-limit hint and exponential backoff, subject to the configured retry delay cap ([#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
+- `nanopi webui --token-ttl` with no value prints an invalid-duration error. After expiry, every authentication method for a new terminal WebSocket rejects the token ([#1072](https://cnb.cool/shinytale/agent/nanopi/-/issues/1072))
+- `/usage` displays reset times in the host's time zone ([#1057](https://cnb.cool/shinytale/agent/nanopi/-/issues/1057))
+- WebUI applies the destination workspace's `modules.disabled` setting and refreshes its MCP settings. Untrusted workspaces cannot load project MCP servers, and same-workspace workers inherit the session's trust decision.
+- Invalid `keybindings.json` shows a warning at startup and after `/reload`. On Unix, closing a stdio MCP server or letting it exit also cleans up its child processes ([#1046](https://cnb.cool/shinytale/agent/nanopi/-/issues/1046))
+- Questions accept Space and notes shortcuts on terminals that send CSI-u key sequences. The todo tool restores the active context's list after rewinding or compacting and starts a fresh list when all prior items are complete ([#1032](https://cnb.cool/shinytale/agent/nanopi/-/issues/1032))
+- Questions without a terminal or WebUI receiver fail promptly. Cancelling the run dismisses any pending question.
+- Compaction starts on small context windows even when the configured reserve and recent-history sizes would otherwise fill the window. The SDK `read` tool also supports custom file backends that do not use the local filesystem.
+- Sequential tool batches deliver queued user instructions in order, including when a later instruction interrupts the batch.
+- WebUI saves concurrent provider-account edits without overwriting changes from another request, and routes live tool updates to the right session.
+- WebUI hides the plan card once no steps remain pending or in progress. Saved sessions can be renamed directly, the skill picker inserts `/skill:name`, and the code copy button uses the selected language.
+- Fixed native clipboard reads on Linux ARM64. Attachment autocomplete also accepts literal characters such as `[`.
+- The terminal replaces `Running` with `Ran` in place on terminals that display ambiguous-width characters as wide.
+- Copilot Free and Student accounts keep the Auto model picker when the provider hides individual models ([#1005](https://cnb.cool/shinytale/agent/nanopi/-/issues/1005))
+- Codex image generation uses standard Responses and can read event streams that omit `Content-Type` ([#1017](https://cnb.cool/shinytale/agent/nanopi/-/issues/1017))
+- Bedrock usage totals include cache reads and writes when no total is reported. OpenRouter image usage counts cache reads and writes separately.
 
 ## [20261128]
 

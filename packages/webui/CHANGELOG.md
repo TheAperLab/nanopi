@@ -24,6 +24,10 @@
 - Starting a chat in another tab no longer stops the session that was already replying. Session links use full IDs to distinguish chats created moments apart.
 - Saved sessions can be renamed without resuming them. Selecting a skill inserts its `/skill:name` command, and the code block copy button shows its translated label.
 - Refreshing between parent turns restores subagent progress while the session runtime stays open. Delivered reports remain in the transcript after idle cleanup. The progress card can be collapsed while jobs run, counts successful jobs, and scrolls within the mobile viewport ([#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978)).
+- A tab refreshes its transcript after a background turn finishes, even if the turn starts and ends between polls. Live tool updates and subagent reports appear in the correct session ([#978](https://cnb.cool/shinytale/agent/nanopi/-/issues/978))
+- The MCP settings panel refreshes for the selected workspace and reflects whether that workspace loaded MCP.
+- Questions and permission cards stay with the chat that opened them, including across tabs and after reopening a pending turn.
+- Concurrent changes to provider accounts preserve updates from each request.
 
 ## [20261128]
 
