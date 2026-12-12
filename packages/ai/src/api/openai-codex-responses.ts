@@ -41,6 +41,14 @@ import {
 } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
+import {
+	buildHttpResponsesContinuationScope,
+	clearHttpResponsesContinuation,
+	httpResponsesAssistantItems,
+	httpResponsesContinuationDelta,
+	isPreviousResponseNotFoundError as isHttpPreviousResponseNotFoundError,
+	setHttpResponsesContinuation,
+} from "./http-responses-continuation.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
@@ -442,6 +450,30 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				requestIdentity,
 			);
 			const websocketOwnerKey = getWebSocketOwnerKey(websocketUrl, websocketHeaders);
+			const fullBody = body;
+			const continuationScope = buildHttpResponsesContinuationScope({
+				api: model.api,
+				baseUrl: model.baseUrl,
+				model: model.id,
+				apiKey,
+				headers: options?.headers,
+				sessionId: cacheSessionId,
+				metadata: options?.metadata,
+				windowId: requestIdentity?.windowId,
+			});
+			// WebSocket has its own connection-scoped continuation. The HTTP helper applies
+			// only on the SSE transport, where every turn is otherwise a full replay.
+			const sseDelta =
+				transport === "sse"
+					? httpResponsesContinuationDelta(continuationScope, fullBody as unknown as Record<string, unknown>)
+					: undefined;
+			if (sseDelta) {
+				body = {
+					...body,
+					previous_response_id: sseDelta.previousResponseId,
+					input: sseDelta.input as RequestBody["input"],
+				};
+			}
 			const bodyJson = JSON.stringify(body);
 			const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
@@ -530,11 +562,13 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			// Compress the request body once for the SSE path. The Codex backend
 			// decodes Content-Encoding: zstd; the WebSocket transport above sends the
 			// uncompressed JSON frame, matching the official Codex client.
+			let sseBody: Uint8Array<ArrayBuffer> | string = bodyJson;
 			const compressedBody = compressRequestBodyZstd(bodyJson);
 			if (compressedBody) {
 				sseHeaders.set("content-encoding", "zstd");
+				sseBody = compressedBody;
 			}
-			const sseBody: Uint8Array<ArrayBuffer> | string = compressedBody ?? bodyJson;
+			let retriedMissingContinuation = false;
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
@@ -579,6 +613,26 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					}
 
 					const errorText = await response.text();
+					// If a delta continuation was rejected, clear it and replay the full input once.
+					if (
+						sseDelta &&
+						!retriedMissingContinuation &&
+						isHttpPreviousResponseNotFoundError({ status: response.status, body: errorText })
+					) {
+						retriedMissingContinuation = true;
+						clearHttpResponsesContinuation(continuationScope);
+						const fullJson = JSON.stringify(fullBody);
+						const fullCompressed = compressRequestBodyZstd(fullJson);
+						if (fullCompressed) {
+							sseHeaders.set("content-encoding", "zstd");
+							sseBody = fullCompressed;
+						} else {
+							sseHeaders.delete("content-encoding");
+							sseBody = fullJson;
+						}
+						attempt--;
+						continue;
+					}
 					if (attempt < maxRetries && isRetryableError(response.status, errorText)) {
 						const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
 						if (retryAfterDelayMs !== undefined) lastRetryAfterMs = retryAfterDelayMs;
@@ -641,6 +695,33 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 
 			assertSuccessfulOutput(output);
+			if (transport === "sse" && output.responseId && cacheSessionId) {
+				setHttpResponsesContinuation(
+					continuationScope,
+					output.responseId,
+					fullBody as unknown as Record<string, unknown>,
+					httpResponsesAssistantItems(
+						model,
+						{ ...normalizedContext, messages: [...normalizedContext.messages, output] },
+						normalizedContext,
+						CODEX_TOOL_CALL_PROVIDERS,
+						{
+							includeSystemPrompt: false,
+							supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
+							supportsAdditionalTools: model.compat?.supportsAdditionalTools ?? false,
+							supportsToolSearch: model.compat?.supportsToolSearch ?? false,
+							grammarToolInputProperties,
+							toolOptions: {
+								strict: null,
+								supportsStrictMode: model.compat?.supportsStrictMode ?? true,
+								supportsOpenAIGrammarTools: model.compat?.supportsOpenAIGrammarTools ?? false,
+							},
+						},
+					),
+				);
+			} else if (transport === "sse") {
+				clearHttpResponsesContinuation(continuationScope);
+			}
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {

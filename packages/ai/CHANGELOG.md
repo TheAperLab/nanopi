@@ -4,6 +4,7 @@
 
 ### Added
 
+- HTTP Responses adapters (`openai-responses`, `azure-openai-responses`, Codex SSE) now send only the new input tail with `previous_response_id` when the transcript continues a stored response, scoped to the same credential, base URL, model and window; a missing stored response falls back to a full replay (issue [#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
 - Restored the `minimax` and `minimax-cn` built-in providers using the Anthropic Messages API, with `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` discovery and the direct MiniMax model catalog (issue [#1022](https://cnb.cool/shinytale/agent/nanopi/-/issues/1022))
 - Added the `devin` provider for SWE models over the unofficial Devin Connect API. Run `nanopi auth login --provider devin` to sign in through a local browser callback, then select a model such as `devin/swe-2`. Sign in again if you used the earlier dashboard flow ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988)) ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
 - Added `openai-codex-images` and its `gpt-image-1` catalog entry for image generation with a Codex subscription. The request runs the hosted image tool on the chat model supplied in `ImagesOptions.carrierModel`, or `gpt-6.1-sol` when no matching carrier is supplied ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))

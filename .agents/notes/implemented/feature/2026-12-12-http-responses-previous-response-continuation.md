@@ -1,0 +1,56 @@
+# Agent Note: HTTP Responses 增量上下文续接（作用域校验 + previous_response_id）
+
+Status: implemented
+
+Related: [检查点续接提案（被否）](../../rejected/feature/2026-10-20-checkpointed-responses-continuation.md)、[请求级缓存诊断](2026-12-07-request-cache-diagnostics.md)
+
+## Problem
+
+Responses 适配器每轮都把完整历史当 `input` 重发。Codex 的 WebSocket 线已有连接作用域内的
+`previous_response_id` 增量续接，但状态只活在内存里，断连、5 分钟 idle、进程重启后必然退回全量；
+HTTP 的三条线（openai-responses / azure-openai-responses / openai-codex-responses 的 SSE）完全没有。
+
+被否的四步方案里，第 3、4 步（落盘检查点、`store: true` 开关）的收益面太窄；这里只落地第 1、2 步：
+作用域校验与失效信号，加上 HTTP 的 `previous_response_id`，不动 session 格式与落盘契约。
+
+## Decision
+
+`packages/ai/src/api/http-responses-continuation.ts` 持有进程内的续接状态：key 由 api、baseUrl、
+credential 指纹、model、windowId、sessionId 组成。任一项变化就是新 key，旧 `response.id` 永不复用。
+这同时封住了压缩、分支、切模型（windowId 变化）与换 key / 换 baseUrl（credential / baseUrl 变化）的边界。
+credential 只存 `shortHash`，不落原文。状态不跨进程，这是本方案与落盘提案的分界线；会话销毁时通过 `registerSessionResourceCleanup` 释放该会话的检查点。
+
+续接判定要求除 `input` 外整个 body 一致，且当前 `input` 以「上次完整 input + 上次响应输出」为前缀。
+响应输出用「带/不带该 assistant 消息各转换一次 transcript 再取差集」得到，保证位置派生的消息 id
+（`msg_pi_<n>`）和工具项与下一轮全量重放逐字节相同。前缀不匹配就全量重发，不猜。
+
+三条 HTTP 线在拿到成功响应后按 `response.id` 存检查点；下一轮命中则带 `previous_response_id` 只发新增尾部。
+服务端回 400/404 的 `previous_response_not_found` 时，清状态并用完整 input 重试一次——`store: false`
+下服务端不保证保留响应，全量回退是必须的安全网。Codex 的 WebSocket 线仍用原来的连接作用域续接，
+这条 HTTP 路径只在 `transport: sse` 上启用，两者不混用。
+
+`store` 保持 `false`，不新增开关：Codex 端点明确拒 `store: true`，其它线的服务端存储属于隐私语义变更。
+
+## Alternatives considered
+
+- 落地完整四步方案（含检查点落盘与 `store: true`）。收益只覆盖订阅登录 + 长会话 + 跨重连/重启这个交叉口，
+  而要新增 session entry 类型、落盘契约与隐私开关。本改动刻意停在第 2 步，把落盘与 `store` 的决定留给原提案。
+- 只做作用域校验、不做 HTTP 续接（原提案里"内存两道作用域已挡住串号"的论点）。它对落盘场景成立，
+  但 HTTP 线每轮重发完整历史是真实开销；这里的作用域校验是启用续接的前提，而非多余的防御。
+- 用上一轮响应对象直接构造 `input`。 assistant 消息的 id、tool item 形态依赖转换上下文，单看响应对象无法复现
+  下一轮全量重放的字节。对两次转换取差集才能避免 `previous_response_id` 配上错位前缀导致 400。
+- 404 直接失败。 `store: false` 时响应随时可能被服务端回收，直接失败会把可自愈的续接变成用户可见错误。
+  一次全量重试的代价远小于失败。
+
+## Consequences
+
+- 命中续接时请求 `input` 只有新增尾部，长会话不再每轮重发完整历史；未命中、换作用域、服务端丢响应都退回全量，行为正确。
+- 状态进程内：重连、idle 超时、重启后第一轮仍全量重发。这是已知边界，不是缺陷；要跨重启续接需重新评估落盘提案。
+- `previous_response_id` 只在成功拿到 `response.id` 后写入；失败的轮次不清已有检查点，下一轮仍可能命中（前缀一致时）。
+- 三条线各自的集成测试覆盖增量、作用域失效与 404 全量回退；Codex WebSocket 续接的既有断言保持不变。
+
+## Testing
+
+- `packages/ai/test/http-responses-continuation.test.ts` 验证作用域、前缀匹配、404/400 识别。
+- `packages/ai/test/openai-responses-continuation.test.ts`、`packages/ai/test/azure-openai-responses-continuation.test.ts`、
+  `packages/ai/test/openai-codex-http-continuation.test.ts` 验证增量发送、window 变化失效与服务端丢响应的全量回退。

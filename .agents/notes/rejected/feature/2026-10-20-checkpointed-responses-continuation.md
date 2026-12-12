@@ -2,6 +2,8 @@
 
 Status: rejected — #119 的收益面只覆盖订阅登录的 Codex 长会话，用户判断量太少，不做。
 
+> 2026-12-12：第 1、2 步（作用域校验 + HTTP `previous_response_id`）已在 [HTTP Responses 增量上下文续接](../../implemented/feature/2026-12-12-http-responses-previous-response-continuation.md) 落地。第 3、4 步（落盘、`store` 开关）仍按本篇判断不做。
+
 ## Problem
 
 nanopi 跟 OpenAI Responses 通话时，每轮都把完整历史当 `input` 发一遍。"确认送达"的那一轮
