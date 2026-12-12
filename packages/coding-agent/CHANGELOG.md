@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `pi.getAllTools()` now reports each tool's `outputSchema`
+
+### Fixed
+
+- Fixed the cache miss notice blaming a model switch after cache warming on providers whose returned model ID differs from the configured one (e.g. GitHub Copilot `claude-opus-5.5` served as `claude-opus-5-5`)
+
 ### Removed
 
 - Stopped publishing the CLI to GitHub Packages for releases and nightly builds. Existing npm users can switch to the [single-file installer or Debian package](docs/quickstart.md#1-install-nanopi).

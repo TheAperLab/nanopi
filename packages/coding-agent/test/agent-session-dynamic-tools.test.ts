@@ -215,6 +215,48 @@ describe("AgentSession dynamic tool registration", () => {
 		session.dispose();
 	});
 
+	it("reports outputSchema in getAllTools", async () => {
+		const settingsManager = SettingsManager.create(tempDir, agentDir);
+		const sessionManager = SessionManager.inMemory();
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: tempDir,
+			agentDir,
+			settingsManager,
+		});
+		await resourceLoader.reload();
+
+		const outputSchema = Type.Object({ ok: Type.Boolean() });
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
+			settingsManager,
+			sessionManager,
+			resourceLoader,
+			customTools: [
+				{
+					name: "schema_tool",
+					label: "Schema Tool",
+					description: "Tool with an output schema",
+					parameters: Type.Object({}),
+					outputSchema,
+					execute: async () => ({
+						content: [{ type: "text", text: "ok" }],
+						details: {},
+					}),
+				},
+			],
+		});
+
+		const schemaTool = session.getAllTools().find((tool) => tool.name === "schema_tool");
+		expect(schemaTool?.outputSchema).toBe(outputSchema);
+
+		const readTool = session.getAllTools().find((tool) => tool.name === "read");
+		expect(readTool?.outputSchema).toBeDefined();
+
+		session.dispose();
+	});
+
 	it("keeps custom tools active but omits them from available tools when promptSnippet is not provided", async () => {
 		const settingsManager = SettingsManager.create(tempDir, agentDir);
 		const sessionManager = SessionManager.inMemory();

@@ -2498,8 +2498,11 @@ export type SetActiveBashOperationsHandler = (id: string | undefined) => void;
 
 export type GetActiveBashOperationsHandler = () => string | undefined;
 
-/** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
-export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters" | "promptGuidelines"> & {
+/** Tool info with name, description, parameter and output schemas, prompt guidelines, and source metadata. */
+export type ToolInfo = Pick<
+	ToolDefinition,
+	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines"
+> & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;
 	annotations?: ToolAnnotations;
