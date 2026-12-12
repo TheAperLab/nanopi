@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- Kept the `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, and `gpt-5-pro` entries in the built-in OpenAI catalog after models.dev retired them, so model resolution and reasoning behavior for those ids stay stable.
 - A failed response can carry `retryAfterMs`. `retryDelayMs()` uses the greater of that hint and exponential backoff, subject to the configured maximum delay ([#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
 - Bedrock `ThrottlingException` (`Throttling error: ...`) is now retried instead of reported as a terminal failure (upstream `84975815b`)
 - A native Google `MALFORMED_RESPONSE` stop is now retried; other Google stops such as `SAFETY` and `MALFORMED_FUNCTION_CALL` stay terminal (upstream `db5ee1b18`)
