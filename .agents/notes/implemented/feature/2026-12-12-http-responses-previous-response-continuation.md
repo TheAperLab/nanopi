@@ -26,7 +26,11 @@ Codex 的 `client_metadata` 是例外：它每轮带 `turn_id`、`turn_started_a
 `client_metadata` 的 body，实际发送仍带原 metadata；WebSocket 线早就把这个字段排除在比较外，
 HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不能借旧 response id 续接。
 响应输出用「带/不带该 assistant 消息各转换一次 transcript 再取差集」得到，保证位置派生的消息 id
-（`msg_pi_<n>`）和工具项与下一轮全量重放逐字节相同。前缀不匹配就全量重发，不猜。
+（`msg_pi_<n>`）和工具项与下一轮全量重放逐字节相同。`configurationUpdateEffort` 开启时
+`convertResponsesMessages` 会在两次转换末尾各追加一个 `configuration_update` 标记项：存检查点和做前缀比对前
+都要剥掉这个末尾标记，否则差集会丢掉 assistant 第一个 item、多带一个标记，前缀比对必然失败。assistant 自己
+产出的 `configuration_update`（带的 `providerThinkingLevel`）仍算响应输出，只有回放专用的末尾标记要剥离。
+前缀不匹配就全量重发，不猜。
 
 三条 HTTP 线在拿到成功响应后按 `response.id` 存检查点；下一轮命中则带 `previous_response_id` 只发新增尾部。
 服务端回 400/404 的 `previous_response_not_found` 时，清状态并用完整 input 重试一次——`store: false`
@@ -45,6 +49,9 @@ HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不�
   但 HTTP 线每轮重发完整历史是真实开销；这里的作用域校验是启用续接的前提，而非多余的防御。
 - 用上一轮响应对象直接构造 `input`。 assistant 消息的 id、tool item 形态依赖转换上下文，单看响应对象无法复现
   下一轮全量重放的字节。对两次转换取差集才能避免 `previous_response_id` 配上错位前缀导致 400。
+- 按长度取尾部差集（`withItems.slice(withoutItems.length)`）而不处理末尾标记。评审复现指出 effort 模型两次
+  转换各带一个 `configuration_update`，长度切片会错位；只在比对时剔除也不够，存进检查点的 `responseItems`
+  本身也会带错标记。提取与比对都用同一个 `withoutTrailingConfigurationUpdate` 才对齐。
 - 404 直接失败。 `store: false` 时响应随时可能被服务端回收，直接失败会把可自愈的续接变成用户可见错误。
   一次全量重试的代价远小于失败。
 - 回退时保留 `fullParams` 原样（含 `previous_response_id`）。评审复现指出 `onPayload` 能把上一轮 id
@@ -63,3 +70,5 @@ HTTP 线跟它保持一致。window id 仍在 scope 内，所以压缩切窗不�
 - `packages/ai/test/openai-responses-continuation.test.ts`、`packages/ai/test/azure-openai-responses-continuation.test.ts`、
   `packages/ai/test/openai-codex-http-continuation.test.ts` 验证增量发送、window 变化失效与服务端丢响应的全量回退；
   Codex SSE 用例用 `nanopi.requestIdentity` metadata 覆盖真实 agent 每轮换 turn id / startedAt 的路径。
+  另有一例用 `github-copilot` `gpt-6-sol` + `reasoningEffort` 覆盖 `configuration_update` 开启时的增量续接：
+  断言续接请求只带新 user turn 和新的末尾 effort 标记，且命中 `previous_response_id`。

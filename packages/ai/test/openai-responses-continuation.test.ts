@@ -107,6 +107,47 @@ describe("OpenAI Responses HTTP continuation", () => {
 		expect(sent[1].previous_response_id).toBeUndefined();
 	});
 
+	it("continues correctly when configuration_update effort items are enabled", async () => {
+		// github-copilot effort models carry `configuration_update` items and use
+		// `previous_response_id`. A full replay ends with a fresh trailing marker,
+		// so it must not shift the stored assistant items in the prefix.
+		const copilot = getModel("github-copilot", "gpt-6-sol");
+		const sent = mockFetch([completedEvent("resp_1", "hello"), completedEvent("resp_2", "world")]);
+		const options = {
+			apiKey: "sk-test-key",
+			sessionId,
+			cacheRetention: "short" as const,
+			metadata: windowMetadata,
+			reasoningEffort: "low" as const,
+		};
+		const first = await streamOpenAIResponses(
+			copilot,
+			normalizeContext({ systemPrompt, messages: [{ role: "user", content: "hi", timestamp: 1 }] }),
+			options,
+		).result();
+		expect(first.stopReason).toBe("stop");
+		expect(first.providerThinkingLevel).toBe("low");
+
+		const user1 = { role: "user" as const, content: "hi", timestamp: 1 };
+		const second = await streamOpenAIResponses(
+			copilot,
+			normalizeContext({
+				systemPrompt,
+				messages: [user1, first as AssistantMessage, { role: "user", content: "next", timestamp: 2 }],
+			}),
+			options,
+		).result();
+		expect(second.stopReason).toBe("stop");
+		expect(sent).toHaveLength(2);
+		expect(sent[0].previous_response_id).toBeUndefined();
+		expect(sent[1].previous_response_id).toBe("resp_1");
+		const input = sent[1].input as Array<{ type?: string; role?: string; reasoning?: { effort?: string } }>;
+		// Only the new user turn and the fresh trailing effort marker go out; the
+		// assistant's own message/configuration_update are covered by the stored id.
+		expect(input.map((item) => item.type ?? item.role)).toEqual(["user", "configuration_update"]);
+		expect(input.at(-1)).toMatchObject({ reasoning: { effort: "low" } });
+	});
+
 	it("falls back to a full input without previous_response_id when the stored response is not found", async () => {
 		const sent = mockFetch([
 			completedEvent("resp_1", "hello"),

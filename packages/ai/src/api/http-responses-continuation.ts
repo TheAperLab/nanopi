@@ -132,6 +132,21 @@ export function withoutPreviousResponseId(body: Record<string, unknown>): Record
 }
 
 /**
+ * Remove the trailing `configuration_update` that `convertResponsesMessages`
+ * appends when mid-conversation effort updates are enabled. It is a replay-only
+ * marker, not a stored response output item, so it must not appear in the
+ * continuation prefix: a full replay appends a fresh one at the very end, after
+ * the new turn's items, not before them.
+ */
+function withoutTrailingConfigurationUpdate(items: readonly unknown[]): unknown[] {
+	if (items.length === 0) return [...items];
+	const last = items[items.length - 1];
+	const isConfigurationUpdate =
+		last !== null && typeof last === "object" && (last as { type?: unknown }).type === "configuration_update";
+	return isConfigurationUpdate ? items.slice(0, -1) : [...items];
+}
+
+/**
  * Whether `body` continues the stored request exactly. Every field but `input`
  * must be unchanged, and `input` must be the stored input followed by the stored
  * response's output, then new items. Returns the items to send with
@@ -152,7 +167,7 @@ export function httpResponsesContinuationDelta(
 	if (stableStringify(baseline) !== stableStringify(currentWithoutInput)) return undefined;
 
 	const previousInput = Array.isArray(entry.body.input) ? entry.body.input : [];
-	const known = [...previousInput, ...entry.responseItems];
+	const known = [...withoutTrailingConfigurationUpdate(previousInput), ...entry.responseItems];
 	const currentInput = Array.isArray(current.input) ? current.input : undefined;
 	if (!currentInput || currentInput.length < known.length) return undefined;
 	for (let index = 0; index < known.length; index++) {
@@ -212,7 +227,10 @@ export function httpResponsesAssistantItems<TApi extends string>(
 			toolOptions: options?.toolOptions,
 			configurationUpdateEffort: options?.configurationUpdateEffort,
 		});
-	const withItems = convert(contextWithMessage);
-	const withoutItems = convert(contextWithoutMessage);
+	// Both conversions append the same trailing configuration_update when effort
+	// updates are enabled. Drop it before diffing so the assistant's own items
+	// (including any configuration_update it produced) align with a full replay.
+	const withItems = withoutTrailingConfigurationUpdate(convert(contextWithMessage));
+	const withoutItems = withoutTrailingConfigurationUpdate(convert(contextWithoutMessage));
 	return withItems.slice(withoutItems.length);
 }
