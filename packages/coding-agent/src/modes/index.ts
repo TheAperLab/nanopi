@@ -1,23 +1,16 @@
 /**
  * Run modes for the coding agent.
+ *
+ * `export *` per source: each mode source owns its public names, and this
+ * internal barrel forwards them to the package root. A wildcard keeps the
+ * forwarding honest when a source gains an export; the root's `export *` over
+ * this file stays the single public surface.
  */
 
-export { InteractiveMode, type InteractiveModeOptions } from "./interactive/interactive-mode.ts";
-export type { JsonAgentSessionEvent } from "./json-event.ts";
-export { type PrintModeOptions, runPrintMode } from "./print-mode.ts";
-export { type ModelInfo, RpcClient, type RpcClientOptions, type RpcEventListener } from "./rpc/rpc-client.ts";
-export { runRpcMode } from "./rpc/rpc-mode.ts";
-export type {
-	RpcCommand,
-	RpcExtensionUIRequest,
-	RpcExtensionUIResponse,
-	RpcResponse,
-	RpcSessionState,
-} from "./rpc/rpc-types.ts";
-export {
-	DEFAULT_WEBUI_PORT,
-	parseTokenTtl,
-	runWebuiMode,
-	tokenWithinTtl,
-	type WebuiModeOptions,
-} from "./webui/webui-server.ts";
+export * from "./interactive/interactive-mode.ts";
+export * from "./json-event.ts";
+export * from "./print-mode.ts";
+export * from "./rpc/rpc-client.ts";
+export * from "./rpc/rpc-mode.ts";
+export * from "./rpc/rpc-types.ts";
+export * from "./webui/webui-server.ts";
