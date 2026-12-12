@@ -9,6 +9,7 @@
 ### Fixed
 
 - Fixed the cache miss notice blaming a model switch after cache warming on providers whose returned model ID differs from the configured one (e.g. GitHub Copilot `claude-opus-5.5` served as `claude-opus-5-5`)
+- Retargeted the cache-warmer fixture to a current OpenAI model ID so the test survives catalog rotation ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))
 
 ### Removed
 
