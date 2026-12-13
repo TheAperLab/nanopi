@@ -53,11 +53,15 @@ The retired IDs and their replacements:
   model. The OpenCode and Moonshot K3 assertions remain, so the tool-addition transport distinction
   stays covered.
 - `zai-coding-cn:glm-4.6v`: the China Coding Plan catalog no longer carries it, so the catalog
-  coverage test moves to `glm-5.3-flash` with its current metadata. The zero-cost test checks
-  `zai:glm-5.2-highspeed` and `zai:glm-5.3-highspeed`. `glm-5.4` has a matching API reference
+  coverage test moves to `glm-5.3-flash` with its current metadata. `glm-5.4` has a matching API reference
   price, so both regional catalogs belong in the reference-price test rather than the zero-cost
   test. Coding Plan access is subscription-backed, but `processZaiModels` uses the exact model
   ID's API price when available and falls back to the plan entry's own price otherwise.
+- The international Z.ai Coding Plan dropped the Highspeed IDs and the plan entry for
+  `glm-5.2`. The remaining API entry for `glm-5.2` has different effort and tool-stream
+  settings. Generator fixtures cover the GLM-5.2 plan effort overrides and the Highspeed prices.
+  Payload tests supply the old plan's effort settings explicitly, while tool-stream tests use
+  the current GLM-5.3 and GLM-5.4 plan entries.
 
 ## OpenAI GPT-5 family rotation (issue #1090)
 

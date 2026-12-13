@@ -33,12 +33,19 @@ beforeAll(() => {
 	const outputPath = join(root, "catalog");
 	const apiCost = { input: 1, output: 4, cache_read: 0.1, cache_write: 1.25 };
 	const sourceZeroCost = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+	const glm52Reasoning = {
+		tool_call: true,
+		reasoning: true,
+		reasoning_options: [{ type: "effort", values: ["high", "max"] }],
+	};
 	// Synthetic IDs and conflicting regional prices keep matching/fallback coverage
 	// independent of changes to the live catalog, including newly published prices.
 	const catalog = {
 		zai: {
 			api: "https://api.z.ai/api/paas/v4",
 			models: {
+				"glm-5.2": { id: "glm-5.2", tool_call: true, cost: apiCost },
+				"glm-5.3": { id: "glm-5.3", tool_call: true, cost: apiCost },
 				"glm-fixture": { id: "glm-fixture", tool_call: true, cost: apiCost },
 				"glm-fixture-zero": { id: "glm-fixture-zero", tool_call: true, cost: apiCost },
 				"glm-fixture-no-api-cost": { id: "glm-fixture-no-api-cost", tool_call: true },
@@ -65,6 +72,13 @@ beforeAll(() => {
 				source,
 				{
 					models: {
+						"glm-5.2": { id: "glm-5.2", ...glm52Reasoning },
+						"glm-5.2-highspeed": {
+							id: "glm-5.2-highspeed",
+							...glm52Reasoning,
+							cost: sourceZeroCost,
+						},
+						"glm-5.3-highspeed": { id: "glm-5.3-highspeed", tool_call: true, cost: sourceZeroCost },
 						...Object.fromEntries(
 							[
 								"glm-fixture",
@@ -122,6 +136,20 @@ afterAll(() => {
 	if (fixtureRoot) rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
+it.each(["glm-5.2", "glm-5.2-highspeed"])("keeps the %s Coding Plan effort override", (id) => {
+	const model = models.zai[id];
+	expect(model.compat?.supportsReasoningEffort).toBe(true);
+	expect(model.thinkingLevelMap).toEqual({
+		off: "none",
+		minimal: null,
+		low: null,
+		medium: null,
+		high: "high",
+		xhigh: null,
+		max: "max",
+	});
+});
+
 describe.each(variants)("$provider Coding Plan price generation", ({ provider, baseUrl, expectedCost }) => {
 	it("prefers the exact international API price over plan and China API prices", () => {
 		expect(models[provider]["glm-fixture"]).toMatchObject({
@@ -149,6 +177,10 @@ describe.each(variants)("$provider Coding Plan price generation", ({ provider, b
 
 	it("preserves a zero highspeed plan price despite a paid base API model", () => {
 		expect(models[provider]["glm-fixture-zero-highspeed"].cost).toEqual(zeroCost);
+	});
+
+	it.each(["glm-5.2-highspeed", "glm-5.3-highspeed"])("preserves the zero plan price for %s", (id) => {
+		expect(models[provider][id].cost).toEqual(zeroCost);
 	});
 
 	it("uses a highspeed API price when that exact ID exists", () => {
