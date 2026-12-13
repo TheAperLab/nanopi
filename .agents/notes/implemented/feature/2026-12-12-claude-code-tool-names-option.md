@@ -34,6 +34,9 @@ Ref: shinytale/agent/nanopi#1086 (upstream `Earendil-Works/pi#13015`)
 `anthropicProvider({ claudeCodeToolNames: false })` 注册 provider，就能拿到小写工具名，
 无需改公共默认，也不用动 `packages/coding-agent`。
 
+`SimpleStreamOptions` 声明这个 Anthropic 专用开关，`streamSimpleWith` 单独传给 `stream`。
+`buildBaseOptions` 只挑选共享字段，所以普通选项合并无法传递工具名覆盖。
+
 `AnthropicMessagesSettings` 从 `src/index.ts` 导出，`AnthropicOptions` 上的注释写清默认值与作用域。
 
 ## Alternatives considered
@@ -52,7 +55,7 @@ Ref: shinytale/agent/nanopi#1086 (upstream `Earendil-Works/pi#13015`)
 - 默认行为完全不变；只有显式传 `claudeCodeToolNames: false` 的 provider 或请求才保留原名。
 - `anthropicMessagesApi()` 的无参调用仍走原来的 `lazyApi(() => import(...))`，lazy 模块加载测试不受影响；
   带设置时才走缓存的 streams。
-- 回归测试 `packages/ai/test/anthropic-claude-code-tool-names.test.ts` 覆盖四条：默认改写、
-  provider 设置关闭、单请求关闭、关闭时 Claude Code 系统提示词仍在。
+- `packages/ai/test/anthropic-claude-code-tool-names.test.ts` 覆盖默认改写、provider 设置关闭、
+  单请求关闭、`streamSimple` 双向覆盖 provider 默认值，以及关闭改写时的 Claude Code 系统提示词。
 - `pnpm run check` 的 biome 与所有前置脚本通过，仅 tsc 因线上模型目录移除 `gpt-5` / `gpt-5-mini`
   而报基线漂移（多个未改动的测试文件引用这些 id），与本次改动无关。

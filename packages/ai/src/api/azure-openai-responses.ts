@@ -11,11 +11,12 @@ import { getDeclaredTools, resolveTranscript, resolveTranscriptTools } from "../
 import { type AzureEndpointOptions, resolveAzureConfig, resolveDeploymentName } from "./azure-openai-config.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import {
-	buildHttpResponsesContinuationScope,
+	backOffHttpResponsesContinuation,
 	clearHttpResponsesContinuation,
 	httpResponsesAssistantItems,
 	httpResponsesContinuationDelta,
 	isPreviousResponseNotFoundError,
+	prepareSdkHttpResponsesContinuation,
 	setHttpResponsesContinuation,
 	withoutPreviousResponseId,
 } from "./http-responses-continuation.ts";
@@ -92,14 +93,10 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
-			const { baseUrl: resolvedBaseUrl } = resolveAzureConfig(model, options);
-			const continuationScope = buildHttpResponsesContinuationScope({
+			const continuationScope = await prepareSdkHttpResponsesContinuation(client, {
 				api: model.api,
-				baseUrl: resolvedBaseUrl,
-				model: deploymentName,
-				apiKey,
-				headers: options?.headers,
-				sessionId: options?.sessionId,
+				model: params.model ?? deploymentName,
+				sessionId: options?.cacheRetention === "none" ? undefined : options?.sessionId,
 				metadata: options?.metadata,
 			});
 			const fullParams = withoutPreviousResponseId(params as unknown as Record<string, unknown>);
@@ -126,7 +123,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 					created = await create(params);
 				} catch (error) {
 					if (!isPreviousResponseNotFoundError(error)) throw error;
-					clearHttpResponsesContinuation(continuationScope);
+					backOffHttpResponsesContinuation(continuationScope, delta.previousResponseId);
 					params = fullParams as unknown as ResponseCreateParamsStreaming;
 				}
 			}
@@ -151,7 +148,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
 
-			if (output.responseId) {
+			if (continuationScope && output.responseId) {
 				setHttpResponsesContinuation(
 					continuationScope,
 					output.responseId,
@@ -259,7 +256,7 @@ function buildParams(
 		model: deploymentName,
 		input: messages,
 		stream: true,
-		prompt_cache_key: clampOpenAIPromptCacheKey(options?.sessionId),
+		prompt_cache_key: clampOpenAIPromptCacheKey(options?.cacheRetention === "none" ? undefined : options?.sessionId),
 		store: false,
 	};
 

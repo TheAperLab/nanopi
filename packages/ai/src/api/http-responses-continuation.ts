@@ -11,42 +11,52 @@
  * (see .agents/notes/rejected/feature/2026-10-20-checkpointed-responses-continuation.md).
  */
 
+import type OpenAI from "openai";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
-import type { Model, ProviderHeaders } from "../types.ts";
+import type { Model } from "../types.ts";
 import { shortHash } from "../utils/hash.ts";
 import { type ConvertResponsesToolsOptions, convertResponsesMessages } from "./openai-responses-shared.ts";
 
-export interface HttpResponsesContinuationScope {
-	api: string;
-	baseUrl: string;
-	credential: string;
-	model: string;
-	windowId: string;
+interface HttpResponsesContinuationScope {
 	sessionId: string;
+	window: ContinuationWindow;
+	route: string;
 }
 
 interface ContinuationEntry {
 	responseId: string;
-	scope: HttpResponsesContinuationScope;
+	route: string;
 	/** Full request body sent with the stored response, without `previous_response_id`. */
 	body: Record<string, unknown>;
 	/** The stored response's output, converted to Responses input items. */
 	responseItems: unknown[];
 }
 
-const continuations = new Map<string, ContinuationEntry>();
-const REQUEST_IDENTITY_METADATA_KEY = "nanopi.requestIdentity";
+interface ContinuationWindow {
+	id: string;
+	checkpoint?: ContinuationEntry;
+	backoff?: { route: string; until: number };
+}
 
-// Drop process-local continuation state when a session is torn down. The session
-// id is the last segment of the scope key, so match on the encoded scope value.
+const continuations = new Map<string, ContinuationWindow>();
+const REQUEST_IDENTITY_METADATA_KEY = "nanopi.requestIdentity";
+const CONTINUATION_BACKOFF_MS = 5 * 60_000;
+const CONTINUATION_AUTH_HEADERS = [
+	"api-key",
+	"authorization",
+	"cf-aig-authorization",
+	"chatgpt-account-id",
+	"openai-organization",
+	"openai-project",
+	"x-api-key",
+];
+
 registerSessionResourceCleanup((sessionId) => {
 	if (sessionId === undefined) {
 		continuations.clear();
 		return;
 	}
-	for (const [key, entry] of continuations) {
-		if (entry.scope.sessionId === sessionId) continuations.delete(key);
-	}
+	continuations.delete(sessionId);
 });
 
 export function stableStringify(value: unknown): string {
@@ -60,10 +70,6 @@ export function stableStringify(value: unknown): string {
 	return JSON.stringify(value);
 }
 
-function scopeKey(scope: HttpResponsesContinuationScope): string {
-	return stableStringify(scope);
-}
-
 /** Window id carried by agent requests; empty outside the agent loop. */
 export function getHttpResponsesWindowId(metadata: Record<string, unknown> | undefined): string {
 	const identity = metadata?.[REQUEST_IDENTITY_METADATA_KEY];
@@ -72,33 +78,47 @@ export function getHttpResponsesWindowId(metadata: Record<string, unknown> | und
 	return typeof windowId === "string" ? windowId : "";
 }
 
-function credentialFingerprint(apiKey: string | undefined, headers: ProviderHeaders | undefined): string {
-	const authHeaders: Record<string, unknown> = {};
-	for (const [name, value] of Object.entries(headers ?? {})) {
-		const lower = name.toLowerCase();
-		if (lower === "authorization" || lower === "api-key" || lower === "x-api-key") authHeaders[lower] = value;
-	}
-	return shortHash(stableStringify({ apiKey, authHeaders }));
-}
-
-export function buildHttpResponsesContinuationScope(params: {
+interface ContinuationRequest {
 	api: string;
-	baseUrl: string;
 	model: string;
-	apiKey: string | undefined;
-	headers?: ProviderHeaders;
 	sessionId?: string;
 	windowId?: string;
 	metadata?: Record<string, unknown>;
-}): HttpResponsesContinuationScope {
-	return {
-		api: params.api,
-		baseUrl: params.baseUrl,
-		credential: credentialFingerprint(params.apiKey, params.headers),
-		model: params.model,
-		windowId: params.windowId ?? getHttpResponsesWindowId(params.metadata),
-		sessionId: params.sessionId ?? "",
-	};
+}
+
+export async function prepareSdkHttpResponsesContinuation(
+	client: Pick<OpenAI, "buildRequest">,
+	request: ContinuationRequest,
+): Promise<HttpResponsesContinuationScope | undefined> {
+	if (!request.sessionId) return undefined;
+	// Resolve the SDK's actual authentication headers and URL without serializing the transcript.
+	const { req, url } = await client.buildRequest({
+		method: "post",
+		path: "/responses",
+		body: { model: request.model },
+		__security: { bearerAuth: true },
+	});
+	return prepareHttpResponsesContinuation({ ...request, url, headers: req.headers });
+}
+
+export function prepareHttpResponsesContinuation(
+	request: ContinuationRequest & { url: string; headers: Headers },
+): HttpResponsesContinuationScope | undefined {
+	const { sessionId } = request;
+	if (!sessionId) return undefined;
+
+	const credential = shortHash(JSON.stringify(CONTINUATION_AUTH_HEADERS.map((name) => request.headers.get(name))));
+	const route = JSON.stringify([request.api, request.url, request.model, credential]);
+	const windowId = request.windowId ?? getHttpResponsesWindowId(request.metadata);
+	let window = continuations.get(sessionId);
+	if (window?.id !== windowId) {
+		// An in-flight request can still hold the previous window object.
+		if (window) window.checkpoint = undefined;
+		window = { id: windowId, backoff: window?.backoff };
+		continuations.set(sessionId, window);
+	}
+	if (window.backoff?.route === route && window.backoff.until > Date.now()) return undefined;
+	return { sessionId, window, route };
 }
 
 export function setHttpResponsesContinuation(
@@ -107,17 +127,30 @@ export function setHttpResponsesContinuation(
 	body: Record<string, unknown>,
 	responseItems: unknown[],
 ): void {
+	const { sessionId, window, route } = scope;
+	if (continuations.get(sessionId) !== window) return;
+	if (window.backoff?.route === route && window.backoff.until > Date.now()) return;
 	const storedBody = withoutPreviousResponseId(body);
-	continuations.set(scopeKey(scope), {
+	window.checkpoint = {
 		responseId,
-		scope: { ...scope },
+		route,
 		body: storedBody,
 		responseItems: [...responseItems],
-	});
+	};
 }
 
-export function clearHttpResponsesContinuation(scope: HttpResponsesContinuationScope): void {
-	continuations.delete(scopeKey(scope));
+export function clearHttpResponsesContinuation(scope: HttpResponsesContinuationScope | undefined): void {
+	if (scope && scope.window.checkpoint?.route === scope.route) scope.window.checkpoint = undefined;
+}
+
+export function backOffHttpResponsesContinuation(
+	scope: HttpResponsesContinuationScope | undefined,
+	responseId: string,
+): void {
+	const entry = scope?.window.checkpoint;
+	if (!scope || entry?.route !== scope.route || entry.responseId !== responseId) return;
+	scope.window.checkpoint = undefined;
+	scope.window.backoff = { route: scope.route, until: Date.now() + CONTINUATION_BACKOFF_MS };
 }
 
 /**
@@ -153,11 +186,12 @@ function withoutTrailingConfigurationUpdate(items: readonly unknown[]): unknown[
  * `previous_response_id` when it matches, undefined to replay the full input.
  */
 export function httpResponsesContinuationDelta(
-	scope: HttpResponsesContinuationScope,
+	scope: HttpResponsesContinuationScope | undefined,
 	body: Record<string, unknown>,
 ): { previousResponseId: string; input: unknown[] } | undefined {
-	const entry = continuations.get(scopeKey(scope));
-	if (!entry?.responseId) return undefined;
+	if (!scope || continuations.get(scope.sessionId) !== scope.window) return undefined;
+	const entry = scope.window.checkpoint;
+	if (!entry?.responseId || entry.route !== scope.route) return undefined;
 
 	const current = withoutPreviousResponseId(body);
 	const baseline = { ...entry.body };

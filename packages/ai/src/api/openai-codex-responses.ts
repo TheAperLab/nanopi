@@ -42,11 +42,12 @@ import {
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import {
-	buildHttpResponsesContinuationScope,
+	backOffHttpResponsesContinuation,
 	clearHttpResponsesContinuation,
 	httpResponsesAssistantItems,
 	httpResponsesContinuationDelta,
 	isPreviousResponseNotFoundError as isHttpPreviousResponseNotFoundError,
+	prepareHttpResponsesContinuation,
 	setHttpResponsesContinuation,
 	withoutPreviousResponseId,
 } from "./http-responses-continuation.ts";
@@ -384,9 +385,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			stopReason: "pending",
 			timestamp: Date.now(),
 		};
-		// Last server-requested retry delay on this stream, carried to the final failed turn
-		// so agent-level retries can honor it when provider-level retries are exhausted.
-		let lastRetryAfterMs: number | undefined;
+		let retryAfterMs: number | undefined;
 
 		try {
 			const apiKey = options?.apiKey;
@@ -458,20 +457,21 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			// still send `fullBody`, which keeps the real metadata.
 			const { client_metadata: _continuationMetadata, ...continuationBodyRest } = fullBody;
 			const continuationBody = continuationBodyRest as unknown as Record<string, unknown>;
-			const continuationScope = buildHttpResponsesContinuationScope({
-				api: model.api,
-				baseUrl: model.baseUrl,
-				model: model.id,
-				apiKey,
-				headers: options?.headers,
-				sessionId: cacheSessionId,
-				metadata: options?.metadata,
-				windowId: requestIdentity?.windowId,
-			});
 			// WebSocket has its own connection-scoped continuation. The HTTP helper applies
 			// only on the SSE transport, where every turn is otherwise a full replay.
-			const sseDelta =
-				transport === "sse" ? httpResponsesContinuationDelta(continuationScope, continuationBody) : undefined;
+			const continuationScope =
+				transport === "sse"
+					? prepareHttpResponsesContinuation({
+							api: model.api,
+							url: codexUrl,
+							model: body.model,
+							headers: sseHeaders,
+							sessionId: cacheSessionId,
+							metadata: options?.metadata,
+							windowId: requestIdentity?.windowId,
+						})
+					: undefined;
+			const sseDelta = httpResponsesContinuationDelta(continuationScope, continuationBody);
 			if (sseDelta) {
 				body = {
 					...body,
@@ -585,6 +585,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
 
 			for (let attempt = 0; attempt <= maxRetries || allowFallbackAttempt; attempt++) {
+				retryAfterMs = undefined;
 				if (attempt > maxRetries) allowFallbackAttempt = false;
 				if (options?.signal?.aborted) {
 					throw new Error("Request was aborted");
@@ -630,7 +631,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						isHttpPreviousResponseNotFoundError({ status: response.status, body: errorText })
 					) {
 						retriedMissingContinuation = true;
-						clearHttpResponsesContinuation(continuationScope);
+						backOffHttpResponsesContinuation(continuationScope, sseDelta.previousResponseId);
 						const fullJson = JSON.stringify(fullBody);
 						const fullCompressed = compressRequestBodyZstd(fullJson);
 						if (fullCompressed) {
@@ -643,20 +644,16 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						if (attempt >= maxRetries) allowFallbackAttempt = true;
 						continue;
 					}
+					retryAfterMs = getRetryAfterDelayMs(response.headers);
 					if (attempt < maxRetries && isRetryableError(response.status, errorText)) {
-						const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
-						if (retryAfterDelayMs !== undefined) lastRetryAfterMs = retryAfterDelayMs;
 						const delayMs =
-							retryAfterDelayMs === undefined
+							retryAfterMs === undefined
 								? BASE_DELAY_MS * 2 ** attempt
-								: validateRetryDelayMs(retryAfterDelayMs, options);
+								: validateRetryDelayMs(retryAfterMs, options);
 
 						await sleep(delayMs, options?.signal ?? NEVER_ABORTED);
 						continue;
 					}
-
-					const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
-					if (retryAfterDelayMs !== undefined) lastRetryAfterMs = retryAfterDelayMs;
 
 					// Parse error for friendly message on final attempt or non-retryable error
 					const fakeResponse = new Response(errorText, {
@@ -705,7 +702,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 
 			assertSuccessfulOutput(output);
-			if (transport === "sse" && output.responseId && cacheSessionId) {
+			if (continuationScope && output.responseId) {
 				setHttpResponsesContinuation(
 					continuationScope,
 					output.responseId,
@@ -729,7 +726,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						},
 					),
 				);
-			} else if (transport === "sse") {
+			} else {
 				clearHttpResponsesContinuation(continuationScope);
 			}
 			stream.push({ type: "done", reason: output.stopReason, message: output });
@@ -742,11 +739,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
-			if (output.stopReason === "error" && lastRetryAfterMs !== undefined) {
-				// Carry the server hint to the failed turn so agent-level retries can honor it.
-				// Provider-level retries that succeeded never reach this catch; when they are
-				// exhausted, the last hint is exactly what the agent needs to wait for.
-				output.retryAfterMs = lastRetryAfterMs;
+			if (output.stopReason === "error" && retryAfterMs !== undefined) {
+				output.retryAfterMs = retryAfterMs;
 			}
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();

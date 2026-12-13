@@ -109,6 +109,15 @@ describe("Claude Code tool names under a Claude subscription", () => {
 		expect(sentToolNames(payloads[0])).toEqual({ tools: ["read"], calls: ["read"] });
 	});
 
+	it.each([true, false])("honors claudeCodeToolNames: %s on simple requests", async (claudeCodeToolNames) => {
+		// Issue #1086: the request setting takes precedence over the provider default.
+		const { payloads, options } = oauthRequest();
+		const provider = anthropicProvider({ claudeCodeToolNames: !claudeCodeToolNames });
+		await provider.streamSimple(model, transcript(), { ...options, claudeCodeToolNames }).result();
+		const name = claudeCodeToolNames ? "Read" : "read";
+		expect(sentToolNames(payloads[0])).toEqual({ tools: [name], calls: [name] });
+	});
+
 	it("keeps the Claude Code identity in the system prompt when tools keep their names", async () => {
 		const { payloads, options } = oauthRequest();
 		await stream(model, transcript(), { ...options, claudeCodeToolNames: false }).result();

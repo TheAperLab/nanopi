@@ -27,8 +27,9 @@ HTTP 头填入。agent 级退避在算完指数值后取 `max(指数退避, retr
 短于指数退避的提示不会缩短等待；长于 cap 的提示被截断，agent 不会为一次请求等超过 60 秒。
 
 Codex adapter（`openai-codex-responses.ts`）目前是唯一填充方：SSE 的非 2xx 响应经
-`getRetryAfterDelayMs` 解析后，在最终失败轮次写入 `output.retryAfterMs`。provider 级重试
-成功时不产生错误轮次；重试耗尽时最后一次的提示正是 agent 需要的等待量。WebSocket 路径的
+`getRetryAfterDelayMs` 解析后，在最终失败轮次写入 `output.retryAfterMs`。每次开始新的 provider
+尝试时清除上一响应的提示。例如 429 的提示已经等完，下一次 503 未给提示，agent 就采用自己的
+指数退避。收到超过 provider 等待上限的提示时，provider 会立即退出，把未消费的提示交给 agent。WebSocket 路径的
 `CodexApiError` 也可能携带 `payload`，本次不从 payload 里猜 `retry_after` 字段，避免在多种
 服务端格式间误判。
 
@@ -54,5 +55,6 @@ Codex adapter（`openai-codex-responses.ts`）目前是唯一填充方：SSE 的
 - `retryAfterMs` 的数值只在失败轮次有意义；成功或 aborted 轮次即使存在也忽略。
 - 验证：`packages/ai/test/retry.test.ts` 用显式 hint 断言 `max(hint, 退避)`、cap 与非法值；
   `packages/ai/test/openai-codex-stream.test.ts` 断言 429 + `retry-after-ms` 写入失败消息；
+  `packages/ai/test/openai-codex-http-continuation.test.ts` 断言一次已等待的 429 后只传递最终 503 的提示；
   `packages/coding-agent/test/agent-session-retry.test.ts` 断言 agent 级 `auto_retry_start.delayMs`
   取 hint 而非更短的退避。

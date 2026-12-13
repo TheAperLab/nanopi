@@ -161,4 +161,34 @@ describe("Codex SSE HTTP continuation", () => {
 		expect(sent[1].previous_response_id).toBe("resp_1");
 		expect(sent[2].previous_response_id).toBeUndefined();
 	});
+
+	it.each([undefined, 2000])("forwards only the final unspent retry hint (%s)", async (finalHint) => {
+		// Issue #1080: the agent should only wait on hints the adapter has yet to honor.
+		vi.useFakeTimers();
+		try {
+			const sent = mockFetch([
+				{ status: 429, body: "rate limited", headers: { "retry-after-ms": "1000" } },
+				{
+					status: 503,
+					body: "service unavailable",
+					headers: finalHint === undefined ? undefined : { "retry-after-ms": String(finalHint) },
+				},
+			]);
+			const pending = request(
+				[{ role: "user", content: "hi", timestamp: 1 }],
+				{ turnId: "turn-1", startedAt: 1000 },
+				undefined,
+				{ maxRetries: 1 },
+			);
+			await vi.advanceTimersByTimeAsync(999);
+			expect(sent).toHaveLength(1);
+			await vi.advanceTimersByTimeAsync(1);
+			const result = await pending;
+			expect(sent).toHaveLength(2);
+			expect(result.stopReason).toBe("error");
+			expect(result.retryAfterMs).toBe(finalHint);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

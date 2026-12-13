@@ -1049,6 +1049,7 @@ function streamSimpleWith(
 	const base = {
 		...settings,
 		...buildBaseOptions(model, context, options, options?.apiKey),
+		claudeCodeToolNames: options?.claudeCodeToolNames ?? settings.claudeCodeToolNames,
 		toolChoice: options?.toolChoice,
 	} satisfies AnthropicOptions;
 	if (!options?.reasoning) {

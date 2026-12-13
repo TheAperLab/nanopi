@@ -106,4 +106,21 @@ describe("Azure OpenAI Responses HTTP continuation", () => {
 		expect(sent[2].previous_response_id).toBeUndefined();
 		expect((sent[2].input as unknown[]).length).toBeGreaterThan((sent[1].input as unknown[]).length);
 	});
+
+	it("sends the full input without a prompt cache key when a session opts out", async () => {
+		const sent = mockFetch([completedEvent("resp_1", "hello"), completedEvent("resp_2", "world")]);
+		const user = { role: "user" as const, content: "hi", timestamp: 1 };
+		const options = { apiKey: "test-key", sessionId, metadata };
+		const first = await streamAzureResponses(model, normalizeContext({ messages: [user] }), options).result();
+		const second = await streamAzureResponses(
+			model,
+			normalizeContext({ messages: [user, first, { role: "user", content: "next", timestamp: 2 }] }),
+			{ ...options, cacheRetention: "none" },
+		).result();
+		expect(second.stopReason).toBe("stop");
+		expect(sent[0].prompt_cache_key).toBe(sessionId);
+		expect(sent[1].prompt_cache_key).toBeUndefined();
+		expect(sent[1].previous_response_id).toBeUndefined();
+		expect(sent[1].input).toHaveLength(3);
+	});
 });

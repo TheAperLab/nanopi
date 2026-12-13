@@ -15,7 +15,7 @@ beforeAll(() => {
 	fixtureRoot = root;
 	const preloadPath = join(root, "mock-catalog.mjs");
 	const outputPath = join(root, "catalog");
-	// models.dev retired these ids; generation must restore the still-served ones.
+	// models.dev dropped these ids, which callers can still reference.
 	const catalog = {
 		openai: {
 			models: {
@@ -69,6 +69,8 @@ describe("retired OpenAI model ids", () => {
 				provider: "openai",
 				api: "openai-responses",
 				reasoning: true,
+				contextWindow: 400000,
+				maxTokens: 128000,
 			});
 		},
 	);

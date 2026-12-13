@@ -9,6 +9,9 @@
 ### Fixed
 
 - Retargeted tests to current OpenAI model IDs after the upstream catalog retired the original GPT-5 family, so `pnpm check` and `node test.mjs` pass on a fresh checkout ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))
+- Fixed the fallback token limits for the original GPT-5 family.
+- Scoped HTTP Responses continuation to cache-enabled sessions and the credentials sent on the request. Context compaction releases the previous checkpoint. A missing response pauses continuation for five minutes.
+- Honored Anthropic OAuth tool naming overrides on simple requests and stopped forwarding stale Retry-After hints from completed Codex SSE retries.
 
 ## [20261212]
 

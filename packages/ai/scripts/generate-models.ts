@@ -4005,9 +4005,7 @@ async function generateModels() {
 
 	// Add missing gpt models
 	const missingOpenAiModels: Model<"openai-responses">[] = [
-		// models.dev retired the original GPT-5 ids, but OpenAI still serves them.
-		// Keep them in the built-in catalog: tests, OAuth account catalogs, and
-		// callers reference these ids by name.
+		// Keep the retired GPT-5 IDs recognizable for callers that still reference them.
 		{
 			id: "gpt-5",
 			name: "GPT-5",
@@ -4017,8 +4015,8 @@ async function generateModels() {
 			reasoning: true,
 			input: ["text", "image"],
 			cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 },
-			contextWindow: 128000,
-			maxTokens: 16384,
+			contextWindow: 400000,
+			maxTokens: 128000,
 		},
 		{
 			id: "gpt-5-mini",
@@ -4029,8 +4027,8 @@ async function generateModels() {
 			reasoning: true,
 			input: ["text", "image"],
 			cost: { input: 0.25, output: 2, cacheRead: 0.025, cacheWrite: 0 },
-			contextWindow: 128000,
-			maxTokens: 16384,
+			contextWindow: 400000,
+			maxTokens: 128000,
 		},
 		{
 			id: "gpt-5-nano",
@@ -4041,8 +4039,8 @@ async function generateModels() {
 			reasoning: true,
 			input: ["text", "image"],
 			cost: { input: 0.05, output: 0.4, cacheRead: 0.005, cacheWrite: 0 },
-			contextWindow: 128000,
-			maxTokens: 16384,
+			contextWindow: 400000,
+			maxTokens: 128000,
 		},
 		{
 			id: "gpt-5-pro",
@@ -4053,7 +4051,7 @@ async function generateModels() {
 			reasoning: true,
 			input: ["text", "image"],
 			cost: { input: 15, output: 120, cacheRead: 1.5, cacheWrite: 0 },
-			contextWindow: 128000,
+			contextWindow: 400000,
 			maxTokens: 128000,
 		},
 		{

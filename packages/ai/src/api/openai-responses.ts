@@ -26,11 +26,12 @@ import { getDeclaredTools, resolveTranscript, resolveTranscriptTools } from "../
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import {
-	buildHttpResponsesContinuationScope,
+	backOffHttpResponsesContinuation,
 	clearHttpResponsesContinuation,
 	httpResponsesAssistantItems,
 	httpResponsesContinuationDelta,
 	isPreviousResponseNotFoundError,
+	prepareSdkHttpResponsesContinuation,
 	setHttpResponsesContinuation,
 	withoutPreviousResponseId,
 } from "./http-responses-continuation.ts";
@@ -223,12 +224,9 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
-			const continuationScope = buildHttpResponsesContinuationScope({
+			const continuationScope = await prepareSdkHttpResponsesContinuation(client, {
 				api: model.api,
-				baseUrl: model.baseUrl,
-				model: model.id,
-				apiKey,
-				headers: options?.headers,
+				model: params.model ?? model.id,
 				sessionId: cacheSessionId,
 				metadata: options?.metadata,
 			});
@@ -256,7 +254,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					created = await create(params);
 				} catch (error) {
 					if (!isPreviousResponseNotFoundError(error)) throw error;
-					clearHttpResponsesContinuation(continuationScope);
+					backOffHttpResponsesContinuation(continuationScope, delta.previousResponseId);
 					params = fullParams as unknown as ResponseCreateParamsStreaming;
 				}
 			}
@@ -283,7 +281,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
 
-			if (output.responseId && options?.cacheRetention !== "none") {
+			if (continuationScope && output.responseId) {
 				setHttpResponsesContinuation(
 					continuationScope,
 					output.responseId,

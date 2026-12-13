@@ -107,6 +107,52 @@ describe("OpenAI Responses HTTP continuation", () => {
 		expect(sent[1].previous_response_id).toBeUndefined();
 	});
 
+	it("replays the full input when the gateway credential changes", async () => {
+		const gateway = {
+			...model,
+			provider: "cloudflare-ai-gateway",
+			baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/openai",
+		};
+		const sent = mockFetch([completedEvent("resp_1", "hello"), completedEvent("resp_2", "world")]);
+		const user = { role: "user" as const, content: "hi", timestamp: 1 };
+		const first = await streamOpenAIResponses(gateway, normalizeContext({ messages: [user] }), {
+			sessionId,
+			headers: { "cf-aig-authorization": "Bearer gateway-1" },
+		}).result();
+		const second = await streamOpenAIResponses(
+			gateway,
+			normalizeContext({ messages: [user, first, { role: "user", content: "next", timestamp: 2 }] }),
+			{ sessionId, headers: { "CF-AIG-Authorization": "Bearer gateway-2" } },
+		).result();
+		expect(second.stopReason).toBe("stop");
+		expect(sent).toHaveLength(2);
+		expect(sent[1].previous_response_id).toBeUndefined();
+		expect(sent[1].input).toHaveLength(3);
+		const headers = vi.mocked(globalThis.fetch).mock.calls.map(([, init]) => new Headers(init?.headers));
+		expect(headers.map((requestHeaders) => requestHeaders.get("cf-aig-authorization"))).toEqual([
+			"Bearer gateway-1",
+			"Bearer gateway-2",
+		]);
+	});
+
+	it.each(["short", "none"] as const)(
+		"replays requests without a session ID at cache retention %s",
+		async (cacheRetention) => {
+			const sent = mockFetch([completedEvent("resp_1", "hello"), completedEvent("resp_2", "world")]);
+			const user = { role: "user" as const, content: "hi", timestamp: 1 };
+			const options = { apiKey: "sk-test-key" };
+			const first = await streamOpenAIResponses(model, normalizeContext({ messages: [user] }), options).result();
+			const second = await streamOpenAIResponses(
+				model,
+				normalizeContext({ messages: [user, first, { role: "user", content: "next", timestamp: 2 }] }),
+				{ ...options, cacheRetention },
+			).result();
+			expect(second.stopReason).toBe("stop");
+			expect(sent[1].previous_response_id).toBeUndefined();
+			expect(sent[1].input).toHaveLength(3);
+		},
+	);
+
 	it("continues correctly when configuration_update effort items are enabled", async () => {
 		// github-copilot effort models carry `configuration_update` items and use
 		// `previous_response_id`. A full replay ends with a fresh trailing marker,
@@ -148,7 +194,7 @@ describe("OpenAI Responses HTTP continuation", () => {
 		expect(input.at(-1)).toMatchObject({ reasoning: { effort: "low" } });
 	});
 
-	it("falls back to a full input without previous_response_id when the stored response is not found", async () => {
+	it("falls back to full input and backs off after a missing response", async () => {
 		const sent = mockFetch([
 			completedEvent("resp_1", "hello"),
 			{
@@ -158,6 +204,7 @@ describe("OpenAI Responses HTTP continuation", () => {
 				}),
 			},
 			completedEvent("resp_2", "recovered"),
+			completedEvent("resp_3", "done"),
 		]);
 		let injectStaleId = false;
 		const requestWithStaleId = (messages: Parameters<typeof normalizeContext>[0]["messages"]) =>
@@ -171,17 +218,25 @@ describe("OpenAI Responses HTTP continuation", () => {
 			}).result();
 		const first = await requestWithStaleId([{ role: "user", content: "hi", timestamp: 1 }]);
 		const user1 = { role: "user" as const, content: "hi", timestamp: 1 };
+		const user2 = { role: "user" as const, content: "next", timestamp: 2 };
 		injectStaleId = true;
-		const second = await requestWithStaleId([
-			user1,
-			first as AssistantMessage,
-			{ role: "user", content: "next", timestamp: 2 },
-		]);
+		const second = await requestWithStaleId([user1, first, user2]);
 		expect(second.stopReason).toBe("stop");
-		expect(sent).toHaveLength(3);
+		injectStaleId = false;
+		const third = await requestWithStaleId([
+			user1,
+			first,
+			user2,
+			second,
+			{ role: "user", content: "last", timestamp: 3 },
+		]);
+		expect(third.stopReason).toBe("stop");
+		expect(sent).toHaveLength(4);
 		expect(sent[0].previous_response_id).toBeUndefined();
 		expect(sent[1].previous_response_id).toBe("resp_1");
 		expect(sent[2].previous_response_id).toBeUndefined();
 		expect((sent[2].input as unknown[]).length).toBeGreaterThan(1);
+		expect(sent[3].previous_response_id).toBeUndefined();
+		expect(sent[3].input).toHaveLength(6);
 	});
 });

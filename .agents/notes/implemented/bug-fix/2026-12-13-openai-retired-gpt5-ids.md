@@ -13,9 +13,9 @@ This is upstream catalog drift, not a defect in the Anthropic tool-name change o
 
 ## Decision
 
-The generator's existing `missingOpenAiModels` list is the place for models OpenAI still serves after models.dev drops them (the same mechanism already carries `gpt-6-sol`, `gpt-5.6-luna`, and `gpt-5-chat-latest`). Add the four original GPT-5 ids there with explicit metadata, guarded by the list's existing "only add when the provider/id is absent" check so models.dev takes priority if it restores them.
+The generator's existing `missingOpenAiModels` list keeps the four original GPT-5 IDs recognizable wherever callers still reference them. The list only adds an entry when the provider and ID are absent from models.dev. OpenAI's standard API shut down these IDs on December 11, 2026. [OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)
 
-The entries set `thinkingLevelMap.off` to `null` through `applyThinkingLevelMetadata()` (the `gpt-5*` prefix rule), which is why `openai-responses-compat.test.ts` omits `reasoning.effort` for them. `gpt-5-pro` keeps `maxTokens: 128000`; the generic generator override for that id still applies. `packages/ai/test/openai-retired-model-ids.test.ts` pins the behavior with a mocked models.dev that omits the four ids, so the test does not depend on the live catalog.
+The fallback context window is 400,000 for all four IDs. The output limit is 128,000 for GPT-5, Mini, and Nano. The Pro entry uses the catalog's existing 128,000 output cap. The entries set `thinkingLevelMap.off` to `null` through `applyThinkingLevelMetadata()`. `packages/ai/test/openai-retired-model-ids.test.ts` mocks an upstream catalog without these IDs and checks the generated limits and thinking settings.
 
 ## Consequences
 
@@ -26,7 +26,7 @@ The entries set `thinkingLevelMap.off` to `null` through `applyThinkingLevelMeta
 
 ## Alternatives considered
 
-**Retarget the stale ids in the affected tests to current models.** Rejected: the tests cover GPT-5-specific reasoning behavior; swapping to `gpt-5.5` changes what they assert. Earlier drift fixes used that approach when tests pointed at genuinely retired ids, but here OpenAI still serves these four and users reference them by name.
+**Retarget the stale IDs in the affected tests to current models.** Current IDs suit tests that exercise generic behavior. Tests for these fallback entries still need to cover GPT-5-specific metadata, and callers that use the old IDs with compatible endpoints still read the catalog.
 
 **Commit the generated catalogs so drift cannot remove ids.** Rejected: the catalogs are gitignored by design and regenerated on every build; adding a checked-in copy duplicates thousands of entries and reintroduces the two-sources-of-truth problem the generator exists to avoid.
 
