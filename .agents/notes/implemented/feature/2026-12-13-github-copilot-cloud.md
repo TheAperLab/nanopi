@@ -34,8 +34,9 @@ New sessions detect the GitHub repository from the working directory. The provis
 
 ## Consequences
 
-The first provider needs only Node's network primitives and can use `gh` solely for authentication. Provisioning and relay negotiation follow first-party client implementations and can change independently of the public AHP specification. Repository-bound sandboxes depend on the repository's GitHub policy. The local client can resume a task by ID without a parallel session database.
+The Copilot provider needs only Node's network primitives and can use `gh` solely for authentication. Provisioning and relay negotiation follow first-party client implementations and can change independently of the public AHP specification. Repository-bound sandboxes depend on the repository's GitHub policy. The local client can resume a task by ID without a parallel session database.
 
 ## Follow-up
 
-- Evaluate OpenAI and Anthropic managed sessions when their credentials can be configured independently. Show a provider picker when multiple providers are signed in.
+- Select Copilot with `--provider github-copilot`. The [OpenAI cloud session](2026-12-14-openai-cloud.md) uses separate authentication and a different service protocol with the same nanopi message components.
+- Evaluate Anthropic managed sessions when their credentials can be configured independently.

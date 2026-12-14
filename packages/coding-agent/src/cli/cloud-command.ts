@@ -13,6 +13,7 @@ import {
 import { CLOUD_AUTO_MODEL, CloudChat } from "../cloud/chat.ts";
 import { CloudError, type CloudSession, cloudId } from "../cloud/github.ts";
 import { authenticateCloud } from "../cloud/github-auth.ts";
+import { openAICloudError } from "../cloud/openai.ts";
 import { detectGitHubRepository, isGitHubRepository } from "../cloud/repository.ts";
 import { cloudUsageReport } from "../cloud/usage.ts";
 import { APP_NAME, getAgentDir } from "../config.ts";
@@ -31,20 +32,32 @@ import { InteractiveThemeController } from "../modes/interactive/theme/theme-con
 import { createInteractiveTui } from "../modes/interactive/tui-renderer.ts";
 import { showUsageDialog } from "../modules/builtin-commands/usage-dialog.ts";
 import { copyToClipboard } from "../utils/clipboard.ts";
+import { runOpenAICloud } from "./openai-cloud-command.ts";
 
 function showHelp(): void {
-	console.log(`Open an experimental GitHub Copilot cloud chat.
+	console.log(`Open an experimental cloud chat.
 
-Usage: ${APP_NAME} cloud [--provider github-copilot] [--repo owner/name | --no-repo | --resume task-id]
+Usage: ${APP_NAME} cloud --provider github-copilot [--repo owner/name | --no-repo | --resume task-id]
+       ${APP_NAME} cloud --provider openai [--env environment-id | --resume session-id]
 
-  --repo owner/name   Check out this repository instead of the current GitHub remote
-  --no-repo           Open a sandbox without a repository
-  --resume task-id    Reopen a GitHub-hosted session by task ID
-  --help, -h          Show this help`);
+  --repo owner/name       Select a GitHub Copilot repository
+  --no-repo               Open a GitHub Copilot sandbox without a repository
+  --env environment-id    Select a saved Codex Cloud environment
+  --resume id             Reopen a cloud session by ID
+  --help, -h              Show this help
+
+OpenAI sign-in: ${APP_NAME} auth login --provider openai --cloud`);
 }
 
 async function openCloud(args: string[], offline: boolean, signal: AbortSignal): Promise<void> {
-	let options: { provider?: string; repo?: string; "no-repo"?: boolean; resume?: string; help?: boolean };
+	let options: {
+		provider?: string;
+		repo?: string;
+		"no-repo"?: boolean;
+		env?: string;
+		resume?: string;
+		help?: boolean;
+	};
 	try {
 		options = parseArgs({
 			args,
@@ -52,6 +65,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 				provider: { type: "string" },
 				repo: { type: "string" },
 				"no-repo": { type: "boolean" },
+				env: { type: "string" },
 				resume: { type: "string" },
 				help: { type: "boolean", short: "h" },
 			},
@@ -63,19 +77,29 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		showHelp();
 		return;
 	}
-	if (options.provider !== undefined && options.provider !== "github-copilot") {
-		throw new CloudError("The available cloud provider is github-copilot.");
+	if (!options.provider) throw new CloudError("--provider is required. Choose openai or github-copilot.");
+	if (options.provider !== "openai" && options.provider !== "github-copilot")
+		throw new CloudError("Unknown cloud provider. Choose openai or github-copilot.");
+	if (offline) throw new CloudError("Cloud chat requires network access.");
+	if (options.resume !== undefined && !cloudId(options.resume))
+		throw new CloudError("--resume requires a cloud session ID.");
+	if (options.provider === "openai") {
+		if (options.repo !== undefined || options["no-repo"])
+			throw new CloudError("Use --env to select a Codex Cloud environment.");
+		if (options.env !== undefined && !options.env.trim())
+			throw new CloudError("--env requires a cloud environment ID.");
+		if (options.env !== undefined && options.resume) throw new CloudError("Choose only one of --env and --resume.");
+		await runOpenAICloud(options, signal);
+		return;
 	}
+	if (options.env !== undefined) throw new CloudError("--env requires --provider openai.");
 	if (options.repo !== undefined && !isGitHubRepository(options.repo)) {
 		throw new CloudError("--repo requires a GitHub repository in owner/name form.");
 	}
-	if (options.resume !== undefined && !cloudId(options.resume))
-		throw new CloudError("--resume requires a cloud task ID.");
 	if ([options.resume, options.repo, options["no-repo"]].filter(Boolean).length > 1)
 		throw new CloudError("Choose only one of --repo, --no-repo, and --resume.");
 	if (!process.stdin.isTTY || !process.stdout.isTTY)
 		throw new CloudError("Cloud chat requires an interactive terminal.");
-	if (offline) throw new CloudError("Cloud chat requires network access.");
 
 	const cwd = process.cwd();
 	const repo =
@@ -89,7 +113,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	let session = initialSession;
 	let sessionRepo = repo ?? session.repository;
 	const taskUrl = () => `https://github.com/copilot/tasks/${session.taskId}`;
-	const resumeCommand = () => `${APP_NAME} cloud --resume ${session.taskId}`;
+	const resumeCommand = () => `${APP_NAME} cloud --provider github-copilot --resume ${session.taskId}`;
 	process.stderr.write(`Cloud task: ${session.taskId}\n`);
 	const controller = new AbortController();
 	const chatSignal = AbortSignal.any([signal, controller.signal]);
@@ -649,16 +673,17 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	}
 }
 
-export async function runCloudCommand(args: string[], offline: boolean): Promise<void> {
+export async function runCloudCommand(args: string[], offline: boolean, signal?: AbortSignal): Promise<void> {
 	const controller = new AbortController();
+	const chatSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 	const cancel = () => controller.abort();
 	process.on("SIGINT", cancel);
 	process.on("SIGTERM", cancel);
 	try {
-		await openCloud(args, offline, controller.signal);
+		await openCloud(args, offline, chatSignal);
 	} catch (error) {
-		if (controller.signal.aborted) return;
-		console.error(error instanceof CloudError ? error.message : "GitHub Copilot cloud chat failed.");
+		if (chatSignal.aborted) return;
+		console.error(error instanceof CloudError ? error.message : openAICloudError(error));
 		process.exitCode = 1;
 	} finally {
 		process.off("SIGINT", cancel);

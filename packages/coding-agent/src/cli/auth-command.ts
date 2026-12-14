@@ -13,13 +13,14 @@ export interface AuthCommand {
 	minExpiryMs?: number;
 	/** `login --no-browser`: skip the browser hand-off and let the flow print its URL or code. */
 	noBrowser: boolean;
+	cloud?: true;
 }
 
 export class AuthCommandError extends Error {}
 
 const AUTH_COMMAND_USAGE: Record<AuthCommandKind, string> = {
 	check: `${APP_NAME} auth check --provider <provider> [--json] [--credentials] [--no-refresh]`,
-	login: `${APP_NAME} auth login --provider <provider> [--no-browser]`,
+	login: `${APP_NAME} auth login --provider <provider> [--no-browser] [--cloud]`,
 	api_key: `${APP_NAME} auth print-api-key --provider <provider> [--model <model>]`,
 	bearer_token: `${APP_NAME} auth print-bearer-token --provider <provider> [--model <model>] [--min-expiry <duration>]`,
 };
@@ -49,6 +50,7 @@ export function isAuthCommandHelp(args: string[]): boolean {
 export function printAuthCommandHelp(): void {
 	console.log(`Usage:
   nanopi auth login --provider <provider> [--no-browser]
+  nanopi auth login --provider openai --cloud [--no-browser]
   nanopi auth print-api-key [--provider <provider>] [--model <model>]
   nanopi auth print-bearer-token [--provider <provider>] [--model <model>] [--min-expiry <duration>]
   nanopi auth check [--provider <provider>] [--model <model>] [--json] [--credentials] [--no-refresh]
@@ -81,6 +83,7 @@ export function parseAuthCommand(args: string[]): AuthCommand | undefined {
 	let credentials = false;
 	let noRefresh = false;
 	let noBrowser = false;
+	let cloud: true | undefined;
 	let minExpiryMs: number | undefined;
 	for (let index = 2; index < args.length; index++) {
 		const arg = args[index];
@@ -100,6 +103,11 @@ export function parseAuthCommand(args: string[]): AuthCommand | undefined {
 			noBrowser = true;
 			continue;
 		}
+		if (arg === "--cloud") {
+			if (kind !== "login") throw new AuthCommandError("--cloud is only supported by auth login");
+			cloud = true;
+			continue;
+		}
 		if (arg === "--json" || arg === "--credentials" || arg === "--no-refresh") {
 			if (kind !== "check") throw new AuthCommandError(`${arg} is only supported by auth check`);
 			if (arg === "--json") json = true;
@@ -110,9 +118,16 @@ export function parseAuthCommand(args: string[]): AuthCommand | undefined {
 		commandArgs.push(arg);
 	}
 
-	return minExpiryMs === undefined
-		? { kind, args: commandArgs, json, credentials, noRefresh, noBrowser }
-		: { kind, args: commandArgs, json, credentials, noRefresh, noBrowser, minExpiryMs };
+	return {
+		kind,
+		args: commandArgs,
+		json,
+		credentials,
+		noRefresh,
+		noBrowser,
+		...(minExpiryMs !== undefined ? { minExpiryMs } : {}),
+		...(cloud ? { cloud } : {}),
+	};
 }
 
 export function validateAuthCommandArgs(args: Args, kind: AuthCommandKind): { provider?: string; model?: string } {

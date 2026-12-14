@@ -127,6 +127,8 @@ export function parseArgs(args: string[]): Args {
 			result.resume = true;
 		} else if (arg === "--provider" && i + 1 < args.length) {
 			result.provider = args[++i];
+		} else if (arg.startsWith("--provider=")) {
+			result.provider = arg.slice("--provider=".length);
 		} else if (arg === "--model" && i + 1 < args.length) {
 			result.model = args[++i];
 		} else if (arg === "--api-key" && i + 1 < args.length) {
@@ -303,7 +305,7 @@ ${chalk.bold("Commands:")}
   ${APP_NAME} auth <command>            Log in, print credentials, or check provider readiness
   ${APP_NAME} mcp <command>             Add, remove, or list MCP servers
   ${APP_NAME} webui [-p <port>]        Start the browser UI on a loopback port (see --help)
-  ${APP_NAME} cloud                    Open a GitHub Copilot cloud chat from the current GitHub repository
+  ${APP_NAME} cloud --provider <name>  Open a cloud chat with OpenAI or GitHub Copilot
   ${APP_NAME} <command> --help           Show help for a subcommand
 
 ${chalk.bold("Options:")}

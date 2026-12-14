@@ -7,9 +7,10 @@ This page documents nanopi's built-in command-line commands and options. Run `na
 ```sh
 nanopi [options] [--] [@files...] [messages...]
 nanopi list
-nanopi auth <check|print-api-key|print-bearer-token> [options]
+nanopi auth <login|check|print-api-key|print-bearer-token> [options]
 nanopi mcp <add|remove|list> [options]
-nanopi cloud [--provider github-copilot] [--repo owner/name | --no-repo | --resume task-id]
+nanopi cloud --provider github-copilot [--repo owner/name | --no-repo | --resume task-id]
+nanopi cloud --provider openai [--env environment-id | --resume session-id]
 ```
 
 <a id="modes"></a>
@@ -51,16 +52,16 @@ RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protoc
 
 ## GitHub Copilot cloud chat
 
-`nanopi cloud` opens an experimental terminal chat with a GitHub-hosted Copilot sandbox. GitHub hosts the model, files, and conversation. GitHub Copilot sign-in is part of this command. For existing local sessions or settings that select a GitHub Copilot model, select another provider's model.
+`nanopi cloud --provider github-copilot` opens an experimental terminal chat with a GitHub-hosted Copilot sandbox. GitHub hosts the model, files, and conversation. GitHub Copilot sign-in is part of this command. For existing local sessions or settings that select a GitHub Copilot model, select another provider's model.
 
 ```sh
-nanopi cloud
-nanopi cloud --repo owner/name
-nanopi cloud --no-repo
-nanopi cloud --resume <task-id>
+nanopi cloud --provider github-copilot
+nanopi cloud --provider github-copilot --repo owner/name
+nanopi cloud --provider github-copilot --no-repo
+nanopi cloud --provider github-copilot --resume <task-id>
 ```
 
-`nanopi cloud` checks out the GitHub repository from the current Git checkout. It uses the current branch's configured remote when available, then `origin`, or the only remote if there is one. Use `--repo` to select a different GitHub repository or `--no-repo` for a blank sandbox. A directory without a detectable GitHub remote opens a blank sandbox. GitHub must allow cloud sandbox provisioning for the selected repository and login.
+GitHub Copilot checks out the GitHub repository from the current Git checkout. It uses the current branch's configured remote when available, then `origin`, or the only remote if there is one. Use `--repo` to select a different GitHub repository or `--no-repo` for a blank sandbox. A directory without a detectable GitHub remote opens a blank sandbox. GitHub must allow cloud sandbox provisioning for the selected repository and login.
 
 The title shows the GitHub task link and the command to reopen it. The composer appears when the chat is ready. Type `/` to see the cloud commands. `/exit` disconnects and leaves the cloud session available to resume.
 
@@ -83,6 +84,21 @@ Credentials are tried in this order:
 1. The saved GitHub.com login from `gh auth token`
 2. An existing GitHub.com device credential saved by an earlier nanopi version, or a new GitHub device sign-in
 3. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then a GitHub entry in `.netrc` (`_netrc` on Windows, or the file selected by `NETRC`)
+
+## OpenAI cloud chat
+
+Sign in to OpenAI Cloud through nanopi, then open a cloud session in the nanopi terminal UI.
+
+```sh
+nanopi auth login --provider openai --cloud
+nanopi cloud --provider openai
+nanopi cloud --provider openai --env <environment-id>
+nanopi cloud --provider openai --resume <session-id>
+```
+
+The Cloud sign-in uses the same nanopi credential as `auth login --provider openai-codex`. The regular `auth login --provider openai` authorizes Responses API requests. Add `--no-browser` to print the login link or device code when signing in on a remote machine.
+
+The command checks the ChatGPT plan and requires Plus or higher. OpenAI controls Cloud availability for the signed-in account and hosts the workspace and conversation. Use `--env` to choose a saved environment or `--resume` to reopen an existing session. `/session` shows the session ID and resume command. `/exit` disconnects and leaves remote work running. Finish pending tool approvals from the same session at chatgpt.com/codex when prompted.
 
 Answer `n` at the device sign-in prompt to proceed to the last group.
 
@@ -268,6 +284,7 @@ Authentication commands require `--provider <provider>` or `--model <model>`. Se
 | `--no-refresh` | `auth check` | Do not refresh expired OAuth credentials; refresh is the default |
 | `--min-expiry <duration>` | `print-bearer-token` | Require remaining token lifetime using `ms`, `s`, `m`, or `h`, such as `30m` |
 | `--no-browser` | `auth login` | Print the sign-in URL or device code instead of opening a browser |
+| `--cloud` | `auth login --provider openai` | Authorize Codex Cloud for nanopi |
 
 `auth login` answers the flow's questions on the terminal: an OAuth flow that opens a URL, asks which sign-in method to use, or waits for a pasted code works the same way it does under `/login`. A build whose credentials are not managed by nanopi (no OAuth flows compiled in) has nothing to log in to, so use an API key instead.
 

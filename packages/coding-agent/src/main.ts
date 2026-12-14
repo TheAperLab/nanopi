@@ -239,6 +239,13 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 			throw new AuthCommandError(parsed.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
 		}
 		if (command.kind === "login") {
+			if (command.cloud) {
+				const { provider } = validateAuthCommandArgs(parsed, command.kind);
+				if (provider !== "openai") throw new AuthCommandError("Cloud sign-in requires --provider openai.");
+				if (parsed.offline || isTruthyEnvFlag(process.env.NANOPI_OFFLINE))
+					throw new AuthCommandError("Cloud sign-in requires network access.");
+				parsed.provider = "openai-codex";
+			}
 			// Sign-in waits for a human: no timeout, and the credential store is the one
 			// the TUI writes, so the session started afterwards already sees the login.
 			const signal = new AbortController().signal;
@@ -296,12 +303,7 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 		process.stdout.write(`${output}\n`);
 		process.exitCode = result.status === "ready" ? 0 : result.status === "not_ready" ? 1 : 2;
 	} catch (error) {
-		const message =
-			error instanceof AuthCommandError
-				? error instanceof Error
-					? error.message
-					: String(error)
-				: "Failed to resolve credential";
+		const message = error instanceof AuthCommandError ? error.message : "Failed to resolve credential";
 		console.error(chalk.red(`Error: ${message}`));
 		process.exitCode = command.kind === "check" ? 2 : 1;
 	}

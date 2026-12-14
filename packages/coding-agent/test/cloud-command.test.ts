@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { runCloudCommand } from "../src/cli/cloud-command.ts";
 import type * as Chat from "../src/cloud/chat.ts";
+import type * as OpenAI from "../src/cloud/openai.ts";
 import * as repository from "../src/cloud/repository.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { theme } from "../src/modes/interactive/theme/theme.ts";
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	terminal: undefined as VirtualTerminal | undefined,
 	open: vi.fn(),
 	authenticate: vi.fn(),
+	connectOpenAI: vi.fn(),
 	copy: vi.fn(),
 	writes: [] as string[],
 }));
@@ -32,6 +34,10 @@ vi.mock("@nanopi/pi-tui", async (original) => ({
 vi.mock("../src/cloud/github-auth.ts", () => ({
 	authenticateCloud: mocks.authenticate,
 }));
+vi.mock("../src/cloud/openai.ts", async (original) => ({
+	...(await original<typeof OpenAI>()),
+	connectOpenAICloud: mocks.connectOpenAI,
+}));
 vi.mock("../src/utils/clipboard.ts", () => ({ copyToClipboard: mocks.copy }));
 vi.mock("../src/cloud/chat.ts", async (original) => ({
 	...(await original<typeof Chat>()),
@@ -51,6 +57,76 @@ vi.mock("../src/core/settings-manager.ts", () => ({
 		}),
 	},
 }));
+
+it("requires an explicit cloud provider before authenticating", async () => {
+	const previousExitCode = process.exitCode;
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	try {
+		await runCloudCommand([], false);
+		expect(error).toHaveBeenCalledWith("--provider is required. Choose openai or github-copilot.");
+		expect(process.exitCode).toBe(1);
+		expect(mocks.authenticate).not.toHaveBeenCalled();
+	} finally {
+		process.exitCode = previousExitCode;
+		error.mockRestore();
+	}
+});
+
+it("renders OpenAI Cloud in the nanopi composer and displays live output", async () => {
+	const controller = new AbortController();
+	const reply = Promise.withResolvers<OpenAI.OpenAICloudEvent>();
+	const send = vi.fn(async () => ({ id: "turn", status: 4, error: "" }));
+	const close = vi.fn();
+	const open = vi.fn(async () => ({ id: "session-id", model: "cloud-model" }));
+	mocks.connectOpenAI.mockResolvedValueOnce({
+		open,
+		send,
+		close,
+		async *events(_id: string, signal: AbortSignal, ready: () => void) {
+			ready();
+			yield await reply.promise;
+			if (!signal.aborted)
+				await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+		},
+	});
+	const stdin = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+	const stdout = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+	Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+	Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+	const localKeys = vi.spyOn(KeybindingsManager, "create").mockReturnValue(new KeybindingsManager());
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	const command = runCloudCommand(["--provider=openai", "--env", "saved-env"], false, controller.signal);
+	const event: OpenAI.OpenAICloudEvent = { kind: "text", turnId: "turn", itemId: "reply", delta: "OpenAI response" };
+	try {
+		const screen = async () => (await mocks.terminal?.flushAndGetViewport())?.join("\n") ?? "";
+		await vi.waitFor(async () => expect(await screen()).toContain("OpenAI Cloud · cloud-model"));
+		expect(open).toHaveBeenCalledWith(expect.objectContaining({ env: "saved-env" }), expect.any(AbortSignal));
+		const terminal = mocks.terminal;
+		if (!terminal) throw new Error("OpenAI Cloud did not start the nanopi terminal");
+		terminal.sendInput("List the files");
+		terminal.sendInput("\r");
+		await vi.waitFor(() =>
+			expect(send).toHaveBeenCalledWith("session-id", "List the files", expect.any(AbortSignal)),
+		);
+		reply.resolve(event);
+		await vi.waitFor(async () => expect(await screen()).toContain("OpenAI response"));
+		terminal.sendInput("/exit");
+		terminal.sendInput("\r");
+		await command;
+		expect(close).toHaveBeenCalledOnce();
+	} finally {
+		reply.resolve(event);
+		controller.abort();
+		await command;
+		stderr.mockRestore();
+		localKeys.mockRestore();
+		if (stdin) Object.defineProperty(process.stdin, "isTTY", stdin);
+		else Reflect.deleteProperty(process.stdin, "isTTY");
+		if (stdout) Object.defineProperty(process.stdout, "isTTY", stdout);
+		else Reflect.deleteProperty(process.stdout, "isTTY");
+		mocks.terminal = undefined;
+	}
+});
 
 it("mounts the cloud composer only on readiness and restores its draft on reconnection", async () => {
 	const selectedSession = { taskId: "another-task", repository: "owner/remote" };
@@ -146,7 +222,8 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 	for (const stream of streams) Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
 	const localKeys = vi.spyOn(KeybindingsManager, "create").mockReturnValue(new KeybindingsManager());
 	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-	const command = runCloudCommand([], false);
+	const controller = new AbortController();
+	const command = runCloudCommand(["--provider=github-copilot"], false, controller.signal);
 	try {
 		await vi.waitFor(async () => expect(await screen()).toContain("Connecting to cloud chat"));
 		const terminal = mocks.terminal;
@@ -313,6 +390,7 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		expect(resume).toHaveBeenLastCalledWith("another-task", expect.any(AbortSignal));
 		const switched = await screen();
 		expect(switched).toContain("https://github.com/copilot/tasks/another-task");
+		expect(switched).toContain("cloud --provider github-copilot --resume another-task");
 		expect(switched).not.toContain("Partial reply");
 		expect(reconnected.close).toHaveBeenCalled();
 		terminal.sendInput("new session prompt");
@@ -324,7 +402,7 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 	} finally {
 		initial.resolve(chat);
 		reconnect.resolve(chat);
-		process.emit("SIGINT");
+		controller.abort();
 		await command;
 		stderr.mockRestore();
 		localKeys.mockRestore();

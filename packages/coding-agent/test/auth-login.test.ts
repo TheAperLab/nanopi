@@ -94,6 +94,15 @@ describe("auth login command", () => {
 		);
 	});
 
+	test("routes --cloud to login only", () => {
+		expect(parseAuthCommand(["auth", "login", "--provider", "openai", "--cloud"])).toMatchObject({
+			kind: "login",
+			args: ["--provider", "openai"],
+			cloud: true,
+		});
+		expect(() => parseAuthCommand(["auth", "check", "--provider", "openai", "--cloud"])).toThrow(AuthCommandError);
+	});
+
 	test("signs in and stores the credential for later sessions", async () => {
 		const credentials = AuthStorage.inMemory();
 		const runtime = await createRuntime(credentials);

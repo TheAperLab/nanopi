@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `nanopi cloud` requires `--provider`. Use `nanopi cloud --provider github-copilot` for Copilot sessions.
+
 ### Added
 
 - `pi.getAllTools()` now reports each tool's `outputSchema`
@@ -9,6 +13,7 @@
 - Added remote shell commands, model selection, Plan mode, and tool approval controls to `nanopi cloud`.
 - Added `/copy`, `/hotkeys`, `/name`, `/retry`, `/session`, and `/status` to cloud chat.
 - Added a searchable `/resume` picker and task ID or link switching to cloud chat.
+- Added `nanopi cloud --provider openai` for Codex Cloud sessions on ChatGPT Plus and higher plans.
 
 ### Changed
 
@@ -26,7 +31,7 @@
 ### Removed
 
 - Stopped publishing the CLI to GitHub Packages for releases and nightly builds. Existing npm users can switch to the [single-file installer or Debian package](docs/quickstart.md#1-install-nanopi).
-- Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud`.
+- Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud --provider github-copilot`.
 
 ## [20261212]
 
