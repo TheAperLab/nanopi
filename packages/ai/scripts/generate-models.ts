@@ -124,6 +124,23 @@ const generatorOptions = readGeneratorOptions(process.argv.slice(2));
 generatorOptions.providers = flavorProviderSelection();
 
 /**
+ * Retry transient transport failures from an upstream catalog fetch. A connect
+ * timeout is not a data error: re-fetching the same URL is the only recovery.
+ * HTTP errors, malformed JSON, and API-shape checks are not retried.
+ */
+async function fetchCatalogJson(url: string): Promise<Response> {
+	const attempts = 3;
+	for (let attempt = 1; ; attempt += 1) {
+		try {
+			return await fetch(url);
+		} catch (error) {
+			if (attempt >= attempts || !(error instanceof TypeError)) throw error;
+			console.log(`Fetch ${url} failed (attempt ${attempt}/${attempts}): ${String(error)}`);
+		}
+	}
+}
+
+/**
  * Providers this run writes: the catalogs, every shard, and the data the shards
  * import. A trimmed build takes the set from buildconfig.json's `providers`
  * component, so it never generates (or commits) catalogs it does not ship, and
@@ -1889,7 +1906,7 @@ function getModelsDevCost(cost: ModelsDevModel["cost"]): ModelCost {
 async function fetchNvidiaNimModelIds(): Promise<Map<string, string>> {
 	try {
 		console.log("Fetching models from NVIDIA NIM API...");
-		const response = await fetch(`${NVIDIA_BASE_URL}/models`);
+		const response = await fetchCatalogJson(`${NVIDIA_BASE_URL}/models`);
 		if (!response.ok) throw new Error(`NVIDIA NIM API returned ${response.status}`);
 		const data = (await response.json()) as { data?: NvidiaNimModelListItem[] };
 		const modelIds = new Map<string, string>();
@@ -1909,7 +1926,7 @@ async function fetchNvidiaNimModelIds(): Promise<Map<string, string>> {
 }
 
 async function fetchOpenRouterList(query: string): Promise<OpenRouterModelListItem[]> {
-	const response = await fetch(`https://openrouter.ai/api/v1/models${query}`);
+	const response = await fetchCatalogJson(`https://openrouter.ai/api/v1/models${query}`);
 	if (!response.ok) throw new Error(`OpenRouter API returned ${response.status}`);
 	const data = (await response.json()) as { data?: OpenRouterModelListItem[] };
 	return data.data ?? [];
@@ -1945,7 +1962,7 @@ async function fetchAiGatewayModels(): Promise<{
 }> {
 	try {
 		console.log("Fetching models from Vercel AI Gateway API...");
-		const response = await fetch(`${AI_GATEWAY_MODELS_URL}/models`);
+		const response = await fetchCatalogJson(`${AI_GATEWAY_MODELS_URL}/models`);
 		if (!response.ok) throw new Error(`Vercel AI Gateway API returned ${response.status}`);
 		const data = await response.json();
 		const models: Model<any>[] = [];
@@ -2437,7 +2454,7 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 		// dropping its endpoint APIs (`apiSets.endpoint`), and models.dev publishes
 		// the Bedrock entries under that id.
 		console.log("Fetching models from models.dev API...");
-		const response = await fetch("https://models.dev/api.json");
+		const response = await fetchCatalogJson("https://models.dev/api.json");
 		if (!response.ok) throw new Error(`models.dev API returned ${response.status}`);
 		const data = (await response.json()) as ModelsDevCatalog;
 
@@ -3373,7 +3390,7 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 async function loadModelsDevClassifierModels(): Promise<ClassifierModel<"typesafe-system-one">[]> {
 	try {
 		console.log("Fetching classifier models from models.dev API...");
-		const response = await fetch("https://models.dev/models.json?type=decision");
+		const response = await fetchCatalogJson("https://models.dev/models.json?type=decision");
 		if (!response.ok) throw new Error(`models.dev classifier API returned ${response.status}`);
 		const data = (await response.json()) as Record<string, ModelsDevMetadata>;
 		const metadata = data["typesafe/jev-latest"];
