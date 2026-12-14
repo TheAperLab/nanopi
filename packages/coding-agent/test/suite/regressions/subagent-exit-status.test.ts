@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -260,5 +260,25 @@ describe("subagent dependency timeout", () => {
 		await until(() => childJobs(rig.harness, "sa-2").length > 0, "the dependent to be blocked");
 		expect(childJobs(rig.harness, "sa-2")[0]?.status).toBe("blocked");
 		expect(childJobs(rig.harness, "sa-2")[0]?.report).toContain("dependency sa-1 killed");
+	});
+});
+
+describe("subagent worker model routing", () => {
+	it("uses modelRouting.worker when no explicit model is given", async () => {
+		const rig = await register();
+		try {
+			const agentDir = join(rig.harness.tempDir, "agent");
+			mkdirSync(agentDir, { recursive: true });
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ modelRouting: { worker: "cheap/worker" } }));
+			const child = fakeChild(`printf '%s\\n' '${REPORT}'`);
+			try {
+				const text = await call(rig, { action: "spawn", task: "do work", tools: "read" }, child.cmd);
+				expect(text).toContain("model: cheap/worker");
+			} finally {
+				rmSync(child.dir, { recursive: true, force: true });
+			}
+		} finally {
+			rig.harness.cleanup();
+		}
 	});
 });

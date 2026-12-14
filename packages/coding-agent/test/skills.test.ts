@@ -431,3 +431,28 @@ describe("skills", () => {
 		});
 	});
 });
+
+describe("formatSkillsForPrompt budget", () => {
+	function skill(name: string, descriptionLength = 20): Skill {
+		return createTestSkill({
+			name,
+			description: "x".repeat(descriptionLength),
+			filePath: `/long/path/to/skills/${name}/SKILL.md`,
+			baseDir: `/long/path/to/skills/${name}`,
+		});
+	}
+
+	it("keeps the catalog within the character budget and never emits an empty block", () => {
+		const skills = Array.from({ length: 200 }, (_, index) => skill(`skill-${index}`));
+		const result = formatSkillsForPrompt(skills, "read", 600);
+		expect(result).toContain("<available_skills>");
+		expect((result.match(/<skill>/g) ?? []).length).toBeLessThan(20);
+		expect(result.length).toBeLessThan(1000);
+	});
+
+	it("always keeps at least the first skill even with a zero budget", () => {
+		const result = formatSkillsForPrompt([skill("first"), skill("second")], "read", 0);
+		expect(result).toContain("<name>first</name>");
+		expect(result).not.toContain("<name>second</name>");
+	});
+});

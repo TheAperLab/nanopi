@@ -35,6 +35,7 @@ import piUi from "./pi-ui/src/index.ts";
 import quotaGuard from "./quota-guard/index.ts";
 import todoLite from "./todo-lite/index.ts";
 import toolResultStore from "./tool-result-store/index.ts";
+import toolSearch from "./tool-search/index.ts";
 import websearch from "./websearch/src/index.ts";
 
 /** Modules compiled into every nanopi build. Order matters: `extra` loads
@@ -66,6 +67,7 @@ const BUILTIN_MODULES: SessionModule[] = [
 	{ name: "pi-ui", factory: piUi },
 	{ name: "todo-lite", factory: todoLite },
 	{ name: "tool-result-store", factory: toolResultStore },
+	{ name: "tool-search", factory: toolSearch, hidden: true },
 	{ name: "websearch", factory: websearch },
 ];
 
