@@ -194,6 +194,9 @@
 		"compaction": {
 			"source": "packages/coding-agent/src/core/compaction/index.ts"
 		},
+		"context-ledger": {
+			"source": "packages/coding-agent/src/modules/context-ledger/index.ts"
+		},
 		"ask-lite": {
 			"source": "packages/coding-agent/src/modules/ask-lite/index.ts"
 		},
