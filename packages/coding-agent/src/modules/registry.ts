@@ -18,6 +18,7 @@ import type { SessionModule } from "../core/modules/types.ts";
 import askLite from "./ask-lite/index.ts";
 import batchExtension from "./batch/index.ts";
 import builtinCommandsExtension from "./builtin-commands/index.ts";
+import contextLedger from "./context-ledger/index.ts";
 import mcpLite from "./mcp-lite/src/index.ts";
 import piBtw from "./pi-btw/src/index.ts";
 import piFakeCodex from "./pi-fake-codex/src/index.ts";
@@ -48,6 +49,7 @@ const BUILTIN_MODULES: SessionModule[] = [
 	{ name: "batch", factory: batchExtension, hidden: true },
 	{ name: "builtin-commands", factory: builtinCommandsExtension, hidden: true },
 	{ name: "compaction", factory: compactionExtension, hidden: true },
+	{ name: "context-ledger", factory: contextLedger, hidden: true },
 	// Bundled extras (formerly dist/extras packages, now compiled in).
 	{ name: "ask-lite", factory: askLite },
 	{ name: "mcp-lite", factory: mcpLite, hidden: true },

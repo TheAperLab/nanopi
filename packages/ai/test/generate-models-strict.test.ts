@@ -163,7 +163,7 @@ describe("strict model generation fetch retries", () => {
 		// The first fetch failed with a TypeError; with the retry the generator
 		// parsed the second response and reached the strict model-ID check.
 		// Without the retry it would abort at the TypeError instead.
-		expect(output).toContain("Fetch https://models.dev/api.json failed (attempt 1/3): TypeError: fetch failed");
+		expect(output).toContain("Transient fetch error for https://models.dev/api.json (attempt 1/3); retrying in");
 		expect(output).toContain("qwen-token-plan-individual model IDs do not match");
 	});
 });

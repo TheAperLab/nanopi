@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> Superseded after PR #1097 merged `main` in: the inline `fetchCatalogJson()` described here was replaced by `fetchJsonWithRetry()` in `packages/ai/scripts/fetch-with-retry.ts`, which also covers the cases below. See [model-generation-retries-transient-fetches.md](./2026-12-14-model-generation-retries-transient-fetches.md). Kept as the historical record of PR #1098's fix.
+
 ## Problem
 
 PR #1098's CI failed in `pnpm run build`, not in its coding-agent changes. The
