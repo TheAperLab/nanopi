@@ -70,6 +70,7 @@ import type { CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type {
+	AppendCustomEntryOptions,
 	BranchSummaryEntry,
 	CompactionEntry,
 	ContextEditEntry,
@@ -2109,7 +2110,7 @@ export interface ModuleActionsSurface extends ModuleEvents {
 	): void;
 
 	/** Append a custom entry to the session for state persistence (not sent to LLM). */
-	appendEntry<T = unknown>(customType: string, data?: T): void;
+	appendEntry: AppendEntryHandler;
 }
 
 /** Session reads: name, current tools, settings, commands, and the module list. */
@@ -2484,7 +2485,11 @@ export type SendUserMessageHandler = (
 	options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 ) => void;
 
-export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
+export type AppendEntryHandler = <T = unknown>(
+	customType: string,
+	data?: T,
+	options?: AppendCustomEntryOptions,
+) => void;
 
 export type SetSessionNameHandler = (name: string) => void;
 

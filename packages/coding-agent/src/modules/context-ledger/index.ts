@@ -11,7 +11,14 @@
  */
 
 import type { ModuleApi, ModuleCommandContext, ModuleContext } from "../../core/modules/types.ts";
-import { LEDGER_SECTION_NAME, readLedger, renderLedgerSection } from "./ledger.ts";
+import {
+	fitsLedgerEntry,
+	LEDGER_CUSTOM_TYPE,
+	LEDGER_SECTION_NAME,
+	MAX_LEDGER_INJECT_TOKENS,
+	readLedger,
+	renderLedgerSection,
+} from "./ledger.ts";
 import { formatLedgerItems, isLedgerAddCommand } from "./prompt.ts";
 import { type RecallStats, readRecallStats, watchRecall } from "./recall-observability.ts";
 
@@ -89,8 +96,17 @@ export default function contextLedger(pi: ModuleApi): void {
 				);
 				return;
 			}
-			pi.appendEntry("context-ledger", { kind: parsed.kind, text: parsed.text });
-			ctx.ui.notify(`Ledger +${parsed.kind}: ${parsed.text}`, "info");
+			if (!ctx.isIdle()) {
+				ctx.ui.notify("Wait until the session is idle, then run /ledger add again.", "warning");
+				return;
+			}
+			if (!fitsLedgerEntry(parsed)) {
+				ctx.ui.notify(`This entry cannot fit in the ${MAX_LEDGER_INJECT_TOKENS}-token ledger section.`, "warning");
+				return;
+			}
+			pi.appendEntry(LEDGER_CUSTOM_TYPE, parsed, { persistImmediately: true });
+			const location = ctx.sessionManager.getSessionFile() ? "" : " (in-memory session)";
+			ctx.ui.notify(`Ledger +${parsed.kind}${location}: ${parsed.text}`, "info");
 		},
 	});
 }

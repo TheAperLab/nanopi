@@ -11,12 +11,13 @@ export function isTransientFetchError(error: unknown): boolean {
 	if (error instanceof UpstreamStatusError) {
 		return error.status === 408 || error.status === 429 || error.status >= 500;
 	}
-	if (!(error instanceof Error)) return false;
+	if (!(error instanceof Error) || error instanceof SyntaxError) return false;
 	if (error.name === "AbortError" || error.name === "TimeoutError") return true;
 	const cause = (error as Error & { cause?: { code?: string } }).cause;
 	return (
 		error.message.includes("fetch failed") ||
 		cause?.code === "UND_ERR_CONNECT_TIMEOUT" ||
+		cause?.code === "UND_ERR_SOCKET" ||
 		cause?.code === "ECONNRESET" ||
 		cause?.code === "ETIMEDOUT"
 	);
@@ -50,7 +51,11 @@ export async function fetchJsonWithRetry<T>(url: string, options: FetchRetryOpti
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
 		try {
 			const response = await fetchImpl(url);
-			if (!response.ok) throw new UpstreamStatusError(response.status, `Request to ${url} returned ${response.status}`);
+			if (!response.ok) {
+				// Free the connection before retrying, while preserving the HTTP error if cleanup fails.
+				await response.body?.cancel().catch(() => {});
+				throw new UpstreamStatusError(response.status, `Request to ${url} returned ${response.status}`);
+			}
 			return (await response.json()) as T;
 		} catch (error) {
 			lastError = error;

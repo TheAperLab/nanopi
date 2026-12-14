@@ -45,6 +45,34 @@ describe("fetchJsonWithRetry", () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
 	});
 
+	it("retries when a successful response disconnects while reading its body", async () => {
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.error(new TypeError("terminated", { cause: { code: "UND_ERR_SOCKET" } }));
+			},
+		});
+		const fetchImpl = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(new Response(body))
+			.mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+		await expect(fetchJsonWithRetry("https://example.test/models", { fetchImpl, delayMs: noDelay })).resolves.toEqual(
+			{
+				ok: true,
+			},
+		);
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not retry malformed JSON even if it contains a transport error message", async () => {
+		const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response("fetch failed"));
+
+		await expect(fetchJsonWithRetry("https://example.test/models", { fetchImpl, delayMs: noDelay })).rejects.toThrow(
+			SyntaxError,
+		);
+		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+
 	it("throws after exhausting attempts on a persistent transient failure", async () => {
 		const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(connectTimeout());
 
@@ -54,11 +82,16 @@ describe("fetchJsonWithRetry", () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(3);
 	});
 
-	it("retries an HTTP error status like any other transient failure", async () => {
+	it("cancels an unfinished HTTP error response before retrying", async () => {
+		const cancel = vi.fn();
+		const body = new ReadableStream<Uint8Array>({ cancel });
 		const fetchImpl = vi
 			.fn<typeof fetch>()
-			.mockResolvedValueOnce(new Response("bad gateway", { status: 502 }))
-			.mockResolvedValueOnce(jsonResponse({ ok: true }));
+			.mockResolvedValueOnce(new Response(body, { status: 503 }))
+			.mockImplementationOnce(async () => {
+				expect(cancel).toHaveBeenCalledOnce();
+				return jsonResponse({ ok: true });
+			});
 
 		const result = await fetchJsonWithRetry<{ ok: boolean }>("https://example.test/models", {
 			fetchImpl,

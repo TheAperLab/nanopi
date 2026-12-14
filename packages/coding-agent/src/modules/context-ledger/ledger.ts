@@ -64,27 +64,40 @@ const KIND_LABEL: Record<LedgerKind, string> = {
 	correction: "Correction",
 };
 
+const LEDGER_HEADER =
+	"Durable instructions for this session. They survive context compaction and apply to every future turn. " +
+	"Follow them unless the user changes them; a later Correction overrides an earlier statement.";
+
+function ledgerLine(item: LedgerEntryData): string {
+	return `- [${KIND_LABEL[item.kind]}] ${item.text}`;
+}
+
+function fitsLedgerSection(body: string): boolean {
+	return countTextTokens(`${LEDGER_HEADER}\n${body}`) <= MAX_LEDGER_INJECT_TOKENS;
+}
+
+export function fitsLedgerEntry(item: LedgerEntryData): boolean {
+	return fitsLedgerSection(ledgerLine(item));
+}
+
 /**
  * Render durable instructions into a system section. If the ledger outgrows the token budget
  * the newest entries win: a recent correction is more load-bearing than an old preference,
- * and dropping the correction is the failure mode that matters.
+ * and dropping the correction is the failure mode that matters. An oversized entry already
+ * on disk can be skipped so smaller entries still reach the model.
  */
 export function renderLedgerSection(items: readonly LedgerItem[]): string {
-	const header = [
-		"Durable instructions for this session. They survive context compaction and apply to every future turn.",
-		"Follow them unless the user changes them; a later Correction overrides an earlier statement.",
-	].join(" ");
-	if (items.length === 0) return `${header}\n(none recorded yet)`;
+	if (items.length === 0) return `${LEDGER_HEADER}\n(none recorded yet)`;
 
-	const lines = items.map((item) => `- [${KIND_LABEL[item.kind]}] ${item.text}`);
-	const selected: string[] = [];
-	let tokens = countTextTokens(header);
-	for (let i = lines.length - 1; i >= 0; i--) {
-		const line = lines[i];
-		const next = tokens + countTextTokens(line);
-		if (next > MAX_LEDGER_INJECT_TOKENS && selected.length > 0) break;
-		selected.unshift(line);
-		tokens = next;
+	let selected = "";
+	for (let i = items.length - 1; i >= 0; i--) {
+		const line = ledgerLine(items[i]);
+		const next = selected ? `${line}\n${selected}` : line;
+		if (fitsLedgerSection(next)) {
+			selected = next;
+		} else if (selected && fitsLedgerSection(line)) {
+			break;
+		}
 	}
-	return `${header}\n${selected.join("\n")}`;
+	return `${LEDGER_HEADER}\n${selected || "(no entries fit within the ledger budget)"}`;
 }

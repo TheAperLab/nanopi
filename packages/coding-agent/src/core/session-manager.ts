@@ -96,6 +96,11 @@ export interface SessionInfo extends SessionMetadata {
 	allMessagesText: string;
 }
 
+export interface AppendCustomEntryOptions {
+	/** Create the session file even before a conversation starts, when persistence is enabled. */
+	persistImmediately?: boolean;
+}
+
 export type ReadonlySessionManager = Pick<
 	SessionManager,
 	| "getCwd"
@@ -1019,7 +1024,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * A new session file is created only once the session contains a user or assistant message.
+	 * A new session file is normally created once the session contains a user or assistant message.
 	 * Setup entries alone (model, thinking level, system prompt) stay in memory so opening and
 	 * closing nanopi without chatting leaves no file behind. Starting at the user message (not the
 	 * first assistant reply) keeps the prompt on disk if the first turn never completes (#10000).
@@ -1028,12 +1033,12 @@ export class SessionManager {
 		return this.fileEntries.some(isConversationEntry);
 	}
 
-	_persist(entry: SessionEntry): void {
+	_persist(entry: SessionEntry, persistImmediately = false): void {
 		if (!this.persist || !this.sessionFile) return;
 
 		if (!this.flushed) {
 			// The caller commits the entry after this returns, so `entry` is not in `fileEntries` yet.
-			if (!(this._hasConversation() || isConversationEntry(entry))) return;
+			if (!(persistImmediately || this._hasConversation() || isConversationEntry(entry))) return;
 			const spans = writeSessionEntries(this.sessionFile, [...this.fileEntries, entry]);
 			this.fileMessages = new SessionFileMessages(this.sessionFile, spans);
 			this.flushed = true;
@@ -1057,8 +1062,8 @@ export class SessionManager {
 	 * missing messages the model had been told about. Throwing before the in-memory commit keeps
 	 * memory and file in the same state.
 	 */
-	private _appendEntry(entry: SessionEntry): void {
-		this._persist(entry);
+	private _appendEntry(entry: SessionEntry, persistImmediately?: boolean): void {
+		this._persist(entry, persistImmediately);
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
 		this.leafId = entry.id;
@@ -1210,7 +1215,7 @@ export class SessionManager {
 	}
 
 	/** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
-	appendCustomEntry(customType: string, data?: unknown): string {
+	appendCustomEntry(customType: string, data?: unknown, options?: AppendCustomEntryOptions): string {
 		const entry: CustomEntry = {
 			type: "custom",
 			customType,
@@ -1219,7 +1224,7 @@ export class SessionManager {
 			parentId: this.leafId,
 			timestamp: this._entryTimestamp(),
 		};
-		this._appendEntry(entry);
+		this._appendEntry(entry, options?.persistImmediately);
 		return entry.id;
 	}
 

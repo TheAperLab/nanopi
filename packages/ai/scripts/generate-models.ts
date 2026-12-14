@@ -1956,7 +1956,7 @@ async function fetchAiGatewayModels(): Promise<{
 }> {
 	try {
 		console.log("Fetching models from Vercel AI Gateway API...");
-		const data = await fetchJsonWithRetry<unknown>(`${AI_GATEWAY_MODELS_URL}/models`);
+		const data = await fetchJsonWithRetry<{ data?: AiGatewayModel[] }>(`${AI_GATEWAY_MODELS_URL}/models`);
 		const models: Model<any>[] = [];
 		const classifiers: ClassifierModel<"typesafe-system-one">[] = [];
 
@@ -1968,7 +1968,7 @@ async function fetchAiGatewayModels(): Promise<{
 			return Number.isFinite(parsed) ? parsed : 0;
 		};
 
-		const items = Array.isArray(data.data) ? (data.data as AiGatewayModel[]) : [];
+		const items = Array.isArray(data.data) ? data.data : [];
 		for (const model of items) {
 			// Evaluation models such as TypeSafe's Jev are served through the
 			// TypeSafe-compatible System One endpoint.

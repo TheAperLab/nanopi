@@ -19,11 +19,17 @@ OpenRouter, models.dev) shared the same fragile one-attempt pattern.
 
 All upstream catalog fetches in `packages/ai/scripts/generate-models.ts` now go
 through `fetchJsonWithRetry()` in `packages/ai/scripts/fetch-with-retry.ts`.
-Transient failures — connect timeouts, `ECONNRESET`, `ETIMEDOUT`, abort/timeout
-errors, HTTP 408/429 and 5xx — are retried up to three attempts with 1s/2s
-exponential backoff. Non-transient errors, including the strict-mode schema
+Transient failures include connection timeouts, body disconnects (`UND_ERR_SOCKET`),
+`ECONNRESET`, `ETIMEDOUT`, abort or timeout errors, and HTTP 408/429 and 5xx.
+The helper retries up to three attempts with 1s/2s exponential backoff.
+Non-transient errors, including the strict-mode schema
 drift assertions, fail immediately. After three transient failures the last
 error propagates, so strict mode still fails when an API is really down.
+
+Fetch can resolve after the headers even if the JSON body later disconnects.
+Body reads use the same retry policy. JSON `SyntaxError` fails immediately even
+when the response text contains `fetch failed`. The non-OK path cancels unread
+bodies before the retry so a streamed error cannot occupy the only connection.
 
 ## Merge resolution with the inline retry
 
@@ -45,6 +51,9 @@ status, which is what the retry classifier reads.
 - **Add retries inline at each call site.** Six call sites would duplicate the
   classifier, backoff, and tests, and the next upstream would likely skip it.
   One helper keeps the policy in one place.
+- **Drain error bodies.** Draining could preserve the connection for reuse, but
+  a server can keep streaming the error indefinitely. Cancelling lets the next
+  request acquire a connection without consuming the upstream error content.
 
 ## Consequences
 
@@ -57,9 +66,9 @@ status, which is what the retry classifier reads.
 
 ## Verification
 
-- `packages/ai/test/fetch-with-retry.test.ts` covers: transient connect timeout
-  then success, no retry on a non-transient error, exhaustion after three
-  attempts, HTTP 502 then success, and the classifier directly.
+- `packages/ai/test/fetch-with-retry.test.ts` covers a transient connect timeout,
+  an interrupted successful body, malformed JSON, exhaustion after three
+  attempts, and cancellation of a streaming 503 before retrying.
 - `packages/ai/test/generate-models-strict.test.ts` still passes, so a real
   strict schema mismatch still aborts before writing generated files.
 - `pnpm run check` green (biome, typecheck, entry graphs, agent notes).

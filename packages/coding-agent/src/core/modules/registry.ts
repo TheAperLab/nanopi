@@ -1877,8 +1877,8 @@ function createModuleApi(
 			runtime.sendUserMessage(content, options);
 		},
 
-		appendEntry(customType: string, data?: unknown): void {
-			runtime.appendEntry(customType, data);
+		appendEntry(customType, data, options): void {
+			runtime.appendEntry(customType, data, options);
 		},
 
 		setSessionName(name: string): void {

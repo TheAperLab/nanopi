@@ -11,7 +11,6 @@
  * ignores nested calls so a recall made by another tool is not mistaken for a model decision.
  */
 
-import { countTextTokens } from "@nanopi/pi-ai/module-surface";
 import type { ModuleContext, ToolExecutionEndEvent, ToolExecutionStartEvent } from "../../core/modules/types.ts";
 import type { SessionEntry } from "../../core/session-store.ts";
 
@@ -66,18 +65,14 @@ function refOf(args: unknown): string {
 	return typeof ref === "string" ? ref.trim() : "";
 }
 
-/** Estimate restored tokens from a successful tool result's text content. */
+/** Read the tool's history token count. An index page lists refs without restoring history. */
 function tokensOfResult(result: unknown): number {
-	if (!result || typeof result !== "object") return 0;
-	const content = (result as { content?: unknown }).content;
-	if (!Array.isArray(content)) return 0;
-	let text = "";
-	for (const block of content) {
-		if (block && typeof block === "object" && "text" in block && typeof block.text === "string") {
-			text += `${block.text}\n`;
-		}
-	}
-	return countTextTokens(text);
+	if (!result || typeof result !== "object" || !("details" in result)) return 0;
+	const details = result.details;
+	if (!details || typeof details !== "object" || !("tokens" in details)) return 0;
+	if ("strategy" in details && details.strategy === "index") return 0;
+	const tokens = details.tokens;
+	return typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
 }
 
 /**
@@ -107,7 +102,7 @@ export function watchRecall(
 	};
 
 	const onStart = (event: ToolExecutionStartEvent, ctx: ModuleContext): void => {
-		if (event.toolName !== RECALL_TOOL_NAME || event.parentToolCallId) return;
+		if (event.toolName !== RECALL_TOOL_NAME || event.parentToolCallId || active.has(event.toolCallId)) return;
 		seed(ctx);
 		const ref = refOf(event.args);
 		active.set(event.toolCallId, ref);

@@ -1,7 +1,12 @@
 import { deepStrictEqual, match, ok, strictEqual } from "node:assert";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage, type TranscriptContext } from "@nanopi/pi-ai/compat";
+import { countTextTokens } from "@nanopi/pi-ai/module-surface";
 import { describe, it } from "vitest";
 import type { ModuleContext, ToolExecutionEndEvent, ToolExecutionStartEvent } from "../src/core/modules/types.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import type { SessionEntry } from "../src/core/session-store.ts";
 import contextLedger from "../src/modules/context-ledger/index.ts";
 import {
@@ -20,7 +25,9 @@ import {
 	readRecallStats,
 	watchRecall,
 } from "../src/modules/context-ledger/recall-observability.ts";
-import { createHarness } from "./suite/harness.ts";
+import { createHarness, createTestUiContext, getMessageText } from "./suite/harness.ts";
+
+const oversizedInstruction = "oversized instruction ".repeat(2_000);
 
 function ledgerEntry(id: string, kind: string, text: string): SessionEntry {
 	return {
@@ -82,8 +89,22 @@ describe("session ledger", () => {
 		const section = renderLedgerSection(items);
 		ok(section.includes("rule 399"), "newest rule must survive");
 		ok(!section.includes("rule 0:"), "oldest rule must be dropped");
-		// Approximate chars/4 count; stay within a small factor of the configured budget.
-		ok(section.length < MAX_LEDGER_INJECT_TOKENS * 8, "section must stay bounded");
+		ok(countTextTokens(section) <= MAX_LEDGER_INJECT_TOKENS, "section must stay bounded");
+	});
+
+	it("keeps the token cap for oversized ledger entries already on disk", () => {
+		const section = renderLedgerSection(
+			readLedger([
+				ledgerEntry("l1", "preference", "reply in Chinese"),
+				ledgerEntry("l2", "constraint", oversizedInstruction),
+				ledgerEntry("l3", "correction", "actually reply in Spanish"),
+				ledgerEntry("l4", "correction", oversizedInstruction),
+			]),
+		);
+		ok(countTextTokens(section) <= MAX_LEDGER_INJECT_TOKENS);
+		ok(!section.includes("oversized instruction"));
+		match(section, /reply in Chinese/);
+		match(section, /actually reply in Spanish/);
 	});
 
 	it("renders an explicit empty note when no ledger entries exist", () => {
@@ -120,8 +141,8 @@ function fakeWatchSurface(persistedEntries: readonly SessionEntry[] = []) {
 	};
 }
 
-function resultWith(text: string): unknown {
-	return { content: [{ type: "text", text }] };
+function recallResult(text: string, tokens: number, strategy: string): unknown {
+	return { content: [{ type: "text", text }], details: { strategy, tokens } };
 }
 
 describe("recall observability", () => {
@@ -139,14 +160,14 @@ describe("recall observability", () => {
 			type: "tool_execution_start",
 			toolCallId: "c1",
 			toolName: "recall_context",
-			args: { ref: "E1" },
+			args: { ref: "[r1]" },
 			...ctx,
 		});
 		surface.emitEnd({
 			type: "tool_execution_end",
 			toolCallId: "c1",
 			toolName: "recall_context",
-			result: resultWith("some recalled text here"),
+			result: recallResult("Recalled [r1]. The content follows this message.", 1_003, "numbered"),
 			isError: false,
 		});
 		surface.emitStart({
@@ -163,15 +184,58 @@ describe("recall observability", () => {
 			result: undefined,
 			isError: true,
 		});
+		surface.emitStart({
+			type: "tool_execution_start",
+			toolCallId: "c3",
+			toolName: "recall_context",
+			args: { ref: "list" },
+		});
+		surface.emitEnd({
+			type: "tool_execution_end",
+			toolCallId: "c3",
+			toolName: "recall_context",
+			result: recallResult("Available replaced regions: E1", 8, "index"),
+			isError: false,
+		});
 
 		const final = snapshots.at(-1)!;
-		strictEqual(final.calls, 2);
-		strictEqual(final.successes, 1);
+		strictEqual(final.calls, 3);
+		strictEqual(final.successes, 2);
 		strictEqual(final.failures, 1);
-		strictEqual(final.refs, 2);
-		deepStrictEqual(final.recentRefs, ["E1", "E2"]);
-		ok(final.tokens > 0);
-		strictEqual(logs.length, 4);
+		strictEqual(final.refs, 3);
+		deepStrictEqual(final.recentRefs, ["[r1]", "E2", "list"]);
+		strictEqual(final.tokens, 1_003);
+		strictEqual(logs.length, 6);
+	});
+
+	it("counts one attempt when steering emits a duplicate start for a skipped recall", () => {
+		const surface = fakeWatchSurface();
+		const snapshots: RecallStats[] = [];
+		watchRecall(surface.pi, (stats) => snapshots.push(stats));
+		const start = {
+			type: "tool_execution_start",
+			toolCallId: "skipped",
+			toolName: "recall_context",
+			args: { ref: "[r1]" },
+		} satisfies ToolExecutionStartEvent;
+		surface.emitStart(start);
+		surface.emitStart(start);
+		surface.emitEnd({
+			type: "tool_execution_end",
+			toolCallId: "skipped",
+			toolName: "recall_context",
+			result: undefined,
+			isError: true,
+		});
+		strictEqual(snapshots.length, 2);
+		deepStrictEqual(snapshots.at(-1), {
+			calls: 1,
+			successes: 0,
+			failures: 1,
+			refs: 1,
+			recentRefs: ["[r1]"],
+			tokens: 0,
+		});
 	});
 
 	it("ignores unrelated tools and nested recall calls", () => {
@@ -243,7 +307,7 @@ describe("recall observability", () => {
 			type: "tool_execution_end",
 			toolCallId: "c1",
 			toolName: "recall_context",
-			result: resultWith("restored text"),
+			result: recallResult("restored text", 3, "region"),
 			isError: false,
 		});
 
@@ -253,43 +317,122 @@ describe("recall observability", () => {
 		strictEqual(final!.failures, 2);
 		strictEqual(final!.refs, 8);
 		deepStrictEqual(final!.recentRefs, ["E1", "E2", "E3"]);
-		ok(final!.tokens > 320, "tokens accumulate on top of the restored total");
+		strictEqual(final!.tokens, 323, "tokens accumulate on top of the restored total");
 	});
 });
 
 describe("context-ledger module integration", () => {
+	it("rejects oversized writes and persists a valid first command without a chat turn", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "nanopi-ledger-test-"));
+		try {
+			const sessionManager = SessionManager.create(dir, dir);
+			const harness = await createHarness({
+				sessionManager,
+				modules: [{ name: "context-ledger", factory: contextLedger }],
+			});
+			try {
+				const notifications: string[] = [];
+				await harness.session.bindModules({
+					uiContext: createTestUiContext({ notify: (text) => notifications.push(text) }),
+				});
+				const file = sessionManager.getSessionFile();
+				ok(file);
+				strictEqual(existsSync(file), false);
+				await harness.session.prompt(`/ledger add constraint ${oversizedInstruction}`);
+				match(notifications.at(-1) ?? "", /cannot fit/);
+				strictEqual(existsSync(file), false);
+				deepStrictEqual(readLedger(sessionManager.getBranch()), []);
+
+				await harness.session.prompt("/ledger add constraint use pnpm");
+				match(notifications.at(-1) ?? "", /Ledger \+constraint: use pnpm/);
+				deepStrictEqual(
+					readLedger(SessionManager.open(file).getBranch()).map((item) => item.text),
+					["use pnpm"],
+				);
+			} finally {
+				harness.cleanup();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("requires an idle session for ledger writes while follow-ups can still be queued", async () => {
+		const harness = await createHarness({ modules: [{ name: "context-ledger", factory: contextLedger }] });
+		try {
+			const notifications: string[] = [];
+			await harness.session.bindModules({
+				uiContext: createTestUiContext({ notify: (text) => notifications.push(text) }),
+			});
+			const started = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				async () => {
+					started.resolve();
+					await release.promise;
+					return fauxAssistantMessage("first answer");
+				},
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("finished");
+				},
+			]);
+			const run = harness.session.prompt("first question");
+			try {
+				await started.promise;
+				await harness.session.prompt("/ledger add correction reply in Spanish");
+				match(notifications.at(-1) ?? "", /session is idle/);
+				deepStrictEqual(readLedger(harness.sessionManager.getBranch()), []);
+				await harness.session.followUp("queued question");
+			} finally {
+				release.resolve();
+				await run;
+			}
+			ok(
+				requests[0]?.messages.some(
+					(message) => message.role === "user" && getMessageText(message) === "queued question",
+				),
+			);
+			await harness.session.prompt("/ledger add correction reply in Spanish");
+			deepStrictEqual(
+				readLedger(harness.sessionManager.getBranch()).map((item) => item.text),
+				["reply in Spanish"],
+			);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
 	it("injects the ledger section into the request and keeps it across compaction rewrites", async () => {
 		const harness = await createHarness({
+			settings: { compaction: { keepRecentTokens: 1, inContext: false } },
 			modules: [{ name: "context-ledger", factory: contextLedger }],
 		});
 		try {
-			// One durable instruction, written before the first request.
-			harness.sessionManager.appendCustomEntry(LEDGER_CUSTOM_TYPE, {
-				kind: "constraint",
-				text: "always reply in Chinese",
-			});
+			await harness.session.prompt("/ledger add constraint always reply in Chinese");
 			const requests: TranscriptContext[] = [];
-			harness.setResponses([
-				(providerContext: TranscriptContext) => {
-					requests.push(providerContext);
-					return fauxAssistantMessage("ok");
-				},
-			]);
-			await harness.session.prompt("hello");
+			const captureRequest = (context: TranscriptContext) => {
+				requests.push(context);
+				return fauxAssistantMessage("ok");
+			};
+			harness.setResponses([captureRequest, fauxAssistantMessage("recent answer")]);
+			await harness.session.prompt("Earlier turn to replace");
+			await harness.session.prompt("Recent turn");
+			harness.setResponses([fauxAssistantMessage("History summary"), fauxAssistantMessage("Recent turn summary")]);
+			await harness.session.compact();
+			ok(harness.sessionManager.getBranch().some((entry) => entry.type === "compaction"));
+			harness.setResponses([captureRequest]);
+			await harness.session.prompt("After compaction");
 
-			const head = requests[0]!.messages.find((message) => message.role === "system");
-			ok(head && "sections" in head && head.sections, "leading system message carries sections");
-			const ledgerSection = (head.sections as Record<string, string | null>)[LEDGER_SECTION_NAME];
-			ok(ledgerSection, "context_ledger section was injected");
-			match(ledgerSection, /always reply in Chinese/);
-			match(ledgerSection, /\[Constraint\]/);
-
-			// Compaction rewrites the transcript but not the branch's custom entries, so the
-			// ledger fold still sees the instruction afterwards.
-			deepStrictEqual(
-				readLedger(harness.sessionManager.getBranch()).map((item) => item.text),
-				["always reply in Chinese"],
-			);
+			strictEqual(requests.length, 2);
+			for (const request of requests) {
+				const head = request.messages.find((message) => message.role === "system");
+				match(head?.sections?.[LEDGER_SECTION_NAME] ?? "", /\[Constraint\] always reply in Chinese/);
+			}
+			const after = requests[1]!.messages.map(getMessageText);
+			ok(after.some((text) => text.includes("History summary")));
+			ok(!after.includes("Earlier turn to replace"));
 		} finally {
 			harness.cleanup();
 		}

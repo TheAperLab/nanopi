@@ -84,6 +84,9 @@ never alters tool arguments or results.
 
 ## Testing
 
+The [ledger review fixes](../bug-fix/2026-12-14-session-ledger-review-fixes.md)
+record the write timing, prompt budget, and measurement contracts.
+
 `packages/coding-agent/test/context-ledger.test.ts` covers ledger folding (including malformed
 entries and corrections), budget-aware rendering, `/ledger add` parsing, recall counters with
 success/failure/nested-call cases, newest-stats selection, a reload regression that seeds
