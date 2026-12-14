@@ -40,6 +40,14 @@ const CompactionSettingsSchema = Type.Object({
 	),
 });
 
+const ModelRoutingSettingsSchema = Type.Object({
+	worker: Type.Optional(
+		Type.String({
+			description: "Model id (provider/model) used by subagent workers; the main session stays the coordinator.",
+		}),
+	),
+});
+
 const BranchSummarySettingsSchema = Type.Object({
 	reserveTokens: Type.Optional(
 		Type.Number({
@@ -210,6 +218,7 @@ export const SettingsSchema = Type.Object(
 			}),
 		),
 		compaction: Type.Optional(CompactionSettingsSchema),
+		modelRouting: Type.Optional(ModelRoutingSettingsSchema),
 		branchSummary: Type.Optional(BranchSummarySettingsSchema),
 		retry: Type.Optional(RetrySettingsSchema),
 		hideThinkingBlock: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.hideThinkingBlock })),

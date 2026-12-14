@@ -73,6 +73,9 @@
 		"module/batch": {
 			"description": "Hidden execute_many tool: batches callable tools into one model round trip"
 		},
+		"module/tool-search": {
+			"description": "Harness-level tool_search: find and activate deferred tools"
+		},
 		"module/builtin-commands": {
 			"description": "Built-in slash commands (/compact, /context, /status, /init)"
 		},
@@ -184,6 +187,9 @@
 		},
 		"batch": {
 			"source": "packages/coding-agent/src/modules/batch/index.ts"
+		},
+		"tool-search": {
+			"source": "packages/coding-agent/src/modules/tool-search/index.ts"
 		},
 		"builtin-commands": {
 			"source": "packages/coding-agent/src/modules/builtin-commands/index.ts"

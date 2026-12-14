@@ -2296,6 +2296,12 @@ export class AgentSession {
 		return Array.from(unique);
 	}
 
+	/** Skill catalog budget: 2% of the context window, capped at 5k characters. */
+	private _skillsBudgetChars(): number {
+		const window = this.model?.contextWindow ?? 0;
+		return window > 0 ? Math.min(5000, Math.floor(window * 0.02)) : 5000;
+	}
+
 	private _rebuildSystemPrompt(toolNames: string[]): void {
 		const validToolNames = toolNames.filter((name) => this._toolRegistry.has(name));
 		const toolSnippets: Record<string, string> = {};
@@ -2321,6 +2327,7 @@ export class AgentSession {
 			hiddenTools: [...this._hiddenDeclarations],
 			toolSnippets,
 			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
+			skillsBudgetChars: this._skillsBudgetChars(),
 		});
 	}
 

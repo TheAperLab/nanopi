@@ -232,6 +232,7 @@ describe("collectStatusRows", () => {
 			"Session:",
 			"Thinking:",
 			"Token usage:",
+			"Efficiency:",
 			"Context:",
 			"Usage totals:",
 			"Memory:",
@@ -242,6 +243,7 @@ describe("collectStatusRows", () => {
 		expect(byLabel.get("Hostname:")).toBeTruthy();
 		expect(byLabel.get("Thinking:")).toBe("high");
 		expect(byLabel.get("Token usage:")).toContain("150 total");
+		expect(byLabel.get("Efficiency:")).toContain("input/request");
 		expect(byLabel.get("Context:")).toContain("12.3k / 200k");
 		expect(byLabel.get("Usage totals:")).toBe("indexing...");
 		expect(byLabel.get("Memory:")).toContain("rss ");
