@@ -102,3 +102,68 @@ describe("strict model generation", () => {
 		expect(generatedPaths.map((path) => readFileSync(join(packageRoot, path), "utf8"))).toEqual(sourceBefore);
 	});
 });
+
+describe("strict model generation fetch retries", () => {
+	it("retries a transient TypeError from a catalog fetch", () => {
+		const fixtureRoot = mkdtempSync(join(tmpdir(), "nanopi-generate-models-retry-"));
+		temporaryRoots.push(fixtureRoot);
+		const isolatedPackageRoot = join(fixtureRoot, "repo", "packages", "ai");
+		mkdirSync(join(fixtureRoot, "repo", "scripts"), { recursive: true });
+		mkdirSync(isolatedPackageRoot, { recursive: true });
+		for (const entry of ["package.json", "scripts", "src"]) {
+			cpSync(join(packageRoot, entry), join(isolatedPackageRoot, entry), { recursive: true });
+		}
+		cpSync(repoBuildConfig, join(fixtureRoot, "repo", "buildconfig.json"));
+		cpSync(repoBuildModule, join(fixtureRoot, "repo", "scripts", "buildconfig.mjs"));
+		const preloadPath = join(fixtureRoot, "mock-transient-fetch.mjs");
+		const catalog = {
+			"alibaba-token-plan": {
+				models: {
+					"qwen3.8-max": { id: "qwen3.8-max", tool_call: true },
+				},
+			},
+		};
+		writeFileSync(
+			preloadPath,
+			`const catalog = ${JSON.stringify(catalog)};\n` +
+				`let failed = false;\n` +
+				`globalThis.fetch = async (input) => {\n` +
+				`  const url = String(input);\n` +
+				`  if (url === "https://models.dev/api.json") {\n` +
+				`    if (!failed) { failed = true; throw new TypeError("fetch failed"); }\n` +
+				`    return new Response(JSON.stringify(catalog), { status: 200 });\n` +
+				`  }\n` +
+				`  if (url === "https://models.dev/models.json?type=decision") {\n` +
+				`    return new Response(JSON.stringify({ "typesafe/jev-latest": { type: "decision", name: "Jev", modalities: { input: ["text"] } } }), { status: 200 });\n` +
+				`  }\n` +
+				`  if (url === "https://openrouter.ai/api/v1/models" || url.startsWith("https://openrouter.ai/api/v1/models?")) {\n` +
+				`    return new Response(JSON.stringify({ data: [] }), { status: 200 });\n` +
+				`  }\n` +
+				`  if (url === "https://ai-gateway.vercel.sh/v1/models") {\n` +
+				`    return new Response(JSON.stringify({ data: [] }), { status: 200 });\n` +
+				`  }\n` +
+				`  return new Response(JSON.stringify({ data: [] }), { status: 200 });\n` +
+				`};\n`,
+		);
+
+		const result = spawnSync(
+			process.execPath,
+			[
+				"--import",
+				fileURLToPath(new URL("../../../ts-import.mjs", import.meta.url)),
+				"--import",
+				pathToFileURL(preloadPath).href,
+				"scripts/generate-models.ts",
+				"--strict",
+			],
+			{ cwd: isolatedPackageRoot, encoding: "utf8", timeout: 30_000 },
+		);
+
+		const output = `${result.stdout}\n${result.stderr}`;
+		// The first fetch failed with a TypeError; with the retry the generator
+		// parsed the second response and reached the strict model-ID check.
+		// Without the retry it would abort at the TypeError instead.
+		expect(output).toContain("Transient fetch error for https://models.dev/api.json (attempt 1/3); retrying in");
+		expect(output).toContain("qwen-token-plan-individual model IDs do not match");
+	});
+});

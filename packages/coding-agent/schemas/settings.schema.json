@@ -130,6 +130,15 @@
         }
       }
     },
+    "modelRouting": {
+      "type": "object",
+      "properties": {
+        "worker": {
+          "type": "string",
+          "description": "Model id (provider/model) used by subagent workers; the main session stays the coordinator."
+        }
+      }
+    },
     "branchSummary": {
       "type": "object",
       "properties": {

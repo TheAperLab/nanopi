@@ -25,6 +25,10 @@ exponential backoff. Non-transient errors, including the strict-mode schema
 drift assertions, fail immediately. After three transient failures the last
 error propagates, so strict mode still fails when an API is really down.
 
+## Merge resolution with the inline retry
+
+Two branches fixed the same strict-build timeout independently. PR #1098 (merged to `main` first) added an inline `fetchCatalogJson()` that retries only `TypeError`; this branch added the helper above. When PR #1097 merged `main` in, both implementations collided at the six call sites. This helper is kept: it is a strict superset (broader transient classification, backoff, injectable fetch for tests) and already carries its own unit tests, so the inline function was removed rather than duplicated. The strict-build regression test from #1098 (`packages/ai/test/generate-models-strict.test.ts`) is retained; its retry-log assertion was retargeted from the inline message to this helper's `onRetry` warning. The superseded inline rationale lives in [model-generation-retries-network-timeouts.md](./2026-12-14-model-generation-retries-network-timeouts.md).
+
 The helper takes an injected `fetchImpl`, `delayMs`, and `onRetry` so tests run
 without real network or sleeps; the generator wraps it to log each retry. The
 error for an upstream HTTP failure is now `UpstreamStatusError` carrying the

@@ -362,11 +362,27 @@ function copyString(value: string): string {
  * `fileReadTool` names the tool that loads skill files; `indirect` names none, for a reader that
  * is reachable only through another tool.
  */
-export function formatSkillsForPrompt(skills: Skill[], fileReadTool: "read" | "bash" | "indirect" = "read"): string {
-	const visibleSkills = skills.filter((s) => !s.disableModelInvocation);
+export function formatSkillsForPrompt(
+	skills: Skill[],
+	fileReadTool: "read" | "bash" | "indirect" = "read",
+	budgetChars?: number,
+): string {
+	let visibleSkills = skills.filter((s) => !s.disableModelInvocation);
 
 	if (visibleSkills.length === 0) {
 		return "";
+	}
+	if (budgetChars !== undefined && Number.isFinite(budgetChars) && budgetChars >= 0) {
+		const kept: Skill[] = [];
+		let used = 0;
+		// One line per skill; the constant covers the XML tags and loader text overhead.
+		for (const skill of visibleSkills.slice(0, 2000)) {
+			const cost = skill.filePath.length + skill.name.length + skill.description.length + 48;
+			if (kept.length > 0 && used + cost > budgetChars) break;
+			kept.push(skill);
+			used += cost;
+		}
+		visibleSkills = kept;
 	}
 
 	// Two lines of framing cost twice as much as the skill list itself, so the

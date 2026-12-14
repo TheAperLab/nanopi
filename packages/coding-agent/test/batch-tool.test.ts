@@ -25,9 +25,9 @@ function toolContext(
 }
 
 describe("execute_many batch tool", () => {
-	it("registers hidden and batches calls in order through executeTool", async () => {
+	it("registers a model-only tool and batches calls in order through executeTool", async () => {
 		const tool = captureTool();
-		expect(tool.exposure).toBe("hidden");
+		expect(tool.exposure).toBe("model-only");
 
 		const calls: Array<{ name: string; args: unknown }> = [];
 		const ctx = toolContext(["read", "bash"], async (name, args) => {
@@ -154,5 +154,12 @@ describe("execute_many batch tool", () => {
 			getPromptGuidelines: () => [],
 		});
 		expect(changes?.descriptions?.execute_many).toContain("Callable tools: read, bash");
+	});
+});
+
+describe("execute_many exposure", () => {
+	it("is declared to the model so it can be called", () => {
+		const tool = captureTool();
+		expect(tool.exposure).toBe("model-only");
 	});
 });

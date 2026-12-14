@@ -298,6 +298,23 @@ function preferredCli(agentDir: string): PreferredCli {
 	return read() ?? fromAgent() ?? "nanopi";
 }
 
+/** `modelRouting.worker` from settings.json, with a project override. */
+function routedWorkerModel(agentDir: string): string | undefined {
+	const read = (file: string): string | undefined => {
+		try {
+			const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+			const value =
+				parsed && typeof parsed === "object"
+					? (parsed as { modelRouting?: { worker?: unknown } }).modelRouting?.worker
+					: undefined;
+			return typeof value === "string" && value.length > 0 ? value : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+	return read(path.join(process.cwd(), ".nanopi", "settings.json")) ?? read(path.join(agentDir, "settings.json"));
+}
+
 /**
  * Built-in modules a child should load, derived from the modules this process
  * actually registered — not from a hand-written path list. The previous
@@ -1406,8 +1423,12 @@ export default function subagentMini(pi: ModuleEventsSurface &
 					: childModuleNames(pi.getModuleNames(), ctx.getAgentDir());
 			// Children inherit the session's current model by default; without this they
 			// fall back to settings.json defaults, which may be stale or unusable.
-			const inheritedModel = (): string | undefined =>
-				params.model || (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
+			const inheritedModel = (): string | undefined => {
+				if (params.model) return params.model;
+				const routed = routedWorkerModel(ctx.getAgentDir());
+				if (routed) return routed;
+				return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+			};
 
 			if (params.action === "spawn") {
 				if (!params.task?.trim()) return textResult("spawn requires 'task'");

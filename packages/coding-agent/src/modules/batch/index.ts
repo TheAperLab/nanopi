@@ -75,7 +75,9 @@ export function registerBatchTool(pi: ModuleToolsSurface): void {
 		label: "Execute many tools",
 		description:
 			"Run multiple already-available tools in one turn and return all their results, saving the prompt cost of separate tool round trips. Each call goes through the same validation, hooks, and permission checks as a direct tool call.",
-		exposure: "hidden",
+		// Declared to the model but not in the callable set: batching is an orchestrator,
+		// not a tool other tools should invoke recursively.
+		exposure: "model-only",
 		parameters: BatchParams,
 		annotations: { readOnlyHint: false },
 		prepareLoadout(loadout: ToolLoadout) {

@@ -31,16 +31,19 @@ function formatCwd(cwd: string): string {
 	}
 	return cwd;
 }
-type TokenTotals = { input: number; output: number };
+type TokenTotals = { input: number; output: number; cacheRead: number; cacheWrite: number; responses: number };
 
 function collectTokenTotals(ctx: ModuleCommandContext): TokenTotals {
-	const totals: TokenTotals = { input: 0, output: 0 };
+	const totals: TokenTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, responses: 0 };
 	for (const entry of ctx.sessionManager.getEntries()) {
 		if (entry.type === "usage") {
 			totals.input += entry.usage.input;
 			totals.output += entry.usage.output;
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
 			totals.input += entry.message.usage.input + entry.message.usage.cacheRead + entry.message.usage.cacheWrite;
+			totals.cacheRead += entry.message.usage.cacheRead;
+			totals.cacheWrite += entry.message.usage.cacheWrite;
+			totals.responses += 1;
 			totals.output += entry.message.usage.output;
 		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
 			totals.input += entry.message.usage.input;
@@ -216,6 +219,13 @@ export function collectStatusRows(
 		{
 			label: "Token usage:",
 			value: `${formatTokens(totals.input + totals.output)} total (${formatTokens(totals.input)} input + ${formatTokens(totals.output)} output)`,
+		},
+		{
+			label: "Efficiency:",
+			value:
+				totals.responses > 0
+					? `${formatTokens(totals.input / totals.responses)} input/request · ${formatTokens(totals.cacheRead)} cached · ${formatTokens(totals.cacheWrite)} writes`
+					: "no responses yet",
 		},
 		{ label: "Context:", value: contextText },
 		{
