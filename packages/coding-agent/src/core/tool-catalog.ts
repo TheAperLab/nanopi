@@ -9,6 +9,14 @@
 
 import type { ToolInfo } from "./modules/types.ts";
 
+/** MCP tools are callable only inside subagents, so the main-agent catalog must not offer them. */
+const MCP_TOOL_PREFIX = "mcp__";
+
+/** Searchable, activatable subset of registered tools. */
+export function catalogTools(tools: readonly ToolInfo[]): ToolInfo[] {
+	return tools.filter((tool) => !tool.name.startsWith(MCP_TOOL_PREFIX));
+}
+
 /** Escaped for XML so tool summaries cannot break out of the catalog block. */
 function escapeXml(value: string): string {
 	return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -43,7 +51,7 @@ export function scoreTool(tool: ToolInfo, query: string): number {
 
 /** Candidate tools for a search, best matches first and deterministic on ties. */
 export function findTools(tools: readonly ToolInfo[], query: string, limit: number): ToolInfo[] {
-	return tools
+	return catalogTools(tools)
 		.map((tool) => ({ tool, score: scoreTool(tool, query) }))
 		.filter((entry) => entry.score > 0)
 		.sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))

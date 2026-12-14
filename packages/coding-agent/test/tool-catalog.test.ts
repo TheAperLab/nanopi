@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolInfo } from "../src/core/modules/types.ts";
-import { findTools, formatToolCatalog } from "../src/core/tool-catalog.ts";
+import { catalogTools, findTools, formatToolCatalog } from "../src/core/tool-catalog.ts";
 
 function tool(name: string, description: string): ToolInfo {
 	return {
@@ -19,6 +19,13 @@ describe("tool catalog", () => {
 		const catalog = formatToolCatalog(tools, 200);
 		expect(catalog).toContain("<name>read_file</name>");
 		expect(catalog.length).toBeLessThanOrEqual(220);
+	});
+
+	it("excludes mcp__ tools that the main agent cannot call", () => {
+		const withMcp = [...tools, tool("mcp__server__read_file", "Read a remote file")];
+		expect(catalogTools(withMcp).map((item) => item.name)).toEqual(["read_file", "git_status"]);
+		expect(findTools(withMcp, "read", 5).map((item) => item.name)).toEqual(["read_file"]);
+		expect(formatToolCatalog(withMcp, 200)).not.toContain("mcp__server__read_file");
 	});
 
 	it("ranks matches by query terms", () => {

@@ -7,7 +7,7 @@
  */
 
 import type { ModuleToolsSurface, ToolDefinition, ToolInfo } from "../../core/modules/types.ts";
-import { findTools, formatToolCatalog } from "../../core/tool-catalog.ts";
+import { catalogTools, findTools, formatToolCatalog } from "../../core/tool-catalog.ts";
 
 const MAX_CATALOG_CHARS = 27_500;
 const MAX_RESULTS = 12;
@@ -24,13 +24,18 @@ export function registerToolSearch(pi: ModuleToolsSurface, session: ToolSearchOp
 		name: "tool_search",
 		label: "Tool search",
 		description:
-			"Activate a tool by name or task description. The catalog lists registered tools whose full schemas are not in the request; activating one makes it callable on the next turn.",
+			"Activate a tool by name or task description. The catalog lists callable registered tools whose full schemas are not in the request; activating one makes it callable on the next turn.",
 		promptSnippet: "Find and activate a tool that is not currently declared",
 		parameters: Params,
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			if (!params.query?.trim()) {
 				return {
-					content: [{ type: "text" as const, text: formatToolCatalog(session.getAllTools(), MAX_CATALOG_CHARS) }],
+					content: [
+						{
+							type: "text" as const,
+							text: formatToolCatalog(catalogTools(session.getAllTools()), MAX_CATALOG_CHARS),
+						},
+					],
 					details: {},
 					isError: true,
 				};

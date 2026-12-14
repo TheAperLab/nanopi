@@ -5,7 +5,12 @@ import { registerToolSearch } from "../src/modules/tool-search/index.ts";
 function capture(): { tool: TypeTool; setActive: string[] } {
 	let tool: TypeTool | undefined;
 	const setActive: string[] = [];
-	const tools = [toolFor("mcp__server__read_file", "Read a file"), toolFor("mcp__server__search", "Search the web")];
+	const tools = [
+		toolFor("read_file", "Read a file from disk"),
+		toolFor("mcp", "Reach MCP servers through a subagent"),
+		toolFor("mcp__server__read_file", "Read a remote file"),
+		toolFor("mcp__server__search", "Search the web"),
+	];
 	const pi = {
 		registerTool(definition: TypeTool) {
 			tool = definition;
@@ -36,8 +41,26 @@ describe("tool_search", () => {
 	it("activates matching tools for the next request", async () => {
 		const { tool, setActive } = capture();
 		const result = await tool.execute("search-1", { query: "read file" } as never, undefined, undefined, {} as never);
-		expect(setActive).toEqual(["mcp__server__read_file"]);
+		expect(setActive).toEqual(["read_file"]);
 		expect(result.content.map((block) => ("text" in block ? block.text : "")).join("")).toContain("Activated");
+	});
+
+	it("ignores mcp__ tools in the catalog and search results", async () => {
+		const { tool } = capture();
+		const catalog = await tool.execute("mcp-catalog", { query: "" } as never, undefined, undefined, {} as never);
+		const catalogText = catalog.content.map((block) => ("text" in block ? block.text : "")).join("");
+		expect(catalogText).not.toContain("mcp__server__read_file");
+		expect(catalogText).toContain("<name>mcp</name>");
+
+		const search = await tool.execute(
+			"mcp-search",
+			{ query: "mcp server read" } as never,
+			undefined,
+			undefined,
+			{} as never,
+		);
+		expect(search.isError).toBeUndefined();
+		expect(JSON.stringify(search.content)).not.toContain("mcp__");
 	});
 
 	it("returns a compact catalog when no query is given", async () => {
