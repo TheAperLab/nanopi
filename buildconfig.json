@@ -79,6 +79,9 @@
 		"module/compaction": {
 			"description": "Codex-style compaction, its post-compaction warning, and the single recall_context tool for [rN], Key Facts cNrN, and replaced-region E<n> refs"
 		},
+		"module/context-ledger": {
+			"description": "Durable session instruction ledger and recall_context observability"
+		},
 		"module/ask-lite": {
 			"description": "ask_user_question tool and its dialog"
 		},
