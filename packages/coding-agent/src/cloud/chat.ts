@@ -84,7 +84,7 @@ async function prepareRepository(relay: CloudRelay, repo: string, signal: AbortS
 export interface CloudTurn {
 	id: string;
 	prompt: string;
-	parts: Map<string, string>;
+	parts: Map<string, CloudResponsePart>;
 	shellOutput?: string;
 	shellExitCode?: number;
 	stopReason?: "error" | "aborted";
@@ -92,6 +92,30 @@ export interface CloudTurn {
 	resumable?: boolean;
 	modelUnavailable?: boolean;
 	model?: string;
+}
+
+export type CloudResponsePart = { kind: "markdown"; text: string } | CloudToolCall;
+
+export interface CloudToolCall {
+	kind: "tool";
+	name: string;
+	label: string;
+	input?: string;
+	output?: string;
+	status: string;
+	isError?: boolean;
+}
+
+function toolContent(content: unknown): { text: string; exitCode?: number } {
+	let exitCode: number | undefined;
+	const lines = records(content).flatMap((item) => {
+		if (item.type === "text") return [string(item.text)];
+		if (item.type !== "terminal") return [];
+		const result = object(item.result);
+		if (typeof result.exitCode === "number") exitCode = result.exitCode;
+		return [string(result.preview), ...(result.truncated === true ? ["[Output truncated by GitHub]"] : [])];
+	});
+	return { text: lines.filter(Boolean).join("\n"), exitCode };
 }
 
 interface PendingApproval {
@@ -371,7 +395,7 @@ export class CloudChat {
 		if (this.#configChange) throw new CloudError("Wait for GitHub to confirm the cloud setting.");
 		const last = [...this.#turns.values()].at(-1);
 		if (last?.stopReason !== "error") throw new CloudError("The latest cloud turn did not fail.");
-		if (last.modelUnavailable) {
+		if (last.modelUnavailable && ![...last.parts.values()].some((part) => part.kind === "tool")) {
 			this.send(last.prompt, model);
 			return;
 		}
@@ -419,7 +443,9 @@ export class CloudChat {
 		if (raw.state === "cancelled") turn.stopReason = "aborted";
 		const parts = records(raw.responseParts);
 		for (const part of parts) {
-			if (part.kind === "markdown" && typeof part.id === "string") turn.parts.set(part.id, string(part.content));
+			if (part.kind === "markdown" && typeof part.id === "string") {
+				turn.parts.set(part.id, { kind: "markdown", text: string(part.content) });
+			}
 			if (
 				part.kind === "error" &&
 				id !== this.#active &&
@@ -430,7 +456,7 @@ export class CloudChat {
 			}
 			if (part.kind === "toolCall") {
 				const call = object(part.toolCall);
-				this.#shellOutput(turn, call.content ?? object(call.result).content);
+				this.#recordTool(turn, call, string(call.status));
 				if (
 					id === this.#active &&
 					(call.status === "pending-confirmation" || call.status === "pending-result-confirmation")
@@ -451,18 +477,34 @@ export class CloudChat {
 		turn.modelUnavailable = Boolean(unavailable && unavailable === turn.model && unavailable !== CLOUD_AUTO_MODEL);
 	}
 
-	#shellOutput(turn: CloudTurn | undefined, content: unknown): void {
-		if (!this.supportsShell || !turn?.prompt.startsWith("!")) return;
-		const lines = records(content)
-			.flatMap((item) => {
-				if (item.type === "text") return [string(item.text)];
-				if (item.type !== "terminal") return [];
-				const result = object(item.result);
-				if (typeof result.exitCode === "number") turn.shellExitCode = result.exitCode;
-				return [string(result.preview), ...(result.truncated === true ? ["[Output truncated by GitHub]"] : [])];
-			})
-			.filter(Boolean);
-		if (lines.length) turn.shellOutput = lines.join("\n");
+	#recordTool(turn: CloudTurn | undefined, call: JsonObject, status?: string): void {
+		const id = string(call.toolCallId);
+		if (!turn || !id) return;
+		const result = object(call.result);
+		const { text, exitCode } = toolContent(result.content ?? call.content);
+		if (this.supportsShell && turn.prompt.startsWith("!")) {
+			if (text) turn.shellOutput = text;
+			if (exitCode !== undefined) turn.shellExitCode = exitCode;
+			return;
+		}
+		const part = turn.parts.get(id);
+		const previous = part?.kind === "tool" ? part : undefined;
+		const state = status || previous?.status || "streaming";
+		const name = string(call.toolName) || previous?.name || "Tool";
+		const isError = typeof result.success === "boolean" ? !result.success : previous?.isError;
+		const error = displayText(object(result.error).message) || displayText(call.reasonMessage) || string(call.reason);
+		const summary = displayText(result.pastTenseMessage) || displayText(call.invocationMessage);
+		turn.parts.set(id, {
+			kind: "tool",
+			name,
+			label: string(call.displayName) || previous?.label || name,
+			input: string(call.editedToolInput) || string(call.toolInput) || string(call.partialInput) || previous?.input,
+			output:
+				[text, error].filter(Boolean).join("\n") ||
+				(state === "cancelled" ? previous?.output || "Tool call cancelled." : summary || previous?.output),
+			status: state,
+			isError: state === "cancelled" || isError,
+		});
 	}
 
 	#rememberApproval(action: JsonObject, result: boolean): void {
@@ -557,24 +599,59 @@ export class CloudChat {
 				break;
 			case "chat/responsePart": {
 				const part = object(action.part);
-				if (part.kind === "markdown") turn?.parts.set(string(part.id), string(part.content));
+				if (part.kind === "markdown" && typeof part.id === "string") {
+					turn?.parts.set(part.id, { kind: "markdown", text: string(part.content) });
+				}
+				if (part.kind === "toolCall") {
+					const call = object(part.toolCall);
+					this.#recordTool(turn, call, string(call.status));
+				}
 				break;
 			}
 			case "chat/delta": {
 				const partId = string(action.partId);
-				turn?.parts.set(partId, `${turn.parts.get(partId) ?? ""}${string(action.content)}`);
+				const part = turn?.parts.get(partId);
+				if (partId && part?.kind !== "tool") {
+					turn?.parts.set(partId, { kind: "markdown", text: `${part?.text ?? ""}${string(action.content)}` });
+				}
+				break;
+			}
+			case "chat/toolCallStart":
+				this.#recordTool(turn, action, "streaming");
+				break;
+			case "chat/toolCallDelta": {
+				const part = turn?.parts.get(string(action.toolCallId));
+				const input = part?.kind === "tool" ? (part.input ?? "") : "";
+				this.#recordTool(turn, { ...action, partialInput: input + string(action.content), content: undefined });
 				break;
 			}
 			case "chat/toolCallReady":
+				this.#recordTool(turn, action, action.confirmed ? "running" : "pending-confirmation");
 				if (!action.confirmed) this.#rememberApproval(action, false);
 				break;
+			case "chat/toolCallContentChanged":
+				this.#recordTool(turn, action);
+				break;
 			case "chat/toolCallComplete":
-				this.#shellOutput(turn, object(action.result).content);
+				this.#recordTool(
+					turn,
+					action,
+					action.requiresResultConfirmation ? "pending-result-confirmation" : "completed",
+				);
 				if (action.requiresResultConfirmation) this.#rememberApproval(action, true);
 				else this.#approvals.delete(string(action.toolCallId));
 				break;
 			case "chat/toolCallConfirmed":
 			case "chat/toolCallResultConfirmed":
+				this.#recordTool(
+					turn,
+					action,
+					action.approved === false
+						? "cancelled"
+						: action.type === "chat/toolCallConfirmed"
+							? "running"
+							: "completed",
+				);
 				this.#approvals.delete(string(action.toolCallId));
 				break;
 			case "chat/activityChanged":

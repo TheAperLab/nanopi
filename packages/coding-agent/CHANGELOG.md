@@ -8,10 +8,12 @@
 - Added experimental `nanopi cloud` for GitHub-hosted Copilot chat with streaming and session resume.
 - Added remote shell commands, model selection, Plan mode, and tool approval controls to `nanopi cloud`.
 - Added `/copy`, `/hotkeys`, `/name`, `/retry`, `/session`, and `/status` to cloud chat.
+- Added a searchable `/resume` picker and task ID or link switching to cloud chat.
 
 ### Changed
 
 - Terminal input uses a blue `>` for chat, a red `>` for shell commands, and a yellow `>` for Plan mode.
+- Cloud tool calls use the same tool rows and output expansion shortcut as local interactive sessions.
 
 ### Fixed
 

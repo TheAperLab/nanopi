@@ -53,11 +53,17 @@ vi.mock("../src/core/settings-manager.ts", () => ({
 }));
 
 it("mounts the cloud composer only on readiness and restores its draft on reconnection", async () => {
+	const selectedSession = { taskId: "another-task", repository: "owner/remote" };
+	const resume = vi.fn().mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValueOnce(selectedSession);
 	mocks.authenticate.mockResolvedValue({
 		github: {
 			redact: (text: string) => text.replaceAll("relay-secret", "[redacted]"),
 			accountCredits: async () => ({ used: 30.25, limit: 100 }),
 			sessionCredits: async () => ({ used: 1.5 }),
+			listSessions: async () => [
+				{ id: selectedSession.taskId, title: "Another hosted chat", repository: selectedSession.repository },
+			],
+			resume,
 		},
 		session: { taskId: "test-task" },
 	});
@@ -73,8 +79,30 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 					id: "failed-turn",
 					prompt: "**Test prompt**",
 					parts: new Map([
-						["text", "**Partial reply**"],
-						["secret", "relay-secret"],
+						["text", { kind: "markdown", text: "**Partial reply**" }],
+						["secret", { kind: "markdown", text: "relay-secret" }],
+						[
+							"tool",
+							{
+								kind: "tool",
+								name: "inspect",
+								label: "Inspect workspace",
+								input: '{"path":"relay-secret"}',
+								output: "File found",
+								status: "completed",
+							},
+						],
+						[
+							"view",
+							{
+								kind: "tool",
+								name: "view",
+								label: "View file",
+								input: '{"path":"notes.txt","view_range":[2,4]}',
+								output: "Expanded file contents",
+								status: "completed",
+							},
+						],
 					]),
 					stopReason: "error",
 					errorMessage: "[query] Model unavailable (relay-secret)",
@@ -101,7 +129,17 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 	};
 	const initial = Promise.withResolvers<typeof chat>();
 	const reconnect = Promise.withResolvers<typeof chat>();
-	mocks.open.mockReset().mockReturnValueOnce(initial.promise).mockReturnValueOnce(reconnect.promise);
+	const resumed = {
+		...chat,
+		closed: new Promise<void>(() => {}),
+		turns: new Map<string, Chat.CloudTurn>(),
+		send: vi.fn(),
+	};
+	mocks.open
+		.mockReset()
+		.mockReturnValueOnce(initial.promise)
+		.mockReturnValueOnce(reconnect.promise)
+		.mockResolvedValueOnce(resumed);
 	const screen = async () => (await mocks.terminal?.flushAndGetViewport())?.join("\n") ?? "";
 	const streams = [process.stdin, process.stdout];
 	const isTTY = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "isTTY"));
@@ -135,11 +173,20 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		expect(mocks.writes.join("")).toContain(theme.fg("modeMinimal", "> "));
 		expect(ready).toContain("Test prompt");
 		expect(ready).toContain("Partial reply");
+		expect(ready).toContain("Inspect workspace");
+		expect(ready).toContain("File found");
+		expect(ready.indexOf("Partial reply")).toBeLessThan(ready.indexOf("Inspect workspace"));
+		expect(ready).toContain("read notes.txt:2-4");
+		expect(ready).not.toContain("Expanded file contents");
 		expect(ready).toContain("Error: [query] Model unavailable ([redacted])");
 		expect(ready).not.toMatch(/\*\*|relay-secret|^\s*You\s*$/mu);
+		terminal.sendInput("\x0f");
+		await vi.waitFor(async () => expect(await screen()).toContain("Expanded file contents"));
+		terminal.sendInput("\x0f");
+		await vi.waitFor(async () => expect(await screen()).not.toContain("Expanded file contents"));
 		terminal.sendInput("/");
 		await vi.waitFor(async () => {
-			expect(await screen()).toMatch(/\(\d+\/14\)/u);
+			expect(await screen()).toMatch(/\(\d+\/15\)/u);
 			expect(await screen()).toContain("Disconnect from the cloud session");
 			expect(await screen()).toContain("Approve the pending cloud tool");
 			expect(await screen()).toContain("Deny the pending cloud tool");
@@ -241,7 +288,8 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		await vi.waitFor(async () => expect(await screen()).toContain("Reopening the cloud session"));
 		expect(await screen()).not.toContain("draft to keep");
 		terminal.sendInput("should not enter the draft");
-		const reconnected = { ...chat, closed: new Promise<void>(() => {}) };
+		const reconnectClosed = Promise.withResolvers<void>();
+		const reconnected = { ...chat, closed: reconnectClosed.promise, close: vi.fn(() => reconnectClosed.resolve()) };
 		reconnect.resolve(reconnected);
 		await vi.waitFor(async () => expect(await screen()).toContain("draft to keep"), { timeout: 3000 });
 		expect(await screen()).not.toContain("should not enter the draft");
@@ -253,6 +301,23 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("new prompt");
 		terminal.sendInput("\r");
 		expect(chat.send).toHaveBeenLastCalledWith("new prompt", "auto");
+		terminal.sendInput("/resume unavailable-task");
+		terminal.sendInput("\r");
+		await vi.waitFor(async () => expect(await screen()).toContain("Could not resume the cloud session."));
+		expect(reconnected.close).not.toHaveBeenCalled();
+		terminal.sendInput("/resume");
+		terminal.sendInput("\r");
+		await vi.waitFor(async () => expect(await screen()).toContain("Another hosted chat"));
+		terminal.sendInput("\r");
+		await vi.waitFor(async () => expect(await screen()).toContain("GitHub Copilot · owner/remote"));
+		expect(resume).toHaveBeenLastCalledWith("another-task", expect.any(AbortSignal));
+		const switched = await screen();
+		expect(switched).toContain("https://github.com/copilot/tasks/another-task");
+		expect(switched).not.toContain("Partial reply");
+		expect(reconnected.close).toHaveBeenCalled();
+		terminal.sendInput("new session prompt");
+		terminal.sendInput("\r");
+		expect(resumed.send).toHaveBeenCalledExactlyOnceWith("new session prompt", "auto");
 		terminal.sendInput("/exit");
 		terminal.sendInput("\r");
 		await command;

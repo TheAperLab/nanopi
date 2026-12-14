@@ -251,6 +251,36 @@ machine github.com login account password "${fakeEnv}" # comment`),
 		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 
+	it("lists recent interactive sandbox tasks from the chat and repository collections", async () => {
+		const task = { remote_steerable: true, current_environment: { kind: "managed-sandbox" } };
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				Response.json({
+					tasks: [
+						{ ...task, id: "chat", name: "Cloud chat" },
+						{ ...task, id: "archived", archived_at: "2026-01-01" },
+					],
+				}),
+			)
+			.mockResolvedValueOnce(
+				Response.json({
+					tasks: [
+						{ ...task, id: "repo", updated_at: "2026-01-01", repository: { full_name: "owner/repo" } },
+						{ ...task, id: "background", remote_steerable: false },
+					],
+				}),
+			);
+		vi.stubGlobal("fetch", fetch);
+		const sessions = await new GitHubCloud(fakeGh).listSessions(signal);
+		expect(sessions.map(({ id }) => id)).toEqual(["repo", "chat"]);
+		expect(sessions[0]?.repository).toBe("owner/repo");
+		expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+			"https://api.githubcopilot.com/agents/tasks?per_page=100&type=chat",
+			"https://api.githubcopilot.com/agents/tasks?per_page=100&with_repo=true&include_environment_kinds=managed-sandbox",
+		]);
+	});
+
 	it("uses the account credit counter and the latest single-session checkpoint in credit units", async () => {
 		const fetch = vi
 			.fn()

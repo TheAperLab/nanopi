@@ -64,7 +64,11 @@ nanopi cloud --resume <task-id>
 
 The title shows the GitHub task link and the command to reopen it. The composer appears when the chat is ready. Type `/` to see the cloud commands. `/exit` disconnects and leaves the cloud session available to resume.
 
+Use `/resume` to search recent GitHub cloud sessions from the terminal. `/resume <task-id>` also accepts a GitHub Copilot task link. The current session stays open until the selected session connects.
+
 `!command` runs a shell command in the GitHub sandbox when the host advertises shell support. The composer uses a red `>` for shell input, a yellow `>` in Plan mode, and a blue `>` for normal chat. The chat displays the command's output preview and exit code when GitHub reports them.
+
+Copilot tool calls appear in the transcript as they run. Use the configured tool-output shortcut, Ctrl+O by default, to expand the output. The transcript displays the arguments and output GitHub reports.
 
 `/model` opens the GitHub Copilot model picker. Use `/model <model-id>` to choose an available model, or `/model default` to use Auto. If GitHub rejects a model as unavailable, the next message uses Auto. The rejected turn shows the error returned by GitHub.
 

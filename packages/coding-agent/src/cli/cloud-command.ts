@@ -11,7 +11,7 @@ import {
 	stripTerminalSequences,
 } from "@nanopi/pi-tui";
 import { CLOUD_AUTO_MODEL, CloudChat } from "../cloud/chat.ts";
-import { CloudError, cloudId } from "../cloud/github.ts";
+import { CloudError, type CloudSession, cloudId } from "../cloud/github.ts";
 import { authenticateCloud } from "../cloud/github-auth.ts";
 import { detectGitHubRepository, isGitHubRepository } from "../cloud/repository.ts";
 import { cloudUsageReport } from "../cloud/usage.ts";
@@ -81,10 +81,15 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	const repo =
 		options.repo ?? (options.resume || options["no-repo"] ? undefined : await detectGitHubRepository(cwd, signal));
 	process.stderr.write(`Connecting to GitHub Copilot${repo ? ` for ${repo}` : ""}…\n`);
-	const { github, session, credentials } = await authenticateCloud({ repo, resume: options.resume }, signal);
-	const taskUrl = `https://github.com/copilot/tasks/${session.taskId}`;
-	const resumeCommand = `${APP_NAME} cloud --resume ${session.taskId}`;
-	const header = `GitHub Copilot · ${repo ?? "Cloud"}\n${taskUrl}\nResume with ${resumeCommand}`;
+	const {
+		github,
+		session: initialSession,
+		credentials,
+	} = await authenticateCloud({ repo, resume: options.resume }, signal);
+	let session = initialSession;
+	let sessionRepo = repo ?? session.repository;
+	const taskUrl = () => `https://github.com/copilot/tasks/${session.taskId}`;
+	const resumeCommand = () => `${APP_NAME} cloud --resume ${session.taskId}`;
 	process.stderr.write(`Cloud task: ${session.taskId}\n`);
 	const controller = new AbortController();
 	const chatSignal = AbortSignal.any([signal, controller.signal]);
@@ -125,7 +130,12 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		safeText,
 	);
 	const status = new ThemedText(() => theme.fg("muted", "Connecting to cloud chat…"), outputPad, 0);
-	ui.addChild(new ThemedText(() => theme.fg("dim", header), outputPad, 1));
+	const heading = new ThemedText(
+		() => theme.fg("dim", `GitHub Copilot · ${sessionRepo ?? "Cloud"}\n${taskUrl()}\nResume with ${resumeCommand()}`),
+		outputPad,
+		1,
+	);
+	ui.addChild(heading);
 	ui.addChild(transcript);
 	ui.addChild(status);
 
@@ -134,6 +144,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	let reportDialog: AbortController | undefined;
 	let modelOverlay: OverlayHandle | undefined;
 	let modelLoad: AbortController | undefined;
+	let resumeLoad: AbortController | undefined;
+	let resumeOverlay: OverlayHandle | undefined;
+	let next: { session: CloudSession; chat: CloudChat } | undefined;
 	let selectedModel = CLOUD_AUTO_MODEL;
 	let approvalBeforeYolo: string | undefined;
 	let shellMode = false;
@@ -233,6 +246,67 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		}
 	};
 
+	const resumeSession = async (active: CloudChat, value: string) => {
+		if (resumeLoad || resumeOverlay) return;
+		const load = new AbortController();
+		resumeLoad = load;
+		const signal = AbortSignal.any([load.signal, chatSignal]);
+		try {
+			if (!value) {
+				report("Loading GitHub cloud sessions…");
+				const sessions = (await github.listSessions(signal)).filter(({ id }) => id !== session.taskId);
+				signal.throwIfAborted();
+				if (sessions.length === 0)
+					throw new CloudError("No other cloud sessions found. Use /resume <task-id> to open one directly.");
+				const close = () => {
+					resumeOverlay?.hide();
+					resumeOverlay = undefined;
+				};
+				const menu = new SelectSubmenu(
+					"Resume Cloud Session",
+					"",
+					sessions.map(({ id, title, repository }) => ({
+						value: id,
+						label: safeText(title.replace(/\s+/gu, " ").trim()) || id,
+						description: repository ? `${repository} · ${id}` : id,
+					})),
+					"",
+					(id) => {
+						close();
+						void resumeSession(active, id);
+					},
+					() => {
+						close();
+						report(active.status());
+					},
+					undefined,
+					{ searchable: true, getTerminalRows: () => ui.terminal.rows },
+				);
+				resumeOverlay = ui.showOverlay(menu, { anchor: "bottom-center", width: "100%", maxHeight: "100%" });
+				report(active.status());
+				return;
+			}
+			const link = /^https:\/\/github\.com\/copilot\/tasks\/([\w-]+)\/?$/u.exec(value);
+			const taskId = cloudId(link?.[1] ?? value);
+			if (!taskId) throw new CloudError("Use /resume <task-id> or paste a GitHub Copilot task link.");
+			if (taskId === session.taskId) throw new CloudError("This cloud session is already open.");
+			report("Connecting to the selected cloud session…");
+			const target = await github.resume(taskId, signal);
+			const targetChat = await CloudChat.open(github, target, { create: false, progress: report }, signal);
+			if (signal.aborted || chat !== active) {
+				targetChat.close();
+				return;
+			}
+			next = { session: target, chat: targetChat };
+			active.close();
+		} catch (error) {
+			if (!signal.aborted)
+				report(error instanceof CloudError ? error.message : "Could not resume the cloud session.", "error");
+		} finally {
+			if (resumeLoad === load) resumeLoad = undefined;
+		}
+	};
+
 	const openReport = (
 		title: string,
 		load: (signal: AbortSignal) => string | Promise<string>,
@@ -262,7 +336,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	};
 	const copyReply = async (active: CloudChat) => {
 		for (const turn of [...active.turns.values()].reverse()) {
-			const text = safeText([...turn.parts.values()].join("\n\n")).trim();
+			const text = safeText(
+				[...turn.parts.values()].flatMap((part) => (part.kind === "markdown" ? [part.text] : [])).join("\n\n"),
+			).trim();
 			if (!text) continue;
 			const revision = statusRevision;
 			try {
@@ -285,6 +361,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 			["app.exit", "Disconnect when editor is empty"],
 			["app.model.select", "Open model selector"],
 			["app.message.copy", "Copy the last agent message"],
+			["app.tools.expand", "Toggle tool output"],
 		];
 		openReport("Cloud Keyboard Shortcuts", () =>
 			hotkeys
@@ -377,17 +454,18 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 			},
 		},
 		{ name: "retry", description: "Retry the last failed cloud turn", run: (active) => active.retry(selectedModel) },
+		{ name: "resume", argumentHint: "[task-id]", run: (active, value) => void resumeSession(active, value) },
 		{
 			name: "session",
 			run: (active) =>
 				openReport("Cloud Session", () =>
 					[
 						`Name: ${active.title || "Untitled"}`,
-						repo && `Repository: ${repo}`,
+						sessionRepo && `Repository: ${sessionRepo}`,
 						`Task: ${session.taskId}`,
-						taskUrl,
+						taskUrl(),
 						`Loaded turns: ${active.turns.size}`,
-						`Resume with ${resumeCommand}`,
+						`Resume with ${resumeCommand()}`,
 					]
 						.filter(Boolean)
 						.join("\n"),
@@ -436,6 +514,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		updateComposerPrompt(editor, shellMode, chat?.mode === "plan");
 	};
 	editor.onAction("app.model.select", () => void chooseModel());
+	editor.onAction("app.tools.expand", () => transcript.toggleExpanded());
 	editor.onAction("app.message.copy", () => {
 		if (chat) void copyReply(chat);
 	});
@@ -444,6 +523,8 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		if (!prompt) return;
 		try {
 			if (!chat) throw new CloudError("Wait for the cloud session to connect.");
+			if ((resumeLoad || next) && prompt !== "/exit")
+				throw new CloudError("Wait for the cloud session or use Escape to cancel.");
 			const match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/u.exec(prompt);
 			if (match) {
 				const [, name, value = ""] = match;
@@ -469,6 +550,11 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	});
 	editor.onCtrlD = () => controller.abort();
 	editor.onEscape = () => {
+		if (resumeLoad) {
+			resumeLoad.abort();
+			report(chat?.status() ?? "");
+			return;
+		}
 		try {
 			chat?.cancel();
 		} catch {
@@ -489,17 +575,28 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		let failures = 0;
 		while (!chatSignal.aborted) {
 			try {
-				const active = await CloudChat.open(
-					github,
-					session,
-					{
-						create: first && !options.resume,
-						repo,
-						credentials: first ? credentials : undefined,
-						progress: report,
-					},
-					chatSignal,
-				);
+				if (next) {
+					session = next.session;
+					sessionRepo = session.repository;
+					selectedModel = CLOUD_AUTO_MODEL;
+					approvalBeforeYolo = undefined;
+					editor.setText("");
+					heading.invalidate();
+				}
+				const active =
+					next?.chat ??
+					(await CloudChat.open(
+						github,
+						session,
+						{
+							create: first && !options.resume,
+							repo: sessionRepo,
+							credentials: first ? credentials : undefined,
+							progress: report,
+						},
+						chatSignal,
+					));
+				next = undefined;
 				chat = active;
 				if (first) themeController.apply();
 				first = false;
@@ -516,6 +613,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 				render(active);
 				await Promise.race([active.closed, stopped.promise]);
 				reportDialog?.abort();
+				resumeLoad?.abort();
+				resumeOverlay?.hide();
+				resumeOverlay = undefined;
 				modelLoad?.abort();
 				modelOverlay?.hide();
 				modelOverlay = undefined;
@@ -531,7 +631,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 				if (chatSignal.aborted) return;
 				if (first || ++failures >= 3) throw error;
 			}
-			if (!chatSignal.aborted) {
+			if (!chatSignal.aborted && !next) {
 				report("Disconnected. Reopening the cloud session…");
 				await delay(1000 * (failures + 1), undefined, { signal: chatSignal });
 			}
@@ -540,6 +640,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		if (!chatSignal.aborted) throw error;
 	} finally {
 		controller.abort();
+		next?.chat.close();
 		chat?.close();
 		stopWorking();
 		transcript.clear();

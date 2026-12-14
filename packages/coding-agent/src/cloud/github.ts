@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { isGitHubRepository } from "./repository.ts";
 
 const cloudApi = "https://api.githubcopilot.com/agents";
 
@@ -31,6 +32,12 @@ export interface CloudSession {
 	environmentId: string;
 	sessionId: string;
 	sessionUri: string;
+	repository?: string;
+}
+
+function taskRepository(task: JsonObject): string | undefined {
+	const repository = string(object(task.repository).full_name);
+	return isGitHubRepository(repository) ? repository : undefined;
 }
 
 function creditCount(value: unknown): number | undefined {
@@ -86,6 +93,7 @@ function readSession(task: JsonObject): CloudSession {
 				environmentId,
 				sessionId,
 				sessionUri: /^ahp-session:\/[\w-]+$/u.test(resource) ? resource : `ahp-session:/${sessionId}`,
+				repository: taskRepository(task),
 			};
 		}
 	}
@@ -175,6 +183,33 @@ export class GitHubCloud {
 		const session = readSession(data);
 		if (taskId !== session.taskId) throw new CloudError("GitHub returned a different cloud session.");
 		return session;
+	}
+
+	async listSessions(signal: AbortSignal): Promise<{ id: string; title: string; repository?: string }[]> {
+		const pages = await Promise.all(
+			["type=chat", "with_repo=true&include_environment_kinds=managed-sandbox"].map((filter) =>
+				this.#request("Cloud session list", `${cloudApi}/tasks?per_page=100&${filter}`, signal),
+			),
+		);
+		const tasks = pages.flatMap(({ data }) => records(data.tasks));
+		const sessions = new Map<string, { id: string; title: string; repository?: string; updated: number }>();
+		for (const task of tasks) {
+			const id = cloudId(task.id);
+			if (
+				!id ||
+				task.archived_at ||
+				task.remote_steerable !== true ||
+				object(task.current_environment).kind !== "managed-sandbox"
+			)
+				continue;
+			sessions.set(id, {
+				id,
+				title: string(task.name),
+				repository: taskRepository(task),
+				updated: Date.parse(string(task.updated_at)) || 0,
+			});
+		}
+		return [...sessions.values()].sort((a, b) => b.updated - a.updated);
 	}
 
 	async accountCredits(signal: AbortSignal): Promise<{ used?: number; limit?: number }> {

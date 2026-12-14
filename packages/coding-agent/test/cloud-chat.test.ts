@@ -209,6 +209,24 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 		expect(chat.activeTurnId).toBe(retry.turnId);
 		expect(chat.turns.size).toBe(oldSize);
 		expect(chat.turns.get(retry.turnId)?.errorMessage).toBeUndefined();
+		const toolEvent = (serverSeq: number, action: JsonObject) =>
+			relay.onAction?.({ channel, serverSeq, action: { turnId: retry.turnId, toolCallId: "inspect", ...action } });
+		toolEvent(21, { type: "chat/responsePart", part: { kind: "markdown", id: "before", content: "Checking" } });
+		toolEvent(22, { type: "chat/toolCallStart", toolName: "view", displayName: "Read files" });
+		toolEvent(23, { type: "chat/toolCallDelta", content: '{"path":' });
+		toolEvent(24, { type: "chat/toolCallDelta", content: '"README.md"}' });
+		const parts = chat.turns.get(retry.turnId)?.parts;
+		expect(parts?.get("inspect")).toMatchObject({ input: '{"path":"README.md"}', status: "streaming" });
+		toolEvent(25, { type: "chat/toolCallReady", confirmed: "not-needed", toolInput: '{"path":"README.md"}' });
+		toolEvent(26, { type: "chat/toolCallContentChanged", content: [{ type: "text", text: "Reading" }] });
+		expect(parts?.get("inspect")).toMatchObject({ output: "Reading", status: "running" });
+		toolEvent(27, { type: "chat/toolCallComplete", result: { success: false, error: { message: "Read failed" } } });
+		toolEvent(28, {
+			type: "chat/responsePart",
+			part: { kind: "markdown", id: "after", content: "Couldn't read it" },
+		});
+		expect([...(parts?.keys() ?? [])]).toEqual(["before", "inspect", "after"]);
+		expect(parts?.get("inspect")).toMatchObject({ status: "completed", output: "Read failed", isError: true });
 
 		expect(chat.title).toBe("Initial cloud title");
 		chat.setTitle("Renamed cloud session");
