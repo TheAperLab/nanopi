@@ -10,7 +10,7 @@
  * Compaction stays synchronous and untouched. Nothing here changes a trigger threshold.
  */
 
-import type { ModuleApi, ModuleCommandContext } from "../../core/modules/types.ts";
+import type { ModuleApi, ModuleCommandContext, ModuleContext } from "../../core/modules/types.ts";
 import { LEDGER_SECTION_NAME, readLedger, renderLedgerSection } from "./ledger.ts";
 import { formatLedgerItems, isLedgerAddCommand } from "./prompt.ts";
 import { type RecallStats, readRecallStats, watchRecall } from "./recall-observability.ts";
@@ -33,10 +33,17 @@ export default function contextLedger(pi: ModuleApi): void {
 	});
 
 	// Persist an aggregate only when it changes: recall is rare, and one entry per call
-	// would grow the session for no benefit.
-	let lastSignature = "";
-	const persist = (stats: RecallStats): void => {
-		const signature = `${stats.calls}/${stats.successes}/${stats.failures}/${stats.tokens}/${stats.refs}`;
+	// would grow the session for no benefit. Seed the baseline from the on-disk aggregate on the
+	// first event so a reload resumes the rolled-up counters instead of overwriting them with a
+	// near-zero value.
+	const statsSignature = (stats: RecallStats): string =>
+		`${stats.calls}/${stats.successes}/${stats.failures}/${stats.tokens}/${stats.refs}`;
+	let lastSignature: string | undefined;
+	const persist = (stats: RecallStats, ctx: ModuleContext): void => {
+		if (lastSignature === undefined) {
+			lastSignature = statsSignature(readRecallStats(ctx.sessionManager.getEntries()));
+		}
+		const signature = statsSignature(stats);
 		if (signature === lastSignature) return;
 		lastSignature = signature;
 		pi.appendEntry("context-recall-observability", stats);

@@ -103,7 +103,7 @@ describe("session ledger", () => {
 type StartHandler = (event: ToolExecutionStartEvent, ctx: ModuleContext) => void;
 type EndHandler = (event: ToolExecutionEndEvent, ctx: ModuleContext) => void;
 
-function fakeWatchSurface() {
+function fakeWatchSurface(persistedEntries: readonly SessionEntry[] = []) {
 	let startHandler: StartHandler | undefined;
 	let endHandler: EndHandler | undefined;
 	const on = (event: string, handler: StartHandler | EndHandler): (() => void) => {
@@ -112,10 +112,11 @@ function fakeWatchSurface() {
 		return () => {};
 	};
 	const pi = { on } as unknown as Parameters<typeof watchRecall>[0];
+	const ctx = { sessionManager: { getEntries: () => persistedEntries } } as unknown as ModuleContext;
 	return {
 		pi,
-		emitStart: (event: ToolExecutionStartEvent) => startHandler?.(event, {} as ModuleContext),
-		emitEnd: (event: ToolExecutionEndEvent) => endHandler?.(event, {} as ModuleContext),
+		emitStart: (event: ToolExecutionStartEvent) => startHandler?.(event, ctx),
+		emitEnd: (event: ToolExecutionEndEvent) => endHandler?.(event, ctx),
 	};
 }
 
@@ -205,6 +206,54 @@ describe("recall observability", () => {
 		] as unknown as SessionEntry[];
 		deepStrictEqual(readRecallStats(entries), newer);
 		deepStrictEqual(readRecallStats([messageEntry("m")]), emptyStats());
+	});
+
+	it("resumes counters from the persisted aggregate after a reload", () => {
+		// A factory re-run starts with empty in-memory stats; the first event must accumulate on
+		// top of the newest on-disk snapshot rather than overwriting it with a near-zero value.
+		const persisted: RecallStats = {
+			calls: 7,
+			successes: 5,
+			failures: 2,
+			refs: 7,
+			recentRefs: ["E1", "E2"],
+			tokens: 320,
+		};
+		const entries = [
+			{
+				type: "custom",
+				customType: RECALL_OBS_CUSTOM_TYPE,
+				data: persisted,
+				id: "o1",
+				parentId: null,
+				timestamp: "t1",
+			},
+		] as unknown as SessionEntry[];
+		const surface = fakeWatchSurface(entries);
+		let final: RecallStats | undefined;
+		watchRecall(surface.pi, (stats) => (final = { ...stats, recentRefs: [...stats.recentRefs] }));
+
+		surface.emitStart({
+			type: "tool_execution_start",
+			toolCallId: "c1",
+			toolName: "recall_context",
+			args: { ref: "E3" },
+		});
+		surface.emitEnd({
+			type: "tool_execution_end",
+			toolCallId: "c1",
+			toolName: "recall_context",
+			result: resultWith("restored text"),
+			isError: false,
+		});
+
+		ok(final, "a snapshot should be persisted");
+		strictEqual(final!.calls, 8, "calls continue from the persisted total, not from zero");
+		strictEqual(final!.successes, 6);
+		strictEqual(final!.failures, 2);
+		strictEqual(final!.refs, 8);
+		deepStrictEqual(final!.recentRefs, ["E1", "E2", "E3"]);
+		ok(final!.tokens > 320, "tokens accumulate on top of the restored total");
 	});
 });
 

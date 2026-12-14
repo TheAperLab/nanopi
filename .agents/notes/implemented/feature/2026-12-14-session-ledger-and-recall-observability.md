@@ -38,10 +38,14 @@ decides what is durable; automatic extraction was explicitly rejected (see Alter
 
 Recall observability: the module observes `tool_execution_start/end` for `recall_context` and
 records a `{ calls, successes, failures, refs, recentRefs, tokens }` aggregate as a
-`custom` entry `context-recall-observability`, persisted only when the signature changes.
-Nested calls (`parentToolCallId`) are ignored so a recall issued by another tool is not counted
-as a model decision. `/ledger recall` prints the counters; with `NANOPI_DEBUG=1` each event is
-logged to stderr. This is a read-only observer: it never alters tool arguments or results.
+`custom` entry `context-recall-observability`, persisted only when the signature changes. On the
+first observed event the watcher seeds its in-memory counters from the newest on-disk aggregate
+(`readRecallStats(ctx.sessionManager.getEntries())`), and `lastSignature` is initialised from the
+same snapshot, so the module factory re-running on reload/resume continues the roll-up instead
+of overwriting it with a near-zero value. Nested calls (`parentToolCallId`) are ignored so a
+recall issued by another tool is not counted as a model decision. `/ledger recall` prints the
+counters; with `NANOPI_DEBUG=1` each event is logged to stderr. This is a read-only observer: it
+never alters tool arguments or results.
 
 ## Alternatives considered
 
@@ -69,6 +73,9 @@ logged to stderr. This is a read-only observer: it never alters tool arguments o
   rewriting the whole prompt.
 - Observability writes one aggregate custom entry per distinct counter state (bounded by recall
   calls, which are rare), not one per call. It never enters the summary or recall index.
+- Reload safety costs one `getEntries()` copy on the first event only (guarded by a `seeded` flag),
+  not per call. The baseline comes from the newest on-disk aggregate, so no redundant write is
+  emitted when the first event merely reproduces that state.
 - The compaction and recall modules have zero diff this round; all behavior is additive through
   the module system's event and command surfaces.
 - The `context_ledger` section name is a reserved prompt section key. A user prompt that sets
@@ -79,5 +86,7 @@ logged to stderr. This is a read-only observer: it never alters tool arguments o
 
 `packages/coding-agent/test/context-ledger.test.ts` covers ledger folding (including malformed
 entries and corrections), budget-aware rendering, `/ledger add` parsing, recall counters with
-success/failure/nested-call cases, newest-stats selection, and an integration test that asserts
-the `context_ledger` section reaches the provider request and survives a compaction rewrite.
+success/failure/nested-call cases, newest-stats selection, a reload regression that seeds
+persisted stats and asserts the next call continues the totals (not restarts at one), and an
+integration test that asserts the `context_ledger` section reaches the provider request and
+survives a compaction rewrite.

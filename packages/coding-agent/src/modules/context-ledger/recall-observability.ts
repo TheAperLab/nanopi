@@ -97,9 +97,18 @@ export function watchRecall(
 ): () => void {
 	const active = new Map<string, string>();
 	let stats = emptyStats();
+	let seeded = false;
+	// The module factory re-runs on reload/session switch, so in-memory counters start at zero.
+	// Seed them once from the newest on-disk aggregate before counting the first event.
+	const seed = (ctx: ModuleContext): void => {
+		if (seeded) return;
+		seeded = true;
+		stats = readRecallStats(ctx.sessionManager.getEntries());
+	};
 
 	const onStart = (event: ToolExecutionStartEvent, ctx: ModuleContext): void => {
 		if (event.toolName !== RECALL_TOOL_NAME || event.parentToolCallId) return;
+		seed(ctx);
 		const ref = refOf(event.args);
 		active.set(event.toolCallId, ref);
 		stats = {
@@ -114,6 +123,7 @@ export function watchRecall(
 
 	const onEnd = (event: ToolExecutionEndEvent, ctx: ModuleContext): void => {
 		if (event.toolName !== RECALL_TOOL_NAME || event.parentToolCallId) return;
+		seed(ctx);
 		const ref = active.get(event.toolCallId) ?? "";
 		active.delete(event.toolCallId);
 		if (event.isError) {
