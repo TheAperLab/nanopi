@@ -108,6 +108,11 @@ export class BashExecutionComponent extends Container {
 		this.updateDisplay();
 	}
 
+	setOutput(output: string): void {
+		this.outputLines = [];
+		this.appendOutput(output);
+	}
+
 	setComplete(
 		exitCode: number | undefined,
 		cancelled: boolean,

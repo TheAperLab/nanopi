@@ -7,11 +7,14 @@
 - `pi.getAllTools()` now reports each tool's `outputSchema`
 - Added experimental `nanopi cloud` for GitHub-hosted Copilot chat with streaming and session resume.
 - Added remote shell commands, model selection, Plan mode, and tool approval controls to `nanopi cloud`.
+- Added `/copy`, `/hotkeys`, `/name`, `/retry`, `/session`, and `/status` to cloud chat.
 
 ### Fixed
 
+- Fixed Cloud model selection and Auto recovery. Hosted turn errors now display GitHub's error type and message in the shared interactive transcript.
 - Fixed the cache miss notice blaming a model switch after cache warming on providers whose returned model ID differs from the configured one (e.g. GitHub Copilot `claude-opus-5.5` served as `claude-opus-5-5`)
 - Retargeted the cache-warmer fixture to a current OpenAI model ID so the test survives catalog rotation ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))
+- Fixed cloud `/usage` to show the account's billing-cycle AI credits when GitHub reports them in the chat quota.
 
 ### Removed
 

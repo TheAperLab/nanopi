@@ -61,10 +61,7 @@ describe("GitHub cloud credentials", () => {
 			}),
 		);
 		vi.stubGlobal("fetch", fetch);
-		await expect(github.listModels(signal)).resolves.toEqual([
-			{ id: "picker", name: "Picker" },
-			...(showPicker ? [] : [{ id: "hidden", name: "Enabled" }]),
-		]);
+		await expect(github.listModels(signal)).resolves.toEqual(showPicker ? [{ id: "picker", name: "Picker" }] : []);
 		expect(fetch).toHaveBeenCalledExactlyOnceWith(
 			"https://api.githubcopilot.com/models",
 			expect.objectContaining({
@@ -281,6 +278,35 @@ machine github.com login account password "${fakeEnv}" # comment`),
 		const client = new GitHubCloud(fakeGh);
 		await expect(client.accountCredits(signal)).resolves.toEqual({ used: 32.5, limit: 100 });
 		await expect(client.sessionCredits(cloudSession, signal)).resolves.toEqual({ used: 1.25 });
+	});
+
+	it.each([
+		{ credits_used: 0, entitlement: 0, unlimited: false },
+		{ credits_used: 0 },
+		{ credits_used: 0, entitlement: 0, has_quota: false },
+		{ credits_used: 20, entitlement: 200, token_based_billing: false },
+	])("uses the chat credit balance when the premium bucket is inactive (%j)", async (premium) => {
+		const fetch = vi.fn().mockResolvedValue(
+			Response.json({
+				token_based_billing: true,
+				quota_snapshots: {
+					chat: { credits_used: "5.6", entitlement: 200, has_quota: true },
+					premium_interactions: premium,
+				},
+			}),
+		);
+		vi.stubGlobal("fetch", fetch);
+		await expect(new GitHubCloud(fakeGh).accountCredits(signal)).resolves.toEqual({ used: 5.6, limit: 200 });
+	});
+
+	it("does not label legacy request quotas as AI credits", async () => {
+		const fetch = vi.fn().mockResolvedValue(
+			Response.json({
+				quota_snapshots: { chat: { credits_used: 4, entitlement: 200, token_based_billing: false } },
+			}),
+		);
+		vi.stubGlobal("fetch", fetch);
+		await expect(new GitHubCloud(fakeGh).accountCredits(signal)).resolves.toEqual({});
 	});
 
 	it("counts only the latest credit report for each turn in the selected cloud session", async () => {

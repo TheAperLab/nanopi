@@ -14,6 +14,7 @@ import { AhpError, CloudRelay } from "./relay.ts";
 import { githubRepositoryFromRemote } from "./repository.ts";
 
 const root = "ahp-root://";
+export const CLOUD_AUTO_MODEL = "auto";
 
 function snapshot(result: JsonObject): JsonObject {
 	return object(result.snapshot);
@@ -21,6 +22,17 @@ function snapshot(result: JsonObject): JsonObject {
 
 function displayText(value: unknown): string {
 	return string(value) || string(object(value).markdown);
+}
+
+function turnError(part: JsonObject): { message: string; detail: string } {
+	const error = object(part.error);
+	const message = displayText(error.message) || displayText(part.message) || "GitHub did not provide error details.";
+	const labels = new Set<string>();
+	for (const value of [error.code ?? part.code, error.errorType, error.status ?? part.status]) {
+		if (typeof value === "number" && Number.isSafeInteger(value)) labels.add(String(value));
+		else if (typeof value === "string" && /^[\w.-]{1,80}$/u.test(value)) labels.add(value);
+	}
+	return { message, detail: labels.size ? `[${[...labels].join(", ")}] ${message}` : message };
 }
 
 function workspacePath(path: string): string {
@@ -69,11 +81,17 @@ async function prepareRepository(relay: CloudRelay, repo: string, signal: AbortS
 	throw new CloudError("GitHub did not finish checking out the repository in the sandbox.");
 }
 
-interface CloudTurn {
+export interface CloudTurn {
 	id: string;
 	prompt: string;
 	parts: Map<string, string>;
-	status?: string;
+	shellOutput?: string;
+	shellExitCode?: number;
+	stopReason?: "error" | "aborted";
+	errorMessage?: string;
+	resumable?: boolean;
+	modelUnavailable?: boolean;
+	model?: string;
 }
 
 interface PendingApproval {
@@ -95,10 +113,12 @@ export class CloudChat {
 	#configValues: JsonObject;
 	#configChange?: { key: string; value: string; clientSeq: number; timeout: ReturnType<typeof setTimeout> };
 	#sessionSeq: number;
+	#title: string;
 	#active = "";
 	#serverSeq = -1;
 	#status = "";
 	onChange?: () => void;
+	onModelUnavailable?: (model: string) => void;
 
 	private constructor(
 		relay: CloudRelay,
@@ -112,7 +132,9 @@ export class CloudChat {
 		this.#clientId = session.clientId;
 		this.supportsShell = session.supportsShell;
 		this.#sessionSeq = typeof session.snapshot.fromSeq === "number" ? session.snapshot.fromSeq : -1;
-		const config = object(object(session.snapshot.state).config);
+		const sessionState = object(session.snapshot.state);
+		this.#title = string(sessionState.title) || string(object(sessionState.summary).title);
+		const config = object(sessionState.config);
 		this.#configProperties = object(object(config.schema).properties);
 		this.#configValues = object(config.values);
 		this.#serverSeq = typeof state.fromSeq === "number" ? state.fromSeq : -1;
@@ -160,10 +182,7 @@ export class CloudChat {
 			const buffered: JsonObject[] = [];
 			let channel = "";
 			relay.onAction = (event) => {
-				if (
-					(channel && event.channel === channel) ||
-					(event.channel === session.sessionUri && object(event.action).type === "session/configChanged")
-				) {
+				if ((channel && event.channel === channel) || event.channel === session.sessionUri) {
 					buffered.push(event);
 				}
 			};
@@ -231,6 +250,40 @@ export class CloudChat {
 		return Boolean(this.#active);
 	}
 
+	get activeTurnId(): string {
+		return this.#active;
+	}
+
+	get turns(): ReadonlyMap<string, CloudTurn> {
+		return this.#turns;
+	}
+
+	get title(): string {
+		return this.#title;
+	}
+
+	setTitle(title: string): void {
+		this.#relay.dispatch(this.#sessionChannel, { type: "session/titleChanged", title });
+		this.#status = "Waiting for GitHub to confirm the cloud session name…";
+		this.onChange?.();
+	}
+
+	async listModels(github: GitHubCloud, signal: AbortSignal): Promise<{ id: string; name: string }[]> {
+		try {
+			const { state } = snapshot(await this.#relay.request("subscribe", { channel: root }, signal));
+			const provider = records(object(state).agents).find((agent) => agent.provider === "copilot");
+			const models = records(provider?.models).flatMap((model) => {
+				const id = string(model.id);
+				return id && !/[\s\u0000-\u001f\u007f-\u009f]/u.test(id) ? [{ id, name: string(model.name) || id }] : [];
+			});
+			if (models.length) return models;
+		} catch (error) {
+			signal.throwIfAborted();
+			if (!(error instanceof CloudError)) throw error;
+		}
+		return github.listModels(signal);
+	}
+
 	get mode(): string {
 		return string(this.#configValues.mode);
 	}
@@ -284,16 +337,6 @@ export class CloudChat {
 		this.onChange?.();
 	}
 
-	transcript(): string {
-		return [...this.#turns.values()]
-			.map((turn) => {
-				const response = [...turn.parts.values()].join("");
-				const shell = this.supportsShell && turn.prompt.startsWith("!");
-				return `${shell ? "Shell" : "You"}\n${turn.prompt}${response ? `\n\n${shell ? "Output" : "Copilot"}\n${response}` : ""}${turn.status ? `\n${turn.status}` : ""}`;
-			})
-			.join("\n\n");
-	}
-
 	status(): string {
 		const approvals = [...this.#approvals.values()];
 		if (approvals.length) {
@@ -301,10 +344,10 @@ export class CloudChat {
 			const choices = approval.options.map((item, index) => `${index + 1}. ${displayText(item.label)}`);
 			return `${approval.message}\n${choices.length ? `${choices.join("\n")}\nUse /approve <number> or /deny.` : "Use /approve or /deny."}`;
 		}
-		return this.#status || (this.busy ? "Copilot is working…" : "Enter a message. Use /exit to disconnect.");
+		return this.#status || (this.busy ? "Working…" : "");
 	}
 
-	send(prompt: string, model?: string): void {
+	send(prompt: string, model = CLOUD_AUTO_MODEL): void {
 		if (this.busy) throw new CloudError("Wait for the current reply or use Escape to cancel it.");
 		if (this.#configChange) throw new CloudError("Wait for GitHub to confirm the cloud setting.");
 		const shell = prompt.startsWith("!");
@@ -315,11 +358,27 @@ export class CloudChat {
 			type: "chat/turnStarted",
 			turnId: id,
 			startedAt: new Date().toISOString(),
-			message: { text: prompt, origin: { kind: "user" }, ...(model && !shell ? { model: { id: model } } : {}) },
+			message: { text: prompt, origin: { kind: "user" }, ...(!shell ? { model: { id: model } } : {}) },
 		});
 		this.#active = id;
 		this.#status = "";
-		this.#turns.set(id, { id, prompt, parts: new Map() });
+		this.#turns.set(id, { id, prompt, parts: new Map(), model: shell ? undefined : model });
+		this.onChange?.();
+	}
+
+	retry(model: string): void {
+		if (this.busy) throw new CloudError("Wait for the current reply or use Escape to cancel it.");
+		if (this.#configChange) throw new CloudError("Wait for GitHub to confirm the cloud setting.");
+		const last = [...this.#turns.values()].at(-1);
+		if (last?.stopReason !== "error") throw new CloudError("The latest cloud turn did not fail.");
+		if (last.modelUnavailable) {
+			this.send(last.prompt, model);
+			return;
+		}
+		if (!last.resumable) throw new CloudError("GitHub did not mark the failed turn as resumable.");
+		this.#relay.dispatch(this.#channel, { type: "chat/turnResume", turnId: last.id });
+		this.#active = last.id;
+		this.#status = "Waiting for GitHub to resume the turn…";
 		this.onChange?.();
 	}
 
@@ -350,13 +409,28 @@ export class CloudChat {
 	#loadTurn(raw: JsonObject): void {
 		const id = string(raw.id);
 		if (!id) return;
-		const turn: CloudTurn = { id, prompt: string(object(raw.message).text), parts: new Map() };
-		for (const part of records(raw.responseParts)) {
+		const message = object(raw.message);
+		const turn: CloudTurn = {
+			id,
+			prompt: string(message.text),
+			parts: new Map(),
+			model: string(object(message.model).id),
+		};
+		if (raw.state === "cancelled") turn.stopReason = "aborted";
+		const parts = records(raw.responseParts);
+		for (const part of parts) {
 			if (part.kind === "markdown" && typeof part.id === "string") turn.parts.set(part.id, string(part.content));
-			if (part.kind === "error") turn.status = "The cloud turn failed.";
+			if (
+				part.kind === "error" &&
+				id !== this.#active &&
+				(raw.state === "error" || (raw.state === undefined && part === parts.at(-1)))
+			) {
+				this.#recordError(turn, part);
+				if (part !== parts.at(-1)) turn.resumable = false;
+			}
 			if (part.kind === "toolCall") {
 				const call = object(part.toolCall);
-				this.#shellOutput(turn, call.toolCallId, call.content ?? object(call.result).content);
+				this.#shellOutput(turn, call.content ?? object(call.result).content);
 				if (
 					id === this.#active &&
 					(call.status === "pending-confirmation" || call.status === "pending-result-confirmation")
@@ -368,21 +442,27 @@ export class CloudChat {
 		this.#turns.set(id, turn);
 	}
 
-	#shellOutput(turn: CloudTurn | undefined, toolCallId: unknown, content: unknown): void {
-		if (!this.supportsShell || !turn?.prompt.startsWith("!") || typeof toolCallId !== "string") return;
+	#recordError(turn: CloudTurn, part: JsonObject): void {
+		const failure = turnError(part);
+		turn.stopReason = "error";
+		turn.errorMessage = failure.detail;
+		turn.resumable = part.resumable === true;
+		const unavailable = /(?:^|: )Model "([^"]+)" is not available[.!]?$/u.exec(failure.message)?.[1];
+		turn.modelUnavailable = Boolean(unavailable && unavailable === turn.model && unavailable !== CLOUD_AUTO_MODEL);
+	}
+
+	#shellOutput(turn: CloudTurn | undefined, content: unknown): void {
+		if (!this.supportsShell || !turn?.prompt.startsWith("!")) return;
 		const lines = records(content)
 			.flatMap((item) => {
 				if (item.type === "text") return [string(item.text)];
 				if (item.type !== "terminal") return [];
 				const result = object(item.result);
-				return [
-					string(result.preview),
-					...(result.truncated === true ? ["[Output truncated by GitHub]"] : []),
-					...(typeof result.exitCode === "number" ? [`Exit code: ${result.exitCode}`] : []),
-				];
+				if (typeof result.exitCode === "number") turn.shellExitCode = result.exitCode;
+				return [string(result.preview), ...(result.truncated === true ? ["[Output truncated by GitHub]"] : [])];
 			})
 			.filter(Boolean);
-		if (lines.length) turn.parts.set(toolCallId, lines.join("\n"));
+		if (lines.length) turn.shellOutput = lines.join("\n");
 	}
 
 	#rememberApproval(action: JsonObject, result: boolean): void {
@@ -398,13 +478,23 @@ export class CloudChat {
 	#apply(event: JsonObject): void {
 		if (event.channel === this.#sessionChannel) {
 			const action = object(event.action);
-			if (action.type !== "session/configChanged") return;
+			if (action.type !== "session/configChanged" && action.type !== "session/titleChanged") return;
 			if (typeof event.serverSeq === "number") {
 				if (event.serverSeq <= this.#sessionSeq) return;
 				this.#sessionSeq = event.serverSeq;
 			}
-			const pending = this.#configChange;
 			const origin = object(event.origin);
+			if (action.type === "session/titleChanged") {
+				if (!event.rejectionReason) this.#title = string(action.title);
+				if (origin.clientId === this.#clientId) {
+					this.#status = event.rejectionReason
+						? `GitHub rejected the cloud session name: ${string(event.rejectionReason)}`
+						: `Cloud session named ${this.#title}.`;
+				}
+				this.onChange?.();
+				return;
+			}
+			const pending = this.#configChange;
 			const ours = pending && origin.clientId === this.#clientId && origin.clientSeq === pending.clientSeq;
 			const patch = object(action.config);
 			if (!event.rejectionReason) {
@@ -413,7 +503,9 @@ export class CloudChat {
 			if (pending && (ours || (!event.rejectionReason && patch[pending.key] === pending.value))) {
 				clearTimeout(pending.timeout);
 				this.#configChange = undefined;
-				this.#status = event.rejectionReason ? "GitHub rejected the cloud setting change." : "";
+				this.#status = event.rejectionReason
+					? `GitHub rejected the cloud setting change: ${string(event.rejectionReason)}`
+					: "";
 			}
 			this.onChange?.();
 			return;
@@ -428,9 +520,14 @@ export class CloudChat {
 		const turn = this.#turns.get(turnId);
 		if (event.rejectionReason) {
 			if (turn && action.type === "chat/turnStarted") {
-				turn.status = "The cloud agent did not accept this message.";
+				turn.stopReason = "error";
+				turn.errorMessage = string(event.rejectionReason) || "The cloud agent did not accept this message.";
+				this.#turns.set(turnId, { ...turn });
 				if (turnId === this.#active) this.#active = "";
-			} else this.#status = "The cloud agent did not accept this action.";
+			} else {
+				if (action.type === "chat/turnResume" && turnId === this.#active) this.#active = "";
+				this.#status = string(event.rejectionReason) || "The cloud agent did not accept this action.";
+			}
 			this.onChange?.();
 			return;
 		}
@@ -439,8 +536,24 @@ export class CloudChat {
 				if (!turnId) return;
 				this.#active = turnId;
 				this.#status = "";
-				if (!turn)
-					this.#turns.set(turnId, { id: turnId, prompt: string(object(action.message).text), parts: new Map() });
+				if (!turn) {
+					const message = object(action.message);
+					this.#turns.set(turnId, {
+						id: turnId,
+						prompt: string(message.text),
+						parts: new Map(),
+						model: string(object(message.model).id),
+					});
+				}
+				break;
+			case "chat/turnResume":
+				if (!turn) return;
+				this.#active = turnId;
+				this.#status = "";
+				turn.stopReason = undefined;
+				turn.errorMessage = undefined;
+				turn.resumable = undefined;
+				turn.modelUnavailable = undefined;
 				break;
 			case "chat/responsePart": {
 				const part = object(action.part);
@@ -456,7 +569,7 @@ export class CloudChat {
 				if (!action.confirmed) this.#rememberApproval(action, false);
 				break;
 			case "chat/toolCallComplete":
-				this.#shellOutput(turn, action.toolCallId, object(action.result).content);
+				this.#shellOutput(turn, object(action.result).content);
 				if (action.requiresResultConfirmation) this.#rememberApproval(action, true);
 				else this.#approvals.delete(string(action.toolCallId));
 				break;
@@ -470,8 +583,12 @@ export class CloudChat {
 			case "chat/error":
 			case "chat/turnCancelled":
 			case "chat/turnComplete":
-				if (turn && action.type !== "chat/turnComplete")
-					turn.status = action.type === "chat/error" ? "The cloud turn failed." : "Cancelled.";
+				if (turn && action.type === "chat/error") {
+					this.#recordError(turn, object(action.part));
+					if (turn.modelUnavailable && turn.model) this.onModelUnavailable?.(turn.model);
+				} else if (turn && action.type === "chat/turnCancelled") {
+					turn.stopReason = "aborted";
+				}
 				if (turnId === this.#active) {
 					this.#active = "";
 					this.#status = "";
@@ -481,6 +598,7 @@ export class CloudChat {
 			default:
 				return;
 		}
+		if (turn) this.#turns.set(turnId, { ...turn });
 		this.onChange?.();
 	}
 }

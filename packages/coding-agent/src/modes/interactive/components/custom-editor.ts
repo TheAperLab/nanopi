@@ -8,12 +8,29 @@ import {
 	visibleWidth,
 } from "@nanopi/pi-tui";
 import type { AppKeybinding, KeybindingsManager } from "../../../core/keybindings.ts";
+import type { SettingsManager } from "../../../core/settings-manager.ts";
+import { getEditorTheme } from "../theme/theme.ts";
 import type { StatusIndicator } from "./status-indicator.ts";
 
 export type CustomEditorOptions = EditorOptions & {
 	/** Render working, compaction, summarization, and retry status in the editor's top border. */
 	embedWorkingStatus?: boolean;
 };
+
+export function createInteractiveComposer(
+	tui: TUI,
+	keybindings: KeybindingsManager,
+	settings: Pick<SettingsManager, "getEditorPaddingX" | "getAutocompleteMaxVisible">,
+): CustomEditor {
+	return new CustomEditor(tui, getEditorTheme(), keybindings, {
+		paddingX: settings.getEditorPaddingX(),
+		autocompleteMaxVisible: settings.getAutocompleteMaxVisible(),
+		autocompleteDirection: "above",
+		embedWorkingStatus: true,
+		style: "composer",
+		placeholder: "Type anything...",
+	});
+}
 
 /**
  * Custom editor that handles app-level keybindings for coding-agent.

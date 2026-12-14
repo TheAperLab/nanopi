@@ -2,6 +2,7 @@ import type * as Tui from "@nanopi/pi-tui";
 import { expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { runCloudCommand } from "../src/cli/cloud-command.ts";
+import type * as Chat from "../src/cloud/chat.ts";
 import * as repository from "../src/cloud/repository.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 
@@ -9,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	terminal: undefined as VirtualTerminal | undefined,
 	open: vi.fn(),
 	authenticate: vi.fn(),
+	copy: vi.fn(),
 }));
 
 vi.mock("@nanopi/pi-tui", async (original) => ({
@@ -23,13 +25,22 @@ vi.mock("@nanopi/pi-tui", async (original) => ({
 vi.mock("../src/cloud/github-auth.ts", () => ({
 	authenticateCloud: mocks.authenticate,
 }));
-vi.mock("../src/cloud/chat.ts", () => ({ CloudChat: { open: mocks.open } }));
+vi.mock("../src/utils/clipboard.ts", () => ({ copyToClipboard: mocks.copy }));
+vi.mock("../src/cloud/chat.ts", async (original) => ({
+	...(await original<typeof Chat>()),
+	CloudChat: { open: mocks.open },
+}));
 vi.mock("../src/core/settings-manager.ts", () => ({
 	SettingsManager: {
 		create: () => ({
 			getShowHardwareCursor: () => false,
 			getEditorPaddingX: () => 1,
 			getAutocompleteMaxVisible: () => 5,
+			getTerminalCapabilityOverrides: () => ({}),
+			getClearOnShrink: () => false,
+			getOutputPad: () => 1,
+			getCodeBlockIndent: () => "  ",
+			getHideThinkingBlock: () => false,
 		}),
 	},
 }));
@@ -37,10 +48,9 @@ vi.mock("../src/core/settings-manager.ts", () => ({
 it("mounts the cloud composer only on readiness and restores its draft on reconnection", async () => {
 	mocks.authenticate.mockResolvedValue({
 		github: {
-			redact: (text: string) => text,
+			redact: (text: string) => text.replaceAll("relay-secret", "[redacted]"),
 			accountCredits: async () => ({ used: 30.25, limit: 100 }),
 			sessionCredits: async () => ({ used: 1.5 }),
-			listModels: async () => [{ id: "model-1", name: "Test cloud model" }],
 		},
 		session: { taskId: "test-task" },
 	});
@@ -49,10 +59,29 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 	const chat = {
 		closed: closed.promise,
 		status: () => "Cloud conversation ready",
-		transcript: () => "",
+		turns: new Map<string, Chat.CloudTurn>([
+			[
+				"failed-turn",
+				{
+					id: "failed-turn",
+					prompt: "**Test prompt**",
+					parts: new Map([
+						["text", "**Partial reply**"],
+						["secret", "relay-secret"],
+					]),
+					stopReason: "error",
+					errorMessage: "[query] Model unavailable (relay-secret)",
+				},
+			],
+		]),
+		activeTurnId: "",
+		title: "Test hosted session",
 		close: vi.fn(),
 		cancel: vi.fn(),
 		send: vi.fn(),
+		listModels: async () => [{ id: "model-1", name: "Test cloud model" }],
+		onChange: undefined as (() => void) | undefined,
+		onModelUnavailable: undefined as ((model: string) => void) | undefined,
 		supportsShell: true,
 		mode: "interactive",
 		approvalMode: "assisted",
@@ -60,6 +89,8 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		approvalModes: ["assisted", "manual", "allow-all"],
 		setPlanMode: vi.fn(),
 		setApprovalMode: vi.fn(),
+		setTitle: vi.fn(),
+		retry: vi.fn(),
 	};
 	const initial = Promise.withResolvers<typeof chat>();
 	const reconnect = Promise.withResolvers<typeof chat>();
@@ -79,19 +110,28 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 			{ repo: "NixOS/nixpkgs", resume: undefined },
 			expect.any(AbortSignal),
 		);
-		expect(mocks.open).toHaveBeenCalledWith(
-			expect.anything(),
-			expect.anything(),
-			expect.objectContaining({ repo: "NixOS/nixpkgs" }),
-			expect.any(AbortSignal),
-		);
 		terminal.sendInput("/");
 		expect(await screen()).not.toMatch(/Type anything|Disconnect from the cloud session/u);
+		await vi.waitFor(() =>
+			expect(mocks.open).toHaveBeenCalledWith(
+				expect.anything(),
+				expect.anything(),
+				expect.objectContaining({ repo: "NixOS/nixpkgs" }),
+				expect.any(AbortSignal),
+			),
+		);
 
 		initial.resolve(chat);
 		await vi.waitFor(async () => expect(await screen()).toContain("Type anything..."));
+		const ready = await screen();
+		expect(ready).toContain("› Type anything...");
+		expect(ready).toContain("Test prompt");
+		expect(ready).toContain("Partial reply");
+		expect(ready).toContain("Error: [query] Model unavailable ([redacted])");
+		expect(ready).not.toMatch(/\*\*|relay-secret|^\s*You\s*$/mu);
 		terminal.sendInput("/");
 		await vi.waitFor(async () => {
+			expect(await screen()).toMatch(/\(\d+\/14\)/u);
 			expect(await screen()).toContain("Disconnect from the cloud session");
 			expect(await screen()).toContain("Approve the pending cloud tool");
 			expect(await screen()).toContain("Deny the pending cloud tool");
@@ -104,12 +144,47 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("\r");
 		await vi.waitFor(async () => {
 			expect(await screen()).toContain("GitHub Copilot AI Credits");
+			expect(await screen()).toContain("Account this cycle");
 			expect(await screen()).toContain("30.25 / 100 AI credits used");
+			expect(await screen()).toContain("This cloud session");
 			expect(await screen()).toContain("1.5 AI credits used");
 		});
 		expect(chat.send).not.toHaveBeenCalled();
 		terminal.sendInput("\x1b");
 		await vi.waitFor(async () => expect(await screen()).not.toContain("GitHub Copilot AI Credits"));
+		for (const [command, title, details] of [
+			["/session", "Cloud Session", ["Test hosted session", "NixOS/nixpkgs", "Loaded turns: 1"]],
+			[
+				"/status",
+				"Cloud Status",
+				["Model for the next message: Auto", "Permissions: assisted", "Account this cycle"],
+			],
+			["/hotkeys", "Cloud Keyboard Shortcuts", ["Open model selector", "Copy the last agent message"]],
+		] as const) {
+			terminal.sendInput(command);
+			terminal.sendInput("\r");
+			await vi.waitFor(async () => {
+				const view = await screen();
+				expect(view).toContain(title);
+				for (const detail of details) expect(view).toContain(detail);
+			});
+			terminal.sendInput("\x1b");
+			await vi.waitFor(async () => expect(await screen()).not.toContain(title));
+		}
+		terminal.sendInput("/copy");
+		terminal.sendInput("\r");
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("**Partial reply**\n\n[redacted]");
+		terminal.sendInput("/name Next cloud title");
+		terminal.sendInput("\r");
+		expect(chat.setTitle).toHaveBeenCalledExactlyOnceWith("Next cloud title");
+		terminal.sendInput("/retry");
+		terminal.sendInput("\r");
+		expect(chat.retry).toHaveBeenCalledExactlyOnceWith("auto");
+		terminal.sendInput("/compact");
+		terminal.sendInput("\r");
+		await vi.waitFor(async () => expect(await screen()).toContain("/compact is only available in local sessions."));
+		expect(chat.send).not.toHaveBeenCalled();
+		terminal.sendInput("\x03");
 		terminal.sendInput("/plan");
 		terminal.sendInput("\r");
 		expect(chat.setPlanMode).toHaveBeenCalledWith(true);
@@ -131,11 +206,18 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		await vi.waitFor(async () => expect(await screen()).toContain("Reopening the cloud session"));
 		expect(await screen()).not.toContain("draft to keep");
 		terminal.sendInput("should not enter the draft");
-		reconnect.resolve({ ...chat, closed: new Promise<void>(() => {}) });
+		const reconnected = { ...chat, closed: new Promise<void>(() => {}) };
+		reconnect.resolve(reconnected);
 		await vi.waitFor(async () => expect(await screen()).toContain("draft to keep"), { timeout: 3000 });
 		expect(await screen()).not.toContain("should not enter the draft");
 		terminal.sendInput("\r");
 		expect(chat.send).toHaveBeenCalledExactlyOnceWith("draft to keep", "model-1");
+		reconnected.onModelUnavailable?.("model-1");
+		reconnected.onChange?.();
+		await vi.waitFor(async () => expect(await screen()).toContain("Model: Auto"));
+		terminal.sendInput("new prompt");
+		terminal.sendInput("\r");
+		expect(chat.send).toHaveBeenLastCalledWith("new prompt", "auto");
 		terminal.sendInput("/exit");
 		terminal.sendInput("\r");
 		await command;

@@ -3,25 +3,34 @@ import { parseArgs } from "node:util";
 import {
 	type AutocompleteProvider,
 	CombinedAutocompleteProvider,
+	type Component,
+	type Keybinding,
 	type OverlayHandle,
-	ProcessTerminal,
+	setCapabilityOverrides,
 	setKeybindings,
 	stripTerminalSequences,
-	Text,
-	TuiMainScreen,
 } from "@nanopi/pi-tui";
-import { CloudChat } from "../cloud/chat.ts";
+import { CLOUD_AUTO_MODEL, CloudChat } from "../cloud/chat.ts";
 import { CloudError, cloudId } from "../cloud/github.ts";
 import { authenticateCloud } from "../cloud/github-auth.ts";
 import { detectGitHubRepository, isGitHubRepository } from "../cloud/repository.ts";
 import { cloudUsageReport } from "../cloud/usage.ts";
-import { APP_NAME } from "../config.ts";
+import { APP_NAME, getAgentDir } from "../config.ts";
 import { KeybindingsManager } from "../core/keybindings.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
-import { CustomEditor } from "../modes/interactive/components/custom-editor.ts";
+import { type BuiltinSlashCommand, builtinSlashCommands } from "../core/slash-commands.ts";
+import { CloudTranscript } from "../modes/interactive/components/cloud-transcript.ts";
+import { createInteractiveComposer } from "../modes/interactive/components/custom-editor.ts";
+import { renderFooterLine } from "../modes/interactive/components/footer.ts";
+import { keyDisplayText } from "../modes/interactive/components/keybinding-hints.ts";
 import { SelectSubmenu } from "../modes/interactive/components/settings-submenu.ts";
-import { getEditorTheme, initTheme, theme } from "../modes/interactive/theme/theme.ts";
+import { WorkingStatusIndicator } from "../modes/interactive/components/status-indicator.ts";
+import { ThemedText } from "../modes/interactive/components/themed-text.ts";
+import { getMarkdownTheme, theme } from "../modes/interactive/theme/theme.ts";
+import { InteractiveThemeController } from "../modes/interactive/theme/theme-controller.ts";
+import { createInteractiveTui } from "../modes/interactive/tui-renderer.ts";
 import { showUsageDialog } from "../modules/builtin-commands/usage-dialog.ts";
+import { copyToClipboard } from "../utils/clipboard.ts";
 
 function showHelp(): void {
 	console.log(`Open an experimental GitHub Copilot cloud chat.
@@ -73,7 +82,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		options.repo ?? (options.resume || options["no-repo"] ? undefined : await detectGitHubRepository(cwd, signal));
 	process.stderr.write(`Connecting to GitHub Copilot${repo ? ` for ${repo}` : ""}…\n`);
 	const { github, session, credentials } = await authenticateCloud({ repo, resume: options.resume }, signal);
-	const header = `GitHub Copilot · ${repo ?? "Cloud"}\nhttps://github.com/copilot/tasks/${session.taskId}\nResume with ${APP_NAME} cloud --resume ${session.taskId}`;
+	const taskUrl = `https://github.com/copilot/tasks/${session.taskId}`;
+	const resumeCommand = `${APP_NAME} cloud --resume ${session.taskId}`;
+	const header = `GitHub Copilot · ${repo ?? "Cloud"}\n${taskUrl}\nResume with ${resumeCommand}`;
 	process.stderr.write(`Cloud task: ${session.taskId}\n`);
 	const controller = new AbortController();
 	const chatSignal = AbortSignal.any([signal, controller.signal]);
@@ -81,31 +92,330 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	chatSignal.addEventListener("abort", () => stopped.resolve(), { once: true });
 	if (chatSignal.aborted) return;
 
-	initTheme();
 	const settings = SettingsManager.create(cwd, undefined, { projectTrusted: false });
 	const bindings = KeybindingsManager.create();
 	setKeybindings(bindings);
-	const ui = new TuiMainScreen(new ProcessTerminal(), settings.getShowHardwareCursor());
-	const transcript = new Text("", 1, 0);
-	const status = new Text("Connecting to cloud chat…", 1, 1);
-	const editor = new CustomEditor(ui, getEditorTheme(), bindings, {
-		paddingX: settings.getEditorPaddingX(),
-		autocompleteMaxVisible: settings.getAutocompleteMaxVisible(),
-		autocompleteDirection: "above",
-		style: "composer",
-		placeholder: "Type anything...",
+	setCapabilityOverrides(settings.getTerminalCapabilityOverrides());
+	const ui = createInteractiveTui({
+		showHardwareCursor: settings.getShowHardwareCursor(),
+		logDirectory: getAgentDir(),
 	});
+	ui.setClearOnShrink(settings.getClearOnShrink());
+	const themeController = new InteractiveThemeController(ui, {
+		onChanged: () => {
+			editor.borderColor = theme.getThinkingBorderColor("off");
+		},
+	});
+	const editor = createInteractiveComposer(ui, bindings, settings);
+	editor.borderColor = theme.getThinkingBorderColor("off");
+	const safeText = (text: string) =>
+		github.redact(
+			stripTerminalSequences(text)
+				.replace(/\r\n?/gu, "\n")
+				.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, ""),
+		);
+	const outputPad = settings.getOutputPad();
+	const transcript = new CloudTranscript(
+		ui,
+		{
+			markdownTheme: { ...getMarkdownTheme(), codeBlockIndent: settings.getCodeBlockIndent() },
+			outputPad,
+			hideThinking: settings.getHideThinkingBlock(),
+		},
+		safeText,
+	);
+	const status = new ThemedText(() => theme.fg("muted", "Connecting to cloud chat…"), outputPad, 0);
+	ui.addChild(new ThemedText(() => theme.fg("dim", header), outputPad, 1));
+	ui.addChild(transcript);
+	ui.addChild(status);
+
+	let chat: CloudChat | undefined;
+	let working: WorkingStatusIndicator | undefined;
+	let reportDialog: AbortController | undefined;
+	let modelOverlay: OverlayHandle | undefined;
+	let modelLoad: AbortController | undefined;
+	let selectedModel = CLOUD_AUTO_MODEL;
+	let approvalBeforeYolo: string | undefined;
+	let shellMode = false;
+	let statusRevision = 0;
+	const modelLabel = () => (selectedModel === CLOUD_AUTO_MODEL ? "Auto" : selectedModel);
+	const footer: Component = {
+		invalidate() {},
+		render(width) {
+			const line = [
+				`Model: ${modelLabel()}`,
+				chat?.mode === "plan" && "Plan",
+				chat?.approvalMode && `Permissions: ${chat.approvalMode === "allow-all" ? "YOLO" : chat.approvalMode}`,
+				"/ for more details",
+			]
+				.filter(Boolean)
+				.join(" · ");
+			return width > 0 ? [renderFooterLine(safeText(line), width, shellMode)] : [];
+		},
+	};
+	const report = (message: string, kind: "muted" | "error" = "muted") => {
+		statusRevision++;
+		const safe = safeText(message);
+		status.setBuild(() => theme.fg(kind, safe));
+		ui.requestRender();
+	};
+	const stopWorking = () => {
+		working?.dispose();
+		working = undefined;
+		editor.setWorkingStatusIndicator(undefined);
+	};
+	const render = (active: CloudChat) => {
+		transcript.update(active.turns, active.activeTurnId, active.supportsShell);
+		const message = active.status();
+		if (active.busy && !active.waitingForApproval) {
+			const label = safeText(message || "Working…");
+			if (!working) {
+				working = new WorkingStatusIndicator(ui, label, undefined, (text) => editor.borderColor(text));
+				editor.setWorkingStatusIndicator(working);
+			} else if (working.getMessage() !== label) working.setMessage(label);
+			report("");
+		} else {
+			stopWorking();
+			report(message);
+		}
+	};
+	const chooseModel = async (id?: string) => {
+		const active = chat;
+		if (!active || modelLoad || modelOverlay) return;
+		const load = new AbortController();
+		modelLoad = load;
+		const modelSignal = AbortSignal.any([load.signal, chatSignal]);
+		const select = (value: string) => {
+			modelOverlay?.hide();
+			modelOverlay = undefined;
+			selectedModel = value;
+			report(`Model for the next message: ${modelLabel()}`);
+		};
+		try {
+			if (id === "default" || id === CLOUD_AUTO_MODEL) {
+				select(CLOUD_AUTO_MODEL);
+				return;
+			}
+			report("Loading GitHub Copilot models…");
+			const models = (await active.listModels(github, modelSignal)).filter((model) => model.id !== CLOUD_AUTO_MODEL);
+			if (modelSignal.aborted) return;
+			if (id) {
+				const choice = models.find((model) => model.id === id);
+				if (!choice) throw new CloudError("That model is unavailable. Use /model to see GitHub's model list.");
+				select(choice.id);
+				return;
+			}
+			const menu = new SelectSubmenu(
+				"Cloud model",
+				models.length ? "" : "GitHub offers Auto for this cloud session.",
+				[
+					{ value: CLOUD_AUTO_MODEL, label: "Auto" },
+					...models.map(({ id, name }) => ({ value: id, label: safeText(name), description: safeText(id) })),
+				],
+				selectedModel,
+				select,
+				() => {
+					modelOverlay?.hide();
+					modelOverlay = undefined;
+					report(active.status());
+				},
+				undefined,
+				{ searchable: true, getTerminalRows: () => ui.terminal.rows },
+			);
+			modelOverlay = ui.showOverlay(menu, { anchor: "bottom-center", width: "100%", maxHeight: "100%" });
+			report(active.status());
+		} catch (error) {
+			if (!modelSignal.aborted)
+				report(error instanceof CloudError ? error.message : "Could not load GitHub models.", "error");
+		} finally {
+			if (modelLoad === load) modelLoad = undefined;
+		}
+	};
+
+	const openReport = (
+		title: string,
+		load: (signal: AbortSignal) => string | Promise<string>,
+		loading = "Loading…",
+	) => {
+		if (reportDialog) return;
+		const dialog = new AbortController();
+		reportDialog = dialog;
+		const signal = AbortSignal.any([chatSignal, dialog.signal]);
+		void showUsageDialog(
+			{ tui: ui, theme, keybindings: bindings, signal },
+			async (requestSignal) => {
+				try {
+					return safeText(await load(requestSignal));
+				} catch {
+					return `Could not load ${title}.`;
+				}
+			},
+			{ title, loading },
+		)
+			.catch(() => {
+				if (!signal.aborted) report(`Could not open ${title}.`, "error");
+			})
+			.finally(() => {
+				if (reportDialog === dialog) reportDialog = undefined;
+			});
+	};
+	const copyReply = async (active: CloudChat) => {
+		for (const turn of [...active.turns.values()].reverse()) {
+			const text = safeText([...turn.parts.values()].join("\n\n")).trim();
+			if (!text) continue;
+			const revision = statusRevision;
+			try {
+				await copyToClipboard(text);
+				if (revision === statusRevision && !chatSignal.aborted) report("Copied last agent message to clipboard.");
+			} catch {
+				if (revision === statusRevision && !chatSignal.aborted) report("Could not copy to clipboard.", "error");
+			}
+			return;
+		}
+		report("No agent messages to copy.", "error");
+	};
+	const showHotkeys = () => {
+		const hotkeys: [Keybinding, string][] = [
+			["tui.input.submit", "Send a message"],
+			["tui.input.newLine", "Insert a newline"],
+			["tui.input.tab", "Complete a slash command"],
+			["app.interrupt", "Cancel the active turn"],
+			["app.clear", "Clear editor or disconnect when empty"],
+			["app.exit", "Disconnect when editor is empty"],
+			["app.model.select", "Open model selector"],
+			["app.message.copy", "Copy the last agent message"],
+		];
+		openReport("Cloud Keyboard Shortcuts", () =>
+			hotkeys
+				.map(([key, description]) => [keyDisplayText(key), description])
+				.filter(([keys]) => keys)
+				.map((row) => row.join("  "))
+				.join("\n"),
+		);
+	};
+	const loadUsage = (signal: AbortSignal) => cloudUsageReport(github, session, signal);
+	const localCommands = new Map(builtinSlashCommands().map((command) => [command.name, command]));
+	const commands: (Omit<BuiltinSlashCommand, "description"> & {
+		description?: string;
+		run: (active: CloudChat, value: string) => void;
+	})[] = [
+		{
+			name: "usage",
+			description: "Show account and session AI credit usage",
+			run: () => openReport("GitHub Copilot AI Credits", loadUsage, "Checking GitHub AI credit usage…"),
+		},
+		{ name: "exit", description: "Disconnect from the cloud session", run: () => controller.abort() },
+		{
+			name: "approve",
+			description: "Approve the pending cloud tool",
+			argumentHint: "[number]",
+			run: (active, value) => {
+				if (value && !/^\d+$/u.test(value)) throw new CloudError("Use /approve [number].");
+				active.confirm(true, value ? Number(value) : undefined);
+			},
+		},
+		{ name: "deny", description: "Deny the pending cloud tool", run: (active) => active.confirm(false) },
+		{
+			name: "model",
+			description: "Select a GitHub Copilot model",
+			argumentHint: "[model-id]",
+			run: (_active, value) => {
+				if (/\s/u.test(value)) throw new CloudError("Use /model [model-id].");
+				void chooseModel(value || undefined);
+			},
+		},
+		{
+			name: "permissions",
+			description: "Show or set the cloud tool approval mode",
+			argumentHint: "[mode]",
+			run: (active, value) => {
+				if (value) active.setApprovalMode(value);
+				else
+					report(
+						active.approvalModes.length
+							? `Cloud permissions: ${active.approvalMode}. Choose /permissions ${active.approvalModes.join("|")}.`
+							: "GitHub does not offer permission changes for this cloud session.",
+					);
+			},
+		},
+		{
+			name: "plan",
+			description: "Toggle the cloud session's Plan mode",
+			argumentHint: "[on|off]",
+			run: (active, value) => {
+				if (value && value !== "on" && value !== "off") throw new CloudError("Use /plan [on|off].");
+				active.setPlanMode(value ? value === "on" : active.mode !== "plan");
+			},
+		},
+		{
+			name: "yolo",
+			description: "Allow all tools in the cloud sandbox",
+			argumentHint: "[on|off]",
+			run: (active, value) => {
+				if (value && value !== "on" && value !== "off") throw new CloudError("Use /yolo [on|off].");
+				const enabled = value ? value === "on" : active.requestedApprovalMode !== "allow-all";
+				if (enabled) {
+					if (active.requestedApprovalMode !== "allow-all") approvalBeforeYolo = active.requestedApprovalMode;
+					active.setApprovalMode("allow-all");
+				} else if (active.requestedApprovalMode === "allow-all") {
+					const previous = active.approvalModes.find(
+						(mode) => mode === approvalBeforeYolo && mode !== "allow-all",
+					);
+					active.setApprovalMode(previous ?? (active.approvalModes.includes("manual") ? "manual" : "assisted"));
+				}
+			},
+		},
+		{ name: "copy", run: (active) => void copyReply(active) },
+		{ name: "hotkeys", description: "Show cloud keyboard shortcuts", run: showHotkeys },
+		{
+			name: "name",
+			argumentHint: "<title>",
+			run: (active, value) => {
+				if (!value || /[\r\n]/u.test(value)) throw new CloudError("Use /name <title> on a single line.");
+				active.setTitle(value);
+			},
+		},
+		{ name: "retry", description: "Retry the last failed cloud turn", run: (active) => active.retry(selectedModel) },
+		{
+			name: "session",
+			run: (active) =>
+				openReport("Cloud Session", () =>
+					[
+						`Name: ${active.title || "Untitled"}`,
+						repo && `Repository: ${repo}`,
+						`Task: ${session.taskId}`,
+						taskUrl,
+						`Loaded turns: ${active.turns.size}`,
+						`Resume with ${resumeCommand}`,
+					]
+						.filter(Boolean)
+						.join("\n"),
+				),
+		},
+		{
+			name: "status",
+			run: (active) =>
+				openReport(
+					"Cloud Status",
+					async (signal) =>
+						[
+							`Session: ${active.title || session.taskId}`,
+							`Model for the next message: ${modelLabel()}`,
+							`Mode: ${active.mode || "Unknown"}`,
+							`Permissions: ${active.approvalMode || "Unknown"}`,
+							"",
+							await loadUsage(signal),
+						].join("\n"),
+					"Checking GitHub AI credit usage…",
+				),
+		},
+	];
 	const slashCommands = new CombinedAutocompleteProvider(
-		[
-			{ name: "usage", description: "Show account and session AI credit usage" },
-			{ name: "exit", description: "Disconnect from the cloud session" },
-			{ name: "approve", description: "Approve the pending cloud tool", argumentHint: "[number]" },
-			{ name: "deny", description: "Deny the pending cloud tool" },
-			{ name: "model", description: "Select a GitHub Copilot model", argumentHint: "[model-id]" },
-			{ name: "permissions", description: "Show or set the cloud tool approval mode", argumentHint: "[mode]" },
-			{ name: "plan", description: "Toggle the cloud session's Plan mode", argumentHint: "[on|off]" },
-			{ name: "yolo", description: "Allow all tools in the cloud sandbox", argumentHint: "[on|off]" },
-		],
+		commands.map(({ name, description, argumentHint }) => ({
+			name,
+			description: description ?? localCommands.get(name)?.description,
+			argumentHint,
+		})),
 		cwd,
 	);
 	const autocomplete: AutocompleteProvider = {
@@ -120,185 +430,37 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		shouldTriggerFileCompletion: () => false,
 	};
 	editor.setAutocompleteProvider(autocomplete);
-	const safeText = (text: string) =>
-		github.redact(stripTerminalSequences(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, ""));
-	ui.addChild(new Text(header));
-	ui.addChild(transcript);
-	ui.addChild(status);
-	const sessionSettings = new Text("", 1, 0);
-
-	let chat: CloudChat | undefined;
-	let usageDialog: AbortController | undefined;
-	let modelOverlay: OverlayHandle | undefined;
-	let modelLoad: AbortController | undefined;
-	let selectedModel: string | undefined;
-	let approvalBeforeYolo: string | undefined;
-	const report = (message: string) => {
-		status.setText(safeText(message));
-		ui.requestRender();
-	};
-	const renderSettings = (active: CloudChat) => {
-		sessionSettings.setText(
-			safeText(
-				[
-					`Model: ${selectedModel ?? "GitHub default"}`,
-					active.mode && `Mode: ${active.mode === "plan" ? "Plan" : active.mode}`,
-					active.approvalMode &&
-						`Permissions: ${active.approvalMode === "allow-all" ? "YOLO" : active.approvalMode}`,
-					active.supportsShell && "Shell: !",
-				]
-					.filter(Boolean)
-					.join(" · "),
-			),
-		);
-	};
-	const render = (active: CloudChat) => {
-		transcript.setText(safeText(active.transcript()));
-		renderSettings(active);
-		report(active.status());
-	};
-	const chooseModel = async (id?: string) => {
-		const active = chat;
-		if (!active || modelLoad || modelOverlay) return;
-		const load = new AbortController();
-		modelLoad = load;
-		const modelSignal = AbortSignal.any([load.signal, chatSignal]);
-		const select = (value: string) => {
-			modelOverlay?.hide();
-			modelOverlay = undefined;
-			selectedModel = value || undefined;
-			renderSettings(active);
-			report(`Model for the next message: ${selectedModel ?? "GitHub default"}`);
-		};
-		try {
-			if (id === "default") {
-				select("");
-				return;
-			}
-			report("Loading GitHub Copilot models…");
-			const models = await github.listModels(modelSignal);
-			if (modelSignal.aborted) return;
-			if (id) {
-				const choice = models.find((model) => model.id === id);
-				if (!choice) throw new CloudError("That model is unavailable. Use /model to see GitHub's model list.");
-				select(choice.id);
-				return;
-			}
-			if (!models.length) {
-				report("GitHub did not return selectable models for this account.");
-				return;
-			}
-			const menu = new SelectSubmenu(
-				"Cloud model",
-				"",
-				[
-					{ value: "", label: "GitHub default" },
-					...models.map(({ id, name }) => ({ value: id, label: safeText(name), description: safeText(id) })),
-				],
-				selectedModel ?? "",
-				select,
-				() => {
-					modelOverlay?.hide();
-					modelOverlay = undefined;
-					report(active.status());
-				},
-				undefined,
-				{ searchable: true, getTerminalRows: () => ui.terminal.rows },
-			);
-			modelOverlay = ui.showOverlay(menu, { anchor: "bottom-center", width: "100%", maxHeight: "100%" });
-			report(active.status());
-		} catch (error) {
-			if (!modelSignal.aborted)
-				report(error instanceof CloudError ? error.message : "Could not load GitHub models.");
-		} finally {
-			if (modelLoad === load) modelLoad = undefined;
-		}
-	};
-
 	editor.onChange = (text) => {
-		const shell = chat?.supportsShell === true && text.trimStart().startsWith("!");
-		editor.setShellMode(shell);
-		editor.setPrompt(shell ? "$ " : "› ");
+		shellMode = chat?.supportsShell === true && text.trimStart().startsWith("!");
+		editor.setShellMode(shellMode);
+		editor.setPrompt(shellMode ? "$ " : "› ");
 	};
 	editor.onAction("app.model.select", () => void chooseModel());
+	editor.onAction("app.message.copy", () => {
+		if (chat) void copyReply(chat);
+	});
 	editor.onSubmit = (text) => {
 		const prompt = text.trim();
-		if (prompt === "/exit") {
-			controller.abort();
-			return;
-		}
 		if (!prompt) return;
 		try {
 			if (!chat) throw new CloudError("Wait for the cloud session to connect.");
-			if (prompt === "/usage") {
-				if (!usageDialog) {
-					const dialog = new AbortController();
-					usageDialog = dialog;
-					const signal = AbortSignal.any([chatSignal, dialog.signal]);
-					void showUsageDialog(
-						{ tui: ui, theme, keybindings: bindings, signal },
-						(requestSignal) => cloudUsageReport(github, session, requestSignal),
-						{ title: "GitHub Copilot AI Credits", loading: "Checking GitHub AI credit usage…" },
-					)
-						.catch(() => {
-							if (!signal.aborted) report("Could not open the cloud usage report.");
-						})
-						.finally(() => {
-							usageDialog = undefined;
-						});
+			const match = /^\/([\w-]+)(?:\s+([\s\S]*))?$/u.exec(prompt);
+			if (match) {
+				const [, name, value = ""] = match;
+				const command = commands.find((entry) => entry.name === name);
+				if (command) {
+					if (value && !command.argumentHint) throw new CloudError(`Use /${name} without arguments.`);
+					command.run(chat, value);
+					return;
 				}
-				return;
+				if (localCommands.has(name)) throw new CloudError(`/${name} is only available in local sessions.`);
 			}
-			const command = /^\/(model|permissions|plan|yolo)(?:\s+(\S+))?$/u.exec(prompt);
-			if (command) {
-				const [, name, value] = command;
-				switch (name) {
-					case "model":
-						void chooseModel(value);
-						return;
-					case "permissions":
-						if (value) chat.setApprovalMode(value);
-						else
-							report(
-								chat.approvalModes.length
-									? `Cloud permissions: ${chat.approvalMode}. Choose /permissions ${chat.approvalModes.join("|")}.`
-									: "GitHub does not offer permission changes for this cloud session.",
-							);
-						return;
-					case "plan":
-						if (value && value !== "on" && value !== "off") throw new CloudError("Use /plan [on|off].");
-						chat.setPlanMode(value ? value === "on" : chat.mode !== "plan");
-						return;
-					case "yolo": {
-						if (value && value !== "on" && value !== "off") throw new CloudError("Use /yolo [on|off].");
-						const enabled = value ? value === "on" : chat.requestedApprovalMode !== "allow-all";
-						if (enabled) {
-							if (chat.requestedApprovalMode !== "allow-all") approvalBeforeYolo = chat.requestedApprovalMode;
-							chat.setApprovalMode("allow-all");
-						} else if (chat.requestedApprovalMode === "allow-all") {
-							const previous = chat.approvalModes.find(
-								(mode) => mode === approvalBeforeYolo && mode !== "allow-all",
-							);
-							chat.setApprovalMode(previous ?? (chat.approvalModes.includes("manual") ? "manual" : "assisted"));
-						}
-						return;
-					}
-				}
-			}
-			if (/^\/(?:model|permissions|plan|yolo)(?:\s|$)/u.test(prompt))
-				throw new CloudError("Enter one value after the cloud command.");
-			const approval = /^\/approve(?:\s+(\d+))?$/u.exec(prompt);
-			if (approval) chat.confirm(true, approval[1] ? Number(approval[1]) : undefined);
-			else if (prompt === "/deny") chat.confirm(false);
-			else if (chat.waitingForApproval) throw new CloudError("Respond to the pending tool approval first.");
-			else {
-				if (selectedModel) chat.send(prompt, selectedModel);
-				else chat.send(prompt);
-				editor.addToHistory(prompt);
-			}
+			if (chat.waitingForApproval) throw new CloudError("Respond to the pending tool approval first.");
+			chat.send(prompt, selectedModel);
+			editor.addToHistory(prompt);
 		} catch (error) {
 			editor.setText(text);
-			report(error instanceof CloudError ? error.message : "Could not send to the cloud session.");
+			report(error instanceof CloudError ? error.message : "Could not send to the cloud session.", "error");
 		}
 	};
 	editor.onAction("app.clear", () => {
@@ -314,10 +476,11 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		}
 	};
 	ui.addInputListener((data) => {
-		if (!chat && (bindings.matches(data, "app.clear") || bindings.matches(data, "app.exit"))) {
+		if (chat) return;
+		if (bindings.matches(data, "app.clear") || bindings.matches(data, "app.exit")) {
 			controller.abort();
-			return { consume: true };
 		}
+		return { consume: true };
 	});
 
 	ui.start();
@@ -338,24 +501,31 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 					chatSignal,
 				);
 				chat = active;
+				if (first) themeController.apply();
 				first = false;
 				failures = 0;
-				ui.addChild(sessionSettings);
+				transcript.clear();
 				ui.addChild(editor);
+				ui.addChild(footer);
 				ui.setFocus(editor);
 				editor.onChange?.(editor.getText());
 				active.onChange = () => render(active);
+				active.onModelUnavailable = (model) => {
+					if (selectedModel === model) selectedModel = CLOUD_AUTO_MODEL;
+				};
 				render(active);
 				await Promise.race([active.closed, stopped.promise]);
-				usageDialog?.abort();
+				reportDialog?.abort();
 				modelLoad?.abort();
 				modelOverlay?.hide();
 				modelOverlay = undefined;
+				stopWorking();
+				transcript.update(active.turns, "", active.supportsShell);
 				active.close();
 				chat = undefined;
 				ui.setFocus(null);
 				ui.removeChild(editor);
-				ui.removeChild(sessionSettings);
+				ui.removeChild(footer);
 				editor.setAutocompleteProvider(autocomplete);
 			} catch (error) {
 				if (chatSignal.aborted) return;
@@ -371,6 +541,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	} finally {
 		controller.abort();
 		chat?.close();
+		stopWorking();
+		transcript.clear();
+		themeController.dispose();
 		ui.stop();
 	}
 }

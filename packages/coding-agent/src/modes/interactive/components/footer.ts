@@ -55,6 +55,15 @@ export function resolveFooterUsedTokens(
 	return total > 0 ? total : null;
 }
 
+export function renderFooterLine(line: string, width: number, shellMode: boolean): string {
+	const dimLine = theme.fg("dim", line);
+	const ellipsis = theme.fg("dim", "…");
+	const budget = width - 1 - 5;
+	if (!shellMode || budget <= 0) return truncateToWidth(dimLine, width, ellipsis);
+	const left = truncateToWidth(dimLine, budget, ellipsis);
+	return left + " ".repeat(width - visibleWidth(left) - 5) + theme.fg("bashMode", "shell");
+}
+
 /**
  * Codex-style single-line footer: `used xk/yk · / for more details`.
  * Computes token/context stats from session; extension statuses are intentionally
@@ -181,13 +190,6 @@ export class FooterComponent implements Component {
 		const used = resolveFooterUsedTokens(contextUsage, usageTotals, contextWindow);
 		const usedText = used === null ? "?" : formatTokens(used);
 		const line = `used ${usedText}/${formatTokens(contextWindow)} · / for more details`;
-		const dimLine = theme.fg("dim", line);
-		if (!this.shellMode) return [...notice, truncateToWidth(dimLine, width, theme.fg("dim", "…"))];
-		// Right-align the shell label; drop it when the usage line would not fit alongside.
-		const label = theme.fg("bashMode", "shell");
-		const budget = width - 1 - 5;
-		if (budget <= 0) return [...notice, truncateToWidth(dimLine, width, theme.fg("dim", "…"))];
-		const left = truncateToWidth(dimLine, budget, theme.fg("dim", "…"));
-		return [...notice, left + " ".repeat(width - visibleWidth(left) - 5) + label];
+		return [...notice, renderFooterLine(line, width, this.shellMode)];
 	}
 }

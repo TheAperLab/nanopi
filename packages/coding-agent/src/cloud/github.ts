@@ -104,7 +104,9 @@ export class GitHubCloud {
 		for (const secret of this.#connectionSecrets) value = value.replaceAll(secret, "[redacted]");
 		return value
 			.replaceAll(this.#token, "[redacted]")
-			.replace(/\b(?:gh[opurs]_[\w-]+|github_pat_[\w-]+|copilot-sealed\.v1\.[\w.-]+)/gu, "[redacted]");
+			.replace(/\b(?:gh[opurs]_[\w-]+|github_pat_[\w-]+|copilot-sealed\.v1\.[\w.-]+)/gu, "[redacted]")
+			.replace(/\bBearer[ \t]+[\w.+/=-]+/giu, "Bearer [redacted]")
+			.replace(/([?&](?:access_token|token|sig)=)[^\s&#"'<>]+/giu, "$1[redacted]");
 	}
 
 	async #request(operation: string, url: string, signal: AbortSignal, body?: JsonObject, accept = "application/json") {
@@ -181,24 +183,28 @@ export class GitHubCloud {
 			"https://api.github.com/copilot_internal/user",
 			signal,
 		);
-		const quota = object(object(data.quota_snapshots).premium_interactions);
-		if (quota.token_based_billing !== true && data.token_based_billing !== true) return {};
-		return {
-			used: creditCount(quota.credits_used),
-			limit: quota.unlimited === true ? undefined : creditCount(quota.entitlement),
-		};
+		const snapshots = object(data.quota_snapshots);
+		// GitHub can leave a zeroed premium bucket while reporting the account's credits under chat.
+		for (const name of ["premium_interactions", "chat"]) {
+			const quota = object(snapshots[name]);
+			if (quota.has_quota === false || (quota.token_based_billing ?? data.token_based_billing) !== true) continue;
+			const used = creditCount(quota.credits_used);
+			const limit = creditCount(quota.entitlement);
+			if (used === undefined || (used === 0 && !limit && quota.unlimited !== true)) continue;
+			return { used, limit: quota.unlimited === true ? undefined : limit };
+		}
+		return {};
 	}
 
 	async listModels(signal: AbortSignal): Promise<{ id: string; name: string }[]> {
 		const { data } = await this.#request("Copilot model list", "https://api.githubcopilot.com/models", signal);
-		const candidates = records(data.data).filter(
+		const available = records(data.data).filter(
 			(model) =>
 				/^[\w.-]{1,128}$/u.test(string(model.id)) &&
+				model.model_picker_enabled === true &&
 				object(model.policy).state !== "disabled" &&
 				object(object(model.capabilities).supports).tool_calls !== false,
 		);
-		const picker = candidates.filter((model) => model.model_picker_enabled === true);
-		const available = picker.length ? picker : candidates.filter((model) => object(model.policy).state === "enabled");
 		return [
 			...new Map(
 				available.map((model) => {

@@ -28,6 +28,7 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 					fromSeq: 10,
 					state: {
 						lifecycle: "ready",
+						title: "Initial cloud title",
 						defaultChat: channel,
 						config: {
 							schema: {
@@ -46,14 +47,42 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 					},
 				},
 			})
-			.mockResolvedValueOnce({ snapshot: { fromSeq: 11, state: { turns: [] } } }),
+			.mockResolvedValueOnce({
+				snapshot: {
+					fromSeq: 11,
+					state: {
+						turns: [
+							{
+								id: "previous",
+								message: { text: "previous prompt", model: { id: "hidden-model" } },
+								responseParts: [
+									{
+										kind: "error",
+										error: {
+											errorType: "query",
+											message: 'Execution failed: Model "hidden-model" is not available.',
+										},
+									},
+								],
+							},
+						],
+					},
+				},
+			})
+			.mockResolvedValueOnce({
+				snapshot: {
+					state: { agents: [{ provider: "copilot", models: [{ id: "test-model", name: "Host model" }] }] },
+				},
+			}),
 		onAction: undefined as ((envelope: JsonObject) => void) | undefined,
 		dispatch: vi.fn().mockReturnValue(1),
 		close: vi.fn(),
 	};
 	open.mockResolvedValue(relay);
+	const github = new GitHubCloud("test-token");
+	const catalog = vi.spyOn(github, "listModels").mockResolvedValue([]);
 	const chat = await CloudChat.open(
-		new GitHubCloud("test-token"),
+		github,
 		session,
 		{
 			create: false,
@@ -71,6 +100,12 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 	);
 	try {
 		expect(chat.supportsShell).toBe(true);
+		await expect(chat.listModels(github, signal)).resolves.toEqual([{ id: "test-model", name: "Host model" }]);
+		expect(catalog).not.toHaveBeenCalled();
+		expect(chat.turns.get("previous")).toMatchObject({
+			stopReason: "error",
+			errorMessage: '[query] Execution failed: Model "hidden-model" is not available.',
+		});
 		expect(chat.approvalModes).toEqual(["manual", "assisted"]);
 		expect(() => chat.setApprovalMode("allow-all")).toThrow(/does not offer/);
 		chat.setPlanMode(true);
@@ -112,8 +147,13 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 			},
 		});
 		relay.onAction?.({ channel, serverSeq: 15, action: { type: "chat/turnComplete", turnId: shell.turnId } });
-		expect(chat.transcript()).toContain("Shell\n!pwd\n\nOutput\n/workspaces/test\nExit code: 0");
+		expect(chat.turns.get(shell.turnId)).toMatchObject({
+			prompt: "!pwd",
+			shellOutput: "/workspaces/test",
+			shellExitCode: 0,
+		});
 
+		chat.onModelUnavailable = vi.fn();
 		chat.send("write a plan", "test-model");
 		expect(relay.dispatch).toHaveBeenLastCalledWith(
 			channel,
@@ -121,6 +161,62 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 				message: { text: "write a plan", origin: { kind: "user" }, model: { id: "test-model" } },
 			}),
 		);
+		const selected = relay.dispatch.mock.calls.at(-1)?.[1];
+		relay.onAction?.({
+			channel,
+			serverSeq: 16,
+			action: {
+				type: "chat/error",
+				turnId: selected.turnId,
+				part: {
+					error: {
+						errorType: "query",
+						message: 'Execution failed: Model "test-model" is not available.',
+					},
+				},
+			},
+		});
+		expect(chat.onModelUnavailable).toHaveBeenCalledExactlyOnceWith("test-model");
+		expect(chat.turns.get(selected.turnId)?.errorMessage).toBe(
+			'[query] Execution failed: Model "test-model" is not available.',
+		);
+		chat.retry("auto");
+		expect(relay.dispatch).toHaveBeenLastCalledWith(
+			channel,
+			expect.objectContaining({
+				message: { text: "write a plan", origin: { kind: "user" }, model: { id: "auto" } },
+			}),
+		);
+		const retry = relay.dispatch.mock.calls.at(-1)?.[1];
+		relay.onAction?.({
+			channel,
+			serverSeq: 17,
+			action: {
+				type: "chat/error",
+				turnId: retry.turnId,
+				part: { resumable: true, error: { message: "Temporary error" } },
+			},
+		});
+		const oldSize = chat.turns.size;
+		chat.retry("auto");
+		const resume = { type: "chat/turnResume", turnId: retry.turnId };
+		expect(relay.dispatch).toHaveBeenLastCalledWith(channel, resume);
+		relay.onAction?.({ channel, serverSeq: 18, action: resume, rejectionReason: "busy" });
+		expect(chat.busy).toBe(false);
+		expect(chat.turns.get(retry.turnId)?.errorMessage).toBe("Temporary error");
+		chat.retry("auto");
+		relay.onAction?.({ channel, serverSeq: 19, action: resume });
+		expect(chat.activeTurnId).toBe(retry.turnId);
+		expect(chat.turns.size).toBe(oldSize);
+		expect(chat.turns.get(retry.turnId)?.errorMessage).toBeUndefined();
+
+		expect(chat.title).toBe("Initial cloud title");
+		chat.setTitle("Renamed cloud session");
+		const rename = { type: "session/titleChanged", title: "Renamed cloud session" };
+		expect(relay.dispatch).toHaveBeenLastCalledWith(session.sessionUri, rename);
+		expect(chat.title).toBe("Initial cloud title");
+		relay.onAction?.({ channel: session.sessionUri, serverSeq: 20, action: rename });
+		expect(chat.title).toBe("Renamed cloud session");
 	} finally {
 		chat.close();
 	}

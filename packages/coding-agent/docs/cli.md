@@ -66,9 +66,11 @@ The title shows the GitHub task link and the command to reopen it. The composer 
 
 `!command` runs a shell command in the GitHub sandbox when the host advertises shell support. The composer shows `$` and the chat displays the command's output preview and exit code when GitHub reports them.
 
-`/model` opens the GitHub Copilot model picker. Use `/model <model-id>` to pick by ID or `/model default` to use GitHub's default. The terminal applies the choice to subsequent chat messages.
+`/model` opens the GitHub Copilot model picker. Use `/model <model-id>` to choose an available model, or `/model default` to use Auto. If GitHub rejects a model as unavailable, the next message uses Auto. The rejected turn shows the error returned by GitHub.
 
 `/plan` toggles GitHub's Plan mode. `/permissions` shows the current tool approval mode and which settings GitHub allows. Use `/permissions <mode>` to change it and `/approve` or `/deny` to answer a pending confirmation. `/yolo` toggles GitHub's `allow-all` approval mode when available. The terminal waits for the GitHub host to confirm changes.
+
+`/session` shows the GitHub task, session name, and resume command. `/name <title>` changes the session name through the host. `/status` shows the selected model, approval mode, and credit usage. `/copy` copies the last assistant reply and `/hotkeys` lists the configured cloud shortcuts. `/retry` resumes the last failed turn when GitHub says it can resume, or sends its prompt with the selected model after a model-unavailable error.
 
 `/usage` shows the Copilot account's credits used this billing cycle and the recorded credits for the current cloud session. GitHub can report the session's usage after the turn finishes.
 
