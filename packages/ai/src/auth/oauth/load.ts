@@ -1,4 +1,8 @@
-import type { OAuthAuth } from "../types.ts";
+import type { OAuthAuth, ProviderAuthInteraction } from "../types.ts";
+
+type GitHubCopilotOAuth = OAuthAuth & {
+	loginUser(interaction: Pick<ProviderAuthInteraction, "signal" | "notify">): Promise<string>;
+};
 
 // Injected by the bundle/single-file build scripts from buildconfig.json
 // flavors. Absent in source checkouts and npm installs (every flow present).
@@ -29,7 +33,7 @@ type OAuthFlowLoaders = {
 	antigravity: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiCodex: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiChatGPT: () => OAuthAuth | Promise<OAuthAuth>;
-	githubCopilot: () => OAuthAuth | Promise<OAuthAuth>;
+	githubCopilot: () => GitHubCopilotOAuth | Promise<GitHubCopilotOAuth>;
 	openrouter: () => OAuthAuth | Promise<OAuthAuth>;
 	kimiCoding: () => OAuthAuth | Promise<OAuthAuth>;
 	kiro: () => OAuthAuth | Promise<OAuthAuth>;
@@ -69,9 +73,10 @@ export const loadOpenAIChatGPTOAuth = async (): Promise<OAuthAuth> => {
 	return ((await importOAuthModule("./openai-chatgpt.ts")) as { openaiChatGPTOAuth: OAuthAuth }).openaiChatGPTOAuth;
 };
 
-export const loadGitHubCopilotOAuth = async (): Promise<OAuthAuth> => {
+export const loadGitHubCopilotOAuth = async (): Promise<GitHubCopilotOAuth> => {
 	if (bundledLoaders) return bundledLoaders.githubCopilot();
-	return ((await importOAuthModule("./github-copilot.ts")) as { githubCopilotOAuth: OAuthAuth }).githubCopilotOAuth;
+	return ((await importOAuthModule("./github-copilot.ts")) as { githubCopilotOAuth: GitHubCopilotOAuth })
+		.githubCopilotOAuth;
 };
 
 export const loadOpenRouterOAuth = async (): Promise<OAuthAuth> => {

@@ -9,6 +9,7 @@ nanopi [options] [--] [@files...] [messages...]
 nanopi list
 nanopi auth <check|print-api-key|print-bearer-token> [options]
 nanopi mcp <add|remove|list> [options]
+nanopi cloud [--provider github-copilot] [--repo owner/name | --no-repo | --resume task-id]
 ```
 
 <a id="modes"></a>
@@ -47,6 +48,33 @@ nanopi resolves `@path` from the current working directory. The working director
 nanopi writes no PDF. Export HTML and print that document from a browser when you need one (see [Export or share a session](sessions.md#export-or-share-a-session), which also lists what each build flavor carries).
 
 RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protocol records. See [JSON Event Stream](json.md) and [RPC Protocol](rpc.md).
+
+## GitHub Copilot cloud chat
+
+`nanopi cloud` opens an experimental chat with a GitHub-hosted Copilot sandbox. GitHub hosts the model, files, and conversation. The terminal client uses HTTP and WebSocket directly. The `gh` executable is optional and is used to read its saved GitHub login.
+
+```sh
+nanopi cloud
+nanopi cloud --repo owner/name
+nanopi cloud --no-repo
+nanopi cloud --resume <task-id>
+```
+
+`nanopi cloud` checks out the GitHub repository from the current Git checkout. It uses the current branch's configured remote when available, then `origin`, or the only remote if there is one. Use `--repo` to select a different GitHub repository or `--no-repo` for a blank sandbox. A directory without a detectable GitHub remote opens a blank sandbox. GitHub must allow cloud sandbox provisioning for the selected repository and login.
+
+The title shows the GitHub task link and the command to reopen it. The composer appears when the chat is ready. Type `/` to see the cloud commands. `/exit` disconnects and leaves the cloud session available to resume.
+
+`/usage` shows the Copilot account's credits used this billing cycle and the recorded credits for the current cloud session. GitHub can report the session's usage after the turn finishes.
+
+Credentials are tried in this order:
+
+1. The saved GitHub.com login from `gh auth token`
+2. The GitHub Copilot model provider's saved GitHub.com device login, or a new device sign-in if needed
+3. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then a GitHub entry in `.netrc` (`_netrc` on Windows, or the file selected by `NETRC`)
+
+Answer `n` at the device sign-in prompt to proceed to the last group.
+
+GitHub requires an eligible Copilot account and a supported OAuth App or GitHub App user token for provisioning. The client keeps newly acquired credentials in memory and uses a GitHub-issued sealed token for the agent handshake. GitHub can change the sandbox endpoints used by this experimental command.
 
 <a id="model-options"></a>
 

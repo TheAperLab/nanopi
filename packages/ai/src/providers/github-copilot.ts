@@ -3,8 +3,16 @@ import { openAICompletionsApi } from "../api/openai-completions.lazy.ts";
 import { openAIResponsesApi } from "../api/openai-responses.lazy.ts";
 import { envApiKeyAuth, lazyOAuth } from "../auth/helpers.ts";
 import { loadGitHubCopilotOAuth } from "../auth/oauth/load.ts";
+import type { ProviderAuthInteraction } from "../auth/types.ts";
 import { createProvider, type Provider } from "../models.ts";
 import { GITHUB_COPILOT_MODELS } from "./github-copilot.models.ts";
+
+/** Authorize a GitHub user without exchanging the token or changing model policies. */
+export async function loginGitHubCopilotUser(
+	interaction: Pick<ProviderAuthInteraction, "signal" | "notify">,
+): Promise<string> {
+	return (await loadGitHubCopilotOAuth()).loginUser(interaction);
+}
 
 export function githubCopilotProvider(): Provider<"anthropic-messages" | "openai-completions" | "openai-responses"> {
 	return createProvider({

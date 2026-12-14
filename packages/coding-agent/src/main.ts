@@ -29,6 +29,7 @@ import {
 	validateAuthCommandArgs,
 } from "./cli/auth-command.ts";
 import { runAuthLogin } from "./cli/auth-login.ts";
+import { runCloudCommand } from "./cli/cloud-command.ts";
 import { resolveCredentialForPrint } from "./cli/credential-print.ts";
 import { processFileArguments } from "./cli/file-processor.ts";
 import { buildInitialMessage } from "./cli/initial-message.ts";
@@ -737,6 +738,10 @@ function parseModulesFlag(args: readonly string[]): Set<string> | undefined {
 }
 
 export async function main(args: string[], options?: MainOptions) {
+	if (args[0] === "cloud") {
+		await runCloudCommand(args.slice(1), isTruthyEnvFlag(process.env.NANOPI_OFFLINE));
+		return;
+	}
 	resetTimings();
 	const requestedModules = parseModulesFlag(args);
 	// A flavor can leave out built-in modules; `--modules` narrows that set, it

@@ -208,6 +208,7 @@ async function startDeviceFlow(domain: string, signal: AbortSignal): Promise<Dev
 	const urls = getUrls(domain);
 	const data = await fetchJson(urls.deviceCodeUrl, {
 		method: "POST",
+		redirect: "error",
 		headers: {
 			Accept: "application/json",
 			"Content-Type": "application/x-www-form-urlencoded",
@@ -275,6 +276,7 @@ async function pollForGitHubAccessToken(
 		poll: async () => {
 			const raw = await fetchJson(urls.accessTokenUrl, {
 				method: "POST",
+				redirect: "error",
 				headers: {
 					Accept: "application/json",
 					"Content-Type": "application/x-www-form-urlencoded",
@@ -432,6 +434,21 @@ async function enableGitHubCopilotModels(
 	return enabledModelIds;
 }
 
+async function loginGitHubUser(
+	domain: string,
+	{ signal, notify }: Pick<ProviderAuthInteraction, "signal" | "notify">,
+): Promise<string> {
+	const device = await startDeviceFlow(domain, signal);
+	notify({
+		type: "device_code",
+		userCode: device.user_code,
+		verificationUri: device.verification_uri,
+		intervalSeconds: device.interval,
+		expiresInSeconds: device.expires_in,
+	});
+	return pollForGitHubAccessToken(domain, device, signal);
+}
+
 async function loginGitHubCopilot(interaction: ProviderAuthInteraction): Promise<OAuthCredential> {
 	const input = await interaction.prompt({
 		type: "text",
@@ -445,16 +462,7 @@ async function loginGitHubCopilot(interaction: ProviderAuthInteraction): Promise
 	if (trimmed && !enterpriseDomain) throw new Error("Invalid GitHub Enterprise URL/domain");
 	const domain = enterpriseDomain || "github.com";
 
-	const device = await startDeviceFlow(domain, interaction.signal);
-	interaction.notify({
-		type: "device_code",
-		userCode: device.user_code,
-		verificationUri: device.verification_uri,
-		intervalSeconds: device.interval,
-		expiresInSeconds: device.expires_in,
-	});
-
-	const githubAccessToken = await pollForGitHubAccessToken(domain, device, interaction.signal);
+	const githubAccessToken = await loginGitHubUser(domain, interaction);
 	const credentials = await refreshGitHubCopilotAccessToken(
 		githubAccessToken,
 		enterpriseDomain ?? undefined,
@@ -508,9 +516,11 @@ async function refreshGitHubCopilotAvailability(
 	return { ...credential, availableModelIds };
 }
 
-export const githubCopilotOAuth: OAuthAuth = {
+export const githubCopilotOAuth = {
 	name: "GitHub Copilot",
 	isSubscription: true,
+	loginUser: (interaction: Pick<ProviderAuthInteraction, "signal" | "notify">) =>
+		loginGitHubUser("github.com", interaction),
 	login: loginGitHubCopilot,
 	refresh: (credential, signal) =>
 		refreshGitHubCopilotToken(credential.refresh, copilotEnterpriseDomain(credential), signal),
@@ -523,4 +533,6 @@ export const githubCopilotOAuth: OAuthAuth = {
 			baseUrl: getGitHubCopilotBaseUrl(credential.access, copilotEnterpriseDomain(credential)),
 		};
 	},
+} satisfies OAuthAuth & {
+	loginUser: (interaction: Pick<ProviderAuthInteraction, "signal" | "notify">) => Promise<string>;
 };

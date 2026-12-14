@@ -5,6 +5,7 @@
 ### Added
 
 - `pi.getAllTools()` now reports each tool's `outputSchema`
+- Added experimental `nanopi cloud` for GitHub-hosted Copilot chat with streaming and session resume.
 
 ### Fixed
 
