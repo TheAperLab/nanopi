@@ -1,5 +1,6 @@
 import {
 	Editor,
+	type EditorComponent,
 	type EditorOptions,
 	type EditorTheme,
 	type TUI,
@@ -9,13 +10,24 @@ import {
 } from "@nanopi/pi-tui";
 import type { AppKeybinding, KeybindingsManager } from "../../../core/keybindings.ts";
 import type { SettingsManager } from "../../../core/settings-manager.ts";
-import { getEditorTheme } from "../theme/theme.ts";
+import { getEditorTheme, theme } from "../theme/theme.ts";
 import type { StatusIndicator } from "./status-indicator.ts";
 
 export type CustomEditorOptions = EditorOptions & {
 	/** Render working, compaction, summarization, and retry status in the editor's top border. */
 	embedWorkingStatus?: boolean;
 };
+
+const colorPrompt = {
+	standard: (text: string) => theme.fg("modeMinimal", text),
+	shell: (text: string) => theme.fg("modeYolo", text),
+	plan: (text: string) => theme.fg("bashMode", text),
+};
+
+export function updateComposerPrompt(editor: EditorComponent, shell: boolean, plan: boolean): void {
+	editor.setPrompt?.("> ", colorPrompt[shell ? "shell" : plan ? "plan" : "standard"]);
+	editor.setShellMode?.(shell);
+}
 
 export function createInteractiveComposer(
 	tui: TUI,
@@ -28,6 +40,8 @@ export function createInteractiveComposer(
 		autocompleteDirection: "above",
 		embedWorkingStatus: true,
 		style: "composer",
+		prompt: "> ",
+		promptColor: colorPrompt.standard,
 		placeholder: "Type anything...",
 	});
 }

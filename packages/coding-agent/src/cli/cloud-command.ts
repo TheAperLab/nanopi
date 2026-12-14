@@ -20,7 +20,7 @@ import { KeybindingsManager } from "../core/keybindings.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import { type BuiltinSlashCommand, builtinSlashCommands } from "../core/slash-commands.ts";
 import { CloudTranscript } from "../modes/interactive/components/cloud-transcript.ts";
-import { createInteractiveComposer } from "../modes/interactive/components/custom-editor.ts";
+import { createInteractiveComposer, updateComposerPrompt } from "../modes/interactive/components/custom-editor.ts";
 import { renderFooterLine } from "../modes/interactive/components/footer.ts";
 import { keyDisplayText } from "../modes/interactive/components/keybinding-hints.ts";
 import { SelectSubmenu } from "../modes/interactive/components/settings-submenu.ts";
@@ -165,6 +165,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		editor.setWorkingStatusIndicator(undefined);
 	};
 	const render = (active: CloudChat) => {
+		updateComposerPrompt(editor, shellMode, active.mode === "plan");
 		transcript.update(active.turns, active.activeTurnId, active.supportsShell);
 		const message = active.status();
 		if (active.busy && !active.waitingForApproval) {
@@ -432,8 +433,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	editor.setAutocompleteProvider(autocomplete);
 	editor.onChange = (text) => {
 		shellMode = chat?.supportsShell === true && text.trimStart().startsWith("!");
-		editor.setShellMode(shellMode);
-		editor.setPrompt(shellMode ? "$ " : "› ");
+		updateComposerPrompt(editor, shellMode, chat?.mode === "plan");
 	};
 	editor.onAction("app.model.select", () => void chooseModel());
 	editor.onAction("app.message.copy", () => {

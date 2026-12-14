@@ -157,7 +157,7 @@ import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
-import { type CustomEditor, createInteractiveComposer } from "./components/custom-editor.ts";
+import { type CustomEditor, createInteractiveComposer, updateComposerPrompt } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
@@ -507,6 +507,7 @@ export class InteractiveMode {
 
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
+	private unsubscribeMode?: () => void;
 	/** Turn the transcript is currently drawing, for message run renderers. */
 	private turnIndex = 0;
 	// Abort controller for the in-flight next-prompt suggestion request
@@ -975,6 +976,9 @@ export class InteractiveMode {
 		this.setupEditorSubmitHandler();
 		this.ui.requestRender();
 
+		if (extraBridge.available) {
+			this.unsubscribeMode = extraBridge.engine.subscribe(() => this.updateEditorBorderColor());
+		}
 		// Initialize extensions first so resources are shown before messages
 		await this.rebindCurrentSession();
 
@@ -2452,7 +2456,7 @@ export class InteractiveMode {
 			}
 		}
 		this.ui.setFocus(this.editor as Component);
-		this.ui.requestRender();
+		this.updateEditorBorderColor();
 	}
 
 	/**
@@ -4110,13 +4114,9 @@ export class InteractiveMode {
 	}
 
 	private updateEditorBorderColor(): void {
-		// The composer chrome (prompt glyph, scroll indicators) always follows the thinking
-		// level; shell mode swaps the glyph to "$" and hides the typed "!" instead of
-		// recoloring anything — the yellow "shell" label in the footer marks the mode.
 		const level = this.session.thinkingLevel || "off";
 		this.editor.borderColor = theme.getThinkingBorderColor(level);
-		this.editor.setPrompt?.(this.isBashMode ? "$ " : "› ");
-		this.editor.setShellMode?.(this.isBashMode);
+		updateComposerPrompt(this.editor, this.isBashMode, extraBridge.available && extraBridge.engine.mode === "plan");
 		this.footer.setShellMode(this.isBashMode);
 		this.activeStatusIndicator?.invalidate();
 		this.ui.requestRender();
@@ -6598,6 +6598,8 @@ export class InteractiveMode {
 		this.clearExtensionTerminalInputListeners();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
+		this.unsubscribeMode?.();
+		this.unsubscribeMode = undefined;
 		if (this.unsubscribe) {
 			this.unsubscribe();
 		}

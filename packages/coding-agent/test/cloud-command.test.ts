@@ -5,12 +5,14 @@ import { runCloudCommand } from "../src/cli/cloud-command.ts";
 import type * as Chat from "../src/cloud/chat.ts";
 import * as repository from "../src/cloud/repository.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { theme } from "../src/modes/interactive/theme/theme.ts";
 
 const mocks = vi.hoisted(() => ({
 	terminal: undefined as VirtualTerminal | undefined,
 	open: vi.fn(),
 	authenticate: vi.fn(),
 	copy: vi.fn(),
+	writes: [] as string[],
 }));
 
 vi.mock("@nanopi/pi-tui", async (original) => ({
@@ -19,6 +21,11 @@ vi.mock("@nanopi/pi-tui", async (original) => ({
 		constructor() {
 			super(96, 30);
 			mocks.terminal = this;
+		}
+
+		override write(data: string): void {
+			mocks.writes.push(data);
+			super.write(data);
 		}
 	},
 }));
@@ -124,7 +131,8 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		initial.resolve(chat);
 		await vi.waitFor(async () => expect(await screen()).toContain("Type anything..."));
 		const ready = await screen();
-		expect(ready).toContain("› Type anything...");
+		expect(ready).toContain("> Type anything...");
+		expect(mocks.writes.join("")).toContain(theme.fg("modeMinimal", "> "));
 		expect(ready).toContain("Test prompt");
 		expect(ready).toContain("Partial reply");
 		expect(ready).toContain("Error: [query] Model unavailable ([redacted])");
@@ -188,6 +196,14 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("/plan");
 		terminal.sendInput("\r");
 		expect(chat.setPlanMode).toHaveBeenCalledWith(true);
+		expect(await screen()).toContain("> Type anything...");
+		expect(mocks.writes.join("")).not.toContain(theme.fg("bashMode", "> "));
+		chat.mode = "plan";
+		chat.onChange?.();
+		await vi.waitFor(async () => {
+			expect(await screen()).toContain("· Plan ·");
+			expect(mocks.writes.join("")).toContain(theme.fg("bashMode", "> "));
+		});
 		terminal.sendInput("/yolo");
 		terminal.sendInput("\r");
 		expect(chat.setApprovalMode).toHaveBeenCalledWith("allow-all");
@@ -197,9 +213,28 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("/model model-1");
 		terminal.sendInput("\r");
 		await vi.waitFor(async () => expect(await screen()).toContain("Model: model-1"));
+		mocks.writes.length = 0;
 		terminal.sendInput("!pwd");
-		expect(await screen()).toContain("$ pwd");
+		await vi.waitFor(async () => {
+			expect(await screen()).toContain("> pwd");
+			expect(mocks.writes.join("")).toContain(theme.fg("modeYolo", "> "));
+		});
+		mocks.writes.length = 0;
 		terminal.sendInput("\x03");
+		await vi.waitFor(async () => {
+			expect(await screen()).toContain("> Type anything...");
+			expect(mocks.writes.join("")).toContain(theme.fg("bashMode", "> "));
+		});
+		terminal.sendInput("/plan off");
+		terminal.sendInput("\r");
+		expect(chat.setPlanMode).toHaveBeenLastCalledWith(false);
+		mocks.writes.length = 0;
+		chat.mode = "interactive";
+		chat.onChange?.();
+		await vi.waitFor(async () => {
+			expect(await screen()).not.toContain("· Plan ·");
+			expect(mocks.writes.join("")).toContain(theme.fg("modeMinimal", "> "));
+		});
 		terminal.sendInput("draft to keep");
 
 		closed.resolve();

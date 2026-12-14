@@ -264,6 +264,8 @@ export interface EditorOptions {
 	style?: "bordered" | "composer";
 	/** Prompt drawn before the first visible line in composer style. */
 	prompt?: string;
+	/** Color of the initial composer prompt. Defaults to the editor border color. */
+	promptColor?: (text: string) => string;
 	/** Dim placeholder text rendered while the editor is empty. */
 	placeholder?: string;
 }
@@ -336,6 +338,7 @@ export class Editor implements Component, Focusable {
 	protected readonly autocompleteAbove: boolean;
 	/** Prompt prefix drawn before the first visible line (composer style only). */
 	protected promptPrefix: string;
+	private promptColor?: (text: string) => string;
 	/** When true, a leading shell "!" in the text is not drawn in composer style. */
 	private shellMode = false;
 
@@ -422,6 +425,7 @@ export class Editor implements Component, Focusable {
 		this.composerStyle = options.style === "composer";
 		this.autocompleteAbove = options.autocompleteDirection === "above";
 		this.promptPrefix = options.prompt ?? "› ";
+		this.promptColor = options.promptColor;
 		this.placeholderText = options.placeholder ?? "";
 		this.placeholderStyle = theme.placeholderStyle ?? ((text) => `\x1b[2m${text}\x1b[22m`);
 	}
@@ -431,10 +435,11 @@ export class Editor implements Component, Focusable {
 		return this.composerStyle ? visibleWidth(this.promptPrefix) : 0;
 	}
 
-	/** Update the composer prompt prefix (e.g. mode-dependent glyph). */
-	setPrompt(prompt: string): void {
-		if (this.promptPrefix === prompt) return;
+	/** Update the composer prompt. It uses the border color unless a prompt color is supplied. */
+	setPrompt(prompt: string, color?: (text: string) => string): void {
+		if (this.promptPrefix === prompt && this.promptColor === color) return;
 		this.promptPrefix = prompt;
+		this.promptColor = color;
 		this.tui.requestRender();
 	}
 
@@ -771,7 +776,9 @@ export class Editor implements Component, Focusable {
 
 			// Prompt prefix on the first visible line; continuation lines align under it.
 			const linePrefix =
-				this.composerStyle && visibleIndex === 0 ? this.borderColor(this.promptPrefix) : continuationIndent;
+				this.composerStyle && visibleIndex === 0
+					? (this.promptColor?.(this.promptPrefix) ?? this.borderColor(this.promptPrefix))
+					: continuationIndent;
 
 			// Calculate padding based on actual visible width
 			const padding = " ".repeat(Math.max(0, contentWidth - lineVisibleWidth));
