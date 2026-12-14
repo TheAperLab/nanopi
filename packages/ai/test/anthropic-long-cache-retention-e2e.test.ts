@@ -2,22 +2,12 @@ import { describe, expect, it } from "vitest";
 import { type BuiltinProvider, complete, getModels, getProviders } from "../src/compat.ts";
 import { getEnvApiKey } from "../src/env-api-keys.ts";
 import type { Api, Model, ProviderStreamOptions } from "../src/types.ts";
-import { resolveApiKey } from "./oauth.ts";
-
-const githubCopilotToken = await resolveApiKey("github-copilot");
 
 interface AnthropicLongCacheRetentionE2ECase {
 	name: string;
 	provider: BuiltinProvider;
 	model: Model<"anthropic-messages">;
 	apiKey: string | undefined;
-}
-
-function getE2EApiKey(provider: BuiltinProvider): string | undefined {
-	if (provider === "github-copilot") {
-		return githubCopilotToken;
-	}
-	return getEnvApiKey(provider);
 }
 
 function getAnthropicMessagesModels(provider: BuiltinProvider): Model<"anthropic-messages">[] {
@@ -30,7 +20,7 @@ const anthropicMessagesCases: AnthropicLongCacheRetentionE2ECase[] = getProvider
 		name: `${provider}/${model.id}`,
 		provider,
 		model,
-		apiKey: getE2EApiKey(provider),
+		apiKey: getEnvApiKey(provider),
 	})),
 );
 

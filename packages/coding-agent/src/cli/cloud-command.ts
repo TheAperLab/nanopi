@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
 	type AutocompleteProvider,
 	CombinedAutocompleteProvider,
+	type OverlayHandle,
 	ProcessTerminal,
 	setKeybindings,
 	stripTerminalSequences,
@@ -18,6 +19,7 @@ import { APP_NAME } from "../config.ts";
 import { KeybindingsManager } from "../core/keybindings.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
 import { CustomEditor } from "../modes/interactive/components/custom-editor.ts";
+import { SelectSubmenu } from "../modes/interactive/components/settings-submenu.ts";
 import { getEditorTheme, initTheme, theme } from "../modes/interactive/theme/theme.ts";
 import { showUsageDialog } from "../modules/builtin-commands/usage-dialog.ts";
 
@@ -99,6 +101,10 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 			{ name: "exit", description: "Disconnect from the cloud session" },
 			{ name: "approve", description: "Approve the pending cloud tool", argumentHint: "[number]" },
 			{ name: "deny", description: "Deny the pending cloud tool" },
+			{ name: "model", description: "Select a GitHub Copilot model", argumentHint: "[model-id]" },
+			{ name: "permissions", description: "Show or set the cloud tool approval mode", argumentHint: "[mode]" },
+			{ name: "plan", description: "Toggle the cloud session's Plan mode", argumentHint: "[on|off]" },
+			{ name: "yolo", description: "Allow all tools in the cloud sandbox", argumentHint: "[on|off]" },
 		],
 		cwd,
 	);
@@ -119,18 +125,102 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	ui.addChild(new Text(header));
 	ui.addChild(transcript);
 	ui.addChild(status);
+	const sessionSettings = new Text("", 1, 0);
 
 	let chat: CloudChat | undefined;
 	let usageDialog: AbortController | undefined;
+	let modelOverlay: OverlayHandle | undefined;
+	let modelLoad: AbortController | undefined;
+	let selectedModel: string | undefined;
+	let approvalBeforeYolo: string | undefined;
 	const report = (message: string) => {
 		status.setText(safeText(message));
 		ui.requestRender();
 	};
+	const renderSettings = (active: CloudChat) => {
+		sessionSettings.setText(
+			safeText(
+				[
+					`Model: ${selectedModel ?? "GitHub default"}`,
+					active.mode && `Mode: ${active.mode === "plan" ? "Plan" : active.mode}`,
+					active.approvalMode &&
+						`Permissions: ${active.approvalMode === "allow-all" ? "YOLO" : active.approvalMode}`,
+					active.supportsShell && "Shell: !",
+				]
+					.filter(Boolean)
+					.join(" · "),
+			),
+		);
+	};
 	const render = (active: CloudChat) => {
 		transcript.setText(safeText(active.transcript()));
+		renderSettings(active);
 		report(active.status());
 	};
+	const chooseModel = async (id?: string) => {
+		const active = chat;
+		if (!active || modelLoad || modelOverlay) return;
+		const load = new AbortController();
+		modelLoad = load;
+		const modelSignal = AbortSignal.any([load.signal, chatSignal]);
+		const select = (value: string) => {
+			modelOverlay?.hide();
+			modelOverlay = undefined;
+			selectedModel = value || undefined;
+			renderSettings(active);
+			report(`Model for the next message: ${selectedModel ?? "GitHub default"}`);
+		};
+		try {
+			if (id === "default") {
+				select("");
+				return;
+			}
+			report("Loading GitHub Copilot models…");
+			const models = await github.listModels(modelSignal);
+			if (modelSignal.aborted) return;
+			if (id) {
+				const choice = models.find((model) => model.id === id);
+				if (!choice) throw new CloudError("That model is unavailable. Use /model to see GitHub's model list.");
+				select(choice.id);
+				return;
+			}
+			if (!models.length) {
+				report("GitHub did not return selectable models for this account.");
+				return;
+			}
+			const menu = new SelectSubmenu(
+				"Cloud model",
+				"",
+				[
+					{ value: "", label: "GitHub default" },
+					...models.map(({ id, name }) => ({ value: id, label: safeText(name), description: safeText(id) })),
+				],
+				selectedModel ?? "",
+				select,
+				() => {
+					modelOverlay?.hide();
+					modelOverlay = undefined;
+					report(active.status());
+				},
+				undefined,
+				{ searchable: true, getTerminalRows: () => ui.terminal.rows },
+			);
+			modelOverlay = ui.showOverlay(menu, { anchor: "bottom-center", width: "100%", maxHeight: "100%" });
+			report(active.status());
+		} catch (error) {
+			if (!modelSignal.aborted)
+				report(error instanceof CloudError ? error.message : "Could not load GitHub models.");
+		} finally {
+			if (modelLoad === load) modelLoad = undefined;
+		}
+	};
 
+	editor.onChange = (text) => {
+		const shell = chat?.supportsShell === true && text.trimStart().startsWith("!");
+		editor.setShellMode(shell);
+		editor.setPrompt(shell ? "$ " : "› ");
+	};
+	editor.onAction("app.model.select", () => void chooseModel());
 	editor.onSubmit = (text) => {
 		const prompt = text.trim();
 		if (prompt === "/exit") {
@@ -159,12 +249,51 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 				}
 				return;
 			}
+			const command = /^\/(model|permissions|plan|yolo)(?:\s+(\S+))?$/u.exec(prompt);
+			if (command) {
+				const [, name, value] = command;
+				switch (name) {
+					case "model":
+						void chooseModel(value);
+						return;
+					case "permissions":
+						if (value) chat.setApprovalMode(value);
+						else
+							report(
+								chat.approvalModes.length
+									? `Cloud permissions: ${chat.approvalMode}. Choose /permissions ${chat.approvalModes.join("|")}.`
+									: "GitHub does not offer permission changes for this cloud session.",
+							);
+						return;
+					case "plan":
+						if (value && value !== "on" && value !== "off") throw new CloudError("Use /plan [on|off].");
+						chat.setPlanMode(value ? value === "on" : chat.mode !== "plan");
+						return;
+					case "yolo": {
+						if (value && value !== "on" && value !== "off") throw new CloudError("Use /yolo [on|off].");
+						const enabled = value ? value === "on" : chat.requestedApprovalMode !== "allow-all";
+						if (enabled) {
+							if (chat.requestedApprovalMode !== "allow-all") approvalBeforeYolo = chat.requestedApprovalMode;
+							chat.setApprovalMode("allow-all");
+						} else if (chat.requestedApprovalMode === "allow-all") {
+							const previous = chat.approvalModes.find(
+								(mode) => mode === approvalBeforeYolo && mode !== "allow-all",
+							);
+							chat.setApprovalMode(previous ?? (chat.approvalModes.includes("manual") ? "manual" : "assisted"));
+						}
+						return;
+					}
+				}
+			}
+			if (/^\/(?:model|permissions|plan|yolo)(?:\s|$)/u.test(prompt))
+				throw new CloudError("Enter one value after the cloud command.");
 			const approval = /^\/approve(?:\s+(\d+))?$/u.exec(prompt);
 			if (approval) chat.confirm(true, approval[1] ? Number(approval[1]) : undefined);
 			else if (prompt === "/deny") chat.confirm(false);
 			else if (chat.waitingForApproval) throw new CloudError("Respond to the pending tool approval first.");
 			else {
-				chat.send(prompt);
+				if (selectedModel) chat.send(prompt, selectedModel);
+				else chat.send(prompt);
 				editor.addToHistory(prompt);
 			}
 		} catch (error) {
@@ -211,16 +340,22 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 				chat = active;
 				first = false;
 				failures = 0;
+				ui.addChild(sessionSettings);
 				ui.addChild(editor);
 				ui.setFocus(editor);
+				editor.onChange?.(editor.getText());
 				active.onChange = () => render(active);
 				render(active);
 				await Promise.race([active.closed, stopped.promise]);
 				usageDialog?.abort();
+				modelLoad?.abort();
+				modelOverlay?.hide();
+				modelOverlay = undefined;
 				active.close();
 				chat = undefined;
 				ui.setFocus(null);
 				ui.removeChild(editor);
+				ui.removeChild(sessionSettings);
 				editor.setAutocompleteProvider(autocomplete);
 			} catch (error) {
 				if (chatSignal.aborted) return;

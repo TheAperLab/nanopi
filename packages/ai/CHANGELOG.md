@@ -13,6 +13,10 @@
 - Scoped HTTP Responses continuation to cache-enabled sessions and the credentials sent on the request. Context compaction releases the previous checkpoint. A missing response pauses continuation for five minutes.
 - Honored Anthropic OAuth tool naming overrides on simple requests and stopped forwarding stale Retry-After hints from completed Codex SSE retries.
 
+### Removed
+
+- Removed the built-in GitHub Copilot model provider, catalog, and OAuth flow.
+
 ## [20261212]
 
 ### Added

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The local router was superseded by [GitHub Copilot cloud sessions](../simplification/2026-12-14-copilot-cloud-only.md).
+
 ## Problem
 
 `github-copilot/auto` selects a physical model from the Copilot session's

@@ -51,7 +51,7 @@ RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protoc
 
 ## GitHub Copilot cloud chat
 
-`nanopi cloud` opens an experimental chat with a GitHub-hosted Copilot sandbox. GitHub hosts the model, files, and conversation. The terminal client uses HTTP and WebSocket directly. The `gh` executable is optional and is used to read its saved GitHub login.
+`nanopi cloud` opens an experimental terminal chat with a GitHub-hosted Copilot sandbox. GitHub hosts the model, files, and conversation. GitHub Copilot sign-in is part of this command. For existing local sessions or settings that select a GitHub Copilot model, select another provider's model.
 
 ```sh
 nanopi cloud
@@ -64,12 +64,18 @@ nanopi cloud --resume <task-id>
 
 The title shows the GitHub task link and the command to reopen it. The composer appears when the chat is ready. Type `/` to see the cloud commands. `/exit` disconnects and leaves the cloud session available to resume.
 
+`!command` runs a shell command in the GitHub sandbox when the host advertises shell support. The composer shows `$` and the chat displays the command's output preview and exit code when GitHub reports them.
+
+`/model` opens the GitHub Copilot model picker. Use `/model <model-id>` to pick by ID or `/model default` to use GitHub's default. The terminal applies the choice to subsequent chat messages.
+
+`/plan` toggles GitHub's Plan mode. `/permissions` shows the current tool approval mode and which settings GitHub allows. Use `/permissions <mode>` to change it and `/approve` or `/deny` to answer a pending confirmation. `/yolo` toggles GitHub's `allow-all` approval mode when available. The terminal waits for the GitHub host to confirm changes.
+
 `/usage` shows the Copilot account's credits used this billing cycle and the recorded credits for the current cloud session. GitHub can report the session's usage after the turn finishes.
 
 Credentials are tried in this order:
 
 1. The saved GitHub.com login from `gh auth token`
-2. The GitHub Copilot model provider's saved GitHub.com device login, or a new device sign-in if needed
+2. An existing GitHub.com device credential saved by an earlier nanopi version, or a new GitHub device sign-in
 3. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then a GitHub entry in `.netrc` (`_netrc` on Windows, or the file selected by `NETRC`)
 
 Answer `n` at the device sign-in prompt to proceed to the last group.

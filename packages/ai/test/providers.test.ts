@@ -58,6 +58,8 @@ describe("builtin providers", () => {
 		const providers = models.getProviders();
 		expect(providers.length).toBe(builtinProviders().length);
 		expect(providers.map((p) => p.id)).toContain("anthropic");
+		expect(providers.map((p) => p.id)).not.toContain("github-copilot");
+		expect(getBuiltinProviders()).not.toContain("github-copilot");
 
 		const anthropic = models.getModel("anthropic", "claude-haiku-4-5");
 		expect(anthropic?.api).toBe("anthropic-messages");
@@ -176,10 +178,6 @@ describe("builtin providers", () => {
 			["opencode", "claude-opus-5"],
 			["opencode", "kimi-k3"],
 			["opencode-go", "kimi-k3"],
-			["github-copilot", "gpt-6-sol"],
-			["github-copilot", "claude-opus-5.5"],
-			["github-copilot", "claude-opus-4.8"],
-			["github-copilot", "gpt-6-sol"],
 			["deepseek", "deepseek-v4-pro"],
 			["openrouter", "openai/gpt-5.6-terra"],
 		] as const;
@@ -191,8 +189,6 @@ describe("builtin providers", () => {
 			["google", "gemini-2.5-pro"],
 			["opencode", "gpt-5.2"],
 			["opencode", "claude-sonnet-4-6"],
-			["github-copilot", "claude-sonnet-4.6"],
-			["github-copilot", "gpt-6.2-sol"],
 			["deepseek", "deepseek-flash"],
 			["openrouter", "anthropic/claude-opus-5"],
 			["openrouter", "moonshotai/kimi-k3"],
@@ -233,7 +229,6 @@ describe("builtin providers", () => {
 			["deepseek", "deepseek-v4-pro"],
 			["opencode-go", "kimi-k3"],
 			["anthropic", "claude-opus-5"],
-			["github-copilot", "claude-opus-5.5"],
 			["anthropic", "claude-sonnet-4-6"],
 		] as const) {
 			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
@@ -242,36 +237,9 @@ describe("builtin providers", () => {
 		}
 	});
 
-	// #12316
-	it("keeps the Copilot prompt cache across effort and tool changes", () => {
-		const models = builtinModels();
-		const opus = models.getModel("github-copilot", "claude-opus-5.5");
-		expect(opus?.compat).toMatchObject({
-			supportsMidConvoEffort: true,
-			supportsMidConvoToolChanges: true,
-		});
-		expect(opus?.promptCache).toEqual({ short: 300, long: 3600 });
-		const gpt6 = models.getModel("github-copilot", "gpt-6-sol");
-		const gpt56 = models.getModel("github-copilot", "gpt-5.6-sol");
-		expect(gpt6?.compat).toHaveProperty("supportsMidConvoEffort", true);
-		expect(gpt56?.compat).not.toHaveProperty("supportsMidConvoEffort");
-		for (const id of ["gpt-5.3-codex", "mai-code-2-flash"] as const) {
-			expect(models.getModel("github-copilot", id)?.compat, id).toHaveProperty(
-				"supportsMidConvoSystemMessages",
-				true,
-			);
-		}
-		expect(models.getModel("github-copilot", "grok-4.7")?.compat ?? {}).not.toHaveProperty(
-			"supportsMidConvoSystemMessages",
-		);
-	});
-
 	it("routes proxied tool changes through verified transports only", () => {
 		const models = builtinModels();
-		for (const [provider, modelId] of [
-			["opencode", "gpt-5.6-terra"],
-			["github-copilot", "gpt-6-sol"],
-		] as const) {
+		for (const [provider, modelId] of [["opencode", "gpt-5.6-terra"]] as const) {
 			// Proxies pass `additional_tools` through to OpenAI but are not verified for tool search.
 			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).toMatchObject({
 				supportsAdditionalTools: true,
@@ -280,17 +248,14 @@ describe("builtin providers", () => {
 				"supportsToolSearch",
 			);
 		}
-		// OpenCode rejects tool-change blocks; Copilot passes them through to Claude (#12316).
+		// OpenCode rejects tool-change blocks.
 		expect(models.getModel("opencode", "claude-opus-5")?.compat, "opencode").not.toHaveProperty(
 			"supportsMidConvoToolChanges",
 		);
-		expect(models.getModel("github-copilot", "claude-opus-5.5")?.compat, "github-copilot").toMatchObject({
-			supportsMidConvoToolChanges: true,
-		});
 		expect(models.getModel("anthropic", "claude-opus-5")?.compat).toMatchObject({
 			supportsMidConvoToolChanges: true,
 		});
-		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode but not Copilot.
+		// Moonshot and OpenCode support Kimi-style tool-bearing system messages.
 		for (const provider of ["moonshotai", "opencode", "opencode-go"] as const) {
 			expect(models.getModel(provider, "kimi-k3")?.compat, provider).toMatchObject({
 				supportsMidConvoToolAdditions: true,

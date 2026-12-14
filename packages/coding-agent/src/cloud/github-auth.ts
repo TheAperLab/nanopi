@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
-import { loginGitHubCopilotUser } from "@nanopi/pi-ai/providers/github-copilot";
+import { loginGitHubDevice } from "@nanopi/pi-ai/utils/github-device-login";
 import { expandTildePath } from "../config.ts";
 import { readStoredCredential } from "../core/auth-storage.ts";
 import { CloudError, type CloudSession, GitHubCloud, type RelayCredentials } from "./github.ts";
@@ -55,12 +55,8 @@ async function deviceToken(signal: AbortSignal): Promise<string | undefined> {
 	if (!/^(?:y(?:es)?)?$/iu.test(answer.trim())) return undefined;
 	try {
 		return token(
-			await loginGitHubCopilotUser({
-				signal,
-				notify(event) {
-					if (event.type !== "device_code" || !/^[A-Z0-9-]{4,20}$/u.test(event.userCode)) return;
-					process.stderr.write(`Open https://github.com/login/device and enter ${event.userCode}.\n`);
-				},
+			await loginGitHubDevice(signal, (userCode) => {
+				process.stderr.write(`Open https://github.com/login/device and enter ${userCode}.\n`);
 			}),
 		);
 	} catch {

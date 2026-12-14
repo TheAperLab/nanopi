@@ -73,7 +73,6 @@ import { isProviderIncluded } from "../build-components.ts";
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
-import { type CopilotAutoState, copilotAutoVirtualModel } from "./copilot-auto.ts";
 import { withLiveCatalog } from "./live-catalog-provider.ts";
 import { ModelConfig } from "./model-config.ts";
 import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.ts";
@@ -98,7 +97,6 @@ import {
 	isVirtualModel,
 	type ModelRoute,
 	type ModelRouteReason,
-	type ModelRouteRequest,
 	type VirtualModelDefinition,
 	withVirtualModels,
 } from "./virtual-models.ts";
@@ -205,7 +203,6 @@ export class ModelRuntime implements Models {
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
 	/** Physical models discovered at runtime from a virtual-model router's live pool. */
-	private readonly discoveredModels = new Map<string, Map<string, Model<Api>>>();
 	private readonly compositionErrors = new Map<string, string>();
 	/** models.json models this build cannot serve, reported as warnings instead of errors. */
 	private readonly skippedModels = createSkippedApiModels();
@@ -243,43 +240,7 @@ export class ModelRuntime implements Models {
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
 		this.models = createModels({ credentials, modelsStore });
-		this.registerBuiltinVirtualModels();
 		this.rebuildProviders();
-	}
-
-	/**
-	 * Seed virtual models nanopi ships itself. Runs before the first provider composition so
-	 * they are part of every catalog snapshot. Extension registrations with the same provider
-	 * and id replace them.
-	 */
-	private registerBuiltinVirtualModels(): void {
-		const definition = copilotAutoVirtualModel({
-			getAuth: (providerId, options) => this.getAuth(providerId, options),
-			getModel: (provider, id) => this.getModel(provider, id),
-			registerDiscoveredModel: (model) => this.registerDiscoveredModel(model),
-		});
-		const models = this.virtualModels.get(definition.provider) ?? new Map<string, RegisteredVirtualModel>();
-		models.set(definition.id, {
-			model: createVirtualModel(definition),
-			route: (request) => definition.route(request as ModelRouteRequest<CopilotAutoState>),
-		});
-		this.virtualModels.set(definition.provider, models);
-	}
-
-	/**
-	 * Publish a physical model that a virtual-model router discovered from the account's own
-	 * endpoint. The model stays in memory for this process; a packaged catalog entry with the
-	 * same id always wins because `getModel` checks it first.
-	 */
-	private registerDiscoveredModel(model: Model<Api>): void {
-		const existing = this.models.getModel(model.provider, model.id);
-		if (existing && !isVirtualModel(existing)) return;
-		let models = this.discoveredModels.get(model.provider);
-		if (!models) {
-			models = new Map<string, Model<Api>>();
-			this.discoveredModels.set(model.provider, models);
-		}
-		models.set(model.id, model);
 	}
 
 	static async create(options: CreateModelRuntimeOptions = {}): Promise<ModelRuntime> {
@@ -520,9 +481,7 @@ export class ModelRuntime implements Models {
 	}
 
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
-		const catalogModel = this.models.getModel(providerId, modelId);
-		if (catalogModel) return catalogModel;
-		return this.discoveredModels.get(providerId)?.get(modelId);
+		return this.models.getModel(providerId, modelId);
 	}
 
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {

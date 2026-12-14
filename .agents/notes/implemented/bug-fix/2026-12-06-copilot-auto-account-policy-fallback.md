@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The local sign-in and policy flow were superseded by [GitHub Copilot cloud sessions](../simplification/2026-12-14-copilot-cloud-only.md).
+
 ## Problem
 
 `github-copilot/auto` was added because Free and Student accounts hide specific models from the

@@ -1,7 +1,6 @@
 import { anthropicOAuth } from "./auth/oauth/anthropic.ts";
 import { antigravityOAuth } from "./auth/oauth/antigravity.ts";
 import { devinOAuth } from "./auth/oauth/devin.ts";
-import { githubCopilotOAuth } from "./auth/oauth/github-copilot.ts";
 import { kimiCodingOAuth } from "./auth/oauth/kimi-coding.ts";
 import { kiroOAuth } from "./auth/oauth/kiro.ts";
 import { registerBundledOAuthFlowLoaders } from "./auth/oauth/load.ts";
@@ -19,7 +18,6 @@ export function registerBundledOAuthFlows(): void {
 		devin: () => devinOAuth,
 		openaiCodex: () => openaiCodexOAuth,
 		openaiChatGPT: () => openaiChatGPTOAuth,
-		githubCopilot: () => githubCopilotOAuth,
 		openrouter: () => openRouterOAuth,
 		kimiCoding: () => kimiCodingOAuth,
 		kiro: () => kiroOAuth,

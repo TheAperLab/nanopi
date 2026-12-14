@@ -73,7 +73,11 @@ describe("openai-responses provider defaults", () => {
 	});
 
 	it("omits reasoning when no reasoning is requested", async () => {
-		const model = getModel("github-copilot", "gpt-5.6-luna");
+		const model = {
+			...getModel("openai", "gpt-5.6-luna"),
+			provider: "github-copilot",
+			baseUrl: "https://copilot.example",
+		};
 		let capturedPayload: unknown;
 
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(

@@ -40,6 +40,7 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 			redact: (text: string) => text,
 			accountCredits: async () => ({ used: 30.25, limit: 100 }),
 			sessionCredits: async () => ({ used: 1.5 }),
+			listModels: async () => [{ id: "model-1", name: "Test cloud model" }],
 		},
 		session: { taskId: "test-task" },
 	});
@@ -52,6 +53,13 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		close: vi.fn(),
 		cancel: vi.fn(),
 		send: vi.fn(),
+		supportsShell: true,
+		mode: "interactive",
+		approvalMode: "assisted",
+		requestedApprovalMode: "assisted",
+		approvalModes: ["assisted", "manual", "allow-all"],
+		setPlanMode: vi.fn(),
+		setApprovalMode: vi.fn(),
 	};
 	const initial = Promise.withResolvers<typeof chat>();
 	const reconnect = Promise.withResolvers<typeof chat>();
@@ -102,6 +110,21 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		expect(chat.send).not.toHaveBeenCalled();
 		terminal.sendInput("\x1b");
 		await vi.waitFor(async () => expect(await screen()).not.toContain("GitHub Copilot AI Credits"));
+		terminal.sendInput("/plan");
+		terminal.sendInput("\r");
+		expect(chat.setPlanMode).toHaveBeenCalledWith(true);
+		terminal.sendInput("/yolo");
+		terminal.sendInput("\r");
+		expect(chat.setApprovalMode).toHaveBeenCalledWith("allow-all");
+		terminal.sendInput("/permissions manual");
+		terminal.sendInput("\r");
+		expect(chat.setApprovalMode).toHaveBeenLastCalledWith("manual");
+		terminal.sendInput("/model model-1");
+		terminal.sendInput("\r");
+		await vi.waitFor(async () => expect(await screen()).toContain("Model: model-1"));
+		terminal.sendInput("!pwd");
+		expect(await screen()).toContain("$ pwd");
+		terminal.sendInput("\x03");
 		terminal.sendInput("draft to keep");
 
 		closed.resolve();
@@ -112,7 +135,7 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		await vi.waitFor(async () => expect(await screen()).toContain("draft to keep"), { timeout: 3000 });
 		expect(await screen()).not.toContain("should not enter the draft");
 		terminal.sendInput("\r");
-		expect(chat.send).toHaveBeenCalledExactlyOnceWith("draft to keep");
+		expect(chat.send).toHaveBeenCalledExactlyOnceWith("draft to keep", "model-1");
 		terminal.sendInput("/exit");
 		terminal.sendInput("\r");
 		await command;

@@ -10,7 +10,7 @@ vi.mock("node:child_process", () => ({
 	execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: mocks.gh }),
 }));
 vi.mock("../src/core/auth-storage.ts", () => ({ readStoredCredential: mocks.stored }));
-vi.mock("@nanopi/pi-ai/providers/github-copilot", () => ({ loginGitHubCopilotUser: mocks.device }));
+vi.mock("@nanopi/pi-ai/utils/github-device-login", () => ({ loginGitHubDevice: mocks.device }));
 vi.mock("node:readline/promises", () => ({ createInterface: () => ({ question: mocks.question, close: vi.fn() }) }));
 
 const fakeGh = "gho_fake_cli_secret";
@@ -42,6 +42,39 @@ describe("GitHub cloud credentials", () => {
 		vi.unstubAllGlobals();
 	});
 
+	it.each([true, false])("lists selectable models from GitHub (picker flags present: %s)", async (showPicker) => {
+		const github = new GitHubCloud(fakeGh);
+		const fetch = vi.fn().mockResolvedValue(
+			Response.json({
+				data: [
+					{ id: "picker", name: "Picker", model_picker_enabled: showPicker, policy: { state: "enabled" } },
+					{ id: "hidden", name: "Enabled", policy: { state: "enabled" } },
+					{ id: "disabled", model_picker_enabled: true, policy: { state: "disabled" } },
+					{
+						id: "no-tools",
+						model_picker_enabled: true,
+						policy: { state: "enabled" },
+						capabilities: { supports: { tool_calls: false } },
+					},
+					{ id: "unconfigured", policy: { state: "unconfigured" } },
+				],
+			}),
+		);
+		vi.stubGlobal("fetch", fetch);
+		await expect(github.listModels(signal)).resolves.toEqual([
+			{ id: "picker", name: "Picker" },
+			...(showPicker ? [] : [{ id: "hidden", name: "Enabled" }]),
+		]);
+		expect(fetch).toHaveBeenCalledExactlyOnceWith(
+			"https://api.githubcopilot.com/models",
+			expect.objectContaining({
+				method: "GET",
+				redirect: "error",
+				headers: expect.objectContaining({ Authorization: `Bearer ${fakeGh}` }),
+			}),
+		);
+	});
+
 	it("uses the stored gh login ahead of ENV and does not expose credentials in creation options", async () => {
 		const fetch = vi
 			.fn()
@@ -64,7 +97,7 @@ describe("GitHub cloud credentials", () => {
 		});
 	});
 
-	it("tries the model provider's user token before ENV after supported-app rejection", async () => {
+	it("tries a saved GitHub user token before ENV after supported-app rejection", async () => {
 		const calls: string[] = [];
 		vi.stubGlobal(
 			"fetch",
@@ -86,7 +119,7 @@ describe("GitHub cloud credentials", () => {
 		expect(calls).toEqual([fakeGh, fakeStored, fakeEnv]);
 	});
 
-	it("offers the provider device flow before using environment credentials", async () => {
+	it("offers GitHub device sign-in before using environment credentials", async () => {
 		mocks.gh.mockRejectedValue(new Error("No gh login"));
 		mocks.stored.mockReturnValue(undefined);
 		mocks.question.mockResolvedValue("");

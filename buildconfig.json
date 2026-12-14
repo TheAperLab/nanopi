@@ -151,9 +151,6 @@
 		"oauth/devin": {
 			"description": "Devin browser OAuth login with a loopback callback"
 		},
-		"oauth/github-copilot": {
-			"description": "GitHub Copilot OAuth login flow"
-		},
 		"oauth/kimi-coding": {
 			"description": "Kimi Coding OAuth login flow"
 		},
@@ -385,7 +382,7 @@
 	},
 	"providerSets": {
 		"all": {
-			"description": "Every built-in provider catalog in packages/ai. A curated list, not everything models.dev lists: a catalog is kept when someone can plausibly type its key on purpose — the assistants people reach for first (openai, anthropic, google, glm/z.ai, kimi, qwen, xai, meta, deepseek, moonshot), the subscription plans (github-copilot, openrouter, vercel-ai-gateway, the token plans), and the hosts a large account brings (amazon-bedrock, azure, google-vertex). A host that resizes someone else's catalog into its own list does not qualify: `ollama-cloud` is `ollama-cloud-token-plan`'s models (same 25 ids, same `https://ollama.com/v1` endpoint) under a per-token key, so the shipped catalog is the subscription entry point and the pay-as-you-go one is a `models.json` entry. A regional mirror of a catalog the generator emits under one key does not qualify either: `moonshotai-cn` is `moonshotai` behind a China base URL (same 6 ids, `https://api.moonshot.cn/v1`), so a second shard would ship the same entries twice and its users override that one base URL in `models.json`. The rest of models.dev — the aggregators nobody has heard of, the hosts that resize a catalog of someone else's models, and the vendors with one or two models — is a `models.json` entry away and ships no data. `full` and `presets` ship this set; the model generator writes the concrete list back here, so a build never ships a provider the catalog does not have",
+			"description": "Every built-in provider catalog in packages/ai. A curated list, not everything models.dev lists: a catalog is kept when someone can plausibly type its key on purpose — the assistants people reach for first (openai, anthropic, google, glm/z.ai, kimi, qwen, xai, meta, deepseek, moonshot), the subscription plans (openrouter, vercel-ai-gateway, the token plans), and the hosts a large account brings (amazon-bedrock, azure, google-vertex). A host that resizes someone else's catalog into its own list does not qualify: `ollama-cloud` is `ollama-cloud-token-plan`'s models (same 25 ids, same `https://ollama.com/v1` endpoint) under a per-token key, so the shipped catalog is the subscription entry point and the pay-as-you-go one is a `models.json` entry. A regional mirror of a catalog the generator emits under one key does not qualify either: `moonshotai-cn` is `moonshotai` behind a China base URL (same 6 ids, `https://api.moonshot.cn/v1`), so a second shard would ship the same entries twice and its users override that one base URL in `models.json`. The rest of models.dev — the aggregators nobody has heard of, the hosts that resize a catalog of someone else's models, and the vendors with one or two models — is a `models.json` entry away and ships no data. `full` and `presets` ship this set; the model generator writes the concrete list back here, so a build never ships a provider the catalog does not have",
 			"providers": [
 				"amazon-bedrock",
 				"anthropic",
@@ -394,7 +391,6 @@
 				"devin",
 				"deepseek",
 				"fireworks",
-				"github-copilot",
 				"google",
 				"google-vertex",
 				"groq",
@@ -459,7 +455,6 @@
 				"devin",
 				"deepseek",
 				"fireworks",
-				"github-copilot",
 				"google",
 				"google-vertex",
 				"groq",

@@ -157,7 +157,12 @@ describe("OpenAI Responses HTTP continuation", () => {
 		// github-copilot effort models carry `configuration_update` items and use
 		// `previous_response_id`. A full replay ends with a fresh trailing marker,
 		// so it must not shift the stored assistant items in the prefix.
-		const copilot = getModel("github-copilot", "gpt-6-sol");
+		const copilot = {
+			...getModel("openai", "gpt-6-sol"),
+			provider: "github-copilot",
+			baseUrl: "https://copilot.example",
+			compat: { supportsMidConvoEffort: true },
+		};
 		const sent = mockFetch([completedEvent("resp_1", "hello"), completedEvent("resp_2", "world")]);
 		const options = {
 			apiKey: "sk-test-key",

@@ -37,7 +37,6 @@ The table lists the providers the default build ships a catalog for. A vendor wh
 | DeepSeek | `DEEPSEEK_API_KEY` |
 | NVIDIA NIM | `NVIDIA_API_KEY` |
 | Google Gemini | `GEMINI_API_KEY` |
-| GitHub Copilot | `COPILOT_GITHUB_TOKEN` |
 | Groq | `GROQ_API_KEY` |
 | Cerebras | `CEREBRAS_API_KEY` |
 | xAI | `XAI_API_KEY` |

@@ -213,14 +213,16 @@ export class CloudRelay {
 		}
 	}
 
-	dispatch(channel: string, action: JsonObject): void {
+	dispatch(channel: string, action: JsonObject): number {
+		const clientSeq = ++this.#clientSeq;
 		this.#publish({
 			kind: "message",
 			data: {
 				jsonrpc: "2.0",
 				method: "dispatchAction",
-				params: { channel, clientSeq: ++this.#clientSeq, action },
+				params: { channel, clientSeq, action },
 			},
 		});
+		return clientSeq;
 	}
 }

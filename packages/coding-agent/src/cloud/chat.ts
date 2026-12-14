@@ -86,16 +86,35 @@ interface PendingApproval {
 export class CloudChat {
 	readonly #relay: CloudRelay;
 	readonly #channel: string;
+	readonly #sessionChannel: string;
+	readonly #clientId: string;
+	readonly #configProperties: JsonObject;
+	readonly supportsShell: boolean;
 	readonly #turns = new Map<string, CloudTurn>();
 	readonly #approvals = new Map<string, PendingApproval>();
+	#configValues: JsonObject;
+	#configChange?: { key: string; value: string; clientSeq: number; timeout: ReturnType<typeof setTimeout> };
+	#sessionSeq: number;
 	#active = "";
 	#serverSeq = -1;
 	#status = "";
 	onChange?: () => void;
 
-	private constructor(relay: CloudRelay, channel: string, state: JsonObject) {
+	private constructor(
+		relay: CloudRelay,
+		channel: string,
+		state: JsonObject,
+		session: { channel: string; snapshot: JsonObject; clientId: string; supportsShell: boolean },
+	) {
 		this.#relay = relay;
 		this.#channel = channel;
+		this.#sessionChannel = session.channel;
+		this.#clientId = session.clientId;
+		this.supportsShell = session.supportsShell;
+		this.#sessionSeq = typeof session.snapshot.fromSeq === "number" ? session.snapshot.fromSeq : -1;
+		const config = object(object(session.snapshot.state).config);
+		this.#configProperties = object(object(config.schema).properties);
+		this.#configValues = object(config.values);
 		this.#serverSeq = typeof state.fromSeq === "number" ? state.fromSeq : -1;
 		const chatState = object(state.state);
 		for (const turn of records(chatState.turns)) this.#loadTurn(turn);
@@ -138,11 +157,19 @@ export class CloudChat {
 				},
 				signal,
 			);
-			let sessionState: JsonObject;
+			const buffered: JsonObject[] = [];
+			let channel = "";
+			relay.onAction = (event) => {
+				if (
+					(channel && event.channel === channel) ||
+					(event.channel === session.sessionUri && object(event.action).type === "session/configChanged")
+				) {
+					buffered.push(event);
+				}
+			};
+			let sessionSnapshot: JsonObject;
 			try {
-				sessionState = object(
-					snapshot(await relay.request("subscribe", { channel: session.sessionUri }, signal)).state,
-				);
+				sessionSnapshot = snapshot(await relay.request("subscribe", { channel: session.sessionUri }, signal));
 			} catch (error) {
 				if (!options.create || !(error instanceof AhpError) || ![-32001, -32008].includes(error.code ?? 0))
 					throw error;
@@ -160,26 +187,24 @@ export class CloudChat {
 					},
 					signal,
 				);
-				sessionState = object(
-					snapshot(await relay.request("subscribe", { channel: session.sessionUri }, signal)).state,
-				);
+				sessionSnapshot = snapshot(await relay.request("subscribe", { channel: session.sessionUri }, signal));
 			}
-			for (let attempt = 0; sessionState.lifecycle === "creating" && attempt < 20; attempt++) {
+			for (let attempt = 0; object(sessionSnapshot.state).lifecycle === "creating" && attempt < 20; attempt++) {
 				await delay(1000, undefined, { signal });
-				sessionState = object(
-					snapshot(await relay.request("subscribe", { channel: session.sessionUri }, signal)).state,
-				);
+				sessionSnapshot = snapshot(await relay.request("subscribe", { channel: session.sessionUri }, signal));
 			}
-			const channel = string(sessionState.defaultChat) || string(records(sessionState.chats)[0]?.resource);
+			const sessionState = object(sessionSnapshot.state);
+			channel = string(sessionState.defaultChat) || string(records(sessionState.chats)[0]?.resource);
 			if (!/^ahp-chat:\/[\w-]+$/u.test(channel) || sessionState.lifecycle !== "ready")
 				throw new CloudError("The GitHub agent did not make its chat available.");
-			const buffered: JsonObject[] = [];
-			relay.onAction = (event) => {
-				if (event.channel === channel) buffered.push(event);
-			};
 			const current = snapshot(await relay.request("subscribe", { channel }, signal));
 			if (!current.state) throw new CloudError("The GitHub agent did not return the cloud chat state.");
-			const chat = new CloudChat(relay, channel, current);
+			const chat = new CloudChat(relay, channel, current, {
+				channel: session.sessionUri,
+				snapshot: sessionSnapshot,
+				clientId: credentials.clientId,
+				supportsShell: result.terminalCommandPrefix === "!",
+			});
 			relay.onAction = (event) => chat.#apply(event);
 			for (const event of buffered) chat.#apply(event);
 			return chat;
@@ -194,6 +219,7 @@ export class CloudChat {
 	}
 
 	close(): void {
+		clearTimeout(this.#configChange?.timeout);
 		this.#relay.close();
 	}
 
@@ -205,11 +231,65 @@ export class CloudChat {
 		return Boolean(this.#active);
 	}
 
+	get mode(): string {
+		return string(this.#configValues.mode);
+	}
+
+	get approvalMode(): string {
+		const effective = string(this.#configValues.effectiveApprovalMode);
+		return effective && effective !== "unknown" ? effective : this.requestedApprovalMode;
+	}
+
+	get requestedApprovalMode(): string {
+		return string(this.#configValues.approvalMode);
+	}
+
+	get approvalModes(): string[] {
+		const advertised = this.#configOptions("approvalMode");
+		const available = this.#configValues.availableApprovalModes;
+		return Array.isArray(available) ? advertised.filter((mode) => available.includes(mode)) : advertised;
+	}
+
+	setPlanMode(enabled: boolean): void {
+		const mode = enabled ? "plan" : "interactive";
+		this.#changeConfig("mode", mode, this.#configOptions("mode"));
+	}
+
+	setApprovalMode(mode: string): void {
+		this.#changeConfig("approvalMode", mode, this.approvalModes);
+	}
+
+	#configOptions(key: string): string[] {
+		const property = object(this.#configProperties[key]);
+		return property.sessionMutable === true && Array.isArray(property.enum)
+			? property.enum.filter((value): value is string => typeof value === "string")
+			: [];
+	}
+
+	#changeConfig(key: string, value: string, allowed: string[]): void {
+		if (!allowed.includes(value)) throw new CloudError("GitHub does not offer this setting for the cloud session.");
+		if (this.#configChange) throw new CloudError("Wait for GitHub to confirm the previous setting change.");
+		if (this.#configValues[key] === value) return;
+		const clientSeq = this.#relay.dispatch(this.#sessionChannel, {
+			type: "session/configChanged",
+			config: { [key]: value },
+		});
+		const timeout = setTimeout(() => {
+			this.#configChange = undefined;
+			this.#status = "GitHub did not confirm the cloud setting change.";
+			this.onChange?.();
+		}, 10_000);
+		this.#configChange = { key, value, clientSeq, timeout };
+		this.#status = "Waiting for GitHub to confirm the cloud setting…";
+		this.onChange?.();
+	}
+
 	transcript(): string {
 		return [...this.#turns.values()]
 			.map((turn) => {
 				const response = [...turn.parts.values()].join("");
-				return `You\n${turn.prompt}${response ? `\n\nCopilot\n${response}` : ""}${turn.status ? `\n${turn.status}` : ""}`;
+				const shell = this.supportsShell && turn.prompt.startsWith("!");
+				return `${shell ? "Shell" : "You"}\n${turn.prompt}${response ? `\n\n${shell ? "Output" : "Copilot"}\n${response}` : ""}${turn.status ? `\n${turn.status}` : ""}`;
 			})
 			.join("\n\n");
 	}
@@ -224,14 +304,18 @@ export class CloudChat {
 		return this.#status || (this.busy ? "Copilot is working…" : "Enter a message. Use /exit to disconnect.");
 	}
 
-	send(prompt: string): void {
+	send(prompt: string, model?: string): void {
 		if (this.busy) throw new CloudError("Wait for the current reply or use Escape to cancel it.");
+		if (this.#configChange) throw new CloudError("Wait for GitHub to confirm the cloud setting.");
+		const shell = prompt.startsWith("!");
+		if (shell && !this.supportsShell) throw new CloudError("GitHub did not advertise shell commands for this chat.");
+		if (shell && !prompt.slice(1).trim()) throw new CloudError("Enter a command after !.");
 		const id = randomUUID();
 		this.#relay.dispatch(this.#channel, {
 			type: "chat/turnStarted",
 			turnId: id,
 			startedAt: new Date().toISOString(),
-			message: { text: prompt, origin: { kind: "user" } },
+			message: { text: prompt, origin: { kind: "user" }, ...(model && !shell ? { model: { id: model } } : {}) },
 		});
 		this.#active = id;
 		this.#status = "";
@@ -270,14 +354,35 @@ export class CloudChat {
 		for (const part of records(raw.responseParts)) {
 			if (part.kind === "markdown" && typeof part.id === "string") turn.parts.set(part.id, string(part.content));
 			if (part.kind === "error") turn.status = "The cloud turn failed.";
-			if (part.kind === "toolCall" && id === this.#active) {
+			if (part.kind === "toolCall") {
 				const call = object(part.toolCall);
-				if (call.status === "pending-confirmation" || call.status === "pending-result-confirmation") {
+				this.#shellOutput(turn, call.toolCallId, call.content ?? object(call.result).content);
+				if (
+					id === this.#active &&
+					(call.status === "pending-confirmation" || call.status === "pending-result-confirmation")
+				) {
 					this.#rememberApproval(call, call.status === "pending-result-confirmation");
 				}
 			}
 		}
 		this.#turns.set(id, turn);
+	}
+
+	#shellOutput(turn: CloudTurn | undefined, toolCallId: unknown, content: unknown): void {
+		if (!this.supportsShell || !turn?.prompt.startsWith("!") || typeof toolCallId !== "string") return;
+		const lines = records(content)
+			.flatMap((item) => {
+				if (item.type === "text") return [string(item.text)];
+				if (item.type !== "terminal") return [];
+				const result = object(item.result);
+				return [
+					string(result.preview),
+					...(result.truncated === true ? ["[Output truncated by GitHub]"] : []),
+					...(typeof result.exitCode === "number" ? [`Exit code: ${result.exitCode}`] : []),
+				];
+			})
+			.filter(Boolean);
+		if (lines.length) turn.parts.set(toolCallId, lines.join("\n"));
 	}
 
 	#rememberApproval(action: JsonObject, result: boolean): void {
@@ -291,6 +396,28 @@ export class CloudChat {
 	}
 
 	#apply(event: JsonObject): void {
+		if (event.channel === this.#sessionChannel) {
+			const action = object(event.action);
+			if (action.type !== "session/configChanged") return;
+			if (typeof event.serverSeq === "number") {
+				if (event.serverSeq <= this.#sessionSeq) return;
+				this.#sessionSeq = event.serverSeq;
+			}
+			const pending = this.#configChange;
+			const origin = object(event.origin);
+			const ours = pending && origin.clientId === this.#clientId && origin.clientSeq === pending.clientSeq;
+			const patch = object(action.config);
+			if (!event.rejectionReason) {
+				this.#configValues = action.replace === true ? patch : { ...this.#configValues, ...patch };
+			}
+			if (pending && (ours || (!event.rejectionReason && patch[pending.key] === pending.value))) {
+				clearTimeout(pending.timeout);
+				this.#configChange = undefined;
+				this.#status = event.rejectionReason ? "GitHub rejected the cloud setting change." : "";
+			}
+			this.onChange?.();
+			return;
+		}
 		if (event.channel !== this.#channel) return;
 		if (typeof event.serverSeq === "number") {
 			if (event.serverSeq <= this.#serverSeq) return;
@@ -329,6 +456,7 @@ export class CloudChat {
 				if (!action.confirmed) this.#rememberApproval(action, false);
 				break;
 			case "chat/toolCallComplete":
+				this.#shellOutput(turn, action.toolCallId, object(action.result).content);
 				if (action.requiresResultConfirmation) this.#rememberApproval(action, true);
 				else this.#approvals.delete(string(action.toolCallId));
 				break;

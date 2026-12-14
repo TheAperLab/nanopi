@@ -189,6 +189,26 @@ export class GitHubCloud {
 		};
 	}
 
+	async listModels(signal: AbortSignal): Promise<{ id: string; name: string }[]> {
+		const { data } = await this.#request("Copilot model list", "https://api.githubcopilot.com/models", signal);
+		const candidates = records(data.data).filter(
+			(model) =>
+				/^[\w.-]{1,128}$/u.test(string(model.id)) &&
+				object(model.policy).state !== "disabled" &&
+				object(object(model.capabilities).supports).tool_calls !== false,
+		);
+		const picker = candidates.filter((model) => model.model_picker_enabled === true);
+		const available = picker.length ? picker : candidates.filter((model) => object(model.policy).state === "enabled");
+		return [
+			...new Map(
+				available.map((model) => {
+					const id = string(model.id);
+					return [id, { id, name: string(model.name) || id }];
+				}),
+			).values(),
+		];
+	}
+
 	async sessionCredits(
 		session: CloudSession,
 		signal: AbortSignal,

@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { stream as streamOpenAIResponses } from "../src/api/openai-responses.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
-import type { AssistantMessage } from "../src/types.ts";
+import type { AssistantMessage, Model } from "../src/types.ts";
+
+const model: Model<"openai-responses"> = {
+	...getModel("openai", "gpt-6-sol"),
+	provider: "github-copilot",
+	baseUrl: "https://copilot.example",
+	compat: { supportsMidConvoEffort: true },
+};
 
 type Item = { type?: string; reasoning?: { effort?: string } };
 
@@ -13,7 +20,6 @@ interface Payload {
 afterEach(() => vi.restoreAllMocks());
 
 function previousAssistant(level: "low" | "high"): AssistantMessage {
-	const model = getModel("github-copilot", "gpt-6-sol");
 	return {
 		role: "assistant",
 		api: model.api,
@@ -43,7 +49,7 @@ async function capture(
 		throw new Error("payload captured");
 	});
 	const stream = streamOpenAIResponses(
-		getModel("github-copilot", "gpt-6-sol"),
+		model,
 		normalizeContext({
 			systemPrompt: "sys",
 			messages: [...(previous ? [previous] : []), { role: "user", content: "hi", timestamp: Date.now() }],

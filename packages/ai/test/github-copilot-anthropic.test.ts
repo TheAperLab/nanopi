@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
-import { getSupportedThinkingLevels } from "../src/models.ts";
+import type { Model } from "../src/types.ts";
+
+const copilotClaude: Model<"anthropic-messages"> = {
+	...getModel("anthropic", "claude-sonnet-4-6"),
+	id: "claude-sonnet-4.6",
+	provider: "github-copilot",
+	baseUrl: "https://copilot.example",
+	headers: { "User-Agent": "GitHubCopilotChat/test", "Copilot-Integration-Id": "vscode-chat" },
+};
 
 const mockState = vi.hoisted(() => ({
 	constructorOpts: undefined as Record<string, unknown> | undefined,
@@ -56,28 +64,8 @@ describe("Copilot Claude via Anthropic Messages", () => {
 		messages: [{ role: "user", content: "Hello", timestamp: Date.now() }],
 	});
 
-	it("applies Copilot-specific adaptive thinking effort overrides", () => {
-		const opus47 = getModel("github-copilot", "claude-opus-4.8");
-		expect(opus47.thinkingLevelMap).toMatchObject({ minimal: "low", xhigh: "xhigh", max: "max" });
-		expect(getSupportedThinkingLevels(opus47)).toContain("xhigh");
-		expect(getSupportedThinkingLevels(opus47)).toContain("max");
-
-		const opus55 = getModel("github-copilot", "claude-opus-5.5");
-		expect(opus55.api).toBe("anthropic-messages");
-		expect(opus55.contextWindow).toBe(1000000);
-		expect(getSupportedThinkingLevels(opus55)).toEqual(["low", "medium", "high", "xhigh", "max"]);
-
-		const sonnet46 = getModel("github-copilot", "claude-sonnet-4.6");
-		expect(sonnet46.thinkingLevelMap).toMatchObject({ minimal: "low", max: "max" });
-		expect(getSupportedThinkingLevels(sonnet46)).toContain("max");
-		expect(getSupportedThinkingLevels(sonnet46)).not.toContain("xhigh");
-	});
-
 	it("uses Bearer auth, Copilot headers, and valid Anthropic Messages payload", async () => {
-		const model = getModel("github-copilot", "claude-sonnet-4.6");
-		expect(model.api).toBe("anthropic-messages");
-
-		const s = streamAnthropic(model, context, { apiKey: "tid_copilot_session_test_token" });
+		const s = streamAnthropic(copilotClaude, context, { apiKey: "tid_copilot_session_test_token" });
 		for await (const event of s) {
 			if (event.type === "error") break;
 		}
@@ -103,13 +91,12 @@ describe("Copilot Claude via Anthropic Messages", () => {
 		expect(params.betas ?? []).not.toContain("fine-grained-tool-streaming-2025-05-14");
 		expect(params.model).toBe("claude-sonnet-4.6");
 		expect(params.stream).toBe(true);
-		expect(params.max_tokens).toBe(model.maxTokens);
+		expect(params.max_tokens).toBe(copilotClaude.maxTokens);
 		expect(Array.isArray(params.messages)).toBe(true);
 	});
 
 	it("omits interleaved-thinking beta for adaptive-thinking models", async () => {
-		const model = getModel("github-copilot", "claude-sonnet-4.6");
-		const s = streamAnthropic(model, context, {
+		const s = streamAnthropic(copilotClaude, context, {
 			apiKey: "tid_copilot_session_test_token",
 			interleavedThinking: true,
 		});

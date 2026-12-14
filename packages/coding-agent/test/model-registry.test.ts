@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeContext } from "@nanopi/pi-ai";
 import type { AnthropicMessagesCompat, Api, Model, OpenAICompletionsCompat } from "@nanopi/pi-ai/compat";
-import { getApiProvider, getModels, getSupportedThinkingLevels } from "@nanopi/pi-ai/compat";
+import { getApiProvider, getSupportedThinkingLevels } from "@nanopi/pi-ai/compat";
 import { getBuiltinModels } from "@nanopi/pi-ai/providers/all";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
@@ -1154,7 +1154,6 @@ describe("ModelRegistry", () => {
 			const registry = await createModelRegistry(authStorage, modelsJsonPath);
 
 			expect(registry.getProviderDisplayName("openai")).toBe("OpenAI");
-			expect(registry.getProviderDisplayName("github-copilot")).toBe("GitHub Copilot");
 			expect(registry.getProviderDisplayName("zai")).toBe("Z.AI");
 			expect(registry.getProviderDisplayName("unknown-provider")).toBe("unknown-provider");
 
@@ -2054,26 +2053,19 @@ describe("ModelRegistry", () => {
 				expect(count).toBe(0);
 			});
 
-			test("getAvailable filters GitHub Copilot OAuth models to account picker availability", async () => {
-				const copilotModel = getModels("github-copilot")[0];
-				if (!copilotModel) throw new Error("Expected at least one GitHub Copilot model");
-
+			test("a saved GitHub login does not register a local provider or models", async () => {
 				await authStorage.modify("github-copilot", async () => ({
 					type: "oauth",
 					refresh: "github-access-token",
-					access: "tid=test;exp=9999999999;proxy-ep=proxy.individual.githubcopilot.com;",
+					access: "copilot-access-token",
 					expires: Date.now() + 60_000,
-					availableModelIds: [copilotModel.id],
 				}));
 
 				const registry = await createModelRegistry(authStorage, modelsJsonPath);
 
-				expect(
-					registry
-						.getAvailable()
-						.filter((m) => m.provider === "github-copilot")
-						.map((m) => m.id),
-				).toEqual([copilotModel.id, "auto"]);
+				expect(registry.getProvider("github-copilot")).toBeUndefined();
+				expect(getModelsForProvider(registry, "github-copilot")).toEqual([]);
+				expect(registry.getAvailable().some((model) => model.provider === "github-copilot")).toBe(false);
 			});
 
 			test("getApiKeyAndHeaders resolves authHeader on every request", async () => {

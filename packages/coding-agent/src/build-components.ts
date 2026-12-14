@@ -131,7 +131,6 @@ export function builtinToolNames(): readonly string[] | undefined {
 const OAUTH_FLOW_IDS: readonly string[] = [
 	"anthropic",
 	"antigravity",
-	"github-copilot",
 	"kimi-coding",
 	"kiro",
 	"meta",
@@ -154,7 +153,7 @@ function enabledOAuthFlows(): readonly string[] {
 /**
  * Whether this build ships any OAuth login flow at all. Any enabled flow is
  * enough: the flag describes the build, not one provider, so a build carrying
- * only `oauth/github-copilot` still shows the OAuth entry points.
+ * only `oauth/anthropic` still shows the OAuth entry points.
  */
 export function hasOAuthFlows(): boolean {
 	return enabledOAuthFlows().length > 0;

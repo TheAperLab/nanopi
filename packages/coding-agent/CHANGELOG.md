@@ -6,6 +6,7 @@
 
 - `pi.getAllTools()` now reports each tool's `outputSchema`
 - Added experimental `nanopi cloud` for GitHub-hosted Copilot chat with streaming and session resume.
+- Added remote shell commands, model selection, Plan mode, and tool approval controls to `nanopi cloud`.
 
 ### Fixed
 
@@ -15,6 +16,7 @@
 ### Removed
 
 - Stopped publishing the CLI to GitHub Packages for releases and nightly builds. Existing npm users can switch to the [single-file installer or Debian package](docs/quickstart.md#1-install-nanopi).
+- Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud`.
 
 ## [20261212]
 

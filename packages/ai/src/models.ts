@@ -466,8 +466,7 @@ class ModelsImpl implements MutableModels {
 				const models = provider.getModels();
 				if (provider.filterModels) return provider.filterModels(models, credential);
 				if (!provider.filterAllModels) return models;
-				// Keep chat models that a provider's every-type policy still allows, so OpenAI and
-				// GitHub Copilot restrict their chat list to what the signed-in account can use.
+				// Apply the provider's shared availability policy to its chat models.
 				const allowedIds = new Set(provider.filterAllModels(models, credential).map((model) => model.id));
 				return models.filter((model) => allowedIds.has(model.id));
 			});
