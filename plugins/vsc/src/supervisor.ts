@@ -56,6 +56,36 @@ function joinSystem32(executable: string): string {
 	return `${root}\\System32\\${executable}`;
 }
 
+// Plain tokens stay bare so the command line reads like what a user typed;
+// anything else (a path with spaces, a `&` in a folder name) is quoted.
+const CMD_SAFE_TOKEN = /^[A-Za-z0-9_\-.:\\/]+$/;
+
+function quoteForCmd(token: string): string {
+	return CMD_SAFE_TOKEN.test(token) ? token : `"${token}"`;
+}
+
+export interface SpawnSpec {
+	file: string;
+	args: string[];
+	shell: boolean;
+}
+
+/**
+ * How to spawn the CLI. POSIX takes an argv array. Windows has to go through a
+ * shell to find the npm shim `nanopi.cmd`, which libuv does not look up by
+ * name on `PATH`. There `cmd.exe` splits the command line itself, so a path
+ * with spaces (`%APPDATA%\npm\nanopi.cmd` for a user whose name has one) would
+ * be cut at the first space unless every such token is quoted.
+ */
+export function spawnSpec(
+	command: string,
+	args: readonly string[],
+	platform: NodeJS.Platform = process.platform,
+): SpawnSpec {
+	if (platform !== "win32") return { file: command, args: [...args], shell: false };
+	return { file: [command, ...args].map(quoteForCmd).join(" "), args: [], shell: true };
+}
+
 function tail(text: string): string {
 	const trimmed = text.trim();
 	return trimmed.length > OUTPUT_TAIL_CHARS ? trimmed.slice(-OUTPUT_TAIL_CHARS) : trimmed;
@@ -82,14 +112,13 @@ function stopChild(child: ChildProcess): Promise<void> {
 /** Start `nanopi webui -p 0` and resolve once its token-protected URL is printed. */
 export async function startWebui(options: WebuiOptions): Promise<WebuiServer> {
 	const timeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
-	const child = spawn(options.command, ["webui", "-p", "0", ...(options.args ?? [])], {
+	const spec = spawnSpec(options.command, ["webui", "-p", "0", ...(options.args ?? [])]);
+	const child = spawn(spec.file, spec.args, {
 		cwd: options.cwd,
 		env: { ...process.env, ...options.env },
 		// Piped so the banner is captured; stdin is not read by the webui mode.
 		stdio: ["ignore", "pipe", "pipe"],
-		// The npm shim on Windows is `nanopi.cmd`; libuv only looks for
-		// `nanopi` / `nanopi.exe` on PATH unless the command goes through a shell.
-		shell: process.platform === "win32",
+		shell: spec.shell,
 		detached: process.platform !== "win32",
 		windowsHide: true,
 	});
@@ -123,7 +152,10 @@ export async function startWebui(options: WebuiOptions): Promise<WebuiServer> {
 		child.once("error", (error) => {
 			finish(() => reject(new Error(`Cannot start \`${options.command}\`: ${error.message}`)));
 		});
-		child.once("exit", (code, signal) => {
+		// `close`, not `exit`: `exit` fires as soon as the process is gone, while the
+		// piped streams may still hold unread output — a child that writes its error
+		// and exits at once would report an empty `detail`.
+		child.once("close", (code, signal) => {
 			finish(() => {
 				const reason = signal !== null ? `signal ${signal}` : `code ${code}`;
 				const detail = tail(output);

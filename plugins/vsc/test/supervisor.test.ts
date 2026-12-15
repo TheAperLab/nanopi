@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parseWebuiUrl, startWebui } from "../src/supervisor.ts";
+import { parseWebuiUrl, spawnSpec, startWebui } from "../src/supervisor.ts";
 
 // The child is a tiny executable standing in for `nanopi webui`, so the tests
 // exercise the real spawn/parse/stop path without a built nanopi. Only POSIX
@@ -57,6 +57,21 @@ test("reports a failed start with the child's own output", async () => {
 	);
 });
 
+test("waits for the child's stderr to be drained before reporting the failure", async () => {
+	// The child exits before its diagnostic is written: the message comes from a
+	// grandchild that inherited stderr 100ms later. `exit` fires as soon as the
+	// child is gone and would report an empty detail; `close` waits for the pipe.
+	const script = await fakeNanopi(
+		`import { spawn } from "node:child_process";
+		spawn(process.execPath, ["-e", ${JSON.stringify(`setTimeout(() => process.stderr.write("webui is not in this build\\n", () => process.exit(0)), 100);`)}], { stdio: ["ignore", "ignore", "inherit"] });
+		process.exit(1);`,
+	);
+	await assert.rejects(
+		() => startWebui({ command: script, cwd: tmpdir() }),
+		/exited with code 1 before printing its URL[\s\S]*webui is not in this build/,
+	);
+});
+
 test("times out instead of hanging when the banner never arrives", async () => {
 	const script = await fakeNanopi(`setInterval(() => {}, 1000);`);
 	await assert.rejects(
@@ -91,4 +106,23 @@ test("passes the OS-assigned port flag and the workspace cwd to the child", asyn
 	const seen = JSON.parse(await readFile(report, "utf8")) as { argv: string[]; cwd: string };
 	assert.deepEqual(seen.argv, ["webui", "-p", "0"]);
 	assert.equal(seen.cwd, directory);
+});
+
+test("quotes an executable with spaces on Windows, where spawn goes through a shell", () => {
+	const shim = "C:\\Users\\First Last\\AppData\\Roaming\\npm\\nanopi.cmd";
+	assert.deepEqual(spawnSpec(shim, ["webui", "-p", "0"], "win32"), {
+		file: `"${shim}" webui -p 0`,
+		args: [],
+		shell: true,
+	});
+	assert.deepEqual(spawnSpec("nanopi", ["webui", "-p", "0"], "win32"), {
+		file: "nanopi webui -p 0",
+		args: [],
+		shell: true,
+	});
+	assert.deepEqual(spawnSpec(shim, ["webui", "-p", "0"], "darwin"), {
+		file: shim,
+		args: ["webui", "-p", "0"],
+		shell: false,
+	});
 });

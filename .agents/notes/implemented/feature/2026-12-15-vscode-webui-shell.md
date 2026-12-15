@@ -38,9 +38,16 @@ One panel per workspace folder, keyed by folder path; running the command
 again reveals the same panel. The map slot is claimed with the panel before the
 child starts, because the CLI cold start takes seconds and a second command
 during it would otherwise pass the "already open" check and spawn a second
-server that the first panel's close would then stop. On Windows the spawn goes
-through a shell: the npm shim is `nanopi.cmd`, which libuv does not find by
-name without one.
+server that the first panel's close would then stop.
+
+On Windows the spawn goes through a shell: the npm shim is `nanopi.cmd`, which
+libuv does not find by name without one. Going through `cmd.exe` moves the
+splitting to the shell, so `spawnSpec` joins command plus args into one quoted
+command line (`C:\Users\First Last\...\nanopi.cmd` is a real path when the
+user name has a space) instead of passing the argv array. The failure rejection
+hangs off the child's `close`, not `exit`: `exit` fires once the process is
+gone while the piped stderr may still hold the child's diagnostic, which is the
+whole content of the error message for a fast failed start.
 
 `nanopi webui -p 0` is now accepted (`parseWebuiPort` in
 `packages/coding-agent/src/modes/webui/webui-server.ts`, digits only so
