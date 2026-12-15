@@ -25,7 +25,9 @@ Status: implemented
 这两条用例不再跑真实子进程，改用假子进程加虚拟时钟驱动：`vi.mock("child_process")`
 替换 `spawn`，返回一个 `EventEmitter` + `PassThrough` 的假 shell；测试自己 `emit("exit", 3)`
 并在每一步虚拟时间里往 stdout 写一个字节，让 grace 定时器一直被重置，deadline 因此必定先到。
-`process.kill` 被 spy 掉，因为假进程没有进程组，组杀不能打到真实 pid。
+`process.kill` 被 stub 成 `() => true`，因为假进程没有进程组，组杀不能打到真实 pid。
+只 spy 不换实现不够：`vi.spyOn` 默认仍调原函数，写死的假 pid 4242 会收到真 SIGKILL，
+长跑 runner 上恰好存在这个 pid 时就会打死无关进程。
 
 时钟只伪造 `setTimeout` / `clearTimeout`（`toFake`），`fs` 仍是真实 I/O：本地后端在 spawn
 之前 `await fsAccess(cwd)`，所以驱动前要先用 `setImmediate` 轮询等 `spawn` 真的被调用。
@@ -54,7 +56,7 @@ grace，任何负载都排不出竞态。`spawnMock` 默认转发给真实的 `s
 ## Consequences
 
 - 这组用例对主机负载免疫：12 路 CPU 争抢下连跑 5 次全绿，无负载下连跑 10 次全绿。
-- 代价是测试文件多了 `vi.mock("child_process")` 与 `process.kill` spy；`spawnMock` 必须默认
+- 代价是测试文件多了 `vi.mock("child_process")` 与 `process.kill` stub；`spawnMock` 必须默认
   转发给真实 `spawn`，否则同文件的 `sleep 30` 用例会挂死（实测 30s 超时）。
 - 真子进程的行为（`exit` 后 stdout 仍被持有、grace 放行）仍由
   `packages/coding-agent/test/suite/regressions/5303-bash-output-truncation.test.ts` 用假子进程覆盖，安装两端

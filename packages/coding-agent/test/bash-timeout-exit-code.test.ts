@@ -66,8 +66,9 @@ async function waitForSpawn(): Promise<void> {
 async function runExitedShell<T>(task: () => Promise<T>): Promise<T> {
 	const shell = createFakeShell();
 	spawnMock.mockReturnValue(shell.child);
-	// The fake shell has no process group, so the backend's tree kill must not reach the OS.
-	const killSpy = vi.spyOn(process, "kill");
+	// The fake shell has no process group, so the backend's tree kill must not reach the OS: the
+	// stub answers "killed" instead of letting a hardcoded pid reach the host.
+	const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
 	try {
 		const outcome = task();
 		await waitForSpawn();
