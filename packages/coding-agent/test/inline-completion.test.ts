@@ -446,13 +446,15 @@ describe("per-provider OAuth completion adapters", () => {
 		const modelRuntime = {
 			...noModelRuntime,
 			listCredentials: async () => [{ providerId: "kiro", type: "oauth" as const }],
-			getAvailableSnapshot: () => [
-				{
-					...modelOf("kiro", "claude-sonnet-4.5", 0, 0),
+			getAvailableSnapshot: () => [modelOf("kiro", "claude-sonnet-4.5", 0, 0)],
+			// Kiro's OAuth toAuth puts the signed-in region's apiEndpoint into the
+			// auth's baseUrl; the catalog itself only lists us-east-1.
+			getAuth: async () => ({
+				auth: {
+					apiKey: "kiro-access-token",
 					baseUrl: "https://q.eu-central-1.amazonaws.com/generateAssistantResponse",
 				},
-			],
-			getAuth: async () => ({ auth: { apiKey: "kiro-access-token" } }),
+			}),
 		};
 
 		const result = await completeInline(
@@ -472,8 +474,8 @@ describe("per-provider OAuth completion adapters", () => {
 		expect(result.source).toBe("kiro");
 		expect(result.text).toBe("  return a + b;");
 		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
-		// The model's own base URL carries the region; the completions route is a
-		// sibling path on the same host.
+		// The signed-in region's host, not the catalog's us-east-1 one; the
+		// completions route is a sibling path on the same host.
 		expect(url).toBe("https://q.eu-central-1.amazonaws.com/generatecompletions");
 		expect(new Headers(init.headers).get("authorization")).toBe("Bearer kiro-access-token");
 		const sent = JSON.parse(String(init.body)) as {
@@ -501,13 +503,13 @@ describe("per-provider OAuth completion adapters", () => {
 		const modelRuntime = {
 			...noModelRuntime,
 			listCredentials: async () => [{ providerId: "kiro", type: "oauth" as const }],
-			getAvailableSnapshot: () => [
-				{
-					...modelOf("kiro", "claude-sonnet-4.5", 0, 0),
+			getAvailableSnapshot: () => [modelOf("kiro", "claude-sonnet-4.5", 0, 0)],
+			getAuth: async () => ({
+				auth: {
+					apiKey: "kiro-access-token",
 					baseUrl: "https://q.us-east-1.amazonaws.com/generateAssistantResponse",
 				},
-			],
-			getAuth: async () => ({ auth: { apiKey: "kiro-access-token" } }),
+			}),
 		};
 		await completeInline(
 			{ prefix: "a", suffix: "", filename: "App.tsx", language: "typescriptreact" },

@@ -58,10 +58,14 @@ The source is `completion.model` in settings:
     answers 401 `invalid dsh token`, not 404). Only the two models the FIM docs
     list (`deepseek-flash`, `deepseek-v4-pro`) are accepted, so a chat model id
     falls to `deepseek-flash`.
-  - `kiro`: `POST {model-host}/generatecompletions`, the host taken from the
-    model's base URL (`https://q.us-east-1.amazonaws.com/generateAssistantResponse`
-    in the catalog, so an enterprise install in another region keeps its own),
-    with `{ fileContext: { leftFileContent, rightFileContent, filename,
+  - `kiro`: `POST {host}/generatecompletions`, the host taken from the resolved
+    auth's `baseUrl`: Kiro's OAuth `toAuth` turns the `region` stored on the
+    credential into `https://q.{region}.amazonaws.com/generateAssistantResponse`,
+    because the catalog lists only the us-east-1 base URL
+    (`packages/ai/src/providers/kiro.ts`) while the token is issued per region
+    (`KIRO_REGION`, `regionEndpoints` in `packages/ai/src/auth/oauth/kiro.ts`).
+    An api-key sign-in has no region and keeps the model's base URL. The body is
+    `{ fileContext: { leftFileContent, rightFileContent, filename,
     programmingLanguage: { languageName } }, maxResults: 1, predictionTypes:
     ["COMPLETIONS"] }`. Kiro's sign-in is issued for the `codewhisperer:completions`
     scope; `/generatecompletions` on `q.{region}.amazonaws.com`,

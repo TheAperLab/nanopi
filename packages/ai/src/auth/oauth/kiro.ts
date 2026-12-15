@@ -308,6 +308,13 @@ export const kiroOAuth: OAuthAuth = {
 	refresh: refreshKiroToken,
 
 	async toAuth(credential) {
-		return { apiKey: credential.access };
+		const region =
+			typeof credential.region === "string" && credential.region.length > 0 ? credential.region : undefined;
+		// The region the account was signed in on decides the host the token is
+		// valid on: an enterprise install in eu-central-1 does not answer on
+		// us-east-1, and the catalog only lists the default region's base URL.
+		if (!region) return { apiKey: credential.access };
+		const baseUrl = `${regionEndpoints(region).apiEndpoint}/generateAssistantResponse`;
+		return { apiKey: credential.access, baseUrl };
 	},
 };

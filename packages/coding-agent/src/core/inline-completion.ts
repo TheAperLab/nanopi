@@ -344,7 +344,7 @@ const PROVIDER_COMPLETIONS: Record<string, ProviderCompletion> = {
 	kiro: ({ model, auth }) => {
 		return {
 			source: "kiro",
-			url: `${codewhispererOrigin(model)}/generatecompletions`,
+			url: `${codewhispererOrigin(model, auth)}/generatecompletions`,
 			headers: { ...authHeaders(auth), accept: "application/json" },
 			buildBody: (sent) => ({
 				fileContext: codeWhispererFileContext(sent),
@@ -357,13 +357,16 @@ const PROVIDER_COMPLETIONS: Record<string, ProviderCompletion> = {
 };
 
 /**
- * The Kiro host the model in the catalog points at: the region is part of its
- * base URL (`https://q.us-east-1.amazonaws.com/generateAssistantResponse`), and
- * an enterprise install in another region has its own entry.
+ * The host the CodeWhisperer completions route lives on. The region is the one
+ * the sign-in was issued in, not the catalog's: the catalog lists only
+ * `q.us-east-1.amazonaws.com`, while Kiro's OAuth `toAuth` puts the
+ * credential's own `apiEndpoint` into the auth's base URL, so an enterprise
+ * install in eu-central-1 reaches `q.eu-central-1.amazonaws.com`. An api-key
+ * sign-in has no region and falls back to the model's base URL.
  */
-function codewhispererOrigin(model: Model<Api>): string {
+function codewhispererOrigin(model: Model<Api>, auth: ModelAuth): string {
 	try {
-		return new URL(model.baseUrl).origin;
+		return new URL(auth.baseUrl ?? model.baseUrl).origin;
 	} catch {
 		return "https://q.us-east-1.amazonaws.com";
 	}
@@ -481,10 +484,9 @@ async function completeViaSource(
 
 /**
  * A catalog model of the provider, used to ask the runtime for the sign-in's
- * auth and, for Kiro, to read the host the completions route lives on. `auto`
- * has no chat model choice of its own any more, so the first model the provider
- * lists is enough; the availability snapshot comes first because it already
- * applied the provider's account filter.
+ * auth. `auto` has no chat model choice of its own any more, so the first model
+ * the provider lists is enough; the availability snapshot comes first because
+ * it already applied the provider's account filter.
  */
 function providerModel(providerId: string, deps: CompletionDeps): Model<Api> | undefined {
 	const snapshot = deps.modelRuntime.getAvailableSnapshot().filter((model) => model.provider === providerId);
