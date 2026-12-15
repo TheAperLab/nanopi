@@ -33,7 +33,8 @@
  *     pi.unregisterSettingsItem("hide-thinking") to retire the superseded one
  *   - working.ts  -> pi.registerWorkingIndicator() (also mirrors
  *     @zhushanwen/pi-todo steps into the Working line)
- *   - tools.ts    -> pi.registerTool() (overrides built-ins by name),
+ *   - tools.ts    -> pi.registerToolRenderer() for the built-in rows (row
+ *     drawing only, the session keeps its own definitions),
  *     pi.registerToolRowRenderer() for everything else, and
  *     pi.registerShellRenderer() for `!` command rows
  *
@@ -57,7 +58,6 @@ import type {
   ModuleApi,
   ModuleCommandsSurface,
   ModuleEventsSurface,
-  ModuleToolsSurface,
   ModuleRenderingSurface,
   ModuleActionsSurface,
   ModuleSettingsSurface,
@@ -81,7 +81,6 @@ import { installThinkingDisplay } from "./thinking.ts";
 import { captureTerminalWidth, installWorking } from "./working.ts";
 
 export default function (pi: ModuleEventsSurface &
-  ModuleToolsSurface &
   ModuleRenderingSurface &
   ModuleActionsSurface &
   ModuleCommandsSurface &
