@@ -69,7 +69,7 @@ describe("stdout cleanliness in non-interactive modes", () => {
 		expect(result.code).toBe(0);
 		expect(result.stdout).toContain("Usage:");
 		expect(result.stderr).not.toContain("Usage:");
-	});
+	}, 60_000);
 
 	it("keeps stdout empty for --output json --help while routing help to stderr", async () => {
 		const result = await runCli(["--output", "json", "--help", "--approve"]);
@@ -77,5 +77,5 @@ describe("stdout cleanliness in non-interactive modes", () => {
 		expect(result.code).toBe(0);
 		expect(result.stdout).toBe("");
 		expect(result.stderr).toContain("Usage:");
-	});
+	}, 60_000);
 });

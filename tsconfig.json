@@ -89,6 +89,8 @@
 		"scripts/model-catalog-protocol.test.ts",
 		"packages/*/src/**/*",
 		"packages/*/test/**/*",
+		"plugins/*/src/**/*",
+		"plugins/*/test/**/*",
 		"packages/coding-agent/examples/**/*",
 		"packages/agent/examples/**/*"
 	],

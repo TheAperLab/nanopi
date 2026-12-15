@@ -11,6 +11,7 @@ The daemon stays the same. What changes is how a browser gets a route to it.
 ```bash
 nanopi webui            # http://127.0.0.1:5335
 nanopi webui -p 8080    # another port, still loopback
+nanopi webui -p 0       # OS-assigned port, printed in the banner
 ```
 
 - It prints one line with the URL to open: `http://127.0.0.1:5335/?token=<48 hex>`.

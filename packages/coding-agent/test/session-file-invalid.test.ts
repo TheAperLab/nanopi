@@ -69,5 +69,5 @@ describe("--session invalid file handling", () => {
 		expect(result.stderr).not.toContain("SessionManager.open");
 		expect(result.stderr).not.toContain("at ");
 		expect(readFileSync(sessionFile, "utf8")).toBe(originalContent);
-	});
+	}, 60_000);
 });

@@ -76,7 +76,9 @@ sudo apt install ./nanopi_*.deb
 
 ## Browser UI
 
-Run `nanopi webui` to serve the browser UI on `127.0.0.1:5335`. The launch output carries a URL with a one-time random token; the UI keeps it in session storage and every API call and terminal connection requires it. Use `--token-ttl 1h` to make that URL expire.
+Run `nanopi webui` to serve the browser UI on `127.0.0.1:5335` (or `-p 0` for an OS-assigned port). The launch output carries a URL with a one-time random token; the UI keeps it in session storage and every API call and terminal connection requires it. Use `--token-ttl 1h` to make that URL expire.
+
+The [VS Code extension](plugins/vsc/README.md) starts that daemon for you and shows the page in a webview panel.
 
 For access from another machine, keep the loopback bind and put the server behind an HTTPS tunnel or reverse proxy. nanopi has no built-in relay, pairing, or certificate management. See [Reach the Web UI Remotely](packages/coding-agent/docs/webui-remote.md).
 

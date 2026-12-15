@@ -1,0 +1,80 @@
+# NanopI VS Code extension
+
+Opens the nanopi webui in a VS Code webview panel and adds editor inline
+completion. The webui is the existing `nanopi webui` daemon: this package is a
+thin shell that starts it, reads the launch URL it prints, shows that page in an
+iframe, and asks the same server for completions.
+
+## Usage
+
+Run `NanoPi: Open Web UI` from the command palette. The panel starts
+`nanopi webui -p 0` in the active workspace folder, so the OS assigns the port
+and several windows can each run their own server. Closing the panel releases
+the panel's claim on that folder's child, so the child stops then unless the
+inline completion provider has claimed it; the completion provider keeps its
+claim until the extension deactivates or the folder is removed.
+
+`nanopi.executable` overrides the command (default `nanopi`); point it at a
+built `packages/coding-agent` bundle or a wrapper script when `nanopi` is not
+on `PATH`.
+
+## Inline completion
+
+The extension registers an `InlineCompletionItemProvider` for every document
+and posts `{ prefix, suffix }` to `POST /completions` on the workspace's webui
+server. The server owns the model and the credentials:
+
+- `completion.model` (settings.json) defaults to `auto`: the first OAuth sign-in
+  that can answer. GitHub Copilot is tried first, with the GitHub sign-in
+  `nanopi cloud --provider github-copilot` already reads (`gh auth token`, a
+  stored credential, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, or
+  `.netrc`) against GitHub's fill-in-the-middle engine. Then every provider
+  whose stored credential is an OAuth sign-in (Anthropic, DeepSeek account,
+  Kimi Code, Kiro, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter) answers
+  through one chat turn against its cheapest model, the session's own provider
+  first. API-key providers are not part of `auto`.
+- `completion.model: "github-copilot"` limits it to GitHub Copilot. Set it to a
+  `provider/modelId` from the configured catalog for a FIM model, with
+  `completion.baseUrl` when that endpoint lives elsewhere (DeepSeek:
+  `https://api.deepseek.com/beta`).
+- `nanopi.inlineCompletion` (default true) turns the provider off in the
+  editor; `completion.model: ""` disables it on the server.
+
+The panel and the completion provider share one `nanopi webui` child per
+workspace folder (`src/workspace-servers.ts`). The child starts on the first
+completion request or panel open, and stops when the extension deactivates or
+the panel and completion both release the folder.
+
+## Layout
+
+- `src/supervisor.ts` — spawns `nanopi webui -p 0`, reads the
+  `Open: http://127.0.0.1:<port>/?token=<hex>` line, kills the process group on
+  stop. Pure Node, no `vscode` import, so it is testable outside the editor.
+- `src/panel-html.ts` — the webview document and its CSP.
+- `src/completion.ts` — prefix/suffix trimming and the `POST /completions` call.
+- `src/workspace-servers.ts` — one-child-per-folder registry shared by the
+  panel and completion.
+- `src/extension.ts` — command and inline-completion registration, one webview
+  panel per workspace folder.
+- `scripts/build.mjs` — esbuild bundle to `dist/extension.cjs`.
+
+## Develop
+
+```bash
+pnpm install
+pnpm --filter @nanopi/vscode-extension run build
+pnpm --filter @nanopi/vscode-extension run typecheck
+pnpm --filter @nanopi/vscode-extension test
+```
+
+The extension host inside VS Code is older than the `node >= 24` floor the
+coding agent needs, so the extension never imports the SDK; it only spawns the
+CLI. That is also why the bundle is emitted as `.cjs`: the package is ESM
+(`"type": "module"`), and the extension host loads `main` with `require`.
+
+## Not shipped yet
+
+Packing a `.vsix` (publisher account, Marketplace / Open VSX listing) is left
+out on purpose; see [Visual Studio shell](../vs/README.md) for what a second
+shell would need and `.agents/notes/implemented/feature/2026-12-15-vscode-webui-shell.md`
+for the reasoning.

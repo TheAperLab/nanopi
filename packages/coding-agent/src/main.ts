@@ -90,6 +90,7 @@ import {
 	DEFAULT_WEBUI_PORT,
 	InteractiveMode,
 	parseTokenTtl,
+	parseWebuiPort,
 	runPrintMode,
 	runRpcMode,
 	runWebuiMode,
@@ -793,7 +794,9 @@ export async function main(args: string[], options?: MainOptions) {
 				console.log(``);
 				console.log(`Usage: ${APP_NAME} webui [-p <port>] [--token-ttl <duration>]`);
 				console.log(``);
-				console.log(`  -p, --port <port>   Port to listen on (default ${DEFAULT_WEBUI_PORT})`);
+				console.log(
+					`  -p, --port <port>   Port to listen on, 0 for an OS-assigned port (default ${DEFAULT_WEBUI_PORT})`,
+				);
 				console.log(`  --token-ttl <dur>   Expire the launch URL token after 30s/5m/2h/1d (default: never)`);
 				process.exit(0);
 			}
@@ -822,8 +825,8 @@ export async function main(args: string[], options?: MainOptions) {
 				rest.push(arg);
 			}
 			if (portValue !== undefined) {
-				const port = Number.parseInt(portValue, 10);
-				if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+				const port = parseWebuiPort(portValue);
+				if (port === undefined) {
 					console.error(chalk.red(`Invalid webui port: ${portValue}`));
 					process.exit(1);
 				}

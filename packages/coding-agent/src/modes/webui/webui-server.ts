@@ -47,6 +47,7 @@ import {
 	createAgentSessionServices,
 } from "../../core/agent-session-services.ts";
 import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
+import { completeInline } from "../../core/inline-completion.ts";
 import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
 import { createCustomMessage } from "../../core/messages.ts";
 import type { ModelRuntime } from "../../core/model-runtime.ts";
@@ -360,6 +361,21 @@ export function parseTokenTtl(value: string | undefined): number | undefined {
 	if (!unit) return undefined;
 	const ms = Number(match[1]) * unit;
 	return Number.isSafeInteger(ms) && ms <= MAX_TOKEN_TTL_MS ? ms : undefined;
+}
+
+/**
+ * Parse `-p/--port` for `nanopi webui`. `0` asks the OS for a free port and is
+ * valid: an embedding host (the VS Code panel) starts the child with `-p 0` and
+ * reads the real port from the `Open:` banner, so two panels never race for
+ * the fixed default.
+ */
+export function parseWebuiPort(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	// Digits only: `Number.parseInt` accepts the prefix of `8080abc` / `0x2071`
+	// and would silently start on a port nobody asked for.
+	if (!/^\d+$/.test(value)) return undefined;
+	const port = Number(value);
+	return port <= 65535 ? port : undefined;
 }
 
 /** Whether a token issued at `issuedAt` is still usable at `now`; no TTL never expires. */
@@ -2424,7 +2440,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return;
 		}
 		if (
-			!/^\/(api|chat|sessions|projects|project|config|models|skills|fs|cd|command|approval_mode|mode|mcp|providers|provider-accounts|extra)\b/.test(
+			!/^\/(api|chat|sessions|projects|project|config|models|skills|fs|cd|command|completions|approval_mode|mode|mcp|providers|provider-accounts|extra)\b/.test(
 				path,
 			)
 		) {
@@ -3570,6 +3586,29 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const { agentDir, resourceLoader, settingsManager } = scoped.services;
 			const loaded = resourceLoader.getModules().modules.some((module) => module.name === "mcp-lite");
 			json(res, 200, mcpStatusPayload(sessionCwdOf(scoped), agentDir, settingsManager.isProjectTrusted(), loaded));
+			return;
+		}
+		if (path === "/completions" && req.method === "POST") {
+			// Editor inline completion. A failure is an empty suggestion plus an
+			// `error` string: an editor asking on every keystroke cannot show a
+			// dialog for each one, and the extension logs the reason instead.
+			const body = await readBody(req);
+			const prefix = str(body.prefix) ?? "";
+			const suffix = str(body.suffix) ?? "";
+			const maxTokens = typeof body.max_tokens === "number" ? body.max_tokens : undefined;
+			try {
+				const result = await completeInline(
+					{ prefix, suffix, maxTokens, signal: AbortSignal.timeout(15_000) },
+					{
+						modelRuntime: services.modelRuntime,
+						settings: services.settingsManager.getCompletionSettings(),
+						preferredProvider: session.model?.provider,
+					},
+				);
+				json(res, 200, { text: result.text, source: result.source });
+			} catch (error) {
+				json(res, 200, { text: "", error: (error as Error).message });
+			}
 			return;
 		}
 		if (path === "/command" && req.method === "POST") {

@@ -1,0 +1,57 @@
+{
+	"name": "@nanopi/vscode-extension",
+	"displayName": "NanoPi",
+	"description": "Open the nanopi webui inside a VS Code webview panel.",
+	"version": "0.0.1",
+	"private": true,
+	"publisher": "nanopi",
+	"license": "MIT",
+	"type": "module",
+	"engines": {
+		"vscode": "^1.90.0",
+		"node": ">=24.0.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./dist/extension.cjs",
+	"activationEvents": [
+		"onCommand:nanopi.openWebUi",
+		"onStartupFinished"
+	],
+	"contributes": {
+		"commands": [
+			{
+				"command": "nanopi.openWebUi",
+				"title": "NanoPi: Open Web UI"
+			}
+		],
+		"configuration": {
+			"title": "NanoPi",
+			"properties": {
+				"nanopi.executable": {
+					"type": "string",
+					"default": "nanopi",
+					"description": "Command used to start `nanopi webui`."
+				},
+				"nanopi.inlineCompletion": {
+					"type": "boolean",
+					"default": true,
+					"description": "Offer nanopi inline completions in the editor. Each workspace starts one `nanopi webui` child shared with the webview panel."
+				}
+			}
+		}
+	},
+	"scripts": {
+		"clean": "shx rm -rf dist",
+		"build": "node scripts/build.mjs",
+		"test": "node --import ../../ts-import.mjs --test --test-reporter=dot --test-reporter-destination=stdout test/*.test.ts",
+		"typecheck": "tsc --noEmit -p tsconfig.json"
+	},
+	"devDependencies": {
+		"@types/node": "24.19.2",
+		"@types/vscode": "1.90.0",
+		"esbuild": "0.28.2",
+		"shx": "0.4.0"
+	}
+}

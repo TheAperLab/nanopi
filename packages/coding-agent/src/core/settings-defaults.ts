@@ -44,6 +44,11 @@ export const SETTINGS_DEFAULTS = {
 		autoResize: true,
 		blockImages: false,
 	},
+	completion: {
+		model: "auto",
+		maxTokens: 256,
+		temperature: 0,
+	},
 	doubleEscapeAction: "tree",
 	treeFilterMode: "default",
 	editorPaddingX: 0,
