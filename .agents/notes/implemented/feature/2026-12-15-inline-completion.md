@@ -107,6 +107,13 @@ The source is `completion.model` in settings:
   too, so `deepseek/deepseek-v4-pro` without `completion.baseUrl` still lands on
   the FIM route.
 
+`completion.baseUrl` is documented as a base but users write it both ways
+(`…/beta` and `…/beta/completions`), so the join lives in one helper,
+`completionsEndpoint`: a value already ending in `/completions` is the endpoint.
+The DeepSeek adapter and the generic branch both call it; an adapter that
+appended `/completions` unconditionally posted a configured full endpoint to
+`…/completions/completions` (404) while the generic branch worked.
+
 `max_tokens` is `completion.maxTokens` (`request.maxTokens` from the POST body
 when the extension sends one), falling back to the 256 default. The default is
 only a fallback, not a ceiling: the setting's schema range is

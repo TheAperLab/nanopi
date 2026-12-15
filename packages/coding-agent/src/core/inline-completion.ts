@@ -333,14 +333,15 @@ const PROVIDER_COMPLETIONS: Record<string, ProviderCompletion> = {
 	deepseek: ({ model, auth, baseUrlOverride }) => {
 		// `completion.baseUrl` overrides the FIM base; the model's chat base URL
 		// (`https://api.deepseek.com`) is not the FIM endpoint, so it is not a
-		// fallback here.
+		// fallback here. Either the base (`…/beta`) or the endpoint itself
+		// (`…/beta/completions`) is accepted, as in the generic branch.
 		const baseUrl = (baseUrlOverride ?? DEEPSEEK_FIM_BASE_URL).replace(/\/+$/u, "");
 		// The FIM endpoint takes only the two models its docs list; anything else
 		// configured for chat falls to the cheapest one instead of a 400.
 		const modelId = DEEPSEEK_FIM_MODELS.includes(model.id) ? model.id : DEEPSEEK_FIM_MODELS[0];
 		return {
 			source: `deepseek/${modelId}`,
-			url: `${baseUrl}/completions`,
+			url: completionsEndpoint(baseUrl),
 			headers: authHeaders(auth),
 			buildBody: openAiCompletionBody(modelId),
 			parse: parseOpenAiCompletion,
@@ -415,6 +416,15 @@ export function parseCodeWhispererCompletion(raw: string): string {
 }
 
 /**
+ * `completion.baseUrl` is documented as a base and may be written either way, so
+ * a value that already ends in `/completions` is the endpoint itself and must not
+ * get a second segment.
+ */
+function completionsEndpoint(baseUrl: string): string {
+	return baseUrl.endsWith("/completions") ? baseUrl : `${baseUrl}/completions`;
+}
+
+/**
  * `<provider>/<modelId>`: a model the runtime knows. The provider's own
  * completion adapter wins when it has one (DeepSeek's model goes to the FIM
  * endpoint, not to the chat base URL); otherwise the generic FIM request is
@@ -442,7 +452,7 @@ async function modelSource(
 	const baseUrl = (override ?? auth.auth.baseUrl ?? model.baseUrl).replace(/\/+$/u, "");
 	return {
 		source: modelRef,
-		url: baseUrl.endsWith("/completions") ? baseUrl : `${baseUrl}/completions`,
+		url: completionsEndpoint(baseUrl),
 		headers: authHeaders(auth.auth),
 		buildBody: openAiCompletionBody(model.id),
 		parse: parseOpenAiCompletion,

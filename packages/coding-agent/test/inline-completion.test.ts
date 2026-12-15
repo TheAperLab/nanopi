@@ -585,6 +585,47 @@ describe("per-provider OAuth completion adapters", () => {
 		expect(new Headers(init.headers).get("authorization")).toBe("Bearer sk-test");
 	});
 
+	// PR #1119 review: the DeepSeek adapter used to append `/completions`
+	// unconditionally, so a `completion.baseUrl` already written as the full
+	// endpoint posted to `.../completions/completions` (404), while the generic
+	// branch accepted both forms.
+	it("keeps a completion.baseUrl that already ends in /completions as the endpoint", async () => {
+		const fetch = vi.fn(async () => sseResponse(["return a;"]));
+		const model = modelOf("deepseek", "deepseek-v4-pro", 4, 1);
+		const baseUrl = "https://api.deepseek.com/beta/completions";
+		const explicit = await completeInline(
+			{ prefix: "a", suffix: "" },
+			{
+				modelRuntime: {
+					...noModelRuntime,
+					getModel: (provider: string, id: string) =>
+						provider === "deepseek" && id === model.id ? model : undefined,
+					getAuth: async () => ({ auth: { apiKey: "sk-test" } }),
+				} as never,
+				settings: { model: "deepseek/deepseek-v4-pro", baseUrl },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+		expect(explicit.source).toBe("deepseek/deepseek-v4-pro");
+		expect(String((fetch.mock.calls[0] as unknown as [string])[0])).toBe(baseUrl);
+
+		const auto = await completeInline(
+			{ prefix: "a", suffix: "" },
+			{
+				modelRuntime: {
+					...noModelRuntime,
+					listCredentials: async () => [{ providerId: "deepseek", type: "oauth" as const }],
+					getAvailableSnapshot: () => [modelOf("deepseek", "deepseek-flash", 1, 0)],
+					getAuth: async () => ({ auth: { apiKey: "sk-test" } }),
+				} as never,
+				settings: { model: "auto", baseUrl },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+		expect(auto.source).toBe("deepseek/deepseek-flash");
+		expect(String((fetch.mock.calls[1] as unknown as [string])[0])).toBe(baseUrl);
+	});
+
 	it("reports a failing adapter and moves on to the next OAuth provider in auto", async () => {
 		const fetch = vi.fn(async (url: string | URL) =>
 			String(url).endsWith("/generatecompletions")
