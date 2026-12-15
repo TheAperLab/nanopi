@@ -128,8 +128,11 @@ export function previewFileChange(toolName: string, args: unknown, cwd: string):
 				if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
 				created = true;
 			}
-			const content = normalizeToLF(existing);
-			const next = normalizeToLF(record.content);
+			// Neither side is normalized: `write` stores the body as given, so a CRLF
+			// file overwritten with LF content really does change every line, and the
+			// card has to show that rather than a patch it would not write.
+			const content = existing;
+			const next = record.content;
 			// Nothing on disk yet (or an empty file): every line is an addition, so
 			// there is nothing to search and no diff work to bound.
 			const patch = content === "" ? generateUnifiedPatch(path, content, next) : boundedPatch(path, content, next);

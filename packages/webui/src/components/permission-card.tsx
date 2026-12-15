@@ -9,12 +9,13 @@ import { t } from "@/lib/i18n";
  * One line of a unified patch: `+` added, `-` removed, `@` a hunk header, or
  * unchanged context. The card must be scannable before approving, so the sign
  * is colour-coded rather than the whole line.
+ *
+ * Only the patches' first two lines are the `---`/`+++` file headers: a content
+ * line such as `++i;` renders as `+++i;` and `-- note` as `--- note`, so the
+ * header is recognized by position, not by sniffing the prefix.
  */
-function PatchLine({ line }: { line: string }) {
-	if (line.startsWith("@@")) {
-		return <div className="text-muted-foreground/70">{line}</div>;
-	}
-	if (line.startsWith("+++") || line.startsWith("---")) {
+function PatchLine({ line, header }: { line: string; header: boolean }) {
+	if (header || line.startsWith("@@")) {
 		return <div className="text-muted-foreground/70">{line}</div>;
 	}
 	if (line.startsWith("+")) {
@@ -44,7 +45,7 @@ function ChangeBlock({ change }: { change: ChangePreview }) {
 			</div>
 			<div className="max-h-72 overflow-auto bg-surface-editor px-2.5 py-2 font-mono text-caption leading-[1.5] whitespace-pre">
 				{lines.map((line, index) => (
-					<PatchLine key={index} line={line} />
+					<PatchLine key={index} line={line} header={index < 2} />
 				))}
 			</div>
 			{change.truncated ? (

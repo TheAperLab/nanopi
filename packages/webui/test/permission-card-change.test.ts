@@ -59,6 +59,17 @@ describe("PermissionCard", () => {
 		expect(explaining).not.toContain("只允许这一次");
 	});
 
+	it("colors content lines whose text looks like a file header", () => {
+		// `++i;` renders as `+++i;` and `-- note` as `--- note`; only the patch's
+		// first two lines are headers, so these are still a change.
+		const patch = "--- note.txt\n+++ note.txt\n@@ -1,1 +1,1 @@\n--- note\n+++i;\n";
+		const html = renderToStaticMarkup(
+			createElement(PermissionCard, { pending: pending({ ...change, patch }), onAnswer: () => {} }),
+		);
+		expect(html).toContain('text-success">+++i;');
+		expect(html).toContain('text-destructive">--- note');
+	});
+
 	it("marks a created file and a cut patch", () => {
 		const html = renderToStaticMarkup(
 			createElement(PermissionCard, {

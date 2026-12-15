@@ -45,6 +45,14 @@ diff the target file on every poll of every tab. The gate holds the write while
 the card is up, so the diff cannot change while the user reads it; the entry is
 dropped when the card settles.
 
+Each path is diffed the way its tool writes. `write` stores the body verbatim
+(`write.ts` writes `content` as given), so its preview diffs the decoded file
+against `record.content` with no line-ending normalization: overwriting a CRLF
+file with the same lines in LF changes every line on disk, and a normalized
+patch would show one changed line while the real write rewrites the whole file.
+`edit` keeps normalizing both sides, because `applyReplacementsToOriginal`
+rewrites only the matched lines and leaves the rest of the file's endings alone.
+
 A call whose `oldText` no longer matches, or whose arguments do not parse, gets
 no `change` at all and the card falls back to the arguments; the tool itself is
 where the matching error is reported, and a diff the matcher would refuse to
@@ -73,6 +81,12 @@ WebSocket:
 
 A card whose diff is skipped this way falls back to the arguments, like one whose
 `oldText` no longer matches.
+`oldText` no longer matches.
+
+The card tells a file header from a content line by position, not by prefix: the
+patch's first two lines are the `---`/`+++` headers, and a later `+++i;` (an
+added `++i;`) or `--- note` (a removed `-- note`) is an ordinary addition or
+deletion and keeps its color.
 
 **The shell reports its open files.** `POST /ide/context` on the daemon stores a
 snapshot in `ExtraBridge` (`packages/extra/src/ide-context.ts`), normalized,

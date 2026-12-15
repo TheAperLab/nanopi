@@ -108,6 +108,19 @@ describe("previewFileChange", () => {
 		expect(preview?.patch).toContain("+last");
 	});
 
+	it("diffs a write against the file's real line endings, which is what it writes", async () => {
+		const cwd = await workdir();
+		// `write` stores the body verbatim, so overwriting a CRLF file with the same
+		// lines in LF really does change every line. The card must say so.
+		await writeFile(join(cwd, "crlf.txt"), "one\r\ntwo\r\n", "utf8");
+		const preview = previewFileChange("write", { path: "crlf.txt", content: "one\ntwo\n" }, cwd);
+		expect(preview?.additions).toBe(2);
+		expect(preview?.deletions).toBe(2);
+
+		// A write of the exact bytes on disk is still a no-op with no preview.
+		expect(previewFileChange("write", { path: "crlf.txt", content: "one\r\ntwo\r\n" }, cwd)).toBeUndefined();
+	});
+
 	it("cuts a very long patch and says it was cut", async () => {
 		const cwd = await workdir();
 		const content = `${"x".repeat(MAX_PREVIEW_PATCH_CHARS)}\n`;
