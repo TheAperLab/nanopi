@@ -19,10 +19,80 @@ import { getHostname } from "../../core/hostname.ts";
 import { formatMiB, type MemorySample, sampleMemory } from "../../core/memory-usage.ts";
 import type { ModuleApi, ModuleCommandContext, ToolInfo } from "../../core/modules/types.ts";
 import { formatContextPath, getCompactExtensionLabels, type ResourceItem } from "../../core/resource-listing.ts";
+import type { SessionEntry } from "../../core/session-store.ts";
 import { type UsageLedger, UsageLedgerIndex } from "../../core/usage-ledger.ts";
-import { getKnownPromptTokens } from "../../core/usage-totals.ts";
+import {
+	addUsageToTotals,
+	createUsageTotals,
+	getKnownPromptTokens,
+	getSessionEntryUsage,
+	getUsageCostBreakdown,
+	type UsageTotals,
+} from "../../core/usage-totals.ts";
 import { formatTokens } from "./context.ts";
 import { type StatusRow, type StatusSection, showStatusDialog } from "./status-dialog.ts";
+
+type UsagePeriod = "today" | "week" | "month" | "year" | "all";
+const USAGE_PERIODS: readonly UsagePeriod[] = ["today", "week", "month", "year", "all"];
+
+export function periodStart(period: UsagePeriod, now: Date): number {
+	const y = now.getFullYear();
+	const m = now.getMonth();
+	const d = now.getDate();
+	switch (period) {
+		case "today":
+			return new Date(y, m, d).getTime();
+		case "week": {
+			const day = now.getDay();
+			return new Date(y, m, d - (day === 0 ? 6 : day - 1)).getTime();
+		}
+		case "month":
+			return new Date(y, m, 1).getTime();
+		case "year":
+			return new Date(y, 0, 1).getTime();
+		case "all":
+			return 0;
+	}
+}
+
+export interface PeriodUsage {
+	period: UsagePeriod;
+	totals: UsageTotals;
+}
+
+/** Entry time as milliseconds; entries without one count as `now`, like the old `/token-usage`. */
+function entryTime(entry: SessionEntry, now: Date): number {
+	const stamp = entry.type === "message" ? entry.message.timestamp : undefined;
+	if (typeof stamp === "number") return stamp;
+	const parsed = Date.parse(entry.timestamp);
+	return Number.isFinite(parsed) ? parsed : now.getTime();
+}
+
+/** Current-session billed usage per local calendar period, shortest period first. */
+export function collectPeriodUsage(entries: SessionEntry[], now = new Date()): PeriodUsage[] {
+	const buckets = USAGE_PERIODS.map((period) => ({
+		period,
+		totals: createUsageTotals(),
+		since: periodStart(period, now),
+	}));
+	for (const entry of entries) {
+		const usage = getSessionEntryUsage(entry);
+		if (!usage) continue;
+		const time = entryTime(entry, now);
+		for (const bucket of buckets) {
+			if (time >= bucket.since) addUsageToTotals(bucket.totals, usage);
+		}
+	}
+	return buckets.map(({ period, totals }) => ({ period, totals }));
+}
+
+/** `150 tokens (in 100, out 50), $0.00` — the `/token-usage` line, rendered with `/status` sizes. */
+export function formatPeriodUsage(totals: UsageTotals): string {
+	const tokens = totals.input + totals.output + totals.cacheRead + totals.cacheWrite;
+	const parts = [`in ${formatTokens(totals.input)}`, `out ${formatTokens(totals.output)}`];
+	if (totals.cacheRead > 0) parts.push(`cache read ${formatTokens(totals.cacheRead)}`);
+	return `${formatTokens(tokens)} tokens (${parts.join(", ")}), $${totals.cost.toFixed(2)}`;
+}
 
 function formatCwd(cwd: string): string {
 	const home = process.env.HOME ?? process.env.USERPROFILE;
@@ -244,6 +314,7 @@ export function collectStatusRows(
 export function collectStatusSections(ctx: ModuleCommandContext, ledger?: UsageLedger): StatusSection[] {
 	const home = process.env.HOME ?? process.env.USERPROFILE ?? "";
 	const resources = ctx.getLoadedResources();
+	const entries = ctx.sessionManager.getEntries();
 	const sections: StatusSection[] = [];
 	const reasons = Object.entries(ledger?.monthCache?.reasonCounts ?? {}).sort((a, b) => b[1] - a[1]);
 	const count = reasons.reduce((sum, [, turns]) => sum + turns, 0);
@@ -251,6 +322,27 @@ export function collectStatusSections(ctx: ModuleCommandContext, ledger?: UsageL
 		sections.push({
 			title: "Cache reasons this month",
 			items: reasons.slice(0, 3).map(([reason, turns]) => `${reason} ${((100 * turns) / count).toFixed(0)}%`),
+		});
+	}
+
+	const periods = collectPeriodUsage(entries);
+	if (
+		periods.some(
+			({ totals }) => totals.input + totals.output + totals.cacheRead + totals.cacheWrite > 0 || totals.cost > 0,
+		)
+	) {
+		sections.push({
+			title: "Usage by period",
+			items: periods.map(({ period, totals }) => `${period}: ${formatPeriodUsage(totals)}`),
+		});
+	}
+	const models = getUsageCostBreakdown(entries);
+	if (models.length > 0) {
+		sections.push({
+			title: "Usage by model",
+			items: models
+				.slice(0, 12)
+				.map((entry) => `${entry.key}: ${formatTokens(entry.tokens)} / $${entry.cost.toFixed(2)}`),
 		});
 	}
 

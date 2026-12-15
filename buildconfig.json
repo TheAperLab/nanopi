@@ -127,9 +127,6 @@
 		"module/pi-git-tools": {
 			"description": "read-only git tools without a GitHub dependency"
 		},
-		"module/pi-token-usage": {
-			"description": "/token-usage command backed by the session usage ledger"
-		},
 		"module/pi-ui": {
 			"description": "UI enhancements module"
 		},
@@ -245,9 +242,6 @@
 		"pi-git-tools": {
 			"source": "packages/coding-agent/src/modules/pi-git-tools/src/index.ts"
 		},
-		"pi-token-usage": {
-			"source": "packages/coding-agent/src/modules/pi-token-usage/src/index.ts"
-		},
 		"pi-ui": {
 			"source": "packages/coding-agent/src/modules/pi-ui/src/index.ts"
 		},
@@ -290,7 +284,6 @@
 				"module/pi-smart-flow": false,
 				"module/pi-subagent-mini": false,
 				"module/pi-git-tools": false,
-				"module/pi-token-usage": false,
 				"module/pi-ui": false,
 				"module/todo-lite": false,
 				"module/tool-result-store": false,
@@ -322,7 +315,6 @@
 				"module/pi-smart-flow": false,
 				"module/pi-subagent-mini": false,
 				"module/pi-git-tools": false,
-				"module/pi-token-usage": false,
 				"module/pi-ui": false,
 				"module/todo-lite": false,
 				"module/tool-result-store": false,
