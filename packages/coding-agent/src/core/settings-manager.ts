@@ -21,6 +21,7 @@ import type {
 	TransportSetting,
 	WarningSettings,
 } from "./settings-schema.ts";
+import type { TruncationLimits } from "./tools/truncate.ts";
 
 // `src/index.ts` exports this module with `export *`, so a name re-exported here is public API.
 // `Settings` and the blocks a caller hands the manager (`CompactionModelOverride`, `BranchSummarySettings`,
@@ -1209,6 +1210,21 @@ export class SettingsManager {
 		this.globalSettings.terminal.showTerminalProgress = enabled;
 		this.markModified("terminal", "showTerminalProgress");
 		this.save();
+	}
+
+	/**
+	 * Limits every tool result is cut to. A settings file is not validated before it is read, so an
+	 * unusable value (missing, zero, fractional, negative) falls back to the built-in default
+	 * instead of emptying every tool result.
+	 */
+	getToolOutputLimits(): TruncationLimits {
+		const setting = this.settings.toolOutput;
+		const positive = (value: unknown, fallback: number): number =>
+			typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : fallback;
+		return {
+			maxBytes: positive(setting?.maxBytes, SETTINGS_DEFAULTS.toolOutput.maxBytes),
+			maxLines: positive(setting?.maxLines, SETTINGS_DEFAULTS.toolOutput.maxLines),
+		};
 	}
 
 	getImageAutoResize(): boolean {

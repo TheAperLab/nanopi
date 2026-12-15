@@ -1,21 +1,19 @@
 /** Flat Codex-style renderers for Pi's built-in and selected extension tools. */
 
-import type { ModuleRenderingSurface, ModuleToolsSurface, ToolDefinition } from "../../../core/modules/types.ts";
-import { createEditToolDefinition } from "../../../core/tools/edit.ts";
+import type {
+  ModuleEventsSurface,
+  ModuleRenderingSurface,
+  ToolRenderers,
+} from "../../../core/modules/types.ts";
 import type { AgentToolResult, ToolRenderResultOptions } from "@nanopi/pi-coding-agent";
 import { Text } from "@nanopi/pi-tui";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
 import { fgRgb } from "./gradient.ts";
-import { createBashToolDefinition } from "../../../core/tools/bash.ts";
-import { createLsToolDefinition } from "../../../core/tools/ls.ts";
-import { createReadToolDefinition } from "../../../core/tools/read.ts";
-import { createWriteToolDefinition } from "../../../core/tools/write.ts";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
 import { renderDiff } from "../../../modes/interactive/components/diff.ts";
 import { BashExecutionComponent } from "../../../modes/interactive/components/bash-execution.ts";
 import { generateDiffString } from "../../../core/tools/edit-diff.ts";
+import { resolveToCwd } from "../../../core/tools/path-utils.ts";
 import { statusColor, statusLabel } from "./subagent-presentation.ts";
 
 interface RowConfig {
@@ -116,14 +114,6 @@ const ROWS: Record<string, RowConfig> = {
       return "";
     },
   },
-};
-
-const FACTORIES: Record<string, (cwd: string) => ToolDefinition<any, any, any>> = {
-  bash: (cwd) => createBashToolDefinition(cwd) as ToolDefinition<any, any, any>,
-  read: (cwd) => createReadToolDefinition(cwd) as ToolDefinition<any, any, any>,
-  edit: (cwd) => createEditToolDefinition(cwd) as ToolDefinition<any, any, any>,
-  write: (cwd) => createWriteToolDefinition(cwd) as ToolDefinition<any, any, any>,
-  ls: (cwd) => createLsToolDefinition(cwd) as ToolDefinition<any, any, any>,
 };
 
 function styleShellCommand(command: string, theme: Theme): string {
@@ -422,15 +412,9 @@ function renderExploredResult(
     .join("\n");
 }
 
-function resolveWritePath(path: string, cwd: string): string {
-  if (path === "~") return homedir();
-  if (path.startsWith("~/")) return resolve(homedir(), path.slice(2));
-  return isAbsolute(path) ? path : resolve(cwd, path);
-}
-
 async function readPreviousWriteContent(path: string, cwd: string): Promise<string | undefined> {
   try {
-    return await readFile(resolveWritePath(path, cwd), "utf8");
+    return await readFile(resolveToCwd(path, cwd), "utf8");
   } catch (error) {
     if (error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT") {
       return "";
@@ -439,27 +423,47 @@ async function readPreviousWriteContent(path: string, cwd: string): Promise<stri
   }
 }
 
-function withWriteDiff(
-  definition: ToolDefinition<any, any, any>,
-  cwd: string,
-): ToolDefinition<any, any, any> {
-  const execute = definition.execute;
-  const executeWithDiff: typeof execute = async (toolCallId, params, signal, onUpdate, context) => {
-    const path = str((params as Record<string, unknown>).path);
-    const content = str((params as Record<string, unknown>).content);
-    const previousContent = path ? await readPreviousWriteContent(path, cwd) : undefined;
-    const result = await execute(toolCallId, params, signal, onUpdate, context);
-    if (previousContent === undefined) return result;
+/** What a pending `write` replaces, captured before the file is overwritten. */
+interface PendingWrite {
+  previous: string;
+  content: string;
+}
 
-    const diff = generateDiffString(previousContent, content).diff;
-    const previousDetails =
-      result.details && typeof result.details === "object"
-        ? (result.details as Record<string, unknown>)
-        : {};
-    return { ...result, details: { ...previousDetails, diff } };
-  };
+/** Enough for the writes of a running turn; a call whose result never arrives is dropped here. */
+const MAX_PENDING_WRITES = 64;
 
-  return { ...definition, execute: executeWithDiff };
+/**
+ * Attach the display diff to a `write` result without wrapping the tool's
+ * `execute`: the file has to be read before it is overwritten, so the call is
+ * captured on `tool_call` and the diff is added on `tool_result`.
+ */
+export function installWriteDiffHooks(pi: ModuleEventsSurface): void {
+  const pendingWrites = new Map<string, PendingWrite>();
+  pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName !== "write") return;
+    const input = event.input as Record<string, unknown>;
+    const path = str(input.path);
+    if (!path) return;
+    const previous = await readPreviousWriteContent(path, ctx.cwd);
+    if (previous === undefined) return;
+    if (pendingWrites.size >= MAX_PENDING_WRITES) {
+      const oldest = pendingWrites.keys().next();
+      if (!oldest.done) pendingWrites.delete(oldest.value);
+    }
+    pendingWrites.set(event.toolCallId, { previous, content: str(input.content) });
+  });
+  pi.on("tool_result", (event) => {
+    const pending = pendingWrites.get(event.toolCallId);
+    if (!pending) return;
+    pendingWrites.delete(event.toolCallId);
+    if (event.toolName !== "write" || event.isError) return;
+    const details = (event.details && typeof event.details === "object"
+      ? (event.details as Record<string, unknown>)
+      : {});
+    return {
+      details: { ...details, diff: generateDiffString(pending.previous, pending.content).diff },
+    };
+  });
 }
 
 /**
@@ -528,8 +532,11 @@ function rowConfigFor(name: string): RowConfig {
   return ROWS[name] ?? genericRowConfig(name);
 }
 
-/** Tools pi-ui re-registers via installToolRenderers; their flat rows come from those definitions. */
-const PI_UI_BUILTIN_TOOLS = new Set(Object.keys(FACTORIES));
+/**
+ * Built-in tools whose flat row and diff come from pi-ui's own renderers via
+ * `registerToolRenderer`, not from the row renderer below.
+ */
+const PI_UI_BUILTIN_TOOLS = new Set(["bash", "read", "edit", "write", "ls"]);
 
 function isPiUiBuiltinTool(name: unknown): boolean {
   return typeof name === "string" && PI_UI_BUILTIN_TOOLS.has(name);
@@ -678,14 +685,11 @@ export function installExternalToolRenderers(pi: ModuleRenderingSurface): void {
   });
 }
 
-function codexifyTool(name: string, cwd: string): ToolDefinition<any, any, any> | undefined {
-  const factory = FACTORIES[name];
+function codexifyTool(name: string): ToolRenderers | undefined {
   const config = ROWS[name];
-  if (!factory || !config) return undefined;
+  if (!config || !PI_UI_BUILTIN_TOOLS.has(name)) return undefined;
 
-  const builtin = name === "write" ? withWriteDiff(factory(cwd), cwd) : factory(cwd);
   return {
-    ...builtin,
     renderShell: "self",
     renderCall(args: unknown, theme: Theme, context: RenderContext): Text {
       const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
@@ -724,17 +728,12 @@ function codexifyTool(name: string, cwd: string): ToolDefinition<any, any, any> 
   };
 }
 
-export function installToolRenderers(pi: ModuleRenderingSurface & ModuleToolsSurface, cwd: string): string[] {
-  const installed: string[] = [];
-  for (const name of Object.keys(FACTORIES)) {
-    try {
-      const definition = codexifyTool(name, cwd);
-      if (!definition) continue;
-      pi.registerTool(definition);
-      installed.push(name);
-    } catch {
-      // Keep Pi's built-in renderer when an internal factory changes.
-    }
-  }
-  return installed;
+/**
+ * Replace the row drawing of the built-in tools pi-ui owns, leaving their
+ * definitions alone: the session builds `bash`/`read`/`ls` with the configured
+ * output limits, shell path, and shell backends, and a same-name
+ * `registerTool` would shadow all of it.
+ */
+export function installToolRenderers(pi: ModuleRenderingSurface): void {
+  pi.registerToolRenderer((toolName, next) => codexifyTool(toolName) ?? next());
 }

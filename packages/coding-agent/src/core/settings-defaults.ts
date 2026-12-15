@@ -57,6 +57,10 @@ export const SETTINGS_DEFAULTS = {
 		anthropicExtraUsage: true,
 	},
 	cacheWarming: "streaming",
+	toolOutput: {
+		maxBytes: 50 * 1024,
+		maxLines: 2000,
+	},
 	modules: {
 		hotReload: false,
 		disabled: [],

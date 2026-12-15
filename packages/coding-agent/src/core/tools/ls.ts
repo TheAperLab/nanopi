@@ -8,7 +8,13 @@ import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
 import { pathExists, resolveToCwd } from "./path-utils.ts";
 import { lsRenderers } from "./renderers/ls.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
+import {
+	formatSize,
+	resolveTruncationLimits,
+	type TruncationLimits,
+	type TruncationResult,
+	truncateHead,
+} from "./truncate.ts";
 
 const lsSchema = Type.Object({
 	path: Type.Optional(Type.String({ description: "Directory to list (default: current directory)" })),
@@ -52,6 +58,8 @@ const defaultLsOperations: LsOperations = {
 export interface LsToolOptions {
 	/** Custom operations for directory listing. Default: local filesystem */
 	operations?: LsOperations;
+	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 }
 
 export function createLsToolDefinition(
@@ -59,10 +67,11 @@ export function createLsToolDefinition(
 	options?: LsToolOptions,
 ): ToolDefinition<typeof lsSchema, LsToolDetails | undefined> {
 	const ops = options?.operations ?? defaultLsOperations;
+	const limits = resolveTruncationLimits(options?.limits);
 	return {
 		name: "ls",
 		label: "ls",
-		description: `List a directory: entries sorted, dotfiles included, '/' suffix for directories. Truncated to ${DEFAULT_LIMIT} entries or ${DEFAULT_MAX_BYTES / 1024}KB.`,
+		description: `List a directory: entries sorted, dotfiles included, '/' suffix for directories. Truncated to ${DEFAULT_LIMIT} entries or ${limits.maxBytes / 1024}KB.`,
 		promptSnippet: lsToolSystemPromptContribution.snippet,
 		parameters: lsSchema,
 		async execute(
@@ -142,7 +151,10 @@ export function createLsToolDefinition(
 
 						const rawOutput = results.join("\n");
 						// Apply byte truncation. There is no separate line limit because entry count is already capped.
-						const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
+						const truncation = truncateHead(rawOutput, {
+							maxLines: Number.MAX_SAFE_INTEGER,
+							maxBytes: limits.maxBytes,
+						});
 						let output = truncation.content;
 						const details: LsToolDetails = {};
 						// Build actionable notices for truncation and entry limits.
@@ -155,7 +167,7 @@ export function createLsToolDefinition(
 							const stored = await storeToolResult(getAgentDir(), rawOutput, "ls");
 							details.toolResultRef = stored.ref;
 							notices.push(
-								`${formatSize(DEFAULT_MAX_BYTES)} limit reached; full list saved to ${stored.path} (ref ${stored.ref}). Use recall_tool_result to read it`,
+								`${formatSize(limits.maxBytes)} limit reached; full list saved to ${stored.path} (ref ${stored.ref}). Use recall_tool_result to read it`,
 							);
 							details.truncation = truncation;
 						}

@@ -18,7 +18,7 @@ import { digestFailures, digestFailuresFromFile, type FailureLine, formatFailure
 import { OutputAccumulator } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
+import { formatSize, resolveTruncationLimits, type TruncationLimits, type TruncationResult } from "./truncate.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 /** Output limit of `structuredContent.output`, which programmatic callers receive. */
@@ -287,6 +287,8 @@ export interface BashToolOptions {
 	commandPrefix?: string;
 	/** Optional explicit shell path from settings */
 	shellPath?: string;
+	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 	/** Expose current nanopi session metadata as NANOPI_* environment variables. Default: true */
 	exposeSessionEnvironment?: boolean;
 	/** Hook to adjust command, cwd, or env before execution */
@@ -350,6 +352,7 @@ export function createShellToolDefinition(
 	const commandPrefix = options?.commandPrefix;
 	const exposeSessionEnvironment = options?.exposeSessionEnvironment ?? true;
 	const spawnHook = options?.spawnHook;
+	const limits = resolveTruncationLimits(options?.limits);
 	return {
 		name: config.name,
 		label: config.label,
@@ -357,7 +360,7 @@ export function createShellToolDefinition(
 		// a shell-only build, which has no tool list in the system prompt. Keep it
 		// to what the call has to know: where it runs, what comes back, and how the
 		// output is bounded.
-		description: `Run a ${config.shellName} command in the cwd. Returns stdout and stderr, truncated to the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB; the full output is saved to a temp file.`,
+		description: `Run a ${config.shellName} command in the cwd. Returns stdout and stderr, truncated to the last ${limits.maxLines} lines or ${limits.maxBytes / 1024}KB; the full output is saved to a temp file.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
@@ -379,7 +382,7 @@ export function createShellToolDefinition(
 				ctx,
 			);
 			const ops = resolveShellOperations(options);
-			const output = new OutputAccumulator({ tempFilePrefix: config.tempFilePrefix });
+			const output = new OutputAccumulator({ tempFilePrefix: config.tempFilePrefix, ...limits });
 			let acceptingOutput = true;
 			let updateTimer: NodeJS.Timeout | undefined;
 			let updateDirty = false;
@@ -485,9 +488,7 @@ export function createShellToolDefinition(
 				const digest = snapshot.fullOutputPath
 					? await digestFailuresFromFile(snapshot.fullOutputPath).catch(() => digestFailures(snapshot.content))
 					: digestFailures(snapshot.content);
-				const block = digest
-					? formatFailureDigest(digest, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES })
-					: undefined;
+				const block = digest ? formatFailureDigest(digest, limits) : undefined;
 				const body = block ? undefined : snapshot.content;
 				return {
 					text: [body, notice, status, block?.text].filter(Boolean).join("\n\n"),

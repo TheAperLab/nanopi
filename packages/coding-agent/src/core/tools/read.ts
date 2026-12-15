@@ -15,7 +15,13 @@ import { resolveReadPathAsync } from "./path-utils.ts";
 import { getReadView, recordRead, recordReadView } from "./read-snapshot.ts";
 import { readRenderers } from "./renderers/read.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
+import {
+	formatSize,
+	resolveTruncationLimits,
+	type TruncationLimits,
+	type TruncationResult,
+	truncateHead,
+} from "./truncate.ts";
 
 const readSchema = Type.Object({
 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
@@ -104,6 +110,8 @@ export interface ReadToolOptions {
 	 * be streamed by path, and a guard that cannot hash simply does not suppress.
 	 */
 	hashStrategy?: ReadHashStrategy;
+	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 }
 
 /** The image block and its note, or the text for text files and images that could not be processed. */
@@ -150,6 +158,7 @@ export function createReadToolDefinition(
 	const customOperations = options?.operations !== undefined;
 	const ops = options?.operations ?? defaultReadOperations;
 	const hashStrategy = options?.hashStrategy ?? (customOperations ? "stream" : "ops");
+	const limits = resolveTruncationLimits(options?.limits);
 	// A backend that serves files the local filesystem cannot see has neither a local stat nor a
 	// local stream: every local read would fail with ENOENT on a file the backend just listed.
 	const statFile = ops.stat;
@@ -164,7 +173,7 @@ export function createReadToolDefinition(
 	return {
 		name: "read",
 		label: "read",
-		description: `Read a file. Text is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB; page large files with offset/limit. Images (jpg, png, gif, webp, bmp) are sent as attachments.`,
+		description: `Read a file. Text is truncated to ${limits.maxLines} lines or ${limits.maxBytes / 1024}KB; page large files with offset/limit. Images (jpg, png, gif, webp, bmp) are sent as attachments.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
@@ -280,7 +289,7 @@ export function createReadToolDefinition(
 								}
 								const pageLines = page.content.split("\n");
 								// Apply truncation, respecting both line and byte limits.
-								const truncation = truncateHead(page.content);
+								const truncation = truncateHead(page.content, limits);
 								let outputText: string;
 								if (truncation.firstLineExceedsLimit) {
 									// First line alone exceeds the byte limit, and truncateHead never
@@ -289,7 +298,7 @@ export function createReadToolDefinition(
 									// inside it, or edit around it) instead of handing out a shell
 									// one-liner for what the read tool should have done.
 									const firstLineSize = formatSize(Buffer.byteLength(pageLines[0] ?? "", "utf-8"));
-									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds the ${formatSize(DEFAULT_MAX_BYTES)} read limit, so it cannot be shown in full. Search for a pattern inside it with the grep tool, or edit around it with offset=${startLineDisplay}.]`;
+									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds the ${formatSize(limits.maxBytes)} read limit, so it cannot be shown in full. Search for a pattern inside it with the grep tool, or edit around it with offset=${startLineDisplay}.]`;
 									details = { truncation };
 								} else if (truncation.truncated) {
 									// Truncation occurred. Build an actionable continuation notice.
@@ -302,7 +311,7 @@ export function createReadToolDefinition(
 									if (truncation.truncatedBy === "lines") {
 										outputText += `\n\n[${shown}${totalFileLines === undefined ? "" : ` of ${totalFileLines}`}. Use offset=${nextOffset} to continue.]\n${hint}`;
 									} else {
-										outputText += `\n\n[${shown}${totalFileLines === undefined ? "" : ` of ${totalFileLines}`} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]\n${hint}`;
+										outputText += `\n\n[${shown}${totalFileLines === undefined ? "" : ` of ${totalFileLines}`} (${formatSize(limits.maxBytes)} limit). Use offset=${nextOffset} to continue.]\n${hint}`;
 									}
 									details = { truncation, toolResultRef: stored.ref };
 								} else if (totalFileLines === undefined) {

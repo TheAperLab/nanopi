@@ -55,18 +55,17 @@ built on documented `ModuleApi` (`@nanopi/pi-coding-agent/modules`) and
 | ------------- | --------------------------------------------------- | ----------------------------------------------- |
 | `footer.ts`   | `ctx.ui.setFooter()`                                | `used xk/yk` single-line toolbar + status badges |
 | `working.ts`  | Working UI methods + guarded TUI `Loader` hook       | Status shimmer + elapsed transcript row         |
-| `tools.ts`    | `nanopi.registerTool()` + `ToolExecutionComponent`  | Flat tool rows and edit/write diffs             |
+| `tools.ts`    | `nanopi.registerToolRenderer()` + `nanopi.registerToolRowRenderer()` | Flat tool rows and edit/write diffs             |
 | `gradient.ts` | —                                                   | Truecolor gradient helpers                      |
 
-The tool-row restyle re-registers same-name definitions for `bash`, `read`,
-`edit`, `write`, and `ls`. It spreads each built-in definition first, so the real
-`execute`, parameters, and prompt metadata are reused verbatim. `grep` and `find`
-use renderer-only lookup redirects instead, preserving FFF or other extension
-implementations regardless of package load order. `write` additionally captures
-the previous file contents so its result can carry
-the same display-oriented diff that `edit` already returns. Diff rows include
-`(+added -removed)` totals and collapse long changes behind the normal tool
-expand shortcut.
+The tool-row restyle draws `bash`, `read`, `edit`, `write`, and `ls` through a
+`registerToolRenderer` resolver: only the row is swapped, while the tool
+definitions stay the ones the session built, with the configured `toolOutput`
+limits, `shellPath`, and shell backends. `write` captures the previous file
+contents on `tool_call` and adds the diff on `tool_result`, so its result
+carries the same display-oriented diff `edit` already returns without wrapping
+`execute`. Diff rows include `(+added -removed)` totals and collapse long
+changes behind the normal tool expand shortcut.
 
 Shell results keep an up-to-seven-line collapsed preview (three leading lines,
 a hidden line count, and three trailing lines when output is longer). Every
@@ -104,8 +103,6 @@ Counters unavailable from an external runner or restored job are omitted.
 The tool-row restyle depends on Pi internals that are not part of the stable
 extension contract:
 
-- the `create<Tool>ToolDefinition(cwd)` factories exported from
-  `@earendil-works/pi-coding-agent`, and
 - the private renderer lookup methods on the exported `ToolExecutionComponent`
   used to normalize externally registered tool rows,
 - the TUI `Loader.updateDisplay` implementation used to style retry and

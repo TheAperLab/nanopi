@@ -15,6 +15,7 @@
 - Added `/copy`, `/hotkeys`, `/name`, `/retry`, `/session`, and `/status` to cloud chat.
 - Added a searchable `/resume` picker and task ID or link switching to cloud chat.
 - Added `nanopi cloud --provider openai` for Codex Cloud sessions on ChatGPT Plus and higher plans.
+- Added `toolOutput.maxBytes` and `toolOutput.maxLines` settings so tool results can be cut to a smaller budget than the built-in 50KB / 2000 lines. Results already in the session are not rewritten, and the full output stays recallable from its saved file or ref (issue [#1107](https://cnb.cool/shinytale/agent/nanopi/-/issues/1107)).
 - Added `/context` to cloud chat. It shows the latest turn's prompt (input plus cache read) and output tokens and the session total against the model's context window, using the host's per-turn token usage ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109))
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
 
@@ -31,12 +32,14 @@
 - Retargeted the cache-warmer fixture to a current OpenAI model ID so the test survives catalog rotation ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))
 - Fixed cloud `/usage` to show the account's billing-cycle AI credits when GitHub reports them in the chat quota.
 - Made session ledger entries save before the first chat turn, enforce the prompt budget, and require an idle session for edits. Corrected recall token and call counts.
+- Stopped pi-ui from re-registering `read`, `bash`, `ls`, `edit`, and `write` by name, which shadowed the session's own tool definitions and dropped the `toolOutput` limits, `shellPath`, and shell backends they were built with. It now replaces only how those rows are drawn.
 
 ### Removed
 
 - Stopped publishing the CLI to GitHub Packages for releases and nightly builds. Existing npm users can switch to the [single-file installer or Debian package](docs/quickstart.md#1-install-nanopi).
 - Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud --provider github-copilot`.
 - Removed `/token-usage`; its current-session totals by period and per-model breakdown are sections of `/status`, and all-session totals were already the `Usage totals` row there (issue [#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
+- Removed the unused `truncateMiddle` helper from `core/tools/truncate.ts`; it lost its only caller when codemode/MCP was removed.
 
 ## [20261212]
 

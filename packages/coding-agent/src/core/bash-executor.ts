@@ -12,7 +12,7 @@ import { splitIncompleteAnsiSuffix, stripAnsi } from "../utils/ansi.ts";
 import { createOutputFileStream } from "../utils/output-files.ts";
 import { sanitizeBinaryOutput } from "../utils/shell.ts";
 import type { BashOperations } from "./tools/bash.ts";
-import { DEFAULT_MAX_BYTES, truncateTail } from "./tools/truncate.ts";
+import { resolveTruncationLimits, type TruncationLimits, truncateTail } from "./tools/truncate.ts";
 
 // ============================================================================
 // Types
@@ -23,6 +23,8 @@ export interface BashExecutorOptions {
 	onChunk?: (chunk: string) => void;
 	/** AbortSignal for cancellation */
 	signal?: AbortSignal;
+	/** Limits the returned output is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 }
 
 export interface BashResult {
@@ -52,9 +54,12 @@ export async function executeBashWithOperations(
 	operations: BashOperations,
 	options?: BashExecutorOptions,
 ): Promise<BashResult> {
+	// The rolling buffer holds twice what the byte limit keeps, so tail truncation can find a line
+	// boundary without holding the whole stream.
+	const limits = resolveTruncationLimits(options?.limits);
 	const outputChunks: string[] = [];
 	let outputBytes = 0;
-	const maxOutputBytes = DEFAULT_MAX_BYTES * 2;
+	const maxOutputBytes = limits.maxBytes * 2;
 
 	let tempFilePath: string | undefined;
 	let tempFileStream: WriteStream | undefined;
@@ -87,7 +92,7 @@ export async function executeBashWithOperations(
 		}
 
 		// Start writing to temp file if exceeds threshold
-		if (totalBytes > DEFAULT_MAX_BYTES) {
+		if (totalBytes > limits.maxBytes) {
 			ensureTempFile();
 		}
 
@@ -135,7 +140,7 @@ export async function executeBashWithOperations(
 
 		flushOutput();
 		const fullOutput = outputChunks.join("");
-		const truncationResult = truncateTail(fullOutput);
+		const truncationResult = truncateTail(fullOutput, limits);
 		if (truncationResult.truncated) {
 			ensureTempFile();
 		}

@@ -14,9 +14,10 @@ import { resolveToCwd } from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
-	DEFAULT_MAX_BYTES,
 	formatSize,
 	GREP_MAX_LINE_LENGTH,
+	resolveTruncationLimits,
+	type TruncationLimits,
 	type TruncationResult,
 	truncateHead,
 	truncateLine,
@@ -173,6 +174,8 @@ function ripgrepArgs(
 export interface GrepToolOptions {
 	/** Custom operations for grep. Default: local filesystem plus ripgrep */
 	operations?: GrepOperations;
+	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 }
 
 export function createGrepToolDefinition(
@@ -180,10 +183,11 @@ export function createGrepToolDefinition(
 	options?: GrepToolOptions,
 ): ToolDefinition<typeof grepSchema, GrepToolDetails | undefined> {
 	const customOps = options?.operations;
+	const limits = resolveTruncationLimits(options?.limits);
 	return {
 		name: "grep",
 		label: "grep",
-		description: `Search file contents; respects .gitignore. Truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB; long lines to ${GREP_MAX_LINE_LENGTH} chars.`,
+		description: `Search file contents; respects .gitignore. Truncated to ${DEFAULT_LIMIT} matches or ${limits.maxBytes / 1024}KB; long lines to ${GREP_MAX_LINE_LENGTH} chars.`,
 		promptSnippet: grepToolSystemPromptContribution.snippet,
 		parameters: grepSchema,
 		async execute(
@@ -597,6 +601,7 @@ export function createGrepToolDefinition(
 							// Apply byte truncation. There is no line limit here because the match limit already capped rows.
 							const truncation = truncateHead(rawOutput, {
 								maxLines: Number.MAX_SAFE_INTEGER,
+								maxBytes: limits.maxBytes,
 							});
 							let output = truncation.content;
 							// What actually made it into the output, for the notices that report drops.
@@ -630,7 +635,7 @@ export function createGrepToolDefinition(
 								// still visible is counted on the surviving rows, not derived from
 								// line totals, because context lines inflate those.
 								notices.push(
-									`${formatSize(DEFAULT_MAX_BYTES)} limit reached; ${matchCount - matchesKept} of ${matchCount} matches dropped. Narrow with path= or glob=`,
+									`${formatSize(limits.maxBytes)} limit reached; ${matchCount - matchesKept} of ${matchCount} matches dropped. Narrow with path= or glob=`,
 								);
 								details.truncation = truncation;
 							}
