@@ -1,4 +1,4 @@
-# Agent Note: Editor inline completion, with GitHub Copilot as the default source
+# Agent Note: Editor inline completion, with GitHub Copilot first and any OAuth login behind it
 
 Status: implemented
 
@@ -33,7 +33,8 @@ policy.
 
 The source is `completion.model` in settings:
 
-- `"github-copilot"` (the default): GitHub user token → `POST
+- `"auto"` (the default): the first OAuth sign-in that can answer. GitHub
+  Copilot is tried first: GitHub user token → `POST
   https://api.github.com/copilot_internal/v2/token` → `POST
   https://copilot-proxy.githubusercontent.com/v1/engines/gpt-4o-copilot/completions`
   with `{ prompt, suffix, max_tokens, temperature, stream: true }`; the text
@@ -41,6 +42,22 @@ The source is `completion.model` in settings:
   the Copilot Language Server (the extension's own `dist/main.js`) uses: the
   host in a Copilot token's `proxy-ep` claim is a different, older host, and
   `api.githubcopilot.com/completions` is a 404.
+  When no GitHub token resolves, every provider whose stored `auth.json`
+  credential is `type: "oauth"` is tried in turn (Anthropic, DeepSeek account,
+  Kimi Code, Kiro, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter), the
+  session's own provider first. Those have no FIM endpoint, so the completion
+  is one chat turn: a system prompt saying "reply with only the code at the
+  cursor, no fence, no explanation", the user turn carrying
+  `<prefix>…</prefix>\n<suffix>…</suffix>`, and the text blocks of the reply
+  become the suggestion (a markdown fence the model wrapped around it is
+  stripped before the suffix-repeat trim). The model is the cheapest chat model
+  the provider offers by catalog output price, taken from the availability
+  snapshot so the provider's account filter (a ChatGPT free plan's model list)
+  applies. API-key providers are deliberately left out of `auto`: the issue
+  asked for OAuth sign-ins first, and an API key in `auth.json` is not a
+  subscription the user expects a per-keystroke completion to spend.
+- `"github-copilot"`: Copilot only; without a GitHub sign-in it fails with the
+  `No GitHub sign-in…` message rather than falling through to a chat model.
 - `<provider>/<modelId>`: a FIM model through the model runtime, so any
   configured provider and any OAuth login works. The request is `POST
   {baseUrl}/completions` with the same body; `completion.baseUrl` overrides the
@@ -113,7 +130,19 @@ first line would otherwise duplicate it on accept.
   the two FIM endpoints: neither DeepSeek's `/beta/completions` nor Copilot's
   engine route takes a chat body, and a chat prompt cannot send the suffix as
   such. It also would put a conversation through the model's chat template and
-  cost a per-keystroke chat turn. Rejected.
+  cost a per-keystroke chat turn. Still rejected as the *first* source — but
+  the OAuth-only providers have no FIM endpoint at all, so the chat turn is the
+  only thing they can answer with, and it is what `auto` falls back to once
+  Copilot is unavailable.
+- **Ask the provider catalog for a FIM model instead of a chat model.** The
+  catalog has no "supports FIM" flag: `mistralai/codestral` and
+  `qwen3-coder` are ordinary chat entries. Picking by id or by price from the
+  OAuth provider's own list would send a FIM-shaped body to a chat-only
+  endpoint (404 or 400). Rejected; `completion.model:
+  "<provider>/<modelId>"` stays the way to name a real FIM endpoint.
+- **Use the account's flagship model for the chat fallback.** It is one request
+  per pause in typing; the cheapest model was a deliberate cost decision, and
+  `completion.maxTokens` (256) already bounds the reply.
 - **Restore a local `github-copilot` chat provider for this.** `nanopi cloud`
   deliberately owns that provider id (`.agents/notes/implemented/simplification/2026-12-14-copilot-cloud-only.md`).
   Completion needs a FIM engine, not a chat model, so this is not a reason to
@@ -130,12 +159,20 @@ first line would otherwise duplicate it on accept.
 
 ## Consequences
 
-- `completion.model` default is `github-copilot`, matching the issue's "包含
-  github copilot 的补全". Anyone without a GitHub sign-in gets
-  `{ text: "", error: "No GitHub sign-in…" }` from the endpoint and sees an
-  empty suggestion; setting `completion.model` to e.g.
-  `deepseek/deepseek-v4-pro` with `completion.baseUrl: "https://api.deepseek.com/beta"`
-  is the documented fallback.
+- `completion.model` default is `auto`: GitHub Copilot first (the issue's
+  "包含 github copilot 的补全"), then any OAuth sign-in. A machine with neither a
+  GitHub sign-in nor an OAuth credential gets `{ text: "", error: "No OAuth
+  sign-in for inline completion…" }` and an empty suggestion; an explicit
+  `deepseek/deepseek-v4-pro` with `completion.baseUrl:
+  "https://api.deepseek.com/beta"` is still the way to name a FIM endpoint.
+  A chat-model suggestion costs a full turn at keystroke cadence: the reply is
+  capped at `completion.maxTokens`, but latency is seconds, not the FIM
+  engine's, and the model may still explain itself — the prompt and the fence
+  strip are what keep the suggestion insertable.
+- `completeInline` now needs `listCredentials`, `getAvailableSnapshot` and
+  `completeSimple` on the runtime, so `CompletionDeps.modelRuntime` names those
+  (the `webui-server` passes `session.model?.provider` as `preferredProvider`,
+  which is how the session's own provider is tried first).
 - The extension now activates on `onStartupFinished` (it used to activate only
   on the `Open Web UI` command) so the inline provider is registered without
   opening the panel. Once a completion has been served, the workspace's CLI
@@ -150,7 +187,9 @@ first line would otherwise duplicate it on accept.
   the only state.
 - Verification: `packages/coding-agent/test/inline-completion.test.ts` (the
   Copilot token exchange and FIM POST body, the runtime-authenticated FIM path,
-  prompt/suggestion trimming, SSE parsing),
+  prompt/suggestion trimming and fence stripping, SSE parsing, the OAuth chat
+  fallback picking the cheapest model, the session's own provider first, and
+  API-key providers being skipped),
   `packages/coding-agent/test/webui-completions.test.ts` (the `/completions`
   route against a local FIM server: text, error shape, 401),
   `plugins/vsc/test/completion.test.ts` (prefix/suffix caps, bearer token,

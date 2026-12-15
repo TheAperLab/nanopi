@@ -45,7 +45,7 @@ export const SETTINGS_DEFAULTS = {
 		blockImages: false,
 	},
 	completion: {
-		model: "github-copilot",
+		model: "auto",
 		maxTokens: 256,
 		temperature: 0,
 	},

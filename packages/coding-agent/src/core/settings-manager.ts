@@ -1238,7 +1238,7 @@ export class SettingsManager {
 	}
 
 	/**
-	 * Editor inline-completion settings. `model` defaults to `github-copilot`;
+	 * Editor inline-completion settings. `model` defaults to `auto`;
 	 * an empty string disables the endpoint.
 	 */
 	getCompletionSettings(): {

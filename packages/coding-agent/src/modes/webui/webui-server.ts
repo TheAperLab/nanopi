@@ -3602,6 +3602,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					{
 						modelRuntime: services.modelRuntime,
 						settings: services.settingsManager.getCompletionSettings(),
+						preferredProvider: session.model?.provider,
 					},
 				);
 				json(res, 200, { text: result.text, source: result.source });

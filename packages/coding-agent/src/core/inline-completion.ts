@@ -2,22 +2,26 @@
  * Editor inline completion ("Copilot-style"): given the text before and after the
  * cursor, return the text that belongs between them.
  *
- * Two sources:
+ * Sources, chosen by `completion.model`:
  *
- * - `github-copilot`: GitHub's fill-in-the-middle completion endpoint. The GitHub
- *   user token comes from the same credential order `nanopi cloud` uses (`gh`, a
- *   stored Copilot OAuth credential, the environment, `.netrc`) and is exchanged
- *   for a short-lived Copilot token on `api.github.com/copilot_internal/v2/token`.
- *   The endpoint is `POST {proxy}/v1/engines/gpt-4o-copilot/completions` with
- *   `prompt`/`suffix` and streaming `choices[].text` chunks.
- * - `<provider>/<modelId>`: a fill-in-the-middle model through the model runtime,
- *   so any configured provider and any OAuth login works. The request is
- *   `POST {baseUrl}/completions` with `{ model, prompt, suffix, max_tokens }`;
- *   `completion.baseUrl` overrides the model's chat base URL when the FIM
- *   endpoint lives elsewhere (DeepSeek: `https://api.deepseek.com/beta`).
+ * - `auto` (the default): the first OAuth sign-in that can serve a suggestion.
+ *   GitHub Copilot is tried first (GitHub user token → `api.github.com/copilot_internal/v2/token`
+ *   → a fill-in-the-middle engine). Then every provider with a stored OAuth
+ *   credential (Anthropic, DeepSeek account, Kimi Code, Kiro, xAI, Meta,
+ *   Antigravity, Devin, ChatGPT, OpenRouter): those have no FIM endpoint, so the
+ *   prefix and suffix go into one chat turn and the model's text is the middle.
+ *   API-key providers are not part of `auto`.
+ * - `github-copilot`: only the Copilot fill-in-the-middle engine.
+ * - `<provider>/<modelId>`: a fill-in-the-middle model through the model runtime.
+ *   The request is `POST {baseUrl}/completions` with `{ model, prompt, suffix,
+ *   max_tokens }`; `completion.baseUrl` overrides the model's chat base URL when
+ *   the FIM endpoint lives elsewhere (DeepSeek: `https://api.deepseek.com/beta`).
+ *
+ * The GitHub user token comes from the same credential order `nanopi cloud` uses
+ * (`gh`, a stored Copilot OAuth credential, the environment, `.netrc`).
  */
 
-import type { Api, Model } from "@nanopi/pi-ai";
+import type { Api, Context, Model } from "@nanopi/pi-ai";
 import { firstGitHubToken } from "../cloud/github-auth.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 
@@ -41,7 +45,21 @@ export const MAX_SUFFIX_CHARS = 1_500;
 /** Fallback for `completion.maxTokens`; a default, not a ceiling: the setting wins. */
 const DEFAULT_MAX_TOKENS = 256;
 
-/** How the completion source is chosen; `"github-copilot"` is not a chat provider. */
+/**
+ * Chat models have no fill-in-the-middle endpoint, so the two halves of the file
+ * go into one user turn and the model is told to answer with the middle only.
+ * The markers keep the boundary unambiguous: an instruction in prose would leave
+ * the model guessing where the cursor is inside the text it was given.
+ */
+const CHAT_SYSTEM_PROMPT = [
+	"You are a code completion engine.",
+	"You receive the file text before the cursor (<prefix>) and after it (<suffix>).",
+	"Reply with only the code that belongs at the cursor.",
+	"No explanation, no markdown fence, no repetition of the surrounding code.",
+	"If nothing fits, reply with an empty string.",
+].join(" ");
+
+/** How the completion source is chosen; `auto` and `github-copilot` are not chat providers. */
 export type CompletionSourceSetting = string | undefined;
 
 export interface CompletionRequest {
@@ -60,10 +78,19 @@ export interface CompletionResult {
 }
 
 export interface CompletionDeps {
-	modelRuntime: Pick<ModelRuntime, "getModel" | "getAuth">;
+	modelRuntime: Pick<
+		ModelRuntime,
+		"getModel" | "getAuth" | "completeSimple" | "listCredentials" | "getAvailableSnapshot" | "getModels"
+	>;
 	/** `completion.model` and friends from settings.json. */
 	settings: { model?: CompletionSourceSetting; baseUrl?: string; maxTokens?: number; temperature?: number };
 	fetch?: typeof globalThis.fetch;
+	/**
+	 * Provider of the session's current model. When that provider is signed in
+	 * with OAuth it is tried before the others, so the account the user picked
+	 * for chat is the one completing code.
+	 */
+	preferredProvider?: string;
 	/** Cancels the request. */
 	signal?: AbortSignal;
 }
@@ -82,16 +109,27 @@ export function trimPrompt(prefix: string, suffix: string): { prefix: string; su
 	};
 }
 
+/** Drop a markdown fence a chat model wrapped its answer in. */
+function stripFences(text: string): string {
+	const match = /^\s*```[^\n]*\n([\s\S]*?)\n?```\s*$/u.exec(text);
+	return match ? (match[1] ?? "") : text;
+}
+
 /**
  * Trim a suggestion to what an editor can insert at the cursor. Models often
  * repeat the line that follows the cursor, and accepting that would duplicate
  * it.
  */
 export function trimSuggestion(text: string, suffix: string): string {
-	let value = text.replace(/\s+$/u, "");
+	let value = stripFences(text).replace(/\s+$/u, "");
 	const line = (suffix.split(/\r?\n/u, 1)[0] ?? "").trimEnd();
 	if (line.length > 0 && value.endsWith(line)) value = value.slice(0, value.length - line.length).replace(/\s+$/u, "");
 	return value;
+}
+
+/** One chat turn asking for the text between the two halves of the file. */
+export function buildChatPrompt(prefix: string, suffix: string): string {
+	return `<prefix>\n${prefix}\n</prefix>\n<suffix>\n${suffix}\n</suffix>`;
 }
 
 function combineSignals(signal: AbortSignal | undefined, timeoutMs = REQUEST_TIMEOUT_MS): AbortSignal {
@@ -179,28 +217,31 @@ interface CompletionSource {
 	body: Record<string, unknown>;
 }
 
-async function resolveSource(
-	modelRef: CompletionSourceSetting,
-	deps: CompletionDeps,
-	githubToken: string | undefined,
+async function copilotSource(
 	requestFetch: typeof globalThis.fetch,
 	signal: AbortSignal,
 ): Promise<CompletionSource | undefined> {
-	if (modelRef === undefined || modelRef === "github-copilot") {
-		if (!githubToken) return undefined;
-		const session = await copilotToken(githubToken, requestFetch, signal);
-		return {
-			source: "github-copilot",
-			url: `${session.proxyUrl.replace(/\/+$/u, "")}${COPILOT_ENGINE_PATH}`,
-			headers: {
-				Authorization: `Bearer ${session.token}`,
-				...COPILOT_HEADERS,
-				"Openai-Organization": "github-copilot",
-				"OpenAI-Intent": "copilot-ghost",
-			},
-			body: {},
-		};
-	}
+	const githubToken = await cachedGitHubToken(signal);
+	if (!githubToken) return undefined;
+	const session = await copilotToken(githubToken, requestFetch, signal);
+	return {
+		source: "github-copilot",
+		url: `${session.proxyUrl.replace(/\/+$/u, "")}${COPILOT_ENGINE_PATH}`,
+		headers: {
+			Authorization: `Bearer ${session.token}`,
+			...COPILOT_HEADERS,
+			"Openai-Organization": "github-copilot",
+			"OpenAI-Intent": "copilot-ghost",
+		},
+		body: {},
+	};
+}
+
+async function fimSource(
+	modelRef: string,
+	deps: CompletionDeps,
+	signal: AbortSignal,
+): Promise<CompletionSource | undefined> {
 	const slash = modelRef.indexOf("/");
 	const model: Model<Api> | undefined =
 		slash > 0 ? deps.modelRuntime.getModel(modelRef.slice(0, slash), modelRef.slice(slash + 1)) : undefined;
@@ -231,30 +272,18 @@ async function resolveSource(
 	};
 }
 
-/**
- * Ask the configured source for the text between `prefix` and `suffix`.
- * Throws when no source is configured or the request fails; callers serving an
- * editor turn failures into an empty suggestion.
- */
-export async function completeInline(request: CompletionRequest, deps: CompletionDeps): Promise<CompletionResult> {
-	if (deps.settings.model === "") throw new Error("Inline completion is disabled (completion.model is empty)");
-	const requestFetch = deps.fetch ?? globalThis.fetch;
-	const signal = combineSignals(request.signal ?? deps.signal);
-	// `getCompletionSettings()` already fills the default in, so the Copilot
-	// source is the one to report when the GitHub sign-in is what is missing;
-	// only a `provider/modelId` the runtime cannot resolve is "not available".
-	const usesCopilot = deps.settings.model === undefined || deps.settings.model === "github-copilot";
-	const githubToken = usesCopilot ? await cachedGitHubToken(signal) : undefined;
-	const source = await resolveSource(deps.settings.model, deps, githubToken, requestFetch, signal).catch((error) => {
-		throw new Error(errorMessage(error));
-	});
-	if (!source) {
-		throw new Error(
-			usesCopilot
-				? "No GitHub sign-in for GitHub Copilot completions. Set completion.model to a provider/model id."
-				: `Completion model "${deps.settings.model}" is not available`,
-		);
-	}
+/** `completion.maxTokens` is the default, not a ceiling: an explicit request wins. */
+function maxTokensFor(request: CompletionRequest, deps: CompletionDeps): number {
+	return request.maxTokens ?? deps.settings.maxTokens ?? DEFAULT_MAX_TOKENS;
+}
+
+async function completeViaFim(
+	source: CompletionSource,
+	request: CompletionRequest,
+	deps: CompletionDeps,
+	requestFetch: typeof globalThis.fetch,
+	signal: AbortSignal,
+): Promise<string> {
 	const prompt = trimPrompt(request.prefix, request.suffix);
 	const response = await requestFetch(source.url, {
 		method: "POST",
@@ -263,7 +292,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 			...source.body,
 			prompt: prompt.prefix,
 			suffix: prompt.suffix,
-			max_tokens: request.maxTokens ?? deps.settings.maxTokens ?? DEFAULT_MAX_TOKENS,
+			max_tokens: maxTokensFor(request, deps),
 			temperature: deps.settings.temperature ?? 0,
 			stream: true,
 		}),
@@ -275,11 +304,129 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	}
 	const contentType = response.headers.get("content-type") ?? "";
 	const raw = await response.text();
-	const text =
-		contentType.includes("text/event-stream") || raw.startsWith("data:")
-			? parseCompletionStream(raw)
-			: parseCompletionBody(raw);
-	return { text: trimSuggestion(text, request.suffix), source: source.source };
+	return contentType.includes("text/event-stream") || raw.startsWith("data:")
+		? parseCompletionStream(raw)
+		: parseCompletionBody(raw);
+}
+
+/**
+ * One chat turn against a model the user signed in to with OAuth. Providers with
+ * a fill-in-the-middle endpoint do not come through here; this is the fallback
+ * that lets an account login answer a completion without one.
+ */
+async function completeViaChat(
+	model: Model<Api>,
+	request: CompletionRequest,
+	deps: CompletionDeps,
+	signal: AbortSignal,
+): Promise<string> {
+	const prompt = trimPrompt(request.prefix, request.suffix);
+	const context: Context = {
+		systemPrompt: CHAT_SYSTEM_PROMPT,
+		messages: [{ role: "user", content: buildChatPrompt(prompt.prefix, prompt.suffix), timestamp: Date.now() }],
+	};
+	const message = await deps.modelRuntime.completeSimple(model, context, {
+		signal,
+		maxTokens: maxTokensFor(request, deps),
+		temperature: deps.settings.temperature ?? 0,
+	});
+	if (message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "deferred") {
+		throw new Error(message.errorMessage ?? `Completion request failed (${message.stopReason})`);
+	}
+	return message.content
+		.filter((block): block is { type: "text"; text: string } => block.type === "text")
+		.map((block) => block.text)
+		.join("");
+}
+
+/**
+ * One model to try for an OAuth provider: the cheapest chat model the provider
+ * lists, so a keystroke does not bill the flagship model. Cost is the catalog's
+ * output price; subscription providers report 0 and keep catalog order.
+ */
+function chatModelFor(providerId: string, deps: CompletionDeps): Model<Api> | undefined {
+	// The availability snapshot already applied the provider's account filter (a
+	// ChatGPT free plan does not reach the paid tiers); the plain catalog is the
+	// fallback for a provider whose check has not run yet.
+	const snapshot = deps.modelRuntime.getAvailableSnapshot().filter((model) => model.provider === providerId);
+	const models = snapshot.length > 0 ? snapshot : deps.modelRuntime.getModels(providerId);
+	return [...models].sort((a, b) => a.cost.output - b.cost.output || a.cost.input - b.cost.input)[0];
+}
+
+/**
+ * Providers with a stored OAuth credential: the session's own provider first,
+ * then the rest in id order so the pick does not depend on store order. A
+ * credential of any other type is left out: `auto` is for OAuth sign-ins only.
+ */
+async function oauthProviders(deps: CompletionDeps, signal: AbortSignal): Promise<string[]> {
+	const credentials = await deps.modelRuntime.listCredentials({ signal });
+	const ids = credentials
+		.filter((entry) => entry.type === "oauth")
+		.map((entry) => entry.providerId)
+		.sort();
+	const preferred = deps.preferredProvider;
+	if (preferred && ids.includes(preferred)) return [preferred, ...ids.filter((id) => id !== preferred)];
+	return ids;
+}
+
+/**
+ * Ask the configured source for the text between `prefix` and `suffix`.
+ * Throws when no source is configured or the request fails; callers serving an
+ * editor turn failures into an empty suggestion.
+ */
+export async function completeInline(request: CompletionRequest, deps: CompletionDeps): Promise<CompletionResult> {
+	const setting = deps.settings.model;
+	if (setting === "") throw new Error("Inline completion is disabled (completion.model is empty)");
+	const requestFetch = deps.fetch ?? globalThis.fetch;
+	const signal = combineSignals(request.signal ?? deps.signal);
+
+	if (setting !== undefined && setting !== "auto" && setting !== "github-copilot") {
+		// `<provider>/<modelId>`: an explicit fill-in-the-middle endpoint.
+		const source = await fimSource(setting, deps, signal).catch((error) => {
+			throw new Error(errorMessage(error));
+		});
+		if (!source) throw new Error(`Completion model "${setting}" is not available`);
+		const text = await completeViaFim(source, request, deps, requestFetch, signal);
+		return { text: trimSuggestion(text, request.suffix), source: source.source };
+	}
+
+	if (setting === "github-copilot") {
+		const source = await copilotSource(requestFetch, signal).catch((error) => {
+			throw new Error(errorMessage(error));
+		});
+		if (!source) throw new Error("No GitHub sign-in for GitHub Copilot completions.");
+		const text = await completeViaFim(source, request, deps, requestFetch, signal);
+		return { text: trimSuggestion(text, request.suffix), source: source.source };
+	}
+
+	// `auto`: Copilot's fill-in-the-middle engine first, then any OAuth sign-in.
+	const errors: string[] = [];
+	try {
+		const source = await copilotSource(requestFetch, signal);
+		if (source) {
+			const text = await completeViaFim(source, request, deps, requestFetch, signal);
+			return { text: trimSuggestion(text, request.suffix), source: source.source };
+		}
+	} catch (error) {
+		errors.push(`github-copilot: ${errorMessage(error)}`);
+	}
+
+	for (const providerId of await oauthProviders(deps, signal)) {
+		signal.throwIfAborted();
+		const model = chatModelFor(providerId, deps);
+		if (!model) continue;
+		try {
+			const text = await completeViaChat(model, request, deps, signal);
+			return { text: trimSuggestion(text, request.suffix), source: `${model.provider}/${model.id}` };
+		} catch (error) {
+			errors.push(`${model.provider}/${model.id}: ${errorMessage(error)}`);
+		}
+	}
+	throw new Error(
+		errors.length > 0
+			? `Inline completion failed: ${errors.join("; ")}`
+			: "No OAuth sign-in for inline completion. Sign in with `/login <provider>` or set completion.model to a provider/model id.",
+	);
 }
 
 function parseCompletionBody(raw: string): string {

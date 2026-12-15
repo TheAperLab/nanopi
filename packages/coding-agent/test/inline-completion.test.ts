@@ -9,9 +9,25 @@ import {
 
 // Issue #1105: the VS Code extension asks the webui for editor inline
 // completion. `completeInline` is the backend behind `POST /completions`: it
-// either talks GitHub Copilot's fill-in-the-middle engine (GitHub user token
-// exchanged for a short-lived Copilot token) or a configured FIM model through
-// the model runtime.
+// talks GitHub Copilot's fill-in-the-middle engine (GitHub user token exchanged
+// for a short-lived Copilot token), a configured FIM model through the model
+// runtime, or — the `auto` default — any provider the user signed in to with
+// OAuth, through one chat turn.
+
+function modelOf(provider: string, id: string, outputCost: number, inputCost: number) {
+	return {
+		id,
+		name: id,
+		api: "anthropic-messages" as const,
+		provider,
+		baseUrl: "https://api.example.com",
+		reasoning: false,
+		input: ["text" as const],
+		cost: { input: inputCost, output: outputCost, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 4096,
+	};
+}
 
 const mocks = vi.hoisted(() => ({ gh: vi.fn() }));
 vi.mock("node:child_process", () => ({
@@ -33,6 +49,12 @@ function sseResponse(chunks: string[]): Response {
 const noModelRuntime = {
 	getModel: () => undefined,
 	getAuth: async () => undefined,
+	completeSimple: async () => {
+		throw new Error("completeSimple is not available in this test");
+	},
+	listCredentials: async () => [],
+	getAvailableSnapshot: () => [],
+	getModels: () => [],
 };
 
 describe("prompt and suggestion trimming", () => {
@@ -47,6 +69,13 @@ describe("prompt and suggestion trimming", () => {
 	it("drops a suggestion that repeats the line after the cursor", () => {
 		expect(trimSuggestion("return a + b;\n  return a + b;", "  return a + b;\n}")).toBe("return a + b;");
 		expect(trimSuggestion("  const x = 1;\n", "")).toBe("  const x = 1;");
+	});
+
+	// A chat model asked for the middle of a file sometimes wraps the code in a
+	// fence; accepting that would paste the backticks into the file.
+	it("strips a markdown fence a chat model wrapped its answer in", () => {
+		expect(trimSuggestion("```ts\nreturn a + b;\n```", "\n}")).toBe("return a + b;");
+		expect(trimSuggestion("```\nreturn a + b;\n```", "")).toBe("return a + b;");
 	});
 
 	it("parses an SSE completion stream and a non-stream body", () => {
@@ -261,20 +290,112 @@ describe("completeInline", () => {
 	// "github-copilot", so the default source reached this branch as a truthy
 	// model name and reported "model not available" to users with no GitHub
 	// sign-in, hiding the actionable "No GitHub sign-in…" message.
-	it("reports the missing GitHub sign-in for the default source, not a missing model", async () => {
+	it("reports the missing GitHub sign-in for the explicit Copilot source, not a missing model", async () => {
 		delete process.env.GH_TOKEN;
 		vi.stubEnv("GH_TOKEN", "");
 		vi.stubEnv("GITHUB_TOKEN", "");
 		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
 		const fetch = vi.fn();
-		for (const model of [undefined, "github-copilot"]) {
-			await expect(
-				completeInline(
-					{ prefix: "a", suffix: "" },
-					{ modelRuntime: noModelRuntime, settings: { model }, fetch: fetch as never },
-				),
-			).rejects.toThrow(/No GitHub sign-in/);
-		}
+		await expect(
+			completeInline(
+				{ prefix: "a", suffix: "" },
+				{ modelRuntime: noModelRuntime, settings: { model: "github-copilot" }, fetch: fetch as never },
+			),
+		).rejects.toThrow(/No GitHub sign-in/);
 		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("asks the first OAuth provider's cheapest model in one chat turn", async () => {
+		delete process.env.GH_TOKEN;
+		vi.stubEnv("GH_TOKEN", "");
+		vi.stubEnv("GITHUB_TOKEN", "");
+		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
+		const messages: Array<Record<string, unknown>> = [];
+		const models = [
+			{ ...modelOf("anthropic", "claude-opus-5-5", 25, 5) },
+			{ ...modelOf("anthropic", "claude-haiku-4-5", 5, 1) },
+		];
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [{ providerId: "anthropic", type: "oauth" as const }],
+			getAvailableSnapshot: () => models,
+			completeSimple: async (
+				_model: unknown,
+				context: { messages: Array<{ content: string }> },
+				options: unknown,
+			) => {
+				messages.push({ context, options } as Record<string, unknown>);
+				return {
+					role: "assistant",
+					content: [{ type: "text", text: "return a + b;" }],
+					stopReason: "stop",
+				};
+			},
+		};
+		const result = await completeInline(
+			{ prefix: "function add(a, b) {\n  ", suffix: "\n}" },
+			{ modelRuntime: modelRuntime as never, settings: { model: "auto" }, fetch: vi.fn() as never },
+		);
+
+		expect(result.source).toBe("anthropic/claude-haiku-4-5");
+		expect(result.text).toBe("return a + b;");
+		const userTurn = (messages[0] as { context: { messages: Array<{ content: string }> } }).context.messages[0];
+		expect(userTurn?.content).toBe("<prefix>\nfunction add(a, b) {\n  \n</prefix>\n<suffix>\n\n}\n</suffix>");
+	});
+
+	it("tries the session's own OAuth provider first and falls back to the next one", async () => {
+		delete process.env.GH_TOKEN;
+		vi.stubEnv("GH_TOKEN", "");
+		vi.stubEnv("GITHUB_TOKEN", "");
+		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
+		const tried: string[] = [];
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [
+				{ providerId: "anthropic", type: "oauth" as const },
+				{ providerId: "kimi-coding", type: "oauth" as const },
+			],
+			getAvailableSnapshot: () => [
+				modelOf("anthropic", "claude-haiku-4-5", 5, 1),
+				modelOf("kimi-coding", "kimi-for-coding", 4, 1),
+			],
+			completeSimple: async (model: { provider: string }) => {
+				tried.push(model.provider);
+				if (model.provider === "kimi-coding") throw new Error("rate limited");
+				return { role: "assistant", content: [{ type: "text", text: "return x;" }], stopReason: "stop" };
+			},
+		};
+		const result = await completeInline(
+			{ prefix: "a", suffix: "" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "auto" },
+				preferredProvider: "kimi-coding",
+				fetch: vi.fn() as never,
+			},
+		);
+		expect(tried).toEqual(["kimi-coding", "anthropic"]);
+		expect(result.source).toBe("anthropic/claude-haiku-4-5");
+	});
+
+	it("skips API-key providers in auto, even when they have a model", async () => {
+		delete process.env.GH_TOKEN;
+		vi.stubEnv("GH_TOKEN", "");
+		vi.stubEnv("GITHUB_TOKEN", "");
+		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
+		const completeSimple = vi.fn();
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [{ providerId: "deepseek-api-key", type: "api_key" as const }],
+			getAvailableSnapshot: () => [modelOf("deepseek-api-key", "deepseek-v4-pro", 4, 1)],
+			completeSimple,
+		};
+		await expect(
+			completeInline(
+				{ prefix: "a", suffix: "" },
+				{ modelRuntime: modelRuntime as never, settings: { model: "auto" }, fetch: vi.fn() as never },
+			),
+		).rejects.toThrow(/No OAuth sign-in/);
+		expect(completeSimple).not.toHaveBeenCalled();
 	});
 });

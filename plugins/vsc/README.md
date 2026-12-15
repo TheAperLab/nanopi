@@ -24,13 +24,19 @@ The extension registers an `InlineCompletionItemProvider` for every document
 and posts `{ prefix, suffix }` to `POST /completions` on the workspace's webui
 server. The server owns the model and the credentials:
 
-- `completion.model` (settings.json) defaults to `github-copilot`, which uses
-  the GitHub sign-in `nanopi cloud --provider github-copilot` already reads
-  (`gh auth token`, a stored credential, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` /
-  `GITHUB_TOKEN`, or `.netrc`) to reach GitHub's fill-in-the-middle engine.
-- Set `completion.model` to a `provider/modelId` from the configured catalog
-  for a FIM model, with `completion.baseUrl` when that endpoint lives elsewhere
-  (DeepSeek: `https://api.deepseek.com/beta`).
+- `completion.model` (settings.json) defaults to `auto`: the first OAuth sign-in
+  that can answer. GitHub Copilot is tried first, with the GitHub sign-in
+  `nanopi cloud --provider github-copilot` already reads (`gh auth token`, a
+  stored credential, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, or
+  `.netrc`) against GitHub's fill-in-the-middle engine. Then every provider
+  whose stored credential is an OAuth sign-in (Anthropic, DeepSeek account,
+  Kimi Code, Kiro, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter) answers
+  through one chat turn against its cheapest model, the session's own provider
+  first. API-key providers are not part of `auto`.
+- `completion.model: "github-copilot"` limits it to GitHub Copilot. Set it to a
+  `provider/modelId` from the configured catalog for a FIM model, with
+  `completion.baseUrl` when that endpoint lives elsewhere (DeepSeek:
+  `https://api.deepseek.com/beta`).
 - `nanopi.inlineCompletion` (default true) turns the provider off in the
   editor; `completion.model: ""` disables it on the server.
 
