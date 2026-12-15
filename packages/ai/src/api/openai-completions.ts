@@ -105,7 +105,14 @@ function hasHeader(headers: ProviderHeaders | undefined, name: string): boolean 
 
 function getClientApiKey(provider: string, apiKey: string | undefined, headers: ProviderHeaders | undefined): string {
 	if (apiKey) return apiKey;
-	if (hasHeader(headers, "authorization") || hasHeader(headers, "cf-aig-authorization")) return "unused";
+	if (
+		hasHeader(headers, "authorization") ||
+		hasHeader(headers, "cf-aig-authorization") ||
+		// DeepSeek account login: the token replaces key auth and rides its own header.
+		hasHeader(headers, "x-dsh-auth-token")
+	) {
+		return "unused";
+	}
 	throw new Error(`No API key for provider: ${provider}`);
 }
 
