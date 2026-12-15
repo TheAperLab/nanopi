@@ -70,6 +70,45 @@ describe("OAuth callback server", { concurrent: false }, () => {
 		await expect(server.wait()).resolves.toBe("completed:no-state");
 	});
 
+	it("accepts a state matcher and passes the callback URL to complete", async () => {
+		const seen: string[] = [];
+		const server = await start<string>({
+			state: (received) => received?.startsWith("expected-state") === true,
+			complete: async (code, url) => {
+				seen.push(`${code}|${url.searchParams.get("state")}`);
+				return code;
+			},
+		});
+		const response = await page(
+			await nativeFetch(callbackUrl(server.redirectUri, { code: "c", state: "expected-state+suffix" })),
+		);
+		expect(response.status).toBe(200);
+		await expect(server.wait()).resolves.toBe("c");
+		expect(seen).toEqual(["c|expected-state+suffix"]);
+	});
+
+	it("refuses a callback that invalidCallbackMessage rejects without claiming the sign-in", async () => {
+		const server = await start<string>({
+			invalidCallbackMessage: (url) =>
+				url.searchParams.get("client_id") === "expected" ? undefined : "different client ID",
+			complete: async (code) => code,
+		});
+		const stray = await page(
+			await nativeFetch(
+				callbackUrl(server.redirectUri, { code: "stray", state: "expected-state", client_id: "other" }),
+			),
+		);
+		expect(stray.status).toBe(400);
+		expect(stray.body).toContain("different client ID");
+		const accepted = await page(
+			await nativeFetch(
+				callbackUrl(server.redirectUri, { code: "real", state: "expected-state", client_id: "expected" }),
+			),
+		);
+		expect(accepted.status).toBe(200);
+		await expect(server.wait()).resolves.toBe("real");
+	});
+
 	it("shows completion failures on the page and rejects the wait", async () => {
 		const server = await start<string>({
 			complete: async () => {
