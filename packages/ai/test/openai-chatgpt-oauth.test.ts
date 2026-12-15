@@ -172,7 +172,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 		await vi.waitFor(() => expect(page).toBeDefined());
 		const response = await page!;
 		expect(response.status).toBe(400);
-		expect(await response.text()).toContain("OAuth state mismatch");
+		expect(await response.text()).toContain("State mismatch.");
 		expect(fetchMock).not.toHaveBeenCalled();
 		controller.abort();
 		await expect(login).rejects.toThrow("Login cancelled");
@@ -199,7 +199,7 @@ describe("OpenAI ChatGPT OAuth", () => {
 		await vi.waitFor(() => expect(page).toBeDefined());
 		const response = await page!;
 		expect(response.status).toBe(400);
-		expect(await response.text()).toContain("OAuth state mismatch");
+		expect(await response.text()).toContain("State mismatch.");
 		expect(fetchMock).not.toHaveBeenCalled();
 		controller.abort();
 		await expect(login).rejects.toThrow("Login cancelled");

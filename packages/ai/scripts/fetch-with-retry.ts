@@ -5,7 +5,17 @@
  * must not fail a `--strict` build: strict exists to catch catalog drift, not
  * to turn a transient blip into a broken build. Persistent failures still
  * reject, so strict mode keeps failing when an API is really down.
+ *
+ * The budget is sized to outlast an upstream outage, not one dropped packet.
+ * CI #1106 lost a build to a Vercel AI Gateway outage of about two minutes:
+ * the fetch failed in `pnpm run build`, failed again in `pnpm run check`, and
+ * then succeeded in `test.mjs`. Three attempts covered 33s; eight attempts
+ * spend up to 80s in 10s undici connect timeouts plus 127s of
+ * 1s/2s/4s/8s/16s/32s/64s backoff, about 3.5 minutes.
  */
+
+/** Attempts before a transient failure is reported; see the outage budget above. */
+const DEFAULT_ATTEMPTS = 8;
 
 export function isTransientFetchError(error: unknown): boolean {
 	if (error instanceof UpstreamStatusError) {
@@ -44,7 +54,7 @@ export interface FetchRetryOptions {
 }
 
 export async function fetchJsonWithRetry<T>(url: string, options: FetchRetryOptions = {}): Promise<T> {
-	const attempts = options.attempts ?? 3;
+	const attempts = options.attempts ?? DEFAULT_ATTEMPTS;
 	const fetchImpl = options.fetchImpl ?? fetch;
 	const delay = options.delayMs ?? ((attempt: number) => 1000 * 2 ** (attempt - 1));
 	let lastError: unknown;

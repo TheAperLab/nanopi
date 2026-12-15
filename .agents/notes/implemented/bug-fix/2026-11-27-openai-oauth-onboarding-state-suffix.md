@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-Callback validation accepts either the exact state or that state followed by the single allowlisted suffix. Any other suffix, a repeated suffix, or a suffix on a different nonce still fails with `OAuth state mismatch`. The suffix is only stripped for validation; the authorization request and token exchange are unchanged.
+Callback validation accepts either the exact state or that state followed by the single allowlisted suffix. Any other suffix, a repeated suffix, or a suffix on a different nonce still fails the state check. The suffix is only stripped for validation; the authorization request and token exchange are unchanged. The check is now the `state` matcher passed to the shared `startOAuthCallbackServer`, whose refusal page reads `State mismatch.` (see [Sign in with ChatGPT 复用共享的 OAuth 回调服务器](../simplification/2026-12-15-shared-oauth-callback-server.md)).
 
 `packages/ai/test/openai-chatgpt-oauth.test.ts` covers registration callbacks with the suffix, an unknown suffix, and a repeated suffix. The suffix case also asserts the authorization URL was built with the plain state, so the extra metadata never travels into the request.
 

@@ -189,7 +189,11 @@ $:
           type: npc:go
           options:
             # 单次上限，防止反复 push 或卡住的会话把积分烧穿；按优惠前积分计。
-            maxCredits: 100
+            # 50 不够：平台默认模型换成 deepseek-v4.1-flash 后，一次走完流程的审查要
+            # 56~64 次请求、约 50~65 积分，2026-12-15 的三次审查（cnb-0ju-1k9sd1d83、
+            # cnb-c7d-1k9sd549k、cnb-4g5-1k9sddp5g）都卡在提交评审前一步被中止。
+            # 留约两倍余量，仍能把失控会话的成本封顶。
+            maxCredits: 150
             userPrompt: |
               按 .agents/prompts/pr-cnb.md 的完整流程审查当前 PR。
               PR 编号：${CNB_PULL_REQUEST_IID}
