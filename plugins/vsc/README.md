@@ -1,8 +1,9 @@
 # NanopI VS Code extension
 
-Opens the nanopi webui in a VS Code webview panel. The webui is the existing
-`nanopi webui` daemon: this package is a thin shell that starts it, reads the
-launch URL it prints, and shows that page in an iframe.
+Opens the nanopi webui in a VS Code webview panel and adds editor inline
+completion. The webui is the existing `nanopi webui` daemon: this package is a
+thin shell that starts it, reads the launch URL it prints, shows that page in an
+iframe, and asks the same server for completions.
 
 ## Usage
 
@@ -15,14 +16,37 @@ child process.
 built `packages/coding-agent` bundle or a wrapper script when `nanopi` is not
 on `PATH`.
 
+## Inline completion
+
+The extension registers an `InlineCompletionItemProvider` for every document
+and posts `{ prefix, suffix }` to `POST /completions` on the workspace's webui
+server. The server owns the model and the credentials:
+
+- `completion.model` (settings.json) defaults to `github-copilot`, which uses
+  the GitHub sign-in `nanopi cloud --provider github-copilot` already reads
+  (`gh auth token`, a stored credential, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` /
+  `GITHUB_TOKEN`, or `.netrc`) to reach GitHub's fill-in-the-middle engine.
+- Set `completion.model` to a `provider/modelId` from the configured catalog
+  for a FIM model, with `completion.baseUrl` when that endpoint lives elsewhere
+  (DeepSeek: `https://api.deepseek.com/beta`).
+- `nanopi.inlineCompletion` (default true) turns the provider off in the
+  editor; `completion.model: ""` disables it on the server.
+
+The panel and the completion provider share one `nanopi webui` child per
+workspace folder (`src/workspace-servers.ts`). The child stops when the panel is
+closed and completion has been idle for five minutes.
+
 ## Layout
 
 - `src/supervisor.ts` — spawns `nanopi webui -p 0`, reads the
   `Open: http://127.0.0.1:<port>/?token=<hex>` line, kills the process group on
   stop. Pure Node, no `vscode` import, so it is testable outside the editor.
 - `src/panel-html.ts` — the webview document and its CSP.
-- `src/extension.ts` — command registration, one webview panel per workspace
-  folder.
+- `src/completion.ts` — prefix/suffix trimming and the `POST /completions` call.
+- `src/workspace-servers.ts` — refcounted one-child-per-folder registry shared
+  by the panel and completion.
+- `src/extension.ts` — command and inline-completion registration, one webview
+  panel per workspace folder.
 - `scripts/build.mjs` — esbuild bundle to `dist/extension.cjs`.
 
 ## Develop

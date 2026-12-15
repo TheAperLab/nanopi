@@ -17,3 +17,8 @@ test("the webview panel allows scripts so the nested webui iframe can run", () =
 	assert.match(source, /enableScripts: true/);
 	assert.doesNotMatch(source, /enableScripts: false/);
 });
+
+test("the extension registers an inline completion provider", () => {
+	assert.match(source, /registerInlineCompletionItemProvider/);
+	assert.match(source, /getConfiguration\("nanopi"\)\.get<boolean>\("inlineCompletion"/);
+});

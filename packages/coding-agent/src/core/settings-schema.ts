@@ -130,6 +130,34 @@ const TerminalSettingsSchema = Type.Object({
 	trueColor: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("auto")])),
 });
 
+const CompletionSettingsSchema = Type.Object({
+	model: Type.Optional(
+		Type.String({
+			description:
+				'Model used for editor inline completion: "github-copilot" for GitHub Copilot fill-in-the-middle completions, or a "provider/modelId" from the configured catalog.',
+			default: SETTINGS_DEFAULTS.completion.model,
+		}),
+	),
+	baseUrl: Type.Optional(
+		Type.String({
+			description:
+				'Base URL of a fill-in-the-middle completions endpoint. Overrides the model base URL; DeepSeek FIM lives at "https://api.deepseek.com/beta".',
+		}),
+	),
+	maxTokens: Type.Optional(
+		nonNegativeSafeInteger({
+			description: "Output token cap for one inline suggestion.",
+			default: SETTINGS_DEFAULTS.completion.maxTokens,
+		}),
+	),
+	temperature: Type.Optional(
+		Type.Number({
+			description: "Sampling temperature for inline completion.",
+			default: SETTINGS_DEFAULTS.completion.temperature,
+		}),
+	),
+});
+
 const ImageSettingsSchema = Type.Object({
 	autoResize: Type.Optional(
 		Type.Boolean({
@@ -293,6 +321,7 @@ export const SettingsSchema = Type.Object(
 		),
 		terminal: Type.Optional(TerminalSettingsSchema),
 		images: Type.Optional(ImageSettingsSchema),
+		completion: Type.Optional(CompletionSettingsSchema),
 		enabledModels: Type.Optional(
 			Type.Array(Type.String(), {
 				description: "Model patterns for cycling, in the same format as the --models CLI flag.",
@@ -437,6 +466,7 @@ export interface ProviderRetrySettings extends Static<typeof ProviderRetrySettin
 export interface RetrySettings extends Omit<Static<typeof RetrySettingsSchema>, "maxDelayMs"> {}
 export interface TerminalSettings extends Static<typeof TerminalSettingsSchema> {}
 interface ImageSettings extends Static<typeof ImageSettingsSchema> {}
+export interface CompletionSettings extends Static<typeof CompletionSettingsSchema> {}
 export interface ThinkingBudgetsSettings extends Static<typeof ThinkingBudgetsSettingsSchema> {}
 export type MermaidRenderingMode = NonNullable<Static<typeof MarkdownSettingsSchema>["mermaid"]>;
 export interface MarkdownSettings extends Static<typeof MarkdownSettingsSchema> {}

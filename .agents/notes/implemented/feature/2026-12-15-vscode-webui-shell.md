@@ -94,3 +94,5 @@ built or verified from here.
   (open-file links, "@ selection") is not in this version. It would need the
   webui's frontend to call back out, which is the transport work the note
   above keeps out of scope.
+- Editor inline completion is a separate provider on the same child process:
+  [the inline completion note](2026-12-15-inline-completion.md).

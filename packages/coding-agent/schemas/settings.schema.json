@@ -404,6 +404,32 @@
         }
       }
     },
+    "completion": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "Model used for editor inline completion: \"github-copilot\" for GitHub Copilot fill-in-the-middle completions, or a \"provider/modelId\" from the configured catalog.",
+          "default": "github-copilot"
+        },
+        "baseUrl": {
+          "type": "string",
+          "description": "Base URL of a fill-in-the-middle completions endpoint. Overrides the model base URL; DeepSeek FIM lives at \"https://api.deepseek.com/beta\"."
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Output token cap for one inline suggestion.",
+          "default": 256
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Sampling temperature for inline completion.",
+          "default": 0
+        }
+      }
+    },
     "enabledModels": {
       "type": "array",
       "items": {

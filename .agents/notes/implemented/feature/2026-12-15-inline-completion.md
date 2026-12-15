@@ -1,0 +1,134 @@
+# Agent Note: Editor inline completion, with GitHub Copilot as the default source
+
+Status: implemented
+
+Ref #1105
+
+## Problem
+
+The VS Code shell (#1105, PR #1113) only opens the webui in a webview panel. The
+editor itself had no completion: `plugins/vsc` registered one command and no
+`registerInlineCompletionItemProvider`, and nothing in nanopi could answer
+"what belongs between this prefix and this suffix".
+
+Two different gaps sit behind that:
+
+- **Prompt side.** Inline completion is a fill-in-the-middle request: `prefix` +
+`suffix` in, the middle text out. nanopi's model layer is a chat layer: every
+API in `packages/ai` takes a transcript and streams `delta.content`, and there
+is no "generate between two strings" operation at all.
+- **Credential side.** The interesting source is GitHub Copilot, whose account
+credential is a GitHub.com user token, not an API key. nanopi already knows how
+to obtain one (`nanopi cloud --provider github-copilot`), but that path lives
+in `cloud/` and was not reusable.
+
+## Decision
+
+Inline completion is one endpoint on the existing webui server,
+`POST /completions` (`packages/coding-agent/src/modes/webui/webui-server.ts`),
+backed by `completeInline` in `packages/coding-agent/src/core/inline-completion.ts`.
+The extension does not talk to any provider: it already spawns `nanopi webui`,
+so the child is the natural place for credentials, model choice and prompt
+policy.
+
+The source is `completion.model` in settings:
+
+- `"github-copilot"` (the default): GitHub user token → `POST
+  https://api.github.com/copilot_internal/v2/token` → `POST
+  https://copilot-proxy.githubusercontent.com/v1/engines/gpt-4o-copilot/completions`
+  with `{ prompt, suffix, max_tokens, temperature, stream: true }`; the text
+  arrives as SSE `choices[0].text` chunks. Engine id and proxy base are what
+  the Copilot Language Server (the extension's own `dist/main.js`) uses: the
+  host in a Copilot token's `proxy-ep` claim is a different, older host, and
+  `api.githubcopilot.com/completions` is a 404.
+- `<provider>/<modelId>`: a FIM model through the model runtime, so any
+  configured provider and any OAuth login works. The request is `POST
+  {baseUrl}/completions` with the same body; `completion.baseUrl` overrides the
+  chat base URL when the FIM endpoint lives elsewhere — DeepSeek's is
+  `https://api.deepseek.com/beta`, Mistral's `/v1/fim/completions`,
+  SiliconFlow's is its chat route with top-level `prefix`/`suffix` instead.
+
+The GitHub user token for the Copilot path comes from the existing cloud
+credential order: `gh auth token`, a stored `github-copilot` OAuth credential,
+then `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, then `.netrc`.
+`cloud/github-auth.ts` now exposes that list as `githubTokenReaders(signal,
+{ deviceSignIn })` and `firstGitHubToken(signal)` (no prompting; the cloud flow
+keeps the interactive device sign-in). A short-lived Copilot token is cached in
+process memory keyed by the GitHub token until a minute before `expires_at`.
+
+The extension (`plugins/vsc`) shares the one `nanopi webui` child per workspace
+between the panel and completion: `src/workspace-servers.ts` is a refcounted
+registry with per-owner idle release (`completion.idleMs` drops the server
+five minutes after the last request) so closing the panel still stops the
+process group while the completion provider keeps working afterwards.
+`nanopi.inlineCompletion` (default true) turns the provider off;
+`completion.model` set to `""` disables the server endpoint.
+
+Failure shape: `POST /completions` always answers 200 with `{ text }`, and
+`{ text: "", error }` when there is no source or the request failed. VS Code
+calls a provider on every pause in typing; a non-2xx or a thrown error would
+surface as a notification per keystroke. The extension logs the reason to a
+"NanoPi" output channel instead.
+
+Prompt trimming runs twice from the same numbers: the extension caps the
+document around the cursor (6000 prefix / 1500 suffix chars) and the server
+caps again. Suggestions also drop a trailing repeat of the line after the
+cursor — a model that finishes the current statement then repeats the suffix's
+first line would otherwise duplicate it on accept.
+
+## Alternatives considered
+
+- **Add a FIM `ModelType`/API to `packages/ai` first.** The "correct" home
+  for a non-chat operation, and the place the image/classifier unification
+  puts it. Rejected for this round: it is a model-type change in the catalog
+  generator, the provider composer and `Models`, and the only consumer today is
+  an editor that needs one function. `completeInline` is that function; if a
+  second consumer appears (TUI ghost text, a `nanopi complete` CLI), that is
+  when the FIM API is lifted into `packages/ai`. Note that `models.json` works
+  today for the FIM path because the request only needs a base URL and auth,
+  which the runtime already resolves.
+- **Adapt the chat provider to answer with a prompt.** Tried mentally against
+  the two FIM endpoints: neither DeepSeek's `/beta/completions` nor Copilot's
+  engine route takes a chat body, and a chat prompt cannot send the suffix as
+  such. It also would put a conversation through the model's chat template and
+  cost a per-keystroke chat turn. Rejected.
+- **Restore a local `github-copilot` chat provider for this.** `nanopi cloud`
+  deliberately owns that provider id (`.agents/notes/implemented/simplification/2026-12-14-copilot-cloud-only.md`).
+  Completion needs a FIM engine, not a chat model, so this is not a reason to
+  restore the provider — `github-copilot` here is a completion source only, not
+  a catalog entry, and `providers/all.ts` still does not list it.
+- **Let the extension call the provider directly.** The extension host's Node
+  is older than the repo's `>=24` floor, and it would need its own credential
+  store — a second place that reads `auth.json`, `.netrc`, and `gh`. Rejected:
+  the child process already has all three.
+- **Ask Copilot via the copilot-language-server binary.** The official LSP
+  process (the one copilot.vim vendors) is 7 MB plus tree-sitter wasm and keeps
+  its own sign-in state. It would replace one POST with a whole second process
+  and a config surface for model choice. Rejected.
+
+## Consequences
+
+- `completion.model` default is `github-copilot`, matching the issue's "包含
+  github copilot 的补全". Anyone without a GitHub sign-in gets
+  `{ text: "", error: "No GitHub sign-in…" }` from the endpoint and sees an
+  empty suggestion; setting `completion.model` to e.g.
+  `deepseek/deepseek-v4-pro` with `completion.baseUrl: "https://api.deepseek.com/beta"`
+  is the documented fallback.
+- The extension now activates on `onStartupFinished` (it used to activate only
+  on the `Open Web UI` command) so the inline provider is registered without
+  opening the panel.
+- Settings schema, defaults and `SettingsManager.getCompletionSettings()` gain
+  a `completion` block, so `schemas/settings.schema.json` is regenerated.
+- Not covered: `completion.model` is not in the webui settings page; editing
+  `settings.json` is the only way to change it today. The endpoint has no
+  cache and no debounce of its own — VS Code debounces the provider call and
+  cancels the previous one through `AbortSignal`; the Copilot token cache is
+  the only state.
+- Verification: `packages/coding-agent/test/inline-completion.test.ts` (the
+  Copilot token exchange and FIM POST body, the runtime-authenticated FIM path,
+  prompt/suggestion trimming, SSE parsing),
+  `packages/coding-agent/test/webui-completions.test.ts` (the `/completions`
+  route against a local FIM server: text, error shape, 401),
+  `plugins/vsc/test/completion.test.ts` (prefix/suffix caps, bearer token,
+  failure shape, abort), `plugins/vsc/test/workspace-servers.test.ts` (shared
+  child, last owner stops it, failed start not cached, stopAll).

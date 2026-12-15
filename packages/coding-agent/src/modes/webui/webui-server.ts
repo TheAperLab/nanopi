@@ -47,6 +47,7 @@ import {
 	createAgentSessionServices,
 } from "../../core/agent-session-services.ts";
 import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
+import { completeInline } from "../../core/inline-completion.ts";
 import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
 import { createCustomMessage } from "../../core/messages.ts";
 import type { ModelRuntime } from "../../core/model-runtime.ts";
@@ -2439,7 +2440,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return;
 		}
 		if (
-			!/^\/(api|chat|sessions|projects|project|config|models|skills|fs|cd|command|approval_mode|mode|mcp|providers|provider-accounts|extra)\b/.test(
+			!/^\/(api|chat|sessions|projects|project|config|models|skills|fs|cd|command|completions|approval_mode|mode|mcp|providers|provider-accounts|extra)\b/.test(
 				path,
 			)
 		) {
@@ -3585,6 +3586,28 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const { agentDir, resourceLoader, settingsManager } = scoped.services;
 			const loaded = resourceLoader.getModules().modules.some((module) => module.name === "mcp-lite");
 			json(res, 200, mcpStatusPayload(sessionCwdOf(scoped), agentDir, settingsManager.isProjectTrusted(), loaded));
+			return;
+		}
+		if (path === "/completions" && req.method === "POST") {
+			// Editor inline completion. A failure is an empty suggestion plus an
+			// `error` string: an editor asking on every keystroke cannot show a
+			// dialog for each one, and the extension logs the reason instead.
+			const body = await readBody(req);
+			const prefix = str(body.prefix) ?? "";
+			const suffix = str(body.suffix) ?? "";
+			const maxTokens = typeof body.max_tokens === "number" ? body.max_tokens : undefined;
+			try {
+				const result = await completeInline(
+					{ prefix, suffix, maxTokens, signal: AbortSignal.timeout(15_000) },
+					{
+						modelRuntime: services.modelRuntime,
+						settings: services.settingsManager.getCompletionSettings(),
+					},
+				);
+				json(res, 200, { text: result.text, source: result.source });
+			} catch (error) {
+				json(res, 200, { text: "", error: (error as Error).message });
+			}
 			return;
 		}
 		if (path === "/command" && req.method === "POST") {

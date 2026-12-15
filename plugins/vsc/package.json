@@ -16,7 +16,8 @@
 	],
 	"main": "./dist/extension.cjs",
 	"activationEvents": [
-		"onCommand:nanopi.openWebUi"
+		"onCommand:nanopi.openWebUi",
+		"onStartupFinished"
 	],
 	"contributes": {
 		"commands": [
@@ -32,6 +33,11 @@
 					"type": "string",
 					"default": "nanopi",
 					"description": "Command used to start `nanopi webui`."
+				},
+				"nanopi.inlineCompletion": {
+					"type": "boolean",
+					"default": true,
+					"description": "Offer nanopi inline completions in the editor. Each workspace starts one `nanopi webui` child shared with the webview panel."
 				}
 			}
 		}

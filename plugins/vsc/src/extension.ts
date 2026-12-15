@@ -1,18 +1,24 @@
 import * as vscode from "vscode";
+import { promptAround, requestCompletion } from "./completion.ts";
 import { buildPanelDocument, loadingDocument } from "./panel-html.ts";
-import { startWebui, type WebuiServer } from "./supervisor.ts";
+import { startWebui } from "./supervisor.ts";
+import { WorkspaceServers } from "./workspace-servers.ts";
 
-// One `nanopi webui` child per workspace folder. Opening the panel again
-// reveals the same server instead of starting a second one on a second port;
-// closing the panel stops the child.
+// One `nanopi webui` child per workspace folder, shared by the webview panel and
+// the inline completion provider. Opening the panel again reveals the same
+// server instead of starting a second one on a second port; the child stops
+// when neither the panel nor an editor in that folder needs it.
 
 interface WorkspaceSession {
 	panel: vscode.WebviewPanel;
-	/** Undefined while the child is still starting; the panel then shows the loading page. */
-	server: WebuiServer | undefined;
 }
 
 const sessions = new Map<string, WorkspaceSession>();
+const PANEL_OWNER = "panel";
+const COMPLETION_OWNER = "completion";
+/** Drop the completion's claim on the child after this long without a request. */
+const COMPLETION_IDLE_MS = 5 * 60_000;
+const servers = new WorkspaceServers((cwd) => startWebui({ command: executable(), cwd }));
 
 function targetFolder(): vscode.WorkspaceFolder | undefined {
 	const active = vscode.window.activeTextEditor?.document.uri;
@@ -29,7 +35,7 @@ async function closeSession(key: string): Promise<void> {
 	if (session === undefined) return;
 	sessions.delete(key);
 	session.panel.dispose();
-	await session.server?.stop();
+	await servers.release(key, PANEL_OWNER);
 }
 
 async function openWebUi(): Promise<void> {
@@ -64,7 +70,7 @@ async function openWebUi(): Promise<void> {
 	// Claimed before the child starts: a second `Open Web UI` during the CLI
 	// cold start would otherwise pass the `sessions.get(key)` check above and
 	// spawn a second server. The placeholder reveals the loading panel instead.
-	sessions.set(key, { panel, server: undefined });
+	sessions.set(key, { panel });
 
 	// Registered before the child starts: closing the panel during startup has
 	// to stop the server too, not leak it until the window exits.
@@ -74,28 +80,62 @@ async function openWebUi(): Promise<void> {
 		void closeSession(key);
 	});
 
-	const server = await startWebui({ command: executable(), cwd: key }).catch((error: unknown) => {
-		void vscode.window.showErrorMessage(`NanoPi: ${error instanceof Error ? error.message : String(error)}`);
-		return undefined;
-	});
-	const session = sessions.get(key);
-	if (server === undefined || disposed || session?.panel !== panel) {
+	const server = await servers.acquire(key, PANEL_OWNER);
+	if (server === undefined && !disposed) {
+		void vscode.window.showErrorMessage(`NanoPi: could not start \`${executable()} webui\` in ${key}.`);
+	}
+	if (server === undefined || disposed || sessions.get(key)?.panel !== panel) {
 		// Failed, or the panel was closed / replaced while the child was starting.
-		if (server !== undefined) await server.stop();
-		if (session?.panel === panel) sessions.delete(key);
+		if (sessions.get(key)?.panel === panel) sessions.delete(key);
+		await servers.release(key, PANEL_OWNER);
 		if (!disposed) panel.dispose();
 		return;
 	}
 
-	session.server = server;
 	panel.webview.html = buildPanelDocument(server.url).html;
 }
 
+/**
+ * Inline completion: builds (prefix, suffix) around the cursor and asks the
+ * workspace's webui server. VS Code calls this after every pause in typing, so
+ * a failed or empty answer produces nothing rather than an error notification.
+ */
+function inlineCompletionProvider(): vscode.InlineCompletionItemProvider {
+	return {
+		async provideInlineCompletionItems(document, position, _context, token) {
+			if (!vscode.workspace.getConfiguration("nanopi").get<boolean>("inlineCompletion", true)) return undefined;
+			const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+			if (folder === undefined) return undefined;
+			const offset = document.offsetAt(position);
+			const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER, { idleMs: COMPLETION_IDLE_MS });
+			if (server === undefined) return undefined;
+			const prompt = promptAround(document.getText(), offset);
+			const controller = new AbortController();
+			const cancel = token.onCancellationRequested(() => controller.abort());
+			try {
+				const result = await requestCompletion(server, prompt, { signal: controller.signal });
+				if (result.error) completionOutput?.appendLine(`completion failed: ${result.error}`);
+				if (!result.text) return undefined;
+				// The insert range must stay on one line; the suggestion's own newlines
+				// are part of `insertText`.
+				return [new vscode.InlineCompletionItem(result.text, new vscode.Range(position, position))];
+			} finally {
+				cancel.dispose();
+			}
+		},
+	};
+}
+
+let completionOutput: vscode.OutputChannel | undefined;
+
 export function activate(context: vscode.ExtensionContext): void {
+	completionOutput = vscode.window.createOutputChannel("NanoPi");
+	context.subscriptions.push(completionOutput);
 	context.subscriptions.push(
 		vscode.commands.registerCommand("nanopi.openWebUi", () => {
 			void openWebUi();
 		}),
+		vscode.languages.registerInlineCompletionItemProvider({ pattern: "**" }, inlineCompletionProvider()),
 		vscode.workspace.onDidChangeWorkspaceFolders((event) => {
 			for (const folder of event.removed) void closeSession(folder.uri.fsPath);
 		}),
@@ -104,4 +144,5 @@ export function activate(context: vscode.ExtensionContext): void {
 
 export async function deactivate(): Promise<void> {
 	await Promise.all([...sessions.keys()].map((key) => closeSession(key)));
+	await servers.stopAll();
 }

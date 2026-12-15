@@ -1237,6 +1237,25 @@ export class SettingsManager {
 		this.save();
 	}
 
+	/**
+	 * Editor inline-completion settings. `model` defaults to `github-copilot`;
+	 * an empty string disables the endpoint.
+	 */
+	getCompletionSettings(): {
+		model: string | undefined;
+		baseUrl: string | undefined;
+		maxTokens: number;
+		temperature: number;
+	} {
+		const stored = this.settings.completion;
+		return {
+			model: stored?.model ?? SETTINGS_DEFAULTS.completion.model,
+			baseUrl: stored?.baseUrl,
+			maxTokens: stored?.maxTokens ?? SETTINGS_DEFAULTS.completion.maxTokens,
+			temperature: stored?.temperature ?? SETTINGS_DEFAULTS.completion.temperature,
+		};
+	}
+
 	getEnabledModels(): string[] | undefined {
 		return this.settings.enabledModels;
 	}
