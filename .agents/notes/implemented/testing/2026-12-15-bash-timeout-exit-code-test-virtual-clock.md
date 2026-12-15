@@ -45,7 +45,7 @@ Status: implemented
 
 「shell 被 deadline 杀掉」那条仍跑真实 `sleep 30`：那里组杀之后 `close` 立刻到，不涉及
 grace，任何负载都排不出竞态。`spawnMock` 默认转发给真实的 `spawn`，只在这条之外的
-`mockReturnValue` 里换掉子进程。
+`mockImplementation` 里换掉子进程。
 
 ## Alternatives considered
 
