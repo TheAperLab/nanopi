@@ -98,6 +98,26 @@ const RetrySettingsSchema = Type.Object({
 	),
 });
 
+const ToolOutputSettingsSchema = Type.Object({
+	maxBytes: Type.Optional(
+		Type.Integer({
+			minimum: 1,
+			maximum: Number.MAX_SAFE_INTEGER,
+			description:
+				"Byte limit for a tool result; whichever of `maxBytes` and `maxLines` is hit first cuts the result. The full output stays recallable from its saved file or ref.",
+			default: SETTINGS_DEFAULTS.toolOutput.maxBytes,
+		}),
+	),
+	maxLines: Type.Optional(
+		Type.Integer({
+			minimum: 1,
+			maximum: Number.MAX_SAFE_INTEGER,
+			description: "Line limit for a tool result. The full output stays recallable from its saved file or ref.",
+			default: SETTINGS_DEFAULTS.toolOutput.maxLines,
+		}),
+	),
+});
+
 const TerminalSettingsSchema = Type.Object({
 	showImages: Type.Optional(
 		Type.Boolean({
@@ -218,6 +238,7 @@ export const SettingsSchema = Type.Object(
 			}),
 		),
 		compaction: Type.Optional(CompactionSettingsSchema),
+		toolOutput: Type.Optional(ToolOutputSettingsSchema),
 		modelRouting: Type.Optional(ModelRoutingSettingsSchema),
 		branchSummary: Type.Optional(BranchSummarySettingsSchema),
 		retry: Type.Optional(RetrySettingsSchema),
@@ -435,6 +456,7 @@ export interface CompactionSettings extends CompactionSettingsInput {
 export interface BranchSummarySettings extends Static<typeof BranchSummarySettingsSchema> {}
 export interface ProviderRetrySettings extends Static<typeof ProviderRetrySettingsSchema> {}
 export interface RetrySettings extends Omit<Static<typeof RetrySettingsSchema>, "maxDelayMs"> {}
+export interface ToolOutputSettings extends Static<typeof ToolOutputSettingsSchema> {}
 export interface TerminalSettings extends Static<typeof TerminalSettingsSchema> {}
 interface ImageSettings extends Static<typeof ImageSettingsSchema> {}
 export interface ThinkingBudgetsSettings extends Static<typeof ThinkingBudgetsSettingsSchema> {}

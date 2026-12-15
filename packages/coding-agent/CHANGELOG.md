@@ -14,6 +14,7 @@
 - Added `/copy`, `/hotkeys`, `/name`, `/retry`, `/session`, and `/status` to cloud chat.
 - Added a searchable `/resume` picker and task ID or link switching to cloud chat.
 - Added `nanopi cloud --provider openai` for Codex Cloud sessions on ChatGPT Plus and higher plans.
+- Added `toolOutput.maxBytes` and `toolOutput.maxLines` settings so tool results can be cut to a smaller budget than the built-in 50KB / 2000 lines. Results already in the session are not rewritten, and the full output stays recallable from its saved file or ref (issue [#1107](https://cnb.cool/shinytale/agent/nanopi/-/issues/1107)).
 
 ### Changed
 
@@ -32,6 +33,7 @@
 
 - Stopped publishing the CLI to GitHub Packages for releases and nightly builds. Existing npm users can switch to the [single-file installer or Debian package](docs/quickstart.md#1-install-nanopi).
 - Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud --provider github-copilot`.
+- Removed the unused `truncateMiddle` helper from `core/tools/truncate.ts`; it lost its only caller when codemode/MCP was removed.
 
 ## [20261212]
 

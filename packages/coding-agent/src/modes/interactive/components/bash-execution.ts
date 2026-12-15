@@ -158,7 +158,8 @@ export class BashExecutionComponent extends Container {
 
 	private buildDefaultBody(): Component {
 		const body = new Container();
-		// Apply truncation for LLM context limits (same limits as bash tool)
+		// Bound the row so an expanded `!` output cannot grow without limit. The model-facing text
+		// comes from the bash executor, which applies the configured tool output limits.
 		const fullOutput = this.outputLines.join("\n");
 		const contextTruncation = truncateTail(fullOutput, {
 			maxLines: DEFAULT_MAX_LINES,
