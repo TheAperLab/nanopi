@@ -241,6 +241,11 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 		}
 		if (command.kind === "login") {
 			if (command.cloud) {
+				if (!isBuildComponentEnabled("cloud")) {
+					throw new AuthCommandError(
+						'Cloud sign-in is not included in this build (buildconfig.json component "cloud" is disabled).',
+					);
+				}
 				const { provider } = validateAuthCommandArgs(parsed, command.kind);
 				if (provider !== "openai") throw new AuthCommandError("Cloud sign-in requires --provider openai.");
 				if (parsed.offline || isTruthyEnvFlag(process.env.NANOPI_OFFLINE))
@@ -742,6 +747,14 @@ function parseModulesFlag(args: readonly string[]): Set<string> | undefined {
 
 export async function main(args: string[], options?: MainOptions) {
 	if (args[0] === "cloud") {
+		if (!isBuildComponentEnabled("cloud")) {
+			console.error(
+				chalk.red(
+					'Error: the cloud chat is not included in this build (buildconfig.json component "cloud" is disabled)',
+				),
+			);
+			process.exit(1);
+		}
 		await runCloudCommand(args.slice(1), isTruthyEnvFlag(process.env.NANOPI_OFFLINE));
 		return;
 	}
