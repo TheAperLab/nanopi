@@ -1,3 +1,4 @@
+import type * as ChildProcess from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -5,9 +6,27 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import { resetCompletionCaches } from "../src/core/inline-completion.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
+
+// The `auto` cases below must not pick up a GitHub login from the machine they
+// run on: `gh auth token` is made to fail and `.netrc` points nowhere, so only
+// the environment variables each case clears can supply a token. The callback
+// form of `execFile` stays real for the other callers in the process.
+const childProcessMocks = vi.hoisted(() => ({ gh: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof ChildProcess>();
+	const execFile = ((...args: Parameters<typeof actual.execFile>) =>
+		actual.execFile(...args)) as typeof actual.execFile;
+	return {
+		...actual,
+		execFile: Object.assign(execFile, {
+			[Symbol.for("nodejs.util.promisify.custom")]: childProcessMocks.gh,
+		}),
+	};
+});
 
 // Issue #1105: the VS Code extension asks `POST /completions` for editor inline
 // completion. The endpoint runs `completeInline` against the configured source:
@@ -31,7 +50,14 @@ async function startFimServer(): Promise<void> {
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk) => chunks.push(chunk as Buffer));
 		req.on("end", () => {
-			completionRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>);
+			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+			completionRequests.push(body);
+			// The CodeWhisperer route answers JSON, the FIM route answers an SSE stream.
+			if (req.url?.endsWith("/generatecompletions")) {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ completions: [{ content: "return a + b;" }] }));
+				return;
+			}
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.write(`data: ${JSON.stringify({ choices: [{ text: "return a + b;" }] })}\n\n`);
 			res.end("data: [DONE]\n\n");
@@ -143,6 +169,14 @@ beforeEach(async () => {
 	process.env.NANOPI_CODING_AGENT_DIR = agentDir;
 	process.env.NANOPI_OFFLINE = "1";
 	vi.stubEnv("NANOPI_EXTENSIONS", "");
+	// `auto` tries GitHub Copilot first; keep the machine's own GitHub sign-in
+	// out of these cases so the local server is the only thing asked.
+	childProcessMocks.gh.mockRejectedValue(new Error("gh is not installed"));
+	vi.stubEnv("GH_TOKEN", "");
+	vi.stubEnv("GITHUB_TOKEN", "");
+	vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
+	vi.stubEnv("NETRC", "/invalid-netrc-path-for-test");
+	resetCompletionCaches();
 	completionRequests.length = 0;
 	await startFimServer();
 });
@@ -193,6 +227,70 @@ describe("webui /completions", () => {
 		expect(result.body.text).toBe("");
 		expect(result.body.error).toMatch(/not available/);
 		expect(completionRequests).toHaveLength(0);
+	});
+
+	// Issue #1105: Kiro's CodeWhisperer route is the one provider-specific
+	// adapter the webui route feeds extra context to. The session still runs on
+	// the fim model (the CLI needs one to start), while completion picks kiro
+	// from the configured catalog and reads the route from the provider id.
+	it("sends a Kiro model's completion to the CodeWhisperer route with file context", async () => {
+		await mkdir(agentDir, { recursive: true });
+		await writeFile(
+			join(agentDir, "models.json"),
+			`${JSON.stringify(
+				{
+					providers: {
+						fim: {
+							api: "openai-completions",
+							baseUrl: `${fichUrl}/beta`,
+							apiKey: "test",
+							models: [{ id: "fim-model", reasoning: false, input: ["text"] }],
+						},
+						kiro: {
+							api: "openai-completions",
+							baseUrl: `${fichUrl}/generateAssistantResponse`,
+							apiKey: "test",
+							models: [{ id: "claude-sonnet-4.5", reasoning: false, input: ["text"] }],
+						},
+					},
+				},
+				null,
+				"\t",
+			)}\n`,
+			"utf8",
+		);
+		await writeFile(
+			join(agentDir, "auth.json"),
+			JSON.stringify({
+				fim: { type: "api_key", key: "test" },
+				kiro: { type: "oauth", access: "kiro-access", refresh: "r", expires: Number.MAX_SAFE_INTEGER },
+			}),
+			"utf8",
+		);
+		await writeFile(join(agentDir, "settings.json"), JSON.stringify({ completion: { model: "auto" } }), "utf8");
+		await startWebui();
+
+		const result = await api("/completions", {
+			prefix: "function add(a, b) {\n  ",
+			suffix: "\n}",
+			filename: "src/add.ts",
+			language: "typescript",
+		});
+
+		expect(result.status).toBe(200);
+		expect(result.body.source).toBe("kiro");
+		expect(result.body.text).toBe("return a + b;");
+		expect(completionRequests).toHaveLength(1);
+		expect(completionRequests[0]).toMatchObject({
+			fileContext: {
+				leftFileContent: "function add(a, b) {\n  ",
+				rightFileContent: "\n}",
+				filename: "src/add.ts",
+				programmingLanguage: { languageName: "typescript" },
+			},
+			maxResults: 1,
+			predictionTypes: ["COMPLETIONS"],
+		});
 	});
 
 	it("rejects an unauthorized request like every other API route", async () => {

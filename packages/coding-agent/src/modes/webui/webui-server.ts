@@ -3596,9 +3596,13 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const prefix = str(body.prefix) ?? "";
 			const suffix = str(body.suffix) ?? "";
 			const maxTokens = typeof body.max_tokens === "number" ? body.max_tokens : undefined;
+			// Kiro's completions route wants the file name and language; the generic
+			// FIM endpoints ignore both.
+			const filename = str(body.filename);
+			const language = str(body.language);
 			try {
 				const result = await completeInline(
-					{ prefix, suffix, maxTokens, signal: AbortSignal.timeout(15_000) },
+					{ prefix, suffix, filename, language, maxTokens, signal: AbortSignal.timeout(15_000) },
 					{
 						modelRuntime: services.modelRuntime,
 						settings: services.settingsManager.getCompletionSettings(),
