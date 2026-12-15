@@ -64,6 +64,7 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 										},
 									},
 								],
+								usage: { inputTokens: 1_200, outputTokens: 80, cacheReadTokens: 400, model: "hidden-model" },
 							},
 						],
 					},
@@ -105,6 +106,7 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 		expect(chat.turns.get("previous")).toMatchObject({
 			stopReason: "error",
 			errorMessage: '[query] Execution failed: Model "hidden-model" is not available.',
+			usage: { input: 1_200, output: 80, cacheRead: 400, model: "hidden-model" },
 		});
 		expect(chat.approvalModes).toEqual(["manual", "assisted"]);
 		expect(() => chat.setApprovalMode("allow-all")).toThrow(/does not offer/);

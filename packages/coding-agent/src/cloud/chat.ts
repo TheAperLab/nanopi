@@ -41,6 +41,29 @@ function workspacePath(path: string): string {
 		: "";
 }
 
+function tokenCount(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function turnUsage(value: unknown): CloudTurnUsage | undefined {
+	const usage = object(value);
+	const input = tokenCount(usage.inputTokens);
+	const output = tokenCount(usage.outputTokens);
+	const cacheRead = tokenCount(usage.cacheReadTokens);
+	if (input === undefined && output === undefined && cacheRead === undefined) return undefined;
+	return {
+		input: input ?? 0,
+		output: output ?? 0,
+		cacheRead: cacheRead ?? 0,
+		model: string(usage.model) || undefined,
+	};
+}
+
+export interface CloudModelLimits {
+	maxContextWindow?: number;
+	maxPromptTokens?: number;
+}
+
 async function prepareRepository(relay: CloudRelay, repo: string, signal: AbortSignal): Promise<string> {
 	const deadline = AbortSignal.timeout(300_000);
 	const checkoutSignal = AbortSignal.any([signal, deadline]);
@@ -81,6 +104,13 @@ async function prepareRepository(relay: CloudRelay, repo: string, signal: AbortS
 	throw new CloudError("GitHub did not finish checking out the repository in the sandbox.");
 }
 
+export interface CloudTurnUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	model?: string;
+}
+
 export interface CloudTurn {
 	id: string;
 	prompt: string;
@@ -92,6 +122,14 @@ export interface CloudTurn {
 	resumable?: boolean;
 	modelUnavailable?: boolean;
 	model?: string;
+	usage?: CloudTurnUsage;
+}
+
+export interface CloudModelInfo {
+	id: string;
+	name: string;
+	maxContextWindow?: number;
+	maxPromptTokens?: number;
 }
 
 export type CloudResponsePart = { kind: "markdown"; text: string } | CloudToolCall;
@@ -292,20 +330,52 @@ export class CloudChat {
 		this.onChange?.();
 	}
 
-	async listModels(github: GitHubCloud, signal: AbortSignal): Promise<{ id: string; name: string }[]> {
+	async #hostModels(signal: AbortSignal): Promise<CloudModelInfo[]> {
+		const { state } = snapshot(await this.#relay.request("subscribe", { channel: root }, signal));
+		const provider = records(object(state).agents).find((agent) => agent.provider === "copilot");
+		return records(provider?.models).flatMap((model) => {
+			const id = string(model.id);
+			if (!id || /[\s\u0000-\u001f\u007f-\u009f]/u.test(id)) return [];
+			const maxContextWindow = tokenCount(model.maxContextWindow);
+			const maxPromptTokens = tokenCount(model.maxPromptTokens);
+			return [
+				{
+					id,
+					name: string(model.name) || id,
+					...(maxContextWindow ? { maxContextWindow } : {}),
+					...(maxPromptTokens ? { maxPromptTokens } : {}),
+				},
+			];
+		});
+	}
+
+	async listModels(github: GitHubCloud, signal: AbortSignal): Promise<CloudModelInfo[]> {
 		try {
-			const { state } = snapshot(await this.#relay.request("subscribe", { channel: root }, signal));
-			const provider = records(object(state).agents).find((agent) => agent.provider === "copilot");
-			const models = records(provider?.models).flatMap((model) => {
-				const id = string(model.id);
-				return id && !/[\s\u0000-\u001f\u007f-\u009f]/u.test(id) ? [{ id, name: string(model.name) || id }] : [];
-			});
+			const models = await this.#hostModels(signal);
 			if (models.length) return models;
 		} catch (error) {
 			signal.throwIfAborted();
 			if (!(error instanceof CloudError)) throw error;
 		}
 		return github.listModels(signal);
+	}
+
+	/** Context-window limits the host advertises for its models; empty when GitHub does not report them. */
+	async modelLimits(signal: AbortSignal): Promise<Map<string, CloudModelLimits>> {
+		const limits = new Map<string, CloudModelLimits>();
+		try {
+			for (const model of await this.#hostModels(signal)) {
+				if (model.maxContextWindow === undefined && model.maxPromptTokens === undefined) continue;
+				limits.set(model.id, {
+					...(model.maxContextWindow ? { maxContextWindow: model.maxContextWindow } : {}),
+					...(model.maxPromptTokens ? { maxPromptTokens: model.maxPromptTokens } : {}),
+				});
+			}
+		} catch (error) {
+			signal.throwIfAborted();
+			if (!(error instanceof CloudError)) throw error;
+		}
+		return limits;
 	}
 
 	get mode(): string {
@@ -440,6 +510,8 @@ export class CloudChat {
 			parts: new Map(),
 			model: string(object(message.model).id),
 		};
+		const usage = turnUsage(raw.usage);
+		if (usage) turn.usage = usage;
 		if (raw.state === "cancelled") turn.stopReason = "aborted";
 		const parts = records(raw.responseParts);
 		for (const part of parts) {
@@ -657,6 +729,11 @@ export class CloudChat {
 			case "chat/activityChanged":
 				this.#status = string(action.activity);
 				break;
+			case "chat/usage": {
+				const usage = turnUsage(action.usage);
+				if (turn && usage) turn.usage = usage;
+				break;
+			}
 			case "chat/error":
 			case "chat/turnCancelled":
 			case "chat/turnComplete":

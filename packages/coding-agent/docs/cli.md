@@ -79,6 +79,10 @@ Copilot tool calls appear in the transcript as they run. Use the configured tool
 
 `/usage` shows the Copilot account's credits used this billing cycle and the recorded credits for the current cloud session. GitHub can report the session's usage after the turn finishes.
 
+`/context` shows the latest turn's input and output tokens against the model's context window. The numbers come from the host's per-turn token usage and the model catalog, so the system prompt, instructions, skills, and tool definitions stay unattributed: that breakdown exists only in local sessions.
+
+`/init` and `/review` are the cloud agent's own commands. nanopi sends them to the cloud chat unchanged instead of running the local versions, so the sandbox's AGENTS.md generation and review behavior follows the hosted agent.
+
 Credentials are tried in this order:
 
 1. The saved GitHub.com login from `gh auth token`

@@ -69,9 +69,21 @@ export async function runOpenAICloud(options: { env?: string; resume?: string },
 		ui.addChild(status);
 		ui.addChild(editor);
 		ui.setFocus(editor);
+		// `/init` and `/review` are the cloud agent's own commands; they pass
+		// through as prompts, so they are advertised here and not handled locally.
 		const autocomplete = new CombinedAutocompleteProvider(
 			[
 				{ name: "session", description: "Show the cloud session ID and resume command" },
+				{
+					name: "init",
+					description: "Generate an AGENTS.md guide in the cloud sandbox",
+					argumentHint: "[instructions]",
+				},
+				{
+					name: "review",
+					description: "Ask the cloud agent to review the workspace changes",
+					argumentHint: "[instructions]",
+				},
 				{ name: "exit", description: "Disconnect from the cloud session" },
 			],
 			cwd,

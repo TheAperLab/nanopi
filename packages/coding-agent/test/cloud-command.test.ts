@@ -182,6 +182,7 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 					]),
 					stopReason: "error",
 					errorMessage: "[query] Model unavailable (relay-secret)",
+					usage: { input: 12_000, output: 800, cacheRead: 4_000, model: "model-1" },
 				},
 			],
 		]),
@@ -191,6 +192,7 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		cancel: vi.fn(),
 		send: vi.fn(),
 		listModels: async () => [{ id: "model-1", name: "Test cloud model" }],
+		modelLimits: async () => new Map([["model-1", { maxContextWindow: 200_000 }]]),
 		onChange: undefined as (() => void) | undefined,
 		onModelUnavailable: undefined as ((model: string) => void) | undefined,
 		supportsShell: true,
@@ -263,7 +265,7 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		await vi.waitFor(async () => expect(await screen()).not.toContain("Expanded file contents"));
 		terminal.sendInput("/");
 		await vi.waitFor(async () => {
-			expect(await screen()).toMatch(/\(\d+\/15\)/u);
+			expect(await screen()).toMatch(/\(\d+\/18\)/u);
 			expect(await screen()).toContain("Disconnect from the cloud session");
 			expect(await screen()).toContain("Approve the pending cloud tool");
 			expect(await screen()).toContain("Deny the pending cloud tool");
@@ -303,6 +305,17 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 			terminal.sendInput("\x1b");
 			await vi.waitFor(async () => expect(await screen()).not.toContain(title));
 		}
+		terminal.sendInput("/context");
+		terminal.sendInput("\r");
+		await vi.waitFor(async () => {
+			const view = await screen();
+			expect(view).toContain("Cloud Context");
+			expect(view).toContain("12.0k / 200k tokens (6.0%)");
+			expect(view).toContain("Last turn: 12.0k input");
+			expect(view).toContain("Model: model-1");
+		});
+		terminal.sendInput("\x1b");
+		await vi.waitFor(async () => expect(await screen()).not.toContain("Cloud Context"));
 		terminal.sendInput("/copy");
 		terminal.sendInput("\r");
 		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("**Partial reply**\n\n[redacted]");
@@ -396,6 +409,12 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("new session prompt");
 		terminal.sendInput("\r");
 		expect(resumed.send).toHaveBeenCalledExactlyOnceWith("new session prompt", "auto");
+		terminal.sendInput("/init keep the CI notes");
+		terminal.sendInput("\r");
+		expect(resumed.send).toHaveBeenLastCalledWith("/init keep the CI notes", "auto");
+		terminal.sendInput("/review");
+		terminal.sendInput("\r");
+		expect(resumed.send).toHaveBeenLastCalledWith("/review", "auto");
 		terminal.sendInput("/exit");
 		terminal.sendInput("\r");
 		await command;
