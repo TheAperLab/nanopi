@@ -45,6 +45,6 @@ test("the loading document has no iframe and no frame-src", () => {
 
 test("a URL with a quote cannot break out of the src attribute", () => {
 	const { html } = buildPanelDocument('http://127.0.0.1:1/?token="><script>', { nonce: "test" });
-	assert.doesNotMatch(html, /<script>/);
+	assert.doesNotMatch(html, /<script\b[^>]*>/i);
 	assert.match(html, /src="http:\/\/127\.0\.0\.1:1\/\?token=&quot;&gt;&lt;script&gt;"/);
 });
