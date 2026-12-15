@@ -21,10 +21,18 @@ All upstream catalog fetches in `packages/ai/scripts/generate-models.ts` now go
 through `fetchJsonWithRetry()` in `packages/ai/scripts/fetch-with-retry.ts`.
 Transient failures include connection timeouts, body disconnects (`UND_ERR_SOCKET`),
 `ECONNRESET`, `ETIMEDOUT`, abort or timeout errors, and HTTP 408/429 and 5xx.
-The helper retries up to three attempts with 1s/2s exponential backoff.
+The helper retries up to eight attempts with 1s/2s/4s/8s/16s/32s/64s exponential backoff.
 Non-transient errors, including the strict-mode schema
-drift assertions, fail immediately. After three transient failures the last
+drift assertions, fail immediately. After the last transient failure the
 error propagates, so strict mode still fails when an API is really down.
+
+The budget is sized to outlast an upstream outage rather than one dropped
+packet. PR #1106's CI (`cnb-omi-1k9sc4h2b`) exhausted the 3-attempt/33s budget
+on the Vercel AI Gateway catalog twice — once in `pnpm run build`, once more in
+`pnpm run check` — before the same URL answered in `test.mjs`. That outage
+lasted about two minutes, far longer than the default. Eight attempts cover
+it: 80s of 10s undici connect timeouts plus 127s of backoff, about 3.5
+minutes.
 
 Fetch can resolve after the headers even if the JSON body later disconnects.
 Body reads use the same retry policy. JSON `SyntaxError` fails immediately even
@@ -59,7 +67,7 @@ status, which is what the retry classifier reads.
 
 - Gain: one transient blip no longer fails a model-generation build, on CI or
   locally, without weakening strict validation of persistent failures.
-- Cost: a genuine outage now takes ~3s of backoff (plus connect timeouts)
+- Cost: a genuine outage now takes ~127s of backoff plus connect timeouts
   before failing, instead of failing on the first attempt.
 - The "no usable image models" assertion stays in `fetchOpenRouterModels()`:
   that is content drift, not a fetch failure, and is not retried.
@@ -67,8 +75,9 @@ status, which is what the retry classifier reads.
 ## Verification
 
 - `packages/ai/test/fetch-with-retry.test.ts` covers a transient connect timeout,
-  an interrupted successful body, malformed JSON, exhaustion after three
-  attempts, and cancellation of a streaming 503 before retrying.
+  an interrupted successful body, malformed JSON, exhaustion after the explicit
+  attempt count, the eight-attempt default budget, and cancellation of a
+  streaming 503 before retrying.
 - `packages/ai/test/generate-models-strict.test.ts` still passes, so a real
   strict schema mismatch still aborts before writing generated files.
 - `pnpm run check` green (biome, typecheck, entry graphs, agent notes).

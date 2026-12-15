@@ -12,7 +12,8 @@
 - Fixed the fallback token limits for the original GPT-5 family.
 - Scoped HTTP Responses continuation to cache-enabled sessions and the credentials sent on the request. Context compaction releases the previous checkpoint. A missing response pauses continuation for five minutes.
 - Honored Anthropic OAuth tool naming overrides on simple requests and stopped forwarding stale Retry-After hints from completed Codex SSE retries.
-- Retried interrupted model catalog downloads and released failed HTTP response bodies before retrying.
+- Retried interrupted model catalog downloads across a wider outage window (eight attempts) and released failed HTTP response bodies before retrying.
+- Sign in with ChatGPT now uses the shared OAuth callback server, so its callback page carries the same CSP header and the same wording as the other subscription logins ("State mismatch." instead of "OAuth state mismatch") ([#1104](https://cnb.cool/shinytale/agent/nanopi/-/issues/1104))
 
 ### Removed
 

@@ -47,10 +47,11 @@ state 只在 loopback 回调上校验。
   就报错；删掉竞速调用。`copy_code` 登录是用户在 `select` 提示里显式选择的 headless 路径，不是竞速，保留。
   `parseAuthorizationInput` 仍被 copy-code 复用，保留。
 - `packages/ai/src/auth/oauth/openai-chatgpt.ts`：删掉 `authorizationResultFromManualInput` 与
-  `Promise.race([callback.result, manualCode])`，直接 `await callback.result`。回调服务器增加 signal
-  监听（abort 时 rejectResult + 关闭连接），并在固定端口 1455 被占时回退到系统分配的空闲端口；
-  authorize URL 与 token 交换都改用服务器实际绑定的 `redirectUri`。既有 reauthorization /
-  state suffix 决定不变。
+  `Promise.race([callback.result, manualCode])`，改为只等回调。当时还用一个本地的回调服务器
+  （signal 监听、固定端口 1455 被占回退到空闲端口），authorize URL 与 token 交换都用服务器实际绑定
+  的 `redirectUri`。本地服务器后来并进了共享的 `startOAuthCallbackServer`，见
+  [Sign in with ChatGPT 复用共享的 OAuth 回调服务器](../simplification/2026-12-15-shared-oauth-callback-server.md)。
+  既有 reauthorization / state suffix 决定不变。
 
 `waitForCallbackOrManualInput` 辅助函数在 `packages/ai/src/auth/oauth/callback-server.ts` 中已无生产调用方，
 连同它在 `packages/ai/test/oauth-callback-server.test.ts` 的专属测试一并删除。`AuthPrompt` 的 `manual_code`
