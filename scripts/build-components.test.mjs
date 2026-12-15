@@ -44,6 +44,20 @@ function fixture({ stubSource = 'export function highlight(code: string): string
 		writeFileSync(join(dir, "src/core", component, "index.ts"), source);
 		writeFileSync(join(dir, "src/core", component, "index-disabled.ts"), source);
 	}
+	// The two components an importer reaches by file, not by folder.
+	mkdirSync(join(dir, "src/cli"), { recursive: true });
+	mkdirSync(join(dir, "dist/cli"), { recursive: true });
+	mkdirSync(join(dir, "dist/core"), { recursive: true });
+	const cloudSource = "export async function runCloudCommand(): Promise<void> {}\n";
+	writeFileSync(join(dir, "src/cli/cloud-command.ts"), cloudSource);
+	writeFileSync(join(dir, "src/cli/cloud-command-disabled.ts"), cloudSource);
+	writeFileSync(join(dir, "dist/cli/cloud-command.js"), cloudSource);
+	writeFileSync(join(dir, "dist/cli/cloud-command-disabled.js"), cloudSource);
+	const completionSource = "export async function completeInline(): Promise<void> {}\n";
+	writeFileSync(join(dir, "src/core/inline-completion.ts"), completionSource);
+	writeFileSync(join(dir, "src/core/inline-completion-disabled.ts"), completionSource);
+	writeFileSync(join(dir, "dist/core/inline-completion.js"), completionSource);
+	writeFileSync(join(dir, "dist/core/inline-completion-disabled.js"), completionSource);
 	return dir;
 }
 
@@ -106,6 +120,28 @@ describe("createComponentStubPlugin", () => {
 			codingAgentDir: fixture(),
 		});
 		strictEqual(resolveWith(plugin, { path: "highlight.js/lib/core", resolveDir: "/repo" }), undefined);
+	});
+
+	// Issue #1120: the cloud chat and editor inline completion are full-flavor
+	// features. A flavor that drops them has to lose the modules, because
+	// `main.ts` and the webui server import both statically and the cloud half
+	// drags the GitHub relay, the OpenAI cloud gRPC client, and the GitHub
+	// credential readers in with it.
+	it("swaps out the cloud command and the completion source when the flavor drops them", () => {
+		const dir = fixture();
+		const { plugin, disabledModules } = createComponentStubPlugin({
+			components: { cloud: false, "inline-completion": false },
+			codingAgentDir: dir,
+		});
+		strictEqual(disabledModules.length, 2);
+		strictEqual(
+			resolveWith(plugin, { path: "./cloud-command.js", resolveDir: join(dir, "dist/cli") })?.path,
+			join(dir, "dist/cli/cloud-command-disabled.js"),
+		);
+		strictEqual(
+			resolveWith(plugin, { path: "./inline-completion.js", resolveDir: join(dir, "dist/core") })?.path,
+			join(dir, "dist/core/inline-completion-disabled.js"),
+		);
 	});
 });
 

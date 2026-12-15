@@ -572,6 +572,22 @@ describe("real flavors", () => {
 		strictEqual(minimal["export-markdown"], false);
 		strictEqual(minimal["export-html"], false);
 	});
+
+	// Issue #1120: the cloud chat and editor inline completion are full-flavor
+	// features. They ship the GitHub relay, the OpenAI cloud client and the
+	// GitHub credential readers, none of which a trimmed CLI uses, so `base`
+	// and `minimal` drop both and `full` keeps them.
+	it("keeps the cloud chat and inline completion in full only", () => {
+		const full = resolveFlavorComponents(config, "full");
+		strictEqual(full.cloud, true);
+		strictEqual(full["inline-completion"], true);
+
+		for (const flavor of ["base", "minimal"]) {
+			const components = resolveFlavorComponents(config, flavor);
+			strictEqual(components.cloud, false, `${flavor} still carries the cloud chat`);
+			strictEqual(components["inline-completion"], false, `${flavor} still carries inline completion`);
+		}
+	});
 });
 
 describe("providerSetRecord", () => {

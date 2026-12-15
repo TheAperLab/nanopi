@@ -40,6 +40,21 @@ const COMPONENT_MODULES = {
 		module: "src/core/export-markdown/index.ts",
 		stub: "src/core/export-markdown/index-disabled.ts",
 	},
+	// The cloud chat is a subcommand `main.ts` imports statically, and it pulls
+	// the GitHub relay, the OpenAI cloud gRPC client, and the GitHub credential
+	// readers in with it. A flavor without `cloud` answers with a stub.
+	cloud: {
+		module: "src/cli/cloud-command.ts",
+		stub: "src/cli/cloud-command-disabled.ts",
+	},
+	// The editor completion source is imported statically by the webui server's
+	// `/completions` route, and it reaches the GitHub credential readers through
+	// `cloud/github-auth.ts`; the stub keeps both the code and the readers out
+	// of a flavor that has neither.
+	"inline-completion": {
+		module: "src/core/inline-completion.ts",
+		stub: "src/core/inline-completion-disabled.ts",
+	},
 };
 
 /**

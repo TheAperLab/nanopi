@@ -54,6 +54,8 @@ RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protoc
 
 `nanopi cloud --provider github-copilot` opens an experimental terminal chat with a GitHub-hosted Copilot sandbox. GitHub hosts the model, files, and conversation. GitHub Copilot sign-in is part of this command. For existing local sessions or settings that select a GitHub Copilot model, select another provider's model.
 
+Cloud chat is a `full`-flavor feature: the `base` and `minimal` bundles drop the `cloud` build component and this command answers "the cloud chat is not included in this build". Editor inline completion (`POST /completions` in the webui server) is the same: its `inline-completion` component is off in those flavors.
+
 ```sh
 nanopi cloud --provider github-copilot
 nanopi cloud --provider github-copilot --repo owner/name
