@@ -195,9 +195,8 @@ describe("completeInline", () => {
 	});
 
 	it("reports a missing source instead of sending a request", async () => {
-		process.env.GH_TOKEN = undefined;
-		vi.stubEnv("GH_TOKEN", "");
 		delete process.env.GH_TOKEN;
+		vi.stubEnv("GH_TOKEN", "");
 		vi.stubEnv("GITHUB_TOKEN", "");
 		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
 		const fetch = vi.fn();
@@ -207,6 +206,27 @@ describe("completeInline", () => {
 				{ modelRuntime: noModelRuntime, settings: { model: "deepseek/nope" }, fetch: fetch as never },
 			),
 		).rejects.toThrow(/not available/);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	// PR #1113 review: `getCompletionSettings()` fills `model` in with
+	// "github-copilot", so the default source reached this branch as a truthy
+	// model name and reported "model not available" to users with no GitHub
+	// sign-in, hiding the actionable "No GitHub sign-in…" message.
+	it("reports the missing GitHub sign-in for the default source, not a missing model", async () => {
+		delete process.env.GH_TOKEN;
+		vi.stubEnv("GH_TOKEN", "");
+		vi.stubEnv("GITHUB_TOKEN", "");
+		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
+		const fetch = vi.fn();
+		for (const model of [undefined, "github-copilot"]) {
+			await expect(
+				completeInline(
+					{ prefix: "a", suffix: "" },
+					{ modelRuntime: noModelRuntime, settings: { model }, fetch: fetch as never },
+				),
+			).rejects.toThrow(/No GitHub sign-in/);
+		}
 		expect(fetch).not.toHaveBeenCalled();
 	});
 });

@@ -239,18 +239,19 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	if (deps.settings.model === "") throw new Error("Inline completion is disabled (completion.model is empty)");
 	const requestFetch = deps.fetch ?? globalThis.fetch;
 	const signal = combineSignals(request.signal ?? deps.signal);
-	const githubToken =
-		deps.settings.model === undefined || deps.settings.model === "github-copilot"
-			? await cachedGitHubToken(signal)
-			: undefined;
+	// `getCompletionSettings()` already fills the default in, so the Copilot
+	// source is the one to report when the GitHub sign-in is what is missing;
+	// only a `provider/modelId` the runtime cannot resolve is "not available".
+	const usesCopilot = deps.settings.model === undefined || deps.settings.model === "github-copilot";
+	const githubToken = usesCopilot ? await cachedGitHubToken(signal) : undefined;
 	const source = await resolveSource(deps.settings.model, deps, githubToken, requestFetch, signal).catch((error) => {
 		throw new Error(errorMessage(error));
 	});
 	if (!source) {
 		throw new Error(
-			deps.settings.model
-				? `Completion model "${deps.settings.model}" is not available`
-				: "No GitHub sign-in for GitHub Copilot completions. Set completion.model to a provider/model id.",
+			usesCopilot
+				? "No GitHub sign-in for GitHub Copilot completions. Set completion.model to a provider/model id."
+				: `Completion model "${deps.settings.model}" is not available`,
 		);
 	}
 	const prompt = trimPrompt(request.prefix, request.suffix);

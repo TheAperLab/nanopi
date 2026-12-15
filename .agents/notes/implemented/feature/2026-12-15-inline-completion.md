@@ -74,7 +74,12 @@ Failure shape: `POST /completions` always answers 200 with `{ text }`, and
 `{ text: "", error }` when there is no source or the request failed. VS Code
 calls a provider on every pause in typing; a non-2xx or a thrown error would
 surface as a notification per keystroke. The extension logs the reason to a
-"NanoPi" output channel instead.
+"NanoPi" output channel instead. The message names the missing piece and is
+chosen by the source kind, not by whether the setting is truthy: no GitHub
+sign-in when `completion.model` is unset or `github-copilot`, `Completion model
+"…" is not available` otherwise. `getCompletionSettings()` always fills the
+default in, so testing the setting alone reported a missing model to everyone
+without a GitHub sign-in.
 
 Prompt trimming runs twice from the same numbers: the extension caps the
 document around the cursor (6000 prefix / 1500 suffix chars) and the server

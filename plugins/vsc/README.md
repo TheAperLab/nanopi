@@ -10,7 +10,7 @@ iframe, and asks the same server for completions.
 Run `NanoPi: Open Web UI` from the command palette. The panel starts
 `nanopi webui -p 0` in the active workspace folder, so the OS assigns the port
 and several windows can each run their own server. Closing the panel stops the
-child process.
+child unless the inline completion provider has claimed it for that folder.
 
 `nanopi.executable` overrides the command (default `nanopi`); point it at a
 built `packages/coding-agent` bundle or a wrapper script when `nanopi` is not
