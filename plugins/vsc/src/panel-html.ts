@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 
 // The panel is a single iframe of the local webui. CSP is what makes that
 // work: `frame-src` allows only the loopback origin the supervisor started.
-// No script runs in this document, so `enableScripts` stays false in the panel
-// options and the launch URL's `?token=` never reaches script context.
+// This document itself evaluates no script, so `default-src 'none'` keeps the
+// launch URL's `?token=` out of a script context here; the iframe's own script
+// is the webui's document and is subject to its own policy.
 
 /** Origin of a webui launch URL, e.g. `http://127.0.0.1:5335`. */
 export function webuiOrigin(url: string): string {

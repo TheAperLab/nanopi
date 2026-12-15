@@ -74,8 +74,18 @@ built or verified from here.
 ## Consequences
 
 - The extension ships no agent code and adds no dependency to the CLI beyond
-  `-p 0`; the webui's token stays inside the URL and never enters a script
-  context because the webview document has `enableScripts: false`.
+  `-p 0`. The webview panel is created with `enableScripts: true`, which looks
+  like it contradicts keeping the token out of script context, but it is what
+  makes the panel render at all. VS Code writes the webview document into an
+  iframe whose `sandbox` token list comes from the panel options
+  (`webview/browser/pre/index.html`: `if (options.allowScripts)
+  sandboxRules.add('allow-scripts')`), and a sandboxed frame's own nested
+  iframes inherit its tokens. With `enableScripts: false` the webui's HTML
+  loads but none of its JavaScript runs — the SPA reads the token from the URL
+  and then renders, so the panel is a blank page and `-p 0` has no user. The
+  token still never reaches an evaluated context in *our* document: the panel
+  document holds only the iframe, and its `default-src 'none'` CSP covers that
+  document, not the nested frame, which runs the webui's own policy.
 - The panel's iframe is a cross-origin frame (`vscode-webview://` →
   `http://127.0.0.1`). If VS Code's CSP rewriting rejects that on a given
   release, the fallback is the built-in Simple Browser (`vscode.open` on the

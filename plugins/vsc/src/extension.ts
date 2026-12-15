@@ -46,9 +46,17 @@ async function openWebUi(): Promise<void> {
 	}
 
 	const panel = vscode.window.createWebviewPanel("nanopi.webui", "NanoPi", vscode.ViewColumn.Active, {
-		// The document only holds an iframe; no script runs in it, so the launch
-		// token never enters an evaluated context inside the webview.
-		enableScripts: false,
+		// Required, not optional: VS Code puts `allow-scripts` into the sandbox of
+		// the frame it writes the webview document into only when this is true, and
+		// whatever a frame is sandboxed without its children inherit. The iframe
+		// below would load the webui's HTML but run none of its JavaScript, and the
+		// webui is a SPA that reads the token from the URL before it renders.
+		//
+		// This document still evaluates no script of its own: it carries an iframe
+		// and a `default-src 'none'` CSP, so the token in the iframe URL stays out
+		// of any script context here. The nested frame's script is the webui's own
+		// document and our CSP does not apply to it.
+		enableScripts: true,
 		retainContextWhenHidden: true,
 	});
 	panel.webview.html = loadingDocument().html;
