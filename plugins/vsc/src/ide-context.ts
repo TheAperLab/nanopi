@@ -17,10 +17,11 @@ export const MAX_IDE_CONTEXT_FILES = 20;
 
 /**
  * One snapshot from the editor's file paths, active file first and duplicates
- * dropped. Undefined when there is nothing to report (no file editor open), so
- * the caller can skip the request.
+ * dropped. No file editor open is an empty list, not "nothing to send": the
+ * daemon keeps the last snapshot it accepted until a post replaces it, so
+ * closing every tab has to be reported as well.
  */
-export function buildIdeContext(files: readonly string[], active: string | undefined): IdeContextSnapshot | undefined {
+export function buildIdeContext(files: readonly string[], active: string | undefined): IdeContextSnapshot {
 	const known = [...new Set(files)];
 	// A name the list does not carry is not a file the editor has open: the active
 	// file is one entry of the list, not a second source.
@@ -29,8 +30,18 @@ export function buildIdeContext(files: readonly string[], active: string | undef
 		0,
 		MAX_IDE_CONTEXT_FILES,
 	);
-	if (ordered.length === 0) return undefined;
+	if (ordered.length === 0) return { files: [] };
 	return reported === undefined ? { files: ordered } : { files: ordered, active: reported };
+}
+
+/**
+ * What the shell remembers as "already posted" for one daemon. The launch URL is
+ * part of the value: a panel reopened in the same folder gets a new child whose
+ * bridge is empty, so the snapshot the previous child accepted, or the empty one
+ * that cleared it, has to be reported again.
+ */
+export function ideContextKey(server: Pick<WebuiServer, "url">, context: IdeContextSnapshot): string {
+	return `${server.url} ${JSON.stringify(context)}`;
 }
 
 /** Posts one snapshot. Never throws: context is best-effort, not part of any turn. */

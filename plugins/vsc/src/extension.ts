@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { promptAround, requestCompletion } from "./completion.ts";
-import { buildIdeContext, postIdeContext } from "./ide-context.ts";
+import { buildIdeContext, type IdeContextSnapshot, ideContextKey, postIdeContext } from "./ide-context.ts";
 import { buildPanelDocument, loadingDocument } from "./panel-html.ts";
 import { startWebui } from "./supervisor.ts";
 import { WorkspaceServers } from "./workspace-servers.ts";
@@ -118,15 +118,16 @@ async function pushIdeContext(folder: vscode.WorkspaceFolder): Promise<void> {
 		idePosted.delete(key);
 		return;
 	}
+	// An empty list is a report too: it is what clears the daemon's copy once the
+	// last editor of the folder is closed.
 	const snapshot = editorSnapshot(folder);
-	if (snapshot === undefined) return;
-	const serialized = JSON.stringify(snapshot);
-	if (idePosted.get(key) === serialized) return;
-	if (await postIdeContext(server, snapshot)) idePosted.set(key, serialized);
+	const posted = ideContextKey(server, snapshot);
+	if (idePosted.get(key) === posted) return;
+	if (await postIdeContext(server, snapshot)) idePosted.set(key, posted);
 }
 
 /** Open editors of one folder, active file first, as workspace-relative paths. */
-function editorSnapshot(folder: vscode.WorkspaceFolder): ReturnType<typeof buildIdeContext> {
+function editorSnapshot(folder: vscode.WorkspaceFolder): IdeContextSnapshot {
 	const paths: string[] = [];
 	let active: string | undefined;
 	const activeUri = vscode.window.activeTextEditor?.document.uri;
@@ -145,7 +146,7 @@ function editorSnapshot(folder: vscode.WorkspaceFolder): ReturnType<typeof build
 	return buildIdeContext(paths, active);
 }
 
-/** The snapshot each folder's daemon last accepted, so an unchanged one is not re-posted. */
+/** The `ideContextKey` each folder's daemon last accepted, so an unchanged one is not re-posted. */
 const idePosted = new Map<string, string>();
 
 /** Push after the last change settles, so one tab switch is not three posts. */

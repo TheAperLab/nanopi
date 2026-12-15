@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildIdeContext, MAX_IDE_CONTEXT_FILES, postIdeContext } from "../src/ide-context.ts";
+import { buildIdeContext, ideContextKey, MAX_IDE_CONTEXT_FILES, postIdeContext } from "../src/ide-context.ts";
 
 // The shell reports the editor's open files to the workspace daemon, which
 // attaches the last snapshot to the next turn's prompt. These cases cover the
@@ -16,10 +16,29 @@ test("the active file comes first and duplicates collapse", () => {
 	assert.deepEqual(buildIdeContext(["src/a.ts", "src/a.ts"], undefined), { files: ["src/a.ts"] });
 });
 
-test("no open files reports nothing rather than an empty snapshot", () => {
-	assert.equal(buildIdeContext([], undefined), undefined);
+// PR #1126 review: an empty list is a report, not "nothing to send". The daemon
+// keeps the last snapshot until a post replaces it, so closing the last editor
+// has to post `{ files: [] }` or the model keeps seeing the file the user closed.
+test("closing every editor still reports an empty list, which is what clears the daemon", () => {
+	assert.deepEqual(buildIdeContext([], undefined), { files: [] });
+	assert.deepEqual(buildIdeContext([], "src/gone.ts"), { files: [] });
 	// An active file the list does not carry is dropped, not sent as a dangling name.
 	assert.deepEqual(buildIdeContext(["src/a.ts"], "src/gone.ts"), { files: ["src/a.ts"] });
+});
+
+// PR #1126 review: the record of what was posted has to name the daemon it went
+// to. A panel reopened in the same folder talks to a new child whose bridge is
+// empty, and the same snapshot must be sent to it again.
+test("what counts as already posted is per daemon, not per snapshot", () => {
+	const snapshot = buildIdeContext(["src/a.ts"], "src/a.ts");
+	const first = ideContextKey({ url: "http://127.0.0.1:41001/?token=abcdef0123" }, snapshot);
+	const second = ideContextKey({ url: "http://127.0.0.1:41002/?token=abcdef0123" }, snapshot);
+	assert.notEqual(first, second);
+	assert.equal(first, ideContextKey({ url: "http://127.0.0.1:41001/?token=abcdef0123" }, snapshot));
+	assert.notEqual(
+		first,
+		ideContextKey({ url: "http://127.0.0.1:41001/?token=abcdef0123" }, buildIdeContext([], undefined)),
+	);
 });
 
 test("the list is capped at what the daemon accepts", () => {

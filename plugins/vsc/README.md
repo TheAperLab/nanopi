@@ -67,7 +67,8 @@ sees what the user is working in. Tab and active-editor changes post
 only when that daemon is already running: a window whose user never opened the
 panel or completed has no child, and reporting context does not start one. The
 daemon keeps the last snapshot and renders it into the next turn's prompt as an
-`<ide_context>` section (`packages/extra/src/ide-context.ts`). Live cursor and
+`<ide_context>` section (`packages/extra/src/ide-context.ts`), so closing the
+last editor posts `{ files: [] }` to clear it. Live cursor and
 selection state pushed to a CLI session is a separate transport and is not in
 this version.
 

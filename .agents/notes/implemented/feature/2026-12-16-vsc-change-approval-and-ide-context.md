@@ -52,7 +52,12 @@ prompt section, next to the mode paragraph: the snapshot is the editor's state,
 not the session's, so it rides the same channel a mode paragraph does. The VS
 Code shell (`plugins/vsc/src/ide-context.ts`) collects the text editors of the
 folder from `tabGroups`, active file first, and posts on tab/active-editor
-changes debounced, plus once when a daemon comes up.
+changes debounced, plus once when a daemon comes up. Closing the last editor
+posts `{ files: [] }` rather than nothing: the daemon holds the last snapshot
+until a post replaces it, and an unreported empty list leaves the model reading
+a file the user has closed. The shell's record of what it already posted is
+keyed by the daemon's launch URL as well as the snapshot, because a panel closed
+and reopened in the same folder gets a new child with an empty bridge.
 
 The shell only posts to a daemon that is already running (`WorkspaceServers.peek`):
 reporting context must not spawn a CLI child for a window whose user never opened
