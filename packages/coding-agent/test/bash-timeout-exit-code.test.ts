@@ -1,30 +1,102 @@
-import { describe, expect, it } from "vitest";
+import type * as ChildProcess from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { spawnMock, realSpawn } = vi.hoisted(() => ({
+	spawnMock: vi.fn(),
+	realSpawn: { fn: undefined as unknown as typeof ChildProcess.spawn },
+}));
+
+vi.mock("child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof ChildProcess>();
+	realSpawn.fn = actual.spawn;
+	return { ...actual, spawn: spawnMock };
+});
+
 import { type BashOperations, createLocalBashOperations, ShellTimeoutError } from "../src/core/tools/bash.ts";
 import { executeFailureText } from "./helpers/timeout-text.ts";
 
-/**
- * A shell that exits 3 at once and leaves a disowned background loop behind. The loop survives the
- * deadline's group kill and keeps writing to the output pipe the shell inherited.
- *
- * The deadline therefore fires while `waitForChildProcess` is still reading: `exit` already arrived
- * with code 3, but `close` never does, so it only releases on its 100 ms idle grace. That is the
- * path a plain `sleep 30` never reaches, because there the deadline kills a live shell.
- *
- * Both waits sit far from the intervals they could race with: the deadline (200 ms) versus the
- * pipeline teardown, and the loop's interval (10 ms) versus the grace (100 ms), which keeps the
- * grace timer re-armed.
- */
-const EXITED_SHELL = "( while :; do printf x; sleep 0.01; done ) & disown; exit 3";
+const TIMEOUT_SECONDS = 0.2;
+/** Chunks land well inside the 100 ms grace, so the deadline releases the wait, not idle. */
+const CHUNK_INTERVAL_MS = 50;
 
-/** The error a local-backend command fails with, without going through the tool's formatting. */
-async function localFailure(command: string, timeout: number): Promise<unknown> {
-	try {
-		await createLocalBashOperations().exec(command, process.cwd(), { onData: () => {}, timeout });
-	} catch (error) {
-		return error;
-	}
-	throw new Error("expected the command to time out");
+/**
+ * A fake shell whose `exit` arrives at once and whose `close` never does, because a disowned
+ * background loop keeps the stdout pipe it inherited open. `waitForChildProcess` then releases
+ * only on its idle grace, so the deadline fires with the exit code already in hand: the path a
+ * plain `sleep 30` cannot reach, because there the deadline kills a live shell.
+ *
+ * The pipe is driven by virtual time, as in the #5303 regression test. A real subprocess raced
+ * on a loaded CI runner: a write gap past the grace resolved the wait with code 3 before the
+ * deadline fired, the command read as a plain failure, and the test failed with
+ * "expected the command to fail".
+ */
+function createFakeShell(): {
+	child: ChildProcessByStdio<null, PassThrough, PassThrough>;
+	exit(code: number | null): void;
+} {
+	const child = Object.assign(new EventEmitter(), {
+		pid: 4242,
+		stdout: new PassThrough(),
+		stderr: new PassThrough(),
+		signalCode: null,
+	}) as unknown as ChildProcessByStdio<null, PassThrough, PassThrough>;
+	return { child, exit: (code) => child.emit("exit", code, null) };
 }
+
+/** Yield to the real event loop so real `fs` promises inside the backend can settle. */
+const realTick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+async function advance(ms: number): Promise<void> {
+	await vi.advanceTimersByTimeAsync(ms);
+	await realTick();
+}
+
+/** `exec` awaits a real `fs.access` before it spawns, so several real ticks can pass first. */
+async function waitForSpawn(): Promise<void> {
+	for (let attempt = 0; attempt < 50 && spawnMock.mock.calls.length === 0; attempt += 1) {
+		await realTick();
+	}
+	if (spawnMock.mock.calls.length === 0) throw new Error("the local backend never spawned a shell");
+}
+
+/** Run `task` against a fake shell, keeping the pipe active until past the deadline. */
+async function runExitedShell<T>(task: () => Promise<T>): Promise<T> {
+	const shell = createFakeShell();
+	spawnMock.mockReturnValue(shell.child);
+	// The fake shell has no process group, so the backend's tree kill must not reach the OS.
+	const killSpy = vi.spyOn(process, "kill");
+	try {
+		const outcome = task();
+		await waitForSpawn();
+		shell.exit(3);
+		// The grace timer is re-armed on every chunk, so it never elapses before the deadline.
+		for (let elapsed = 0; elapsed <= TIMEOUT_SECONDS * 1000 + CHUNK_INTERVAL_MS; elapsed += CHUNK_INTERVAL_MS) {
+			await advance(CHUNK_INTERVAL_MS);
+			shell.child.stdout.write("x");
+		}
+		// Past the deadline, so the grace is free to release the wait.
+		await advance(CHUNK_INTERVAL_MS * 2);
+		return await outcome;
+	} finally {
+		killSpy.mockRestore();
+	}
+}
+
+const failureOf = (promise: Promise<unknown>) =>
+	promise.then(
+		() => undefined,
+		(error: unknown) => error,
+	);
+
+beforeEach(() => {
+	spawnMock.mockReset();
+	// The killed-shell case runs a real subprocess; only the fake-shell cases swap the child.
+	spawnMock.mockImplementation(((...args: Parameters<typeof ChildProcess.spawn>) =>
+		realSpawn.fn(...args)) as typeof ChildProcess.spawn);
+});
 
 describe("bash timeout reporting", () => {
 	// Upstream #6820: a command that failed and then outlived the deadline was reported only as
@@ -62,27 +134,47 @@ describe("bash timeout reporting", () => {
 		expect(text).toContain("Command timed out after 5 seconds");
 		expect(text).not.toContain("exited with code");
 	});
+});
 
-	it.skipIf(process.platform === "win32")("reports the exit code of a shell that had already exited", async () => {
-		const captured = await localFailure(EXITED_SHELL, 0.2);
+describe.skipIf(process.platform === "win32")("bash timeout reporting for a shell that already exited", () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("reports the exit code of the shell", async () => {
+		const captured = await runExitedShell(() =>
+			failureOf(
+				createLocalBashOperations().exec("anything", process.cwd(), {
+					onData: () => {},
+					timeout: TIMEOUT_SECONDS,
+				}),
+			),
+		);
 		expect(captured).toBeInstanceOf(ShellTimeoutError);
 		expect((captured as ShellTimeoutError).exitCode).toBe(3);
-		expect((captured as ShellTimeoutError).message).toBe("timeout:0.2");
+		expect((captured as ShellTimeoutError).message).toBe(`timeout:${TIMEOUT_SECONDS}`);
 	});
 
-	it.skipIf(process.platform === "win32")("tells the model the command failed and also timed out", async () => {
-		const text = await executeFailureText(EXITED_SHELL, 0.2);
-		expect(text).toContain("Command timed out after 0.2 seconds and exited with code 3");
+	it("tells the model the command failed and also timed out", async () => {
+		const text = await runExitedShell(() => executeFailureText("anything", TIMEOUT_SECONDS));
+		expect(text).toContain(`Command timed out after ${TIMEOUT_SECONDS} seconds and exited with code 3`);
 	});
+});
 
-	it.skipIf(process.platform === "win32")(
-		"reports the signal convention for a shell the deadline killed",
-		async () => {
-			const captured = await localFailure("sleep 30", 1);
-			expect(captured).toBeInstanceOf(ShellTimeoutError);
-			// SIGKILL, i.e. 128 + 9: the tree kill does not give the shell a chance to handle SIGTERM.
-			expect((captured as ShellTimeoutError).exitCode).toBe(137);
-			expect((captured as ShellTimeoutError).message).toBe("timeout:1");
-		},
-	);
+describe.skipIf(process.platform === "win32")("bash timeout reporting for a shell the deadline killed", () => {
+	// A live shell: the deadline kills the tree at 1 s, so `close` follows at once and no idle
+	// grace is involved. This is the one local-shell case no host load can reorder.
+	it("reports the signal convention", async () => {
+		const captured = await failureOf(
+			createLocalBashOperations().exec("sleep 30", process.cwd(), { onData: () => {}, timeout: 1 }),
+		);
+		expect(captured).toBeInstanceOf(ShellTimeoutError);
+		// SIGKILL, i.e. 128 + 9: the tree kill does not give the shell a chance to handle SIGTERM.
+		expect((captured as ShellTimeoutError).exitCode).toBe(137);
+		expect((captured as ShellTimeoutError).message).toBe("timeout:1");
+	});
 });
