@@ -7,21 +7,27 @@
  * - `auto` (the default): the first OAuth sign-in that can serve a suggestion.
  *   GitHub Copilot is tried first (GitHub user token → `api.github.com/copilot_internal/v2/token`
  *   → a fill-in-the-middle engine). Then every provider with a stored OAuth
- *   credential (Anthropic, DeepSeek account, Kimi Code, Kiro, xAI, Meta,
- *   Antigravity, Devin, ChatGPT, OpenRouter): those have no FIM endpoint, so the
- *   prefix and suffix go into one chat turn and the model's text is the middle.
- *   API-key providers are not part of `auto`.
+ *   credential, the session's own provider first, each through its own
+ *   completion adapter (see `PROVIDER_COMPLETIONS`): DeepSeek's account token
+ *   answers its FIM endpoint (`POST https://api.deepseek.com/beta/completions`),
+ *   Kiro answers the CodeWhisperer completions route its OAuth scope already
+ *   covers (`POST {origin}/generatecompletions`), and the providers with no
+ *   completion endpoint of their own (Anthropic, Kimi Code, xAI, Meta,
+ *   Antigravity, Devin, ChatGPT, OpenRouter) answer through one chat turn with
+ *   the prefix and suffix in the prompt. API-key providers are not part of
+ *   `auto`.
  * - `github-copilot`: only the Copilot fill-in-the-middle engine.
- * - `<provider>/<modelId>`: a fill-in-the-middle model through the model runtime.
- *   The request is `POST {baseUrl}/completions` with `{ model, prompt, suffix,
- *   max_tokens }`; `completion.baseUrl` overrides the model's chat base URL when
- *   the FIM endpoint lives elsewhere (DeepSeek: `https://api.deepseek.com/beta`).
+ * - `<provider>/<modelId>`: a FIM model through the model runtime, or the
+ *   provider's own completion adapter when it has one. The generic request is
+ *   `POST {baseUrl}/completions` with `{ model, prompt, suffix, max_tokens }`;
+ *   `completion.baseUrl` overrides the model's chat base URL when the FIM
+ *   endpoint lives elsewhere (DeepSeek: `https://api.deepseek.com/beta`).
  *
  * The GitHub user token comes from the same credential order `nanopi cloud` uses
  * (`gh`, a stored Copilot OAuth credential, the environment, `.netrc`).
  */
 
-import type { Api, Context, Model } from "@nanopi/pi-ai";
+import type { Api, Context, Model, ModelAuth } from "@nanopi/pi-ai";
 import { firstGitHubToken } from "../cloud/github-auth.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 
@@ -44,6 +50,18 @@ export const MAX_PREFIX_CHARS = 6_000;
 export const MAX_SUFFIX_CHARS = 1_500;
 /** Fallback for `completion.maxTokens`; a default, not a ceiling: the setting wins. */
 const DEFAULT_MAX_TOKENS = 256;
+/** DeepSeek's fill-in-the-middle endpoint lives under `/beta`, not on the chat base URL. */
+const DEEPSEEK_FIM_BASE_URL = "https://api.deepseek.com/beta";
+/** The models the DeepSeek FIM docs list, cheapest first. */
+const DEEPSEEK_FIM_MODELS = ["deepseek-flash", "deepseek-v4-pro"];
+/** CodeWhisperer accepts a fixed set of language names; VS Code's ids differ for a few. */
+const CODEWHISPERER_LANGUAGE_ALIASES: Record<string, string> = {
+	javascriptreact: "javascript",
+	typescriptreact: "typescript",
+	shellscript: "shell",
+	terraform: "tf",
+	hcl: "tf",
+};
 
 /**
  * Chat models have no fill-in-the-middle endpoint, so the two halves of the file
@@ -67,13 +85,17 @@ export interface CompletionRequest {
 	prefix: string;
 	/** Text after the cursor. */
 	suffix: string;
+	/** Path the editor knows the file by; relative, so no absolute path leaves the machine. */
+	filename?: string;
+	/** Language id of the file (VS Code's `languageId`); providers that want one map it themselves. */
+	language?: string;
 	maxTokens?: number;
 	signal?: AbortSignal;
 }
 
 export interface CompletionResult {
 	text: string;
-	/** `github-copilot` or `<provider>/<modelId>`. */
+	/** The source that answered: `github-copilot`, `kiro`, `deepseek/<model>` or `<provider>/<modelId>`. */
 	source: string;
 }
 
@@ -210,11 +232,70 @@ export function parseCompletionStream(body: string): string {
 	return text;
 }
 
+/**
+ * One HTTP completion request: where to send it, with which auth headers, the
+ * body to send, and how to read the suggestion out of the answer. Providers
+ * disagree on all four, so a source owns them instead of the caller.
+ */
 interface CompletionSource {
 	source: string;
 	url: string;
 	headers: Record<string, string>;
-	body: Record<string, unknown>;
+	buildBody: (context: CompletionContext) => Record<string, unknown>;
+	parse: (raw: string, contentType: string) => string;
+}
+
+/** The two halves of the file around the cursor, already trimmed to the caps. */
+interface PromptHalves {
+	prefix: string;
+	suffix: string;
+}
+
+/** What an adapter needs to shape its request: the halves, the request's metadata, and the limits. */
+interface CompletionContext {
+	prompt: PromptHalves;
+	request: CompletionRequest;
+	limits: { maxTokens: number; temperature: number };
+}
+
+/** The OpenAI-style completions body: `prompt` + `suffix`, SSE `choices[0].text` back. */
+function openAiCompletionBody(model: string | undefined): CompletionSource["buildBody"] {
+	return ({ prompt, limits }) => ({
+		...(model === undefined ? {} : { model }),
+		prompt: prompt.prefix,
+		suffix: prompt.suffix,
+		max_tokens: limits.maxTokens,
+		temperature: limits.temperature,
+		stream: true,
+	});
+}
+
+/** A completions answer is either an SSE stream of `choices[0].text` deltas or one JSON body. */
+function parseOpenAiCompletion(raw: string, contentType: string): string {
+	return contentType.includes("text/event-stream") || raw.startsWith("data:")
+		? parseCompletionStream(raw)
+		: parseCompletionBody(raw);
+}
+
+/**
+ * Auth headers for a provider request. `null` in the header set is the adapter's
+ * way of suppressing a default header (DeepSeek's account login does this for
+ * Authorization), so it has to be honored here too or the placeholder key would
+ * be sent alongside the real credential.
+ */
+function authHeaders(auth: { apiKey?: string; headers?: Record<string, string | null> }): Record<string, string> {
+	const headers: Record<string, string> = {};
+	const suppressed = new Set<string>();
+	for (const [name, value] of Object.entries(auth.headers ?? {})) {
+		const lower = name.toLowerCase();
+		if (value === null) suppressed.add(lower);
+		else headers[name] = value;
+	}
+	const hasAuthorization = Object.keys(headers).some((name) => name.toLowerCase() === "authorization");
+	if (auth.apiKey && !hasAuthorization && !suppressed.has("authorization")) {
+		headers.Authorization = `Bearer ${auth.apiKey}`;
+	}
+	return headers;
 }
 
 async function copilotSource(
@@ -233,42 +314,158 @@ async function copilotSource(
 			"Openai-Organization": "github-copilot",
 			"OpenAI-Intent": "copilot-ghost",
 		},
-		body: {},
+		buildBody: openAiCompletionBody("gpt-4o-copilot"),
+		parse: parseOpenAiCompletion,
 	};
 }
 
-async function fimSource(
+/**
+ * A provider's own completion endpoint, built from the auth resolution the caller
+ * already has. The caller checked the sign-in before calling.
+ */
+type ProviderCompletion = (input: {
+	model: Model<Api>;
+	auth: ModelAuth;
+	context: CompletionContext;
+	/** `completion.baseUrl`, when the user set one; the adapter's own default otherwise. */
+	baseUrlOverride: string | undefined;
+}) => CompletionSource;
+
+/**
+ * Completion adapters keyed by provider id. Everything else answers through one
+ * chat turn (`completeViaChat`), which costs a second per keystroke and depends
+ * on the model ignoring the surrounding prose; these are the providers that
+ * serve a completion endpoint of their own.
+ *
+ * - `deepseek`: DeepSeek's FIM Completion API (Beta), `POST /beta/completions`
+ *   with `{ model, prompt, suffix, max_tokens, temperature, stream }`. The
+ *   account login's `x-dsh-auth-token` authenticates this route (it is the same
+ *   account grant as the chat endpoint), so the adapter must not swap it for a
+ *   bearer key: a fake token there answers 401 `invalid dsh token`, not 404.
+ * - `kiro`: the CodeWhisperer completions route the sign-in's own
+ *   `codewhisperer:completions` scope is issued for,
+ *   `POST {model-host}/generatecompletions` with `{ fileContext: {
+ *   leftFileContent, rightFileContent, filename, programmingLanguage: {
+ *   languageName } }, maxResults: 1, predictionTypes: ["COMPLETIONS"] }`. The
+ *   response is `{ completions: [{ content }] }` or `{ predictions: [{
+ *   completion: { content } }] }`. CodeWhisperer wants a file name and one of
+ *   its own language names, which is why `CompletionRequest` carries `filename`
+ *   and `language`.
+ */
+const PROVIDER_COMPLETIONS: Record<string, ProviderCompletion> = {
+	deepseek: ({ model, auth, baseUrlOverride }) => {
+		// `completion.baseUrl` overrides the FIM base; the model's chat base URL
+		// (`https://api.deepseek.com`) is not the FIM endpoint, so it is not a
+		// fallback here.
+		const baseUrl = (baseUrlOverride ?? DEEPSEEK_FIM_BASE_URL).replace(/\/+$/u, "");
+		// The FIM endpoint takes only the two models its docs list; anything else
+		// configured for chat falls to the cheapest one instead of a 400.
+		const modelId = DEEPSEEK_FIM_MODELS.includes(model.id) ? model.id : DEEPSEEK_FIM_MODELS[0];
+		return {
+			source: `deepseek/${modelId}`,
+			url: `${baseUrl}/completions`,
+			headers: authHeaders(auth),
+			buildBody: openAiCompletionBody(modelId),
+			parse: parseOpenAiCompletion,
+		};
+	},
+	kiro: ({ model, auth }) => {
+		return {
+			source: "kiro",
+			url: `${codewhispererOrigin(model)}/generatecompletions`,
+			headers: { ...authHeaders(auth), accept: "application/json" },
+			buildBody: (sent) => ({
+				fileContext: codeWhispererFileContext(sent),
+				maxResults: 1,
+				predictionTypes: ["COMPLETIONS"],
+			}),
+			parse: parseCodeWhispererCompletion,
+		};
+	},
+};
+
+/**
+ * The Kiro host the model in the catalog points at: the region is part of its
+ * base URL (`https://q.us-east-1.amazonaws.com/generateAssistantResponse`), and
+ * an enterprise install in another region has its own entry.
+ */
+function codewhispererOrigin(model: Model<Api>): string {
+	try {
+		return new URL(model.baseUrl).origin;
+	} catch {
+		return "https://q.us-east-1.amazonaws.com";
+	}
+}
+
+function codeWhispererLanguage(language: string | undefined): string {
+	if (!language) return "plaintext";
+	return CODEWHISPERER_LANGUAGE_ALIASES[language] ?? language;
+}
+
+function codeWhispererFileContext({ prompt, request }: CompletionContext): Record<string, unknown> {
+	return {
+		leftFileContent: prompt.prefix,
+		rightFileContent: prompt.suffix,
+		filename: request.filename ?? "",
+		programmingLanguage: { languageName: codeWhispererLanguage(request.language) },
+	};
+}
+
+/** `{ completions: [{ content }] }` or `{ predictions: [{ completion: { content } }] }`. */
+export function parseCodeWhispererCompletion(raw: string): string {
+	let data: unknown;
+	try {
+		data = JSON.parse(raw);
+	} catch {
+		return "";
+	}
+	if (typeof data !== "object" || data === null) return "";
+	const body = data as {
+		completions?: Array<{ content?: unknown }>;
+		predictions?: Array<{ completion?: { content?: unknown } }>;
+	};
+	for (const prediction of body.predictions ?? []) {
+		const content = prediction?.completion?.content;
+		if (typeof content === "string") return content;
+	}
+	for (const completion of body.completions ?? []) {
+		if (typeof completion?.content === "string") return completion.content;
+	}
+	return "";
+}
+
+/**
+ * `<provider>/<modelId>`: a model the runtime knows. The provider's own
+ * completion adapter wins when it has one (DeepSeek's model goes to the FIM
+ * endpoint, not to the chat base URL); otherwise the generic FIM request is
+ * `POST {baseUrl}/completions`, with `completion.baseUrl` overriding the model's
+ * chat base URL.
+ */
+async function modelSource(
 	modelRef: string,
 	deps: CompletionDeps,
+	request: CompletionRequest,
 	signal: AbortSignal,
 ): Promise<CompletionSource | undefined> {
 	const slash = modelRef.indexOf("/");
-	const model: Model<Api> | undefined =
-		slash > 0 ? deps.modelRuntime.getModel(modelRef.slice(0, slash), modelRef.slice(slash + 1)) : undefined;
+	if (slash <= 0) return undefined;
+	const providerId = modelRef.slice(0, slash);
+	const model = deps.modelRuntime.getModel(providerId, modelRef.slice(slash + 1));
 	if (!model) return undefined;
 	const auth = await deps.modelRuntime.getAuth(model, { signal });
 	if (!auth) return undefined;
-	// `null` in the header set is the adapter's way of suppressing a default
-	// header (DeepSeek's account login does this for Authorization), so it has to
-	// be honored here too or the placeholder key would be sent alongside the real
-	// credential.
-	const headers: Record<string, string> = {};
-	const suppressed = new Set<string>();
-	for (const [name, value] of Object.entries(auth.auth.headers ?? {})) {
-		const lower = name.toLowerCase();
-		if (value === null) suppressed.add(lower);
-		else headers[name] = value;
+	const override = deps.settings.baseUrl;
+	const adapter = PROVIDER_COMPLETIONS[providerId];
+	if (adapter) {
+		return adapter({ model, auth: auth.auth, context: completionContext(request, deps), baseUrlOverride: override });
 	}
-	const hasAuthorization = Object.keys(headers).some((name) => name.toLowerCase() === "authorization");
-	if (auth.auth.apiKey && !hasAuthorization && !suppressed.has("authorization")) {
-		headers.Authorization = `Bearer ${auth.auth.apiKey}`;
-	}
-	const baseUrl = (deps.settings.baseUrl ?? auth.auth.baseUrl ?? model.baseUrl).replace(/\/+$/u, "");
+	const baseUrl = (override ?? auth.auth.baseUrl ?? model.baseUrl).replace(/\/+$/u, "");
 	return {
 		source: modelRef,
 		url: baseUrl.endsWith("/completions") ? baseUrl : `${baseUrl}/completions`,
-		headers,
-		body: { model: model.id },
+		headers: authHeaders(auth.auth),
+		buildBody: openAiCompletionBody(model.id),
+		parse: parseOpenAiCompletion,
 	};
 }
 
@@ -277,36 +474,37 @@ function maxTokensFor(request: CompletionRequest, deps: CompletionDeps): number 
 	return request.maxTokens ?? deps.settings.maxTokens ?? DEFAULT_MAX_TOKENS;
 }
 
-async function completeViaFim(
+/** The trimmed prompt and the limits one request carries, shared by every source kind. */
+function completionContext(request: CompletionRequest, deps: CompletionDeps): CompletionContext {
+	return {
+		prompt: trimPrompt(request.prefix, request.suffix),
+		request,
+		limits: { maxTokens: maxTokensFor(request, deps), temperature: deps.settings.temperature ?? 0 },
+	};
+}
+
+/**
+ * One HTTP completion request: the source decides the URL, the auth headers, the
+ * body shape and how to read the answer, so providers with their own completion
+ * endpoint (DeepSeek FIM, Kiro/CodeWhisperer) share every part around that.
+ */
+async function completeViaSource(
 	source: CompletionSource,
-	request: CompletionRequest,
-	deps: CompletionDeps,
+	context: CompletionContext,
 	requestFetch: typeof globalThis.fetch,
 	signal: AbortSignal,
 ): Promise<string> {
-	const prompt = trimPrompt(request.prefix, request.suffix);
 	const response = await requestFetch(source.url, {
 		method: "POST",
 		headers: { "content-type": "application/json", ...source.headers },
-		body: JSON.stringify({
-			...source.body,
-			prompt: prompt.prefix,
-			suffix: prompt.suffix,
-			max_tokens: maxTokensFor(request, deps),
-			temperature: deps.settings.temperature ?? 0,
-			stream: true,
-		}),
+		body: JSON.stringify(source.buildBody(context)),
 		signal,
 	});
 	if (!response.ok) {
 		const text = await response.text().catch(() => "");
 		throw new Error(`Completion request failed (${response.status}): ${text.slice(0, 300)}`);
 	}
-	const contentType = response.headers.get("content-type") ?? "";
-	const raw = await response.text();
-	return contentType.includes("text/event-stream") || raw.startsWith("data:")
-		? parseCompletionStream(raw)
-		: parseCompletionBody(raw);
+	return source.parse(await response.text(), response.headers.get("content-type") ?? "");
 }
 
 /**
@@ -370,6 +568,41 @@ async function oauthProviders(deps: CompletionDeps, signal: AbortSignal): Promis
 }
 
 /**
+ * One OAuth provider, whichever way it can answer: its own completion adapter
+ * when it has one (DeepSeek FIM, Kiro/CodeWhisperer), otherwise one chat turn
+ * against its cheapest model. `undefined` when the provider is signed in but
+ * has no model that can serve a suggestion.
+ */
+async function completeFromProvider(
+	providerId: string,
+	request: CompletionRequest,
+	deps: CompletionDeps,
+	requestFetch: typeof globalThis.fetch,
+	signal: AbortSignal,
+): Promise<CompletionResult | undefined> {
+	const model = chatModelFor(providerId, deps);
+	if (!model) return undefined;
+	const adapter = PROVIDER_COMPLETIONS[providerId];
+	if (!adapter) {
+		const text = await completeViaChat(model, request, deps, signal);
+		return { text: trimSuggestion(text, request.suffix), source: `${model.provider}/${model.id}` };
+	}
+	// The adapter sends its own request, so it needs the auth resolution the
+	// runtime would otherwise do for the chat turn.
+	const auth = await deps.modelRuntime.getAuth(model, { signal });
+	if (!auth) return undefined;
+	const context = completionContext(request, deps);
+	const source = adapter({
+		model,
+		auth: auth.auth,
+		context,
+		baseUrlOverride: deps.settings.baseUrl,
+	});
+	const text = await completeViaSource(source, context, requestFetch, signal);
+	return { text: trimSuggestion(text, request.suffix), source: source.source };
+}
+
+/**
  * Ask the configured source for the text between `prefix` and `suffix`.
  * Throws when no source is configured or the request fails; callers serving an
  * editor turn failures into an empty suggestion.
@@ -379,14 +612,16 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	if (setting === "") throw new Error("Inline completion is disabled (completion.model is empty)");
 	const requestFetch = deps.fetch ?? globalThis.fetch;
 	const signal = combineSignals(request.signal ?? deps.signal);
+	const context = completionContext(request, deps);
 
 	if (setting !== undefined && setting !== "auto" && setting !== "github-copilot") {
-		// `<provider>/<modelId>`: an explicit fill-in-the-middle endpoint.
-		const source = await fimSource(setting, deps, signal).catch((error) => {
+		// `<provider>/<modelId>`: one named model, through its adapter or the
+		// generic FIM endpoint.
+		const source = await modelSource(setting, deps, request, signal).catch((error) => {
 			throw new Error(errorMessage(error));
 		});
 		if (!source) throw new Error(`Completion model "${setting}" is not available`);
-		const text = await completeViaFim(source, request, deps, requestFetch, signal);
+		const text = await completeViaSource(source, context, requestFetch, signal);
 		return { text: trimSuggestion(text, request.suffix), source: source.source };
 	}
 
@@ -395,7 +630,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 			throw new Error(errorMessage(error));
 		});
 		if (!source) throw new Error("No GitHub sign-in for GitHub Copilot completions.");
-		const text = await completeViaFim(source, request, deps, requestFetch, signal);
+		const text = await completeViaSource(source, context, requestFetch, signal);
 		return { text: trimSuggestion(text, request.suffix), source: source.source };
 	}
 
@@ -404,7 +639,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	try {
 		const source = await copilotSource(requestFetch, signal);
 		if (source) {
-			const text = await completeViaFim(source, request, deps, requestFetch, signal);
+			const text = await completeViaSource(source, context, requestFetch, signal);
 			return { text: trimSuggestion(text, request.suffix), source: source.source };
 		}
 	} catch (error) {
@@ -413,13 +648,11 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 
 	for (const providerId of await oauthProviders(deps, signal)) {
 		signal.throwIfAborted();
-		const model = chatModelFor(providerId, deps);
-		if (!model) continue;
 		try {
-			const text = await completeViaChat(model, request, deps, signal);
-			return { text: trimSuggestion(text, request.suffix), source: `${model.provider}/${model.id}` };
+			const result = await completeFromProvider(providerId, request, deps, requestFetch, signal);
+			if (result) return result;
 		} catch (error) {
-			errors.push(`${model.provider}/${model.id}: ${errorMessage(error)}`);
+			errors.push(`${providerId}: ${errorMessage(error)}`);
 		}
 	}
 	throw new Error(

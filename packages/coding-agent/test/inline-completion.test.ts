@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	completeInline,
+	parseCodeWhispererCompletion,
 	parseCompletionStream,
 	resetCompletionCaches,
 	trimPrompt,
@@ -12,7 +13,8 @@ import {
 // talks GitHub Copilot's fill-in-the-middle engine (GitHub user token exchanged
 // for a short-lived Copilot token), a configured FIM model through the model
 // runtime, or — the `auto` default — any provider the user signed in to with
-// OAuth, through one chat turn.
+// OAuth: DeepSeek's account token against its FIM endpoint, Kiro against the
+// CodeWhisperer completions route, and the rest through one chat turn.
 
 function modelOf(provider: string, id: string, outputCost: number, inputCost: number) {
 	return {
@@ -399,5 +401,238 @@ describe("completeInline", () => {
 			),
 		).rejects.toThrow(/No OAuth sign-in/);
 		expect(completeSimple).not.toHaveBeenCalled();
+	});
+});
+
+// Issue #1105: the user asked for completion to adapt every OAuth sign-in, not
+// just Copilot. DeepSeek and Kiro each serve a completion endpoint of their own,
+// so those two skip the chat turn; the rest still answer through `completeSimple`.
+describe("per-provider OAuth completion adapters", () => {
+	const originalToken = process.env.GH_TOKEN;
+	const NO_GITHUB_ENV = { GH_TOKEN: "", GITHUB_TOKEN: "", COPILOT_GITHUB_TOKEN: "" };
+
+	beforeEach(() => {
+		mocks.gh.mockRejectedValue(new Error("gh is not installed"));
+		vi.stubEnv("NETRC", "/invalid-netrc-path-for-test");
+		delete process.env.GH_TOKEN;
+		for (const [name, value] of Object.entries(NO_GITHUB_ENV)) vi.stubEnv(name, value);
+	});
+
+	afterEach(() => {
+		resetCompletionCaches();
+		vi.unstubAllGlobals();
+		if (originalToken === undefined) delete process.env.GH_TOKEN;
+		else process.env.GH_TOKEN = originalToken;
+	});
+
+	// DeepSeek's account login stores `x-dsh-auth-token` and suppresses the
+	// Authorization header; the FIM route authenticates with the same account
+	// token, so the adapter must not swap it for a bearer key.
+	it("sends DeepSeek's account token to the FIM endpoint under /beta", async () => {
+		const fetch = vi.fn(async () => sseResponse(["return a + b;"]));
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [{ providerId: "deepseek", type: "oauth" as const }],
+			getAvailableSnapshot: () => [modelOf("deepseek", "deepseek-flash", 1, 0)],
+			getAuth: async () => ({
+				auth: { headers: { "x-dsh-auth-token": "account-token", Authorization: null } },
+			}),
+		};
+
+		const result = await completeInline(
+			{ prefix: "function add(a, b) {\n  ", suffix: "\n}" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "auto" },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+
+		expect(result.source).toBe("deepseek/deepseek-flash");
+		expect(result.text).toBe("return a + b;");
+		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe("https://api.deepseek.com/beta/completions");
+		const headers = new Headers(init.headers);
+		expect(headers.get("x-dsh-auth-token")).toBe("account-token");
+		expect(headers.get("authorization")).toBeNull();
+		const sent = JSON.parse(String(init.body)) as Record<string, unknown>;
+		expect(sent.model).toBe("deepseek-flash");
+		expect(sent.prompt).toBe("function add(a, b) {\n  ");
+		expect(sent.suffix).toBe("\n}");
+		expect(sent.stream).toBe(true);
+	});
+
+	it("sends Kiro's model to the CodeWhisperer completions route with file context", async () => {
+		const fetch = vi.fn(async () =>
+			Response.json({ completions: [{ content: "  return a + b;" }], modelId: "auto" }),
+		);
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [{ providerId: "kiro", type: "oauth" as const }],
+			getAvailableSnapshot: () => [
+				{
+					...modelOf("kiro", "claude-sonnet-4.5", 0, 0),
+					baseUrl: "https://q.eu-central-1.amazonaws.com/generateAssistantResponse",
+				},
+			],
+			getAuth: async () => ({ auth: { apiKey: "kiro-access-token" } }),
+		};
+
+		const result = await completeInline(
+			{
+				prefix: "function add(a, b) {\n",
+				suffix: "\n}",
+				filename: "src/add.ts",
+				language: "typescript",
+			},
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "auto" },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+
+		expect(result.source).toBe("kiro");
+		expect(result.text).toBe("  return a + b;");
+		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+		// The model's own base URL carries the region; the completions route is a
+		// sibling path on the same host.
+		expect(url).toBe("https://q.eu-central-1.amazonaws.com/generatecompletions");
+		expect(new Headers(init.headers).get("authorization")).toBe("Bearer kiro-access-token");
+		const sent = JSON.parse(String(init.body)) as {
+			fileContext: {
+				leftFileContent: string;
+				rightFileContent: string;
+				filename: string;
+				programmingLanguage: { languageName: string };
+			};
+			maxResults: number;
+			predictionTypes: string[];
+		};
+		expect(sent.fileContext).toEqual({
+			leftFileContent: "function add(a, b) {\n",
+			rightFileContent: "\n}",
+			filename: "src/add.ts",
+			programmingLanguage: { languageName: "typescript" },
+		});
+		expect(sent.maxResults).toBe(1);
+		expect(sent.predictionTypes).toEqual(["COMPLETIONS"]);
+	});
+
+	it("maps VS Code language ids CodeWhisperer does not know", async () => {
+		const fetch = vi.fn(async () => Response.json({ completions: [{ content: "x" }] }));
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [{ providerId: "kiro", type: "oauth" as const }],
+			getAvailableSnapshot: () => [
+				{
+					...modelOf("kiro", "claude-sonnet-4.5", 0, 0),
+					baseUrl: "https://q.us-east-1.amazonaws.com/generateAssistantResponse",
+				},
+			],
+			getAuth: async () => ({ auth: { apiKey: "kiro-access-token" } }),
+		};
+		await completeInline(
+			{ prefix: "a", suffix: "", filename: "App.tsx", language: "typescriptreact" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "auto" },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+		const sent = JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as {
+			fileContext: { programmingLanguage: { languageName: string } };
+		};
+		expect(sent.fileContext.programmingLanguage.languageName).toBe("typescript");
+	});
+
+	it("reads both CodeWhisperer response shapes", () => {
+		expect(parseCodeWhispererCompletion(JSON.stringify({ completions: [{ content: "a" }] }))).toBe("a");
+		expect(parseCodeWhispererCompletion(JSON.stringify({ predictions: [{ completion: { content: "b" } }] }))).toBe(
+			"b",
+		);
+		expect(parseCodeWhispererCompletion("{}")).toBe("");
+		expect(parseCodeWhispererCompletion("not json")).toBe("");
+	});
+
+	// A provider signed in with OAuth but with no completion endpoint still has
+	// to answer; Kiro and DeepSeek take their own routes, everything else falls
+	// through to the chat turn.
+	it("falls back to a chat turn for a provider without a completion endpoint", async () => {
+		const completeSimple = vi.fn(async () => ({
+			role: "assistant",
+			content: [{ type: "text", text: "return x;" }],
+			stopReason: "stop",
+		}));
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [{ providerId: "xai", type: "oauth" as const }],
+			getAvailableSnapshot: () => [modelOf("xai", "grok-4.3", 2, 1)],
+			completeSimple,
+		};
+		const result = await completeInline(
+			{ prefix: "a", suffix: "" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "auto" },
+				fetch: vi.fn() as never,
+			},
+		);
+		expect(result.source).toBe("xai/grok-4.3");
+		expect(completeSimple).toHaveBeenCalledTimes(1);
+	});
+
+	it("uses the named model's provider adapter for an explicit provider/model id", async () => {
+		const fetch = vi.fn(async () => sseResponse(["return a;"]));
+		const modelRuntime = {
+			...noModelRuntime,
+			getModel: (provider: string, id: string) =>
+				provider === "deepseek" && id === "deepseek-v4-pro" ? modelOf("deepseek", id, 4, 1) : undefined,
+			getAuth: async () => ({ auth: { apiKey: "sk-test" } }),
+		};
+		const result = await completeInline(
+			{ prefix: "a", suffix: "" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "deepseek/deepseek-v4-pro" },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+		expect(result.source).toBe("deepseek/deepseek-v4-pro");
+		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+		expect(url).toBe("https://api.deepseek.com/beta/completions");
+		expect(new Headers(init.headers).get("authorization")).toBe("Bearer sk-test");
+	});
+
+	it("reports a failing adapter and moves on to the next OAuth provider in auto", async () => {
+		const fetch = vi.fn(async () => new Response("boom", { status: 500 }));
+		const completeSimple = vi.fn(async () => ({
+			role: "assistant",
+			content: [{ type: "text", text: "return y;" }],
+			stopReason: "stop",
+		}));
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [
+				{ providerId: "deepseek", type: "oauth" as const },
+				{ providerId: "anthropic", type: "oauth" as const },
+			],
+			getAvailableSnapshot: () => [
+				modelOf("deepseek", "deepseek-flash", 1, 0),
+				modelOf("anthropic", "claude-haiku-4-5", 5, 1),
+			],
+			getAuth: async () => ({ auth: { apiKey: "sk-test" } }),
+			completeSimple,
+		};
+		const result = await completeInline(
+			{ prefix: "a", suffix: "" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "auto" },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+		expect(result.source).toBe("anthropic/claude-haiku-4-5");
+		expect(completeSimple).toHaveBeenCalledTimes(1);
 	});
 });

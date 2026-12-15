@@ -9,11 +9,15 @@ import type { WebuiServer } from "./supervisor.ts";
 export interface CompletionPrompt {
 	prefix: string;
 	suffix: string;
+	/** Path relative to the workspace folder; some providers want a file name, and an absolute path has no business leaving the machine. */
+	filename?: string;
+	/** VS Code language id of the document (`typescript`, `typescriptreact`, ...). */
+	language?: string;
 }
 
 export interface CompletionResult {
 	text: string;
-	/** `github-copilot` or `<provider>/<modelId>`, for diagnostics. */
+	/** The source that answered: `github-copilot`, `kiro`, `deepseek/<model>` or `<provider>/<modelId>`. */
 	source?: string;
 	error?: string;
 }
@@ -50,6 +54,8 @@ export async function requestCompletion(
 			body: JSON.stringify({
 				prefix: prompt.prefix,
 				suffix: prompt.suffix,
+				...(prompt.filename === undefined ? {} : { filename: prompt.filename }),
+				...(prompt.language === undefined ? {} : { language: prompt.language }),
 				...(options.maxTokens === undefined ? {} : { max_tokens: options.maxTokens }),
 			}),
 			signal: options.signal,

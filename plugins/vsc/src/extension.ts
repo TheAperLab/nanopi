@@ -114,7 +114,14 @@ function inlineCompletionProvider(): vscode.InlineCompletionItemProvider {
 			const offset = document.offsetAt(position);
 			const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER);
 			if (server === undefined) return undefined;
-			const prompt = promptAround(document.getText(), offset);
+			const prompt = {
+				...promptAround(document.getText(), offset),
+				// Relative to the folder the server runs in: the provider that wants a
+				// file name (Kiro's CodeWhisperer route) gets one, and no absolute path
+				// leaves the machine.
+				filename: vscode.workspace.asRelativePath(document.uri, false),
+				language: document.languageId,
+			};
 			const controller = new AbortController();
 			const cancel = token.onCancellationRequested(() => controller.abort());
 			try {

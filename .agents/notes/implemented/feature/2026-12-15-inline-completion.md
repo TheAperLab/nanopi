@@ -45,17 +45,49 @@ The source is `completion.model` in settings:
   When no GitHub token resolves, every provider whose stored `auth.json`
   credential is `type: "oauth"` is tried in turn (Anthropic, DeepSeek account,
   Kimi Code, Kiro, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter), the
-  session's own provider first. Those have no FIM endpoint, so the completion
-  is one chat turn: a system prompt saying "reply with only the code at the
-  cursor, no fence, no explanation", the user turn carrying
-  `<prefix>…</prefix>\n<suffix>…</suffix>`, and the text blocks of the reply
-  become the suggestion (a markdown fence the model wrapped around it is
-  stripped before the suffix-repeat trim). The model is the cheapest chat model
-  the provider offers by catalog output price, taken from the availability
-  snapshot so the provider's account filter (a ChatGPT free plan's model list)
-  applies. API-key providers are deliberately left out of `auto`: the issue
-  asked for OAuth sign-ins first, and an API key in `auth.json` is not a
-  subscription the user expects a per-keystroke completion to spend.
+  session's own provider first. Each provider is asked the way it actually
+  answers — `PROVIDER_COMPLETIONS` in `inline-completion.ts` holds the two that
+  serve a completion endpoint of their own:
+
+  - `deepseek` (account sign-in): `POST
+    https://api.deepseek.com/beta/completions` with `{ model, prompt, suffix,
+    max_tokens, temperature, stream }`, the same OpenAI-shaped completions body
+    Copilot's engine takes. The account login's `x-dsh-auth-token` is the
+    credential: the FIM route is the same account grant as the chat endpoint, so
+    the adapter must not swap it for a bearer key (a fake token on the route
+    answers 401 `invalid dsh token`, not 404). Only the two models the FIM docs
+    list (`deepseek-flash`, `deepseek-v4-pro`) are accepted, so a chat model id
+    falls to `deepseek-flash`.
+  - `kiro`: `POST {model-host}/generatecompletions`, the host taken from the
+    model's base URL (`https://q.us-east-1.amazonaws.com/generateAssistantResponse`
+    in the catalog, so an enterprise install in another region keeps its own),
+    with `{ fileContext: { leftFileContent, rightFileContent, filename,
+    programmingLanguage: { languageName } }, maxResults: 1, predictionTypes:
+    ["COMPLETIONS"] }`. Kiro's sign-in is issued for the `codewhisperer:completions`
+    scope; `/generatecompletions` on `q.{region}.amazonaws.com`,
+    `q.eu-central-1.amazonaws.com` and `codewhisperer.us-east-1.amazonaws.com`
+    answers the same `403 The bearer token included in the request is invalid`
+    for a bad token, which is how the route was confirmed (the path and the
+    request/response shape are the `GenerateCompletions` operation of the
+    `@amzn/codewhisperer-runtime` client the Amazon Q language server bundles).
+    The response is `{ completions: [{ content }] }` or `{ predictions: [{
+    completion: { content } }] }`. CodeWhisperer wants a file name and one of its
+    own language names, so `CompletionRequest` carries `filename` and `language`
+    (workspace-relative path and VS Code language id from the extension) and the
+    adapter maps `typescriptreact` → `typescript` and friends.
+
+  The providers with no completion endpoint (Anthropic, Kimi Code, xAI, Meta,
+  Antigravity, Devin, ChatGPT, OpenRouter) answer through one chat turn: a
+  system prompt saying "reply with only the code at the cursor, no fence, no
+  explanation", the user turn carrying `<prefix>…</prefix>\n<suffix>…</suffix>`,
+  and the text blocks of the reply become the suggestion (a markdown fence the
+  model wrapped around it is stripped before the suffix-repeat trim). The model
+  is the cheapest chat model the provider offers by catalog output price, taken
+  from the availability snapshot so the provider's account filter (a ChatGPT
+  free plan's model list) applies. API-key providers are deliberately left out
+  of `auto`: the issue asked for OAuth sign-ins first, and an API key in
+  `auth.json` is not a subscription the user expects a per-keystroke completion
+  to spend.
 - `"github-copilot"`: Copilot only; without a GitHub sign-in it fails with the
   `No GitHub sign-in…` message rather than falling through to a chat model.
 - `<provider>/<modelId>`: a FIM model through the model runtime, so any
@@ -63,7 +95,10 @@ The source is `completion.model` in settings:
   {baseUrl}/completions` with the same body; `completion.baseUrl` overrides the
   chat base URL when the FIM endpoint lives elsewhere — DeepSeek's is
   `https://api.deepseek.com/beta`, Mistral's `/v1/fim/completions`,
-  SiliconFlow's is its chat route with top-level `prefix`/`suffix` instead.
+  SiliconFlow's is its chat route with top-level `prefix`/`suffix` instead. A
+  provider with its own adapter (`deepseek`, `kiro`) takes that adapter here
+  too, so `deepseek/deepseek-v4-pro` without `completion.baseUrl` still lands on
+  the FIM route.
 
 `max_tokens` is `completion.maxTokens` (`request.maxTokens` from the POST body
 when the extension sends one), falling back to the 256 default. The default is
@@ -168,6 +203,21 @@ first line would otherwise duplicate it on accept.
   its own sign-in state. It would replace one POST with a whole second process
   and a config surface for model choice. Rejected.
 
+- **Probe whether the other OAuth providers have a completion route.** Done, and
+  they do not, or not one reachable from nanopi: Anthropic answers 401 on every
+  path before routing (`/v1/completions` and a nonsense path both come back
+  `authentication_error`), OpenRouter's published OpenAPI spec has only
+  `/chat/completions` and `/responses` (its `/api/v1/completions` is the legacy
+  OpenAI route, not in the spec and not documented), Kimi's coding host 404s on
+  `/v1/completions` and `/v1/fim/completions`, Meta's and xAI's hosts timed out
+  from this network and their docs list no completions route, ChatGPT's backend
+  has no completions route, and Antigravity's `v1internal:completeCode` and
+  `v1internal:generateCode` exist but their request shape is not documented
+  anywhere nanopi can verify (the Gemini CLI and the Antigravity protocol both
+  send `generateContent`, which is a chat turn with different framing, not a
+  FIM endpoint). Adding an unverified route to an adapter would ship a request
+  nobody has seen answer, so those providers keep the chat turn.
+
 ## Consequences
 
 - `completion.model` default is `auto`: GitHub Copilot first (the issue's
@@ -199,12 +249,19 @@ first line would otherwise duplicate it on accept.
 - Verification: `packages/coding-agent/test/inline-completion.test.ts` (the
   Copilot token exchange and FIM POST body, the runtime-authenticated FIM path,
   prompt/suggestion trimming and fence stripping, SSE parsing, the OAuth chat
-  fallback picking the cheapest model, the session's own provider first, and
-  API-key providers being skipped),
+  fallback picking the cheapest model, the session's own provider first,
+  API-key providers being skipped, and — `per-provider OAuth completion
+  adapters` — DeepSeek's account token against `/beta/completions`, Kiro's
+  CodeWhisperer body and host, the language-id mapping, both CodeWhisperer
+  response shapes, a chat-turn fallback for a provider without an endpoint, an
+  explicit `deepseek/<model>` going through the adapter, and an adapter failure
+  falling to the next OAuth provider),
   `packages/coding-agent/test/webui-completions.test.ts` (the `/completions`
-  route against a local FIM server: text, error shape, 401),
+  route against a local FIM server: text, error shape, 401, and a `kiro`
+  provider configured in `models.json` taking the CodeWhisperer body with
+  `filename`/`language` forwarded),
   `plugins/vsc/test/completion.test.ts` (prefix/suffix caps, bearer token,
-  failure shape, abort), `plugins/vsc/test/workspace-servers.test.ts` (shared
+  failure shape, abort, and the file name/language being forwarded), `plugins/vsc/test/workspace-servers.test.ts` (shared
   child, last owner stops it, failed start not cached, stopAll, a stale panel
   release leaving a reopened panel's child alone).
 

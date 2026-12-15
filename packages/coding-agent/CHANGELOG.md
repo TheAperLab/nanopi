@@ -16,6 +16,7 @@
 - Added a searchable `/resume` picker and task ID or link switching to cloud chat.
 - Added `nanopi cloud --provider openai` for Codex Cloud sessions on ChatGPT Plus and higher plans.
 - Added `toolOutput.maxBytes` and `toolOutput.maxLines` settings so tool results can be cut to a smaller budget than the built-in 50KB / 2000 lines. Results already in the session are not rewritten, and the full output stays recallable from its saved file or ref (issue [#1107](https://cnb.cool/shinytale/agent/nanopi/-/issues/1107)).
+- Editor inline completion now adapts each OAuth sign-in to the endpoint it actually has: DeepSeek's account token uses its FIM endpoint (`POST https://api.deepseek.com/beta/completions`), Kiro uses the CodeWhisperer completions route its OAuth scope covers (`POST {host}/generatecompletions` with `fileContext`), and the providers with no completion endpoint still answer through one chat turn. The extension sends the file's workspace-relative name and language alongside `prefix`/`suffix` ([#1105](https://cnb.cool/shinytale/agent/nanopi/-/issues/1105)).
 - Added `/context` to cloud chat. It shows the latest turn's prompt (input plus cache read) and output tokens and the session total against the model's context window, using the host's per-turn token usage ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109))
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
 

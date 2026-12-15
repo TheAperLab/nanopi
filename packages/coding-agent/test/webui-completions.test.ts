@@ -31,7 +31,14 @@ async function startFimServer(): Promise<void> {
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk) => chunks.push(chunk as Buffer));
 		req.on("end", () => {
-			completionRequests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>);
+			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+			completionRequests.push(body);
+			// The CodeWhisperer route answers JSON, the FIM route answers an SSE stream.
+			if (req.url?.endsWith("/generatecompletions")) {
+				res.writeHead(200, { "content-type": "application/json" });
+				res.end(JSON.stringify({ completions: [{ content: "return a + b;" }] }));
+				return;
+			}
 			res.writeHead(200, { "content-type": "text/event-stream" });
 			res.write(`data: ${JSON.stringify({ choices: [{ text: "return a + b;" }] })}\n\n`);
 			res.end("data: [DONE]\n\n");
@@ -193,6 +200,70 @@ describe("webui /completions", () => {
 		expect(result.body.text).toBe("");
 		expect(result.body.error).toMatch(/not available/);
 		expect(completionRequests).toHaveLength(0);
+	});
+
+	// Issue #1105: Kiro's CodeWhisperer route is the one provider-specific
+	// adapter the webui route feeds extra context to. The session still runs on
+	// the fim model (the CLI needs one to start), while completion picks kiro
+	// from the configured catalog and reads the route from the provider id.
+	it("sends a Kiro model's completion to the CodeWhisperer route with file context", async () => {
+		await mkdir(agentDir, { recursive: true });
+		await writeFile(
+			join(agentDir, "models.json"),
+			`${JSON.stringify(
+				{
+					providers: {
+						fim: {
+							api: "openai-completions",
+							baseUrl: `${fichUrl}/beta`,
+							apiKey: "test",
+							models: [{ id: "fim-model", reasoning: false, input: ["text"] }],
+						},
+						kiro: {
+							api: "openai-completions",
+							baseUrl: `${fichUrl}/generateAssistantResponse`,
+							apiKey: "test",
+							models: [{ id: "claude-sonnet-4.5", reasoning: false, input: ["text"] }],
+						},
+					},
+				},
+				null,
+				"\t",
+			)}\n`,
+			"utf8",
+		);
+		await writeFile(
+			join(agentDir, "auth.json"),
+			JSON.stringify({
+				fim: { type: "api_key", key: "test" },
+				kiro: { type: "oauth", access: "kiro-access", refresh: "r", expires: Number.MAX_SAFE_INTEGER },
+			}),
+			"utf8",
+		);
+		await writeFile(join(agentDir, "settings.json"), JSON.stringify({ completion: { model: "auto" } }), "utf8");
+		await startWebui();
+
+		const result = await api("/completions", {
+			prefix: "function add(a, b) {\n  ",
+			suffix: "\n}",
+			filename: "src/add.ts",
+			language: "typescript",
+		});
+
+		expect(result.status).toBe(200);
+		expect(result.body.source).toBe("kiro");
+		expect(result.body.text).toBe("return a + b;");
+		expect(completionRequests).toHaveLength(1);
+		expect(completionRequests[0]).toMatchObject({
+			fileContext: {
+				leftFileContent: "function add(a, b) {\n  ",
+				rightFileContent: "\n}",
+				filename: "src/add.ts",
+				programmingLanguage: { languageName: "typescript" },
+			},
+			maxResults: 1,
+			predictionTypes: ["COMPLETIONS"],
+		});
 	});
 
 	it("rejects an unauthorized request like every other API route", async () => {

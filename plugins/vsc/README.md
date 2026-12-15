@@ -29,10 +29,23 @@ server. The server owns the model and the credentials:
   `nanopi cloud --provider github-copilot` already reads (`gh auth token`, a
   stored credential, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, or
   `.netrc`) against GitHub's fill-in-the-middle engine. Then every provider
-  whose stored credential is an OAuth sign-in (Anthropic, DeepSeek account,
-  Kimi Code, Kiro, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter) answers
-  through one chat turn against its cheapest model, the session's own provider
-  first. API-key providers are not part of `auto`.
+  whose stored credential is an OAuth sign-in, the session's own provider
+  first, each through the best endpoint it has:
+
+  - `deepseek` (account sign-in): its FIM Completion API,
+    `POST https://api.deepseek.com/beta/completions` with `prompt` + `suffix`,
+    authenticated by the account's `x-dsh-auth-token`.
+  - `kiro`: the CodeWhisperer completions route the sign-in's own
+    `codewhisperer:completions` scope is issued for,
+    `POST {model-host}/generatecompletions` with the file's prefix/suffix as
+    `fileContext.leftFileContent` / `rightFileContent`. The extension sends the
+    file's workspace-relative name and VS Code language id for this one; the
+    other providers ignore both.
+  - Anthropic, Kimi Code, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter
+    have no completion endpoint of their own, so they answer through one chat
+    turn against their cheapest model.
+
+  API-key providers are not part of `auto`.
 - `completion.model: "github-copilot"` limits it to GitHub Copilot. Set it to a
   `provider/modelId` from the configured catalog for a FIM model, with
   `completion.baseUrl` when that endpoint lives elsewhere (DeepSeek:
