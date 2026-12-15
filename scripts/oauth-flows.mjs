@@ -19,6 +19,7 @@ import { join } from "node:path";
 export const OAUTH_FLOWS = [
 	{ module: "anthropic", loader: "anthropic", exportName: "anthropicOAuth" },
 	{ module: "antigravity", loader: "antigravity", exportName: "antigravityOAuth" },
+	{ module: "deepseek", loader: "deepseek", exportName: "deepseekOAuth" },
 	{ module: "devin", loader: "devin", exportName: "devinOAuth" },
 	{ module: "kimi-coding", loader: "kimiCoding", exportName: "kimiCodingOAuth" },
 	{ module: "kiro", loader: "kiro", exportName: "kiroOAuth" },
@@ -44,7 +45,9 @@ function sortedDifference(left, right) {
  */
 export function validateOAuthFlowRegistry({ repoRoot, components }) {
 	const loadPath = join(repoRoot, "packages", "ai", "src", "auth", "oauth", "load.ts");
-	const loadModules = [...readFileSync(loadPath, "utf8").matchAll(/importOAuthModule\("\.\/([^"]+)\.ts"\)/g)].map((match) => match[1]);
+	const loadModules = [...readFileSync(loadPath, "utf8").matchAll(/importOAuthModule\("\.\/([^"]+)\.ts"\)/g)].map(
+		(match) => match[1],
+	);
 	const registryModules = OAUTH_FLOWS.map((flow) => flow.module);
 
 	const missingFromRegistry = sortedDifference(loadModules, registryModules);
@@ -63,10 +66,14 @@ export function validateOAuthFlowRegistry({ repoRoot, components }) {
 		.map((name) => name.slice("oauth/".length));
 	const missingFromConfig = sortedDifference(registryModules, declaredComponents);
 	if (missingFromConfig.length > 0) {
-		throw new Error(`OAuth flows missing an "oauth/<flow>" component in buildconfig.json: ${missingFromConfig.join(", ")}`);
+		throw new Error(
+			`OAuth flows missing an "oauth/<flow>" component in buildconfig.json: ${missingFromConfig.join(", ")}`,
+		);
 	}
 	const staleConfigEntries = sortedDifference(declaredComponents, registryModules);
 	if (staleConfigEntries.length > 0) {
-		throw new Error(`buildconfig.json declares oauth components with no OAuth flow: ${staleConfigEntries.join(", ")}`);
+		throw new Error(
+			`buildconfig.json declares oauth components with no OAuth flow: ${staleConfigEntries.join(", ")}`,
+		);
 	}
 }

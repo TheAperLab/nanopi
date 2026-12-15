@@ -14,9 +14,11 @@ argument-hint: "<PR-IID>"
    取两端 SHA 并 `git diff --name-only "${target_sha}...${source_sha}"` 圈范围，
    再用同一份三点 diff 读完整变更与必要上下文。只评审 `+` 行里的事实性错误，
    删除行、上下文行、存量问题一律不提。
-4. 不改本仓库的 `CHANGELOG.md`：贡献者 PR 不写 changelog，维护者合并时加。
+4. 不改本仓库的 `CHANGELOG.md`：贡献者 PR 不写 changelog，维护者合并时加；
+   PR 里已经带上的 changelog 条目也不算评审意见，不评论。
 5. 检查 `packages/coding-agent/README.md`、`packages/coding-agent/docs/*.md`、
-   `packages/coding-agent/examples/**/*.md` 是否需要改（改了已有功能或加了新功能时通常需要）。
+   `packages/coding-agent/examples/**/*.md` 是否需要改（改了已有功能或加了新功能时通常需要）；
+   这一项是给作者的备注，不写进行级评论。
 6. 产出结构化审查意见，按下面格式逐段写：
 
 PR: <PR 链接>
