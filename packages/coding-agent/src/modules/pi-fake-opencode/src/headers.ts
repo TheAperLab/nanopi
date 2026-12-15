@@ -419,8 +419,9 @@ export function buildIdentityHeaders(context: IdentityContext): Record<string, s
  *   2. The model's provider is `opencode` / `opencode-go`, or listed in the
  *      comma-separated `PI_FAKE_OPENCODE_PROVIDERS` env var (for custom
  *      provider ids that point at Zen).
- *   3. The model's base URL contains `opencode.ai` (models.json providers
- *      configured with `https://opencode.ai/inference/v1` or similar).
+ *   3. The model's base URL hostname is `opencode.ai` or a subdomain of it
+ *      (models.json providers configured with
+ *      `https://opencode.ai/inference/v1` or similar).
  *
  * Untouched requests keep pi's own identity, so unrelated providers are never
  * affected.

@@ -109,7 +109,7 @@ function tokenizeInlineLatex(source: string): LatexToken | undefined {
  *
  * Index-based rather than `/<!--[\s\S]*?-->/g`: for each `<!--` start the lazy
  * body scans to the end of the token looking for `-->`, so a token full of
- * unclosed openers is quadratic in its length (32k openers took ~95 ms).
+ * unclosed openers is quadratic in its length (32k openers took ~1.5 s).
  */
 export function stripHtmlComments(raw: string): string {
 	let out = "";
