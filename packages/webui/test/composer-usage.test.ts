@@ -84,7 +84,8 @@ function renderChat(overrides: Partial<ComponentProps<typeof ChatPane>> = {}): s
 function summaryOf(html: string): string {
 	const match = /<summary\b[^>]*>([\s\S]*?)<\/summary>/.exec(html);
 	if (!match) throw new Error("the context disclosure has no summary");
-	return match[1].replace(/<[^>]*>/g, "");
+	const doc = new DOMParser().parseFromString(match[1], "text/html");
+	return doc.body.textContent ?? "";
 }
 
 // Issue #939: context and billed totals answer different questions. Keep them
