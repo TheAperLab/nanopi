@@ -11,7 +11,7 @@ import {
 	validateComponentStubExports,
 } from "./build-components.mjs";
 
-let tempDirs = [];
+const tempDirs = [];
 
 function tempDir() {
 	const dir = mkdtempSync(join(tmpdir(), "nanopi-component-stubs-test-"));
@@ -22,17 +22,23 @@ function tempDir() {
 const JITI_LOADER_EXPORTS = "export function loadDiskModules(): Promise<void> {\n\treturn Promise.resolve();\n}\n";
 
 /** A coding-agent source + dist pair with each component module and its stand-in. */
-function fixture({ stubSource = 'export function highlight(code: string): string { return code; }\n' } = {}) {
+function fixture({ stubSource = "export function highlight(code: string): string { return code; }\n" } = {}) {
 	const dir = tempDir();
 	mkdirSync(join(dir, "src/utils"), { recursive: true });
 	mkdirSync(join(dir, "dist/utils"), { recursive: true });
 	mkdirSync(join(dir, "dist/modes/interactive/theme"), { recursive: true });
-	writeFileSync(join(dir, "src/utils/syntax-highlight.ts"), "export function highlight(code: string): string { return code; }\n");
+	writeFileSync(
+		join(dir, "src/utils/syntax-highlight.ts"),
+		"export function highlight(code: string): string { return code; }\n",
+	);
 	writeFileSync(join(dir, "src/utils/syntax-highlight-disabled.ts"), stubSource);
 	writeFileSync(join(dir, "dist/utils/syntax-highlight.ts"), "export function highlight(code) { return code; }\n");
 	writeFileSync(join(dir, "dist/utils/syntax-highlight.js"), "export function highlight(code) { return code; }\n");
 	writeFileSync(join(dir, "dist/utils/syntax-highlight-disabled.ts"), stubSource);
-	writeFileSync(join(dir, "dist/utils/syntax-highlight-disabled.js"), "export function highlight(code) { return code; }\n");
+	writeFileSync(
+		join(dir, "dist/utils/syntax-highlight-disabled.js"),
+		"export function highlight(code) { return code; }\n",
+	);
 	writeFileSync(join(dir, "dist/modes/interactive/theme/theme.js"), "");
 	// Every component module needs a module + stub pair in the fixture.
 	mkdirSync(join(dir, "src/core/modules"), { recursive: true });
@@ -77,7 +83,10 @@ describe("validateComponentStubExports", () => {
 	});
 
 	it("rejects a stub that dropped an export", () => {
-		throws(() => validateComponentStubExports(fixture({ stubSource: "export const other = 1;\n" })), /missing exports/);
+		throws(
+			() => validateComponentStubExports(fixture({ stubSource: "export const other = 1;\n" })),
+			/missing exports/,
+		);
 	});
 });
 
@@ -177,8 +186,6 @@ describe("createLazyImportDropPlugin", () => {
 		strictEqual(resolvePath(plugin, "some-other-package"), undefined);
 	});
 });
-
-
 
 describe("createGrammarDropPlugin", () => {
 	function resolvePath(plugin, path) {

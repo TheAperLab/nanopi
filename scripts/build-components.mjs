@@ -130,7 +130,9 @@ function resolveCandidate(specifier, resolveDir) {
  */
 function exportedNames(source) {
 	const names = new Set();
-	for (const match of source.matchAll(/^export (?:async )?(?:function|const|type|interface|class)\s+([A-Za-z0-9_$]+)/gm)) {
+	for (const match of source.matchAll(
+		/^export (?:async )?(?:function|const|type|interface|class)\s+([A-Za-z0-9_$]+)/gm,
+	)) {
 		names.add(match[1]);
 	}
 	return names;

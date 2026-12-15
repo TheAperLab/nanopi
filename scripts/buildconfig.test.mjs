@@ -1,5 +1,5 @@
 import assert, { deepStrictEqual, strictEqual, throws } from "node:assert";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -7,8 +7,8 @@ import {
 	ALL_APIS,
 	ALL_PROVIDERS,
 	BUILD_FLAVOR_ENV,
-	NO_PROVIDERS,
 	loadBuildConfig,
+	NO_PROVIDERS,
 	parseFlavorArg,
 	providerSetRecord,
 	resolveBuildFlavor,
@@ -46,7 +46,7 @@ function writeConfig(config) {
 	return dir;
 }
 
-let tempDirs = [];
+const tempDirs = [];
 
 describe("parseFlavorArg", () => {
 	it("reads --flavor <name> and --flavor=<name>", () => {
@@ -175,12 +175,18 @@ describe("resolveBuildFlavor selection order", () => {
 	});
 
 	it("falls back to the env variable, then defaultFlavor", () => {
-		strictEqual(resolveBuildFlavor(tempDirs.at(-1), { argv: [], env: { [BUILD_FLAVOR_ENV]: "custom" } }).flavor, "custom");
+		strictEqual(
+			resolveBuildFlavor(tempDirs.at(-1), { argv: [], env: { [BUILD_FLAVOR_ENV]: "custom" } }).flavor,
+			"custom",
+		);
 		strictEqual(resolveBuildFlavor(tempDirs.at(-1), { argv: [], env: {} }).flavor, "full");
 	});
 
 	it("throws on unknown selected flavors", () => {
-		throws(() => resolveBuildFlavor(tempDirs.at(-1), { argv: ["--flavor", "nope"], env: {} }), /Unknown build flavor "nope"/);
+		throws(
+			() => resolveBuildFlavor(tempDirs.at(-1), { argv: ["--flavor", "nope"], env: {} }),
+			/Unknown build flavor "nope"/,
+		);
 	});
 });
 
@@ -293,10 +299,16 @@ describe("providers component", () => {
 		// lists it, so no flavor could ever reach it.
 		const dir = writeConfig({
 			...config,
-			providerSets: { ...config.providerSets, all: { description: "Every catalog", providers: ["openai", "anthropic"] } },
+			providerSets: {
+				...config.providerSets,
+				all: { description: "Every catalog", providers: ["openai", "anthropic"] },
+			},
 		});
 		tempDirs.push(dir);
-		throws(() => validateFlavorProviders(dir, ["openai", "anthropic", "google"], "full"), /No provider set lists: google/);
+		throws(
+			() => validateFlavorProviders(dir, ["openai", "anthropic", "google"], "full"),
+			/No provider set lists: google/,
+		);
 	});
 
 	it("reads the catalog from a marker set when no set names a provider", () => {
@@ -338,10 +350,7 @@ describe("providers component", () => {
 		strictEqual(resolveFlavorProviders(loaded, "empty").join(","), NO_PROVIDERS);
 		strictEqual(resolveBuiltinProviderIds(resolveFlavorProviders(loaded, "empty")).length, 0);
 		strictEqual(resolveBuiltinProviderIds(resolveFlavorProviders(loaded, "full")), undefined);
-		strictEqual(
-			resolveBuiltinProviderIds(resolveFlavorProviders(loaded, "small")).join(","),
-			"openai,anthropic",
-		);
+		strictEqual(resolveBuiltinProviderIds(resolveFlavorProviders(loaded, "small")).join(","), "openai,anthropic");
 	});
 
 	it("accepts a flavor with no provider without cross-checking the catalogs", () => {
@@ -416,7 +425,10 @@ describe("module components", () => {
 		const dir = writeConfig(config);
 		tempDirs.push(dir);
 		throws(() => validateFlavorModules(dir, ["alpha"]), /"moduleBundles" does not list every builtin module/);
-		throws(() => validateFlavorModules(dir, ["alpha", "beta", "gamma"]), /modules without a "module\/" component: gamma/);
+		throws(
+			() => validateFlavorModules(dir, ["alpha", "beta", "gamma"]),
+			/modules without a "module\/" component: gamma/,
+		);
 		assert.doesNotThrow(() => validateFlavorModules(dir, modules));
 	});
 
@@ -425,7 +437,10 @@ describe("module components", () => {
 		// but its moduleBundles entry was lost in the merge, so the bundle build
 		// failed before esbuild started.
 		assert.doesNotThrow(() =>
-			validateFlavorModules(join(import.meta.dirname, ".."), readBuiltinModuleNames(join(import.meta.dirname, ".."))),
+			validateFlavorModules(
+				join(import.meta.dirname, ".."),
+				readBuiltinModuleNames(join(import.meta.dirname, "..")),
+			),
 		);
 	});
 });
@@ -596,7 +611,10 @@ describe("providerSetRecord", () => {
 	// catalogs back into it because no set carried `__ALL__` any more. That is
 	// ~3.5 MiB of model data the flavor deliberately left out.
 	it("leaves a curated config alone", () => {
-		strictEqual(providerSetRecord({ presets: { providers: ["openai", "anthropic"] } }, ["openai", "anthropic", "groq"]), undefined);
+		strictEqual(
+			providerSetRecord({ presets: { providers: ["openai", "anthropic"] } }, ["openai", "anthropic", "groq"]),
+			undefined,
+		);
 	});
 
 	it("records the run in the set carrying the marker", () => {
@@ -656,7 +674,10 @@ describe("grammar sets", () => {
 	});
 
 	it("rejects a flavor naming an unknown grammar set", () => {
-		const broken = { ...withGrammarSets, flavors: { ...withGrammarSets.flavors, full: { components: { "*": true, grammars: "nope" } } } };
+		const broken = {
+			...withGrammarSets,
+			flavors: { ...withGrammarSets.flavors, full: { components: { "*": true, grammars: "nope" } } },
+		};
 		const dir = writeConfig(broken);
 		tempDirs.push(dir);
 		throws(() => loadBuildConfig(dir), /unknown grammar set/);
@@ -707,7 +728,11 @@ describe("real provider sets", () => {
 	// without a built-in catalog". The catalog is the single record now.
 	it("never names the moonshotai-cn mirror", () => {
 		for (const [name, providerSet] of Object.entries(config.providerSets)) {
-			strictEqual(providerSet.providers.includes("moonshotai-cn"), false, `provider set "${name}" names moonshotai-cn`);
+			strictEqual(
+				providerSet.providers.includes("moonshotai-cn"),
+				false,
+				`provider set "${name}" names moonshotai-cn`,
+			);
 		}
 		strictEqual(resolveFlavorProviders(config, "full").includes("moonshotai"), true);
 	});
