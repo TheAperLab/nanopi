@@ -12,11 +12,10 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { createServer, type Server, type ServerResponse } from "node:http";
-import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.ts";
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import { fetchChatGPTModelIds } from "../chatgpt-models.ts";
 import type { LoginOptions, OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
+import { startOAuthCallbackServer } from "./callback-server.ts";
 import { generatePKCE } from "./pkce.ts";
 
 // every login registers a new client with this ID; OpenAI returns the issued client ID in the callback
@@ -45,12 +44,6 @@ type AuthorizationResult = {
 	clientId: string;
 };
 
-type CallbackServer = {
-	server: Server;
-	redirectUri: string;
-	result: Promise<AuthorizationResult>;
-};
-
 type TokenResponse = {
 	access_token?: unknown;
 	refresh_token?: unknown;
@@ -63,116 +56,24 @@ function randomValue(): string {
 	return randomBytes(32).toString("base64url");
 }
 
-function authorizationResultFromCallback(
-	url: URL,
-	expectedState: string,
-	expectedClientId: string | undefined,
-): AuthorizationResult {
-	const code = url.searchParams.get("code");
-	if (!code) throw new Error("Missing authorization code");
-	const state = url.searchParams.get("state");
-	if (!state) throw new Error("Missing OAuth state");
-	if (state !== expectedState && state !== expectedState + ONBOARDING_STATE_SUFFIX) {
-		throw new Error("OAuth state mismatch");
-	}
+function clientIdFromCallback(url: URL, expectedClientId: string | undefined): string {
 	const callbackClientId = url.searchParams.get("client_id")?.trim();
 	if (expectedClientId === undefined) {
 		// Dynamic registration: the callback carries the newly issued client ID.
 		if (!callbackClientId) {
 			throw new Error("OpenAI OAuth registration callback did not contain an issued client ID");
 		}
-		return { code, clientId: callbackClientId };
+		return callbackClientId;
 	}
 	// Reauthorization may omit client_id; retain the ID this attempt started with.
 	// A different ID would replace the account's registration, which the flow rejects.
-	if (callbackClientId === undefined) return { code, clientId: expectedClientId };
+	if (callbackClientId === undefined) return expectedClientId;
 	if (callbackClientId !== expectedClientId) {
 		throw new Error(
 			"OpenAI OAuth callback returned a different client ID than the one this sign-in started with. Log out first to connect a different ChatGPT account.",
 		);
 	}
-	return { code, clientId: expectedClientId };
-}
-
-function sendHtml(response: ServerResponse, status: number, body: string): void {
-	response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" });
-	response.end(body);
-}
-
-async function startCallbackServer(
-	port: number,
-	expectedState: string,
-	expectedClientId: string | undefined,
-	signal: AbortSignal,
-): Promise<CallbackServer> {
-	return new Promise((resolve, reject) => {
-		let resolveResult!: (result: AuthorizationResult) => void;
-		let rejectResult!: (error: Error) => void;
-		const result = new Promise<AuthorizationResult>((resolveAuthorization, rejectAuthorization) => {
-			resolveResult = resolveAuthorization;
-			rejectResult = rejectAuthorization;
-		});
-		result.catch(() => undefined);
-
-		const server = createServer((request, response) => {
-			try {
-				const url = new URL(request.url || "", `http://${CALLBACK_HOST}:${CALLBACK_PORT}${CALLBACK_PATH}`);
-				if (url.pathname !== CALLBACK_PATH) {
-					sendHtml(response, 404, oauthErrorHtml("Callback route not found."));
-					return;
-				}
-
-				const error = url.searchParams.get("error");
-				if (error) {
-					sendHtml(response, 400, oauthErrorHtml("ChatGPT was not connected.", `Error: ${error}`));
-					rejectResult(new Error(`ChatGPT authorization failed: ${error}`));
-					return;
-				}
-
-				let authorizationResult: AuthorizationResult;
-				try {
-					authorizationResult = authorizationResultFromCallback(url, expectedState, expectedClientId);
-				} catch (error) {
-					const message = error instanceof Error ? error.message : "Invalid callback";
-					sendHtml(response, 400, oauthErrorHtml(message));
-					return;
-				}
-
-				sendHtml(response, 200, oauthSuccessHtml("ChatGPT authentication completed. You can close this window."));
-				resolveResult(authorizationResult);
-			} catch {
-				sendHtml(response, 500, oauthErrorHtml("Internal error while processing the callback."));
-			}
-		});
-
-		server.once("error", reject);
-		const onAbort = () => {
-			rejectResult(new Error("Login cancelled"));
-			server.close();
-			server.closeAllConnections();
-		};
-		signal.addEventListener("abort", onAbort, { once: true });
-		result.then(
-			() => signal.removeEventListener("abort", onAbort),
-			() => signal.removeEventListener("abort", onAbort),
-		);
-
-		server.listen(port, CALLBACK_HOST, () => {
-			server.removeListener("error", reject);
-			server.on("error", rejectResult);
-			const address = server.address();
-			if (!address || typeof address === "string") {
-				server.close();
-				reject(new Error("ChatGPT OAuth callback server did not bind to TCP"));
-				return;
-			}
-			resolve({
-				server,
-				result,
-				redirectUri: `http://127.0.0.1:${address.port}${CALLBACK_PATH}`,
-			});
-		});
-	});
+	return expectedClientId;
 }
 
 /** Token-endpoint failure carrying the parsed OAuth `error` code, when present. */
@@ -324,11 +225,30 @@ async function runAuthorizationAttempt(
 	const { verifier, challenge } = await generatePKCE();
 	const state = randomValue();
 	const nonce = randomValue();
+	const startCallbackServer = (port: number) =>
+		startOAuthCallbackServer<AuthorizationResult>({
+			providerName: "ChatGPT",
+			host: CALLBACK_HOST,
+			port,
+			path: CALLBACK_PATH,
+			// The advertised redirect keeps 127.0.0.1 even when the bind host is overridden.
+			redirectHost: "127.0.0.1",
+			state: (received) => received === state || received === state + ONBOARDING_STATE_SUFFIX,
+			// A callback that names another client is refused on the page, but the login keeps waiting.
+			invalidCallbackMessage: (url) => {
+				try {
+					clientIdFromCallback(url, inputs.clientId);
+					return undefined;
+				} catch (error) {
+					return error instanceof Error ? error.message : "Invalid callback";
+				}
+			},
+			complete: async (code, url) => ({ code, clientId: clientIdFromCallback(url, inputs.clientId) }),
+			signal: interaction.signal,
+		});
 	// Without this server, the browser's callback would reach whatever else holds the port (another
-	// pending login or the Codex CLI), which rejects it as a state mismatch. Fail with a clear error instead.
-	const callback = await startCallbackServer(CALLBACK_PORT, state, inputs.clientId, interaction.signal).catch(() =>
-		startCallbackServer(0, state, inputs.clientId, interaction.signal),
-	);
+	// pending login or the Codex CLI). Fail with a clear error instead.
+	const callback = await startCallbackServer(CALLBACK_PORT).catch(() => startCallbackServer(0));
 	const redirectUri = callback.redirectUri;
 
 	const parameters: Record<string, string> = {
@@ -354,16 +274,11 @@ async function runAuthorizationAttempt(
 	});
 
 	try {
-		const result = await callback.result;
+		const result = await callback.wait();
+		if (!result) throw new Error("Missing authorization code");
 		return { code: result.code, clientId: result.clientId, verifier, redirectUri };
 	} finally {
-		callback.server.close();
-		// close() only stops accepting new connections. Browsers open spare connections ahead of
-		// time, and one that has not sent a request yet stays open and attached to this server.
-		// A later login in the same process starts a new server with a new state, but the browser
-		// may send that login's callback over the spare connection. This server would then handle
-		// it and reject it with "OAuth state mismatch", and the new login would never see it.
-		callback.server.closeAllConnections();
+		callback.close();
 	}
 }
 
