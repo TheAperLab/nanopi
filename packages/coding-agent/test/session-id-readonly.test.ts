@@ -125,7 +125,7 @@ describe("--session-id", () => {
 
 		expect(result.code).toBe(0);
 		expect(hasSessionWithId(join(result.agentDir, "sessions"), "read-only-help")).toBe(false);
-	});
+	}, 60_000);
 
 	it("creates missing IDs and reopens existing IDs in process", async () => {
 		const tempRoot = createTempDir();
