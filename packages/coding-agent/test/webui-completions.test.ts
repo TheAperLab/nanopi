@@ -1,3 +1,4 @@
+import type * as ChildProcess from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -5,9 +6,27 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import { resetCompletionCaches } from "../src/core/inline-completion.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
+
+// The `auto` cases below must not pick up a GitHub login from the machine they
+// run on: `gh auth token` is made to fail and `.netrc` points nowhere, so only
+// the environment variables each case clears can supply a token. The callback
+// form of `execFile` stays real for the other callers in the process.
+const childProcessMocks = vi.hoisted(() => ({ gh: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof ChildProcess>();
+	const execFile = ((...args: Parameters<typeof actual.execFile>) =>
+		actual.execFile(...args)) as typeof actual.execFile;
+	return {
+		...actual,
+		execFile: Object.assign(execFile, {
+			[Symbol.for("nodejs.util.promisify.custom")]: childProcessMocks.gh,
+		}),
+	};
+});
 
 // Issue #1105: the VS Code extension asks `POST /completions` for editor inline
 // completion. The endpoint runs `completeInline` against the configured source:
@@ -150,6 +169,14 @@ beforeEach(async () => {
 	process.env.NANOPI_CODING_AGENT_DIR = agentDir;
 	process.env.NANOPI_OFFLINE = "1";
 	vi.stubEnv("NANOPI_EXTENSIONS", "");
+	// `auto` tries GitHub Copilot first; keep the machine's own GitHub sign-in
+	// out of these cases so the local server is the only thing asked.
+	childProcessMocks.gh.mockRejectedValue(new Error("gh is not installed"));
+	vi.stubEnv("GH_TOKEN", "");
+	vi.stubEnv("GITHUB_TOKEN", "");
+	vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
+	vi.stubEnv("NETRC", "/invalid-netrc-path-for-test");
+	resetCompletionCaches();
 	completionRequests.length = 0;
 	await startFimServer();
 });

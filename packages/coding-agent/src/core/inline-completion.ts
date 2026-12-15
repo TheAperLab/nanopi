@@ -229,8 +229,12 @@ interface CompletionContext {
 	limits: { maxTokens: number; temperature: number };
 }
 
-/** The OpenAI-style completions body: `prompt` + `suffix`, SSE `choices[0].text` back. */
-function openAiCompletionBody(model: string | undefined): CompletionSource["buildBody"] {
+/**
+ * The OpenAI-style completions body: `prompt` + `suffix`, SSE `choices[0].text` back.
+ * `model` is omitted when undefined: Copilot's engine takes the engine id from the
+ * URL and its body never carried a `model` field.
+ */
+function openAiCompletionBody(model?: string): CompletionSource["buildBody"] {
 	return ({ prompt, limits }) => ({
 		...(model === undefined ? {} : { model }),
 		prompt: prompt.prefix,
@@ -285,7 +289,8 @@ async function copilotSource(
 			"Openai-Organization": "github-copilot",
 			"OpenAI-Intent": "copilot-ghost",
 		},
-		buildBody: openAiCompletionBody("gpt-4o-copilot"),
+		// No `model`: the engine id is in the URL and Copilot's body never had one.
+		buildBody: openAiCompletionBody(),
 		parse: parseOpenAiCompletion,
 	};
 }

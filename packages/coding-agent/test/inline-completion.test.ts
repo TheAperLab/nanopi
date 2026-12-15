@@ -123,6 +123,8 @@ describe("completeInline", () => {
 		expect(sent.prompt).toBe("function add(a: number, b: number) {\n  ");
 		expect(sent.suffix).toBe("\n}");
 		expect(sent.stream).toBe(true);
+		// The engine id is in the URL; Copilot's body never carried a `model`.
+		expect(sent).not.toHaveProperty("model");
 		expect(new Headers(init.headers).get("authorization")).toBe("Bearer copilot-session-token");
 	});
 
