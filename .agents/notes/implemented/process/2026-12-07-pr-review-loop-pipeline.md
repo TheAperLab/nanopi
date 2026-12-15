@@ -40,9 +40,10 @@ slash command 用的，保持原样不动；另建 `.agents/prompts/pr-cnb.md` �
 - 循环由事件关闭：作者推新提交 → 新的 `pull_request` 事件 → 新一轮审查。配置里不设
   「最多 N 轮」的计数器，避免把状态存在第三方系统里；恶意 PR 的烧钱风险由平台的
   `maxCredits` 和评论数上限兜底，这里显式设一个 `maxCredits` 让成本有上界。
-  上限取 150：模型换成 `deepseek-v4.1-flash` 后，一次走完 10 步流程的审查要 56~64 次
-  请求、约 50~65 积分，原来的 50 会让会话在 `submit-review` 前一步被中止（2026-12-15
-  三次 PR 审查都是这个死法，评审结论一条没落），照着一次用量留约两倍余量。
+  上限取 200：平台默认模型换成 `deepseek-v4.1-flash` 后，一轮完整审查的实测用量在
+  83~155 积分（`cnb-3io-1k9sfvjdj` 83 收工，`cnb-1hd-1k9sg46sb` 154 撞 150 被中止），
+  而撞 100 的三次（`cnb-mq6-1k9si2kiu`、`cnb-6sl-1k9shjmln`、`cnb-d86-1k9shnvn0`）都在
+  `submit-review` 前一步被中止，评审结论一条没落——中止的会话照样计费，设低了不是省钱。
 
 ## Alternatives considered
 
@@ -58,7 +59,7 @@ slash command 用的，保持原样不动；另建 `.agents/prompts/pr-cnb.md` �
 - PR 创建或源分支 push 后会自动出现一条 `npc:go` 构建，结果以 CNB 评审结论落到 PR 上。
 - 每条 PR 事件都消耗一次 NPC 会话（按云原生开发-CPU 核时 + AI Credits 计费）。
   `maxCredits` 限制单次会话的积分；反复 push 会反复触发，这是循环审查的代价。
-  上限设低了不是省钱而是白花钱：被中止的会话照样计费，却因为拿不到评审结论要再跑一遍。
+  上限设低了比不设更贵：被中止的会话拿不到评审结论，同一轮审查还得重跑一遍。
 - 流水线用的提示词只维护 `.agents/prompts/pr-cnb.md` 一处；要改审查口径改那个文件，
   不影响 `pr.md` 对应的 slash command。但令牌权限 (`CNB_TOKEN_SCOPE`) 属于流水线配置，
   在 `.cnb.yml` 的 `review pr` stage 上，改审查动作涉及新的写权限时要同步改这里。

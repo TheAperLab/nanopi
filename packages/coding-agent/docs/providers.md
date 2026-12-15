@@ -123,6 +123,16 @@ Regional endpoints filter models to their region. To use one, set the base URL i
 
 If the base URL rejects the key at `/models/user` or does not have that endpoint, for example a proxy configured as the OpenRouter base URL, nanopi lists every OpenRouter model.
 
+### DeepSeek
+
+Authenticate with `/login deepseek` or `DEEPSEEK_API_KEY`. The API key spends the key's own balance.
+
+`/login deepseek` signs in to a DeepSeek account through `platform.deepseek.com`: nanopi opens the Platform authorize page in the browser, receives the redirect on a local callback, and stores the account token issued by `auth_exchange`. That token authenticates DeepSeek API requests as an `x-dsh-auth-token` header and is the account's app-managed key on the Platform ("Managed by Harness"), so it cannot be copied or edited there. It has no expiry or refresh; sign in again if it is revoked, and `/logout` simply drops the local copy.
+
+Requests then spend the account's Platform balance instead of a key's. `auth.json` records it next to the API key under the `deepseek` provider, so only one of them is in effect at a time: log out to go back to `DEEPSEEK_API_KEY`, or keep using the key and skip the login.
+
+`DEEPSEEK_PLATFORM_ORIGIN` points the sign-in at another Platform origin (default `https://platform.deepseek.com`).
+
 ### Azure OpenAI
 
 The provider ID is `azure` (formerly `azure-openai-responses`). Use it as the key in `auth.json`, `models.json`, and `settings.json`, and in model references such as `--model azure/gpt-5.4`.
