@@ -37,8 +37,10 @@ the adaptations the rebrand needs, and make the deltas re-checkable:
   module shortcut id is a single `KeyId`, and double-Esc already belongs to
   the host (`settings.doubleEscapeAction`). It is registered as `ctrl+shift+r`
   with the upstream files-only quick-rewind body.
-- pi-simplify keeps only the `ModuleApi` renames, plus the upstream
-  `git-diff.test.ts`, its own `vitest.config.ts` (the workspace config
+- pi-simplify keeps the `ModuleApi` renames, the command description rename and
+  the "do not run a defect audit" prompt paragraph that splits it from `/review`
+  (see [the review/simplify boundary note](../../implemented/feature/2026-12-15-review-simplify-boundary.md)),
+  plus upstream's `git-diff.test.ts`, its own `vitest.config.ts` (the workspace config
   excludes `modules/<vendored-name>/**`), and exact-pinned `vitest`/`@types/node`
   `devDependencies` matching the rest of the repo, so `pnpm run test:scripts`
   and a plain `vitest --run` in that directory both work.
