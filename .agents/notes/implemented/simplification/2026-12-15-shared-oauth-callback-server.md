@@ -41,9 +41,10 @@ OpenAI Cloud 的 gRPC 客户端，gRPC 的帧与 `grpc-status` 靠 HTTP/2 的 st
 
 `redirectHost` 固定为 `127.0.0.1`，与绑定 host 覆盖解耦，和原来的 redirect_uri 一致。
 
-ChatGPT 原 `close()` 里的 `closeAllConnections()` 没有搬进共享版：Node 24 的 `server.close()`
-已经会关掉空闲 keep-alive 连接，专门写的 keep-alive 测试在调用与否两种情况下都通过，不构成
-可保留的差异，所以删掉了那条测试。
+ChatGPT 原 `close()` 里的 `closeAllConnections()` 没有搬进共享版：验证过 Node 24 的
+`server.close()` 已经会关掉空闲 keep-alive 连接，一条带 keep-alive agent 的临时脚本在调不调
+`closeAllConnections()` 两种情况下都是同样的结果（socket 被销毁、`close()` 回调触发），没有
+可观察差异，所以共享版只调 `server.close()`。
 
 ## Alternatives considered
 
@@ -60,8 +61,9 @@ ChatGPT 原 `close()` 里的 `closeAllConnections()` 没有搬进共享版：Nod
 ## Consequences
 
 - 收益：`packages/ai/src` 的 `node:http` 只剩 `callback-server.ts` 一处；ChatGPT 登录获得共享
-  服务器的 `frame-ancestors` CSP 头与统一的关闭/中止逻辑。`timeoutMs` 是共享服务器的可选参数，
-  ChatGPT、Anthropic、Codex 都不传它（只有 OpenRouter 与 Devin 传），这次不改变 ChatGPT 登录的等待时长。
+  服务器的 `frame-ancestors` CSP 头与统一的关闭/中止逻辑。
+- 不改变的：ChatGPT 登录仍不设回调超时，`openai-chatgpt.ts` 的 `startOAuthCallbackServer` 调用
+  不传 `timeoutMs`，与 Anthropic、Codex 一致；只有 OpenRouter 与 Devin 传了它。
 - 代价：ChatGPT 回调页文案与其他 provider 统一，依赖旧字样的脚本/文档（如有）需要跟着改。
   测试同步更新为 `State mismatch.`。
 - 上限与重访信号：`invalidCallbackMessage` 与 `state` 匹配器是为 ChatGPT 开的两口子。若再出现第三个
