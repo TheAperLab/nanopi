@@ -27,7 +27,12 @@ Release assets, built by CI from the release tag: the source archive, `nanopi_<v
    pnpm install --lockfile-only
    ```
 
-   Then in every `packages/*/CHANGELOG.md` that has one, rename `## [Unreleased]` to `## [<YYYYMMDD>]` (no date suffix), commit everything as `Release v<YYYYMMDD>`, tag `v<YYYYMMDD>` on that commit, then add a fresh empty `## [Unreleased]` heading at the top of each changelog and commit as `Add [Unreleased] sections for next cycle` (after the tag, so the tagged tree has no empty sections). Push `main` and the tag to GitHub. Pushing the tag is what starts the release build; the next push to `main` mirrors the tag to CNB.
+   Prepare the Debian metadata before committing the release and creating its tag.
+
+   - Review `debian/control` against the latest Debian Policy. Apply any relevant packaging changes and set `Standards-Version` to the latest policy version the package conforms to. [Debian Policy upgrading checklist](https://www.debian.org/doc/debian-policy/upgrading-checklist.html)
+   - Add a top entry to `debian/changelog` for the Debian package version derived from the planned tag. `vYYYYMMDD` maps to `YYYYMMDD.0.0`, and `vYYYYMMDD.1.0` maps to `YYYYMMDD.1.0`. Summarize the release and any Debian packaging changes, add the maintainer and date, and preserve previous entries. Run `dpkg-parsechangelog --show-field Version` from the repo root and verify it prints the planned Debian version. [Debian changelog format](https://www.debian.org/doc/debian-policy/ch-source.html#debian-changelog-debian-changelog)
+
+   Then in every `packages/*/CHANGELOG.md` that has one, rename `## [Unreleased]` to `## [<YYYYMMDD>]` (no date suffix). Include the Debian metadata changes in the `Release v<YYYYMMDD>` commit and create the annotated tag `v<YYYYMMDD>` on that commit. After tagging, add a fresh empty `## [Unreleased]` heading at the top of each changelog and commit as `Add [Unreleased] sections for next cycle`. Push `main` and the tag to GitHub. The tag push starts the release build. The next push to `main` mirrors the tag to CNB.
 
 3. **Local smoke test** (optional but recommended before tagging): build the flavors from the repo and smoke test from outside the repo:
 

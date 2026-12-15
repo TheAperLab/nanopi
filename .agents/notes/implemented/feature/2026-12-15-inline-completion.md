@@ -45,25 +45,74 @@ The source is `completion.model` in settings:
   When no GitHub token resolves, every provider whose stored `auth.json`
   credential is `type: "oauth"` is tried in turn (Anthropic, DeepSeek account,
   Kimi Code, Kiro, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter), the
-  session's own provider first. Those have no FIM endpoint, so the completion
-  is one chat turn: a system prompt saying "reply with only the code at the
-  cursor, no fence, no explanation", the user turn carrying
-  `<prefix>…</prefix>\n<suffix>…</suffix>`, and the text blocks of the reply
-  become the suggestion (a markdown fence the model wrapped around it is
-  stripped before the suffix-repeat trim). The model is the cheapest chat model
-  the provider offers by catalog output price, taken from the availability
-  snapshot so the provider's account filter (a ChatGPT free plan's model list)
-  applies. API-key providers are deliberately left out of `auto`: the issue
-  asked for OAuth sign-ins first, and an API key in `auth.json` is not a
-  subscription the user expects a per-keystroke completion to spend.
+  session's own provider first. Each provider is asked the way it actually
+  answers — `PROVIDER_COMPLETIONS` in `inline-completion.ts` holds the two that
+  serve a completion endpoint of their own:
+
+  - `deepseek` (account sign-in): `POST
+    https://api.deepseek.com/beta/completions` with `{ model, prompt, suffix,
+    max_tokens, temperature, stream }`, the same OpenAI-shaped completions body
+    Copilot's engine takes. The account login's `x-dsh-auth-token` is the
+    credential: the FIM route is the same account grant as the chat endpoint, so
+    the adapter must not swap it for a bearer key (a fake token on the route
+    answers 401 `invalid dsh token`, not 404). Only the two models the FIM docs
+    list (`deepseek-flash`, `deepseek-v4-pro`) are accepted, so a chat model id
+    falls to `deepseek-flash`.
+  - `kiro`: `POST {host}/generatecompletions`, the host taken from the resolved
+    auth's `baseUrl`: Kiro's OAuth `toAuth` turns the `region` stored on the
+    credential into `https://q.{region}.amazonaws.com/generateAssistantResponse`,
+    because the catalog lists only the us-east-1 base URL
+    (`packages/ai/src/providers/kiro.ts`) while the token is issued per region
+    (`KIRO_REGION`, `regionEndpoints` in `packages/ai/src/auth/oauth/kiro.ts`).
+    An api-key sign-in has no region and keeps the model's base URL. The body is
+    `{ fileContext: { leftFileContent, rightFileContent, filename,
+    programmingLanguage: { languageName } }, maxResults: 1, predictionTypes:
+    ["COMPLETIONS"] }`. Kiro's sign-in is issued for the `codewhisperer:completions`
+    scope; `/generatecompletions` on `q.{region}.amazonaws.com`,
+    `q.eu-central-1.amazonaws.com` and `codewhisperer.us-east-1.amazonaws.com`
+    answers the same `403 The bearer token included in the request is invalid`
+    for a bad token, which is how the route was confirmed (the path and the
+    request/response shape are the `GenerateCompletions` operation of the
+    `@amzn/codewhisperer-runtime` client the Amazon Q language server bundles).
+    The response is `{ completions: [{ content }] }` or `{ predictions: [{
+    completion: { content } }] }`. CodeWhisperer wants a file name and one of its
+    own language names, so `CompletionRequest` carries `filename` and `language`
+    (workspace-relative path and VS Code language id from the extension) and the
+    adapter maps `typescriptreact` → `typescript` and friends.
+
+  The providers with no completion endpoint (Anthropic, Kimi Code, xAI, Meta,
+  Antigravity, Devin, ChatGPT, OpenRouter) are skipped: `auto` never asks them.
+  An earlier revision sent each of them one chat turn — a system prompt saying
+  "reply with only the code at the cursor, no fence, no explanation", the user
+  turn carrying `<prefix>…</prefix>\n<suffix>…</suffix>`, the text blocks of
+  the reply trimmed (markdown fence stripped, suffix-repeat dropped) into a
+  suggestion, against the cheapest chat model the provider listed. That fallback
+  was removed after #1105 pushed back on it: a chat turn per pause in typing is
+  a second of latency on every keystroke, and its output is only insertable
+  because of prose/fence trimming. A provider without an endpoint is not a
+  source at all; when only such providers are signed in, `auto` fails with
+  `No OAuth sign-in with a completion endpoint for inline completion (signed in:
+  …)` instead of guessing. API-key providers are deliberately left out of `auto`
+  too: the issue asked for OAuth sign-ins first, and an API key in `auth.json`
+  is not a subscription the user expects a per-keystroke completion to spend.
 - `"github-copilot"`: Copilot only; without a GitHub sign-in it fails with the
-  `No GitHub sign-in…` message rather than falling through to a chat model.
+  `No GitHub sign-in…` message rather than falling through to another source.
 - `<provider>/<modelId>`: a FIM model through the model runtime, so any
   configured provider and any OAuth login works. The request is `POST
   {baseUrl}/completions` with the same body; `completion.baseUrl` overrides the
   chat base URL when the FIM endpoint lives elsewhere — DeepSeek's is
   `https://api.deepseek.com/beta`, Mistral's `/v1/fim/completions`,
-  SiliconFlow's is its chat route with top-level `prefix`/`suffix` instead.
+  SiliconFlow's is its chat route with top-level `prefix`/`suffix` instead. A
+  provider with its own adapter (`deepseek`, `kiro`) takes that adapter here
+  too, so `deepseek/deepseek-v4-pro` without `completion.baseUrl` still lands on
+  the FIM route.
+
+`completion.baseUrl` is documented as a base but users write it both ways
+(`…/beta` and `…/beta/completions`), so the join lives in one helper,
+`completionsEndpoint`: a value already ending in `/completions` is the endpoint.
+The DeepSeek adapter and the generic branch both call it; an adapter that
+appended `/completions` unconditionally posted a configured full endpoint to
+`…/completions/completions` (404) while the generic branch worked.
 
 `max_tokens` is `completion.maxTokens` (`request.maxTokens` from the POST body
 when the extension sends one), falling back to the 256 default. The default is
@@ -137,23 +186,19 @@ first line would otherwise duplicate it on accept.
   when the FIM API is lifted into `packages/ai`. Note that `models.json` works
   today for the FIM path because the request only needs a base URL and auth,
   which the runtime already resolves.
-- **Adapt the chat provider to answer with a prompt.** Tried mentally against
-  the two FIM endpoints: neither DeepSeek's `/beta/completions` nor Copilot's
-  engine route takes a chat body, and a chat prompt cannot send the suffix as
-  such. It also would put a conversation through the model's chat template and
-  cost a per-keystroke chat turn. Still rejected as the *first* source — but
-  the OAuth-only providers have no FIM endpoint at all, so the chat turn is the
-  only thing they can answer with, and it is what `auto` falls back to once
-  Copilot is unavailable.
+- **Adapt the chat provider to answer with a prompt.** Neither DeepSeek's
+  `/beta/completions` nor Copilot's engine route takes a chat body, and a chat
+  prompt cannot send the suffix as such. It also puts a conversation through the
+  model's chat template and costs a per-keystroke chat turn. This was built for
+  the OAuth providers with no FIM endpoint and then removed again (#1105): the
+  latency and the post-processing (prose, markdown fences, repeated context) are
+  not a suggestion, they are a slow guess. Such a provider is now skipped.
 - **Ask the provider catalog for a FIM model instead of a chat model.** The
   catalog has no "supports FIM" flag: `mistralai/codestral` and
   `qwen3-coder` are ordinary chat entries. Picking by id or by price from the
   OAuth provider's own list would send a FIM-shaped body to a chat-only
   endpoint (404 or 400). Rejected; `completion.model:
   "<provider>/<modelId>"` stays the way to name a real FIM endpoint.
-- **Use the account's flagship model for the chat fallback.** It is one request
-  per pause in typing; the cheapest model was a deliberate cost decision, and
-  `completion.maxTokens` (256) already bounds the reply.
 - **Restore a local `github-copilot` chat provider for this.** `nanopi cloud`
   deliberately owns that provider id (`.agents/notes/implemented/simplification/2026-12-14-copilot-cloud-only.md`).
   Completion needs a FIM engine, not a chat model, so this is not a reason to
@@ -168,22 +213,40 @@ first line would otherwise duplicate it on accept.
   its own sign-in state. It would replace one POST with a whole second process
   and a config surface for model choice. Rejected.
 
+- **Probe whether the other OAuth providers have a completion route.** Done, and
+  they do not, or not one reachable from nanopi: Anthropic answers 401 on every
+  path before routing (`/v1/completions` and a nonsense path both come back
+  `authentication_error`), OpenRouter's published OpenAPI spec has only
+  `/chat/completions` and `/responses` (its `/api/v1/completions` is the legacy
+  OpenAI route, not in the spec and not documented), Kimi's coding host 404s on
+  `/v1/completions` and `/v1/fim/completions`, Meta's and xAI's hosts timed out
+  from this network and their docs list no completions route, ChatGPT's backend
+  has no completions route, and Antigravity's `v1internal:completeCode` and
+  `v1internal:generateCode` exist but their request shape is not documented
+  anywhere nanopi can verify (the Gemini CLI and the Antigravity protocol both
+  send `generateContent`, which is a chat turn with different framing, not a
+  FIM endpoint). Adding an unverified route to an adapter would ship a request
+  nobody has seen answer, so those providers have no adapter and `auto` skips
+  them rather than falling back to a chat turn.
+
 ## Consequences
 
 - `completion.model` default is `auto`: GitHub Copilot first (the issue's
-  "包含 github copilot 的补全"), then any OAuth sign-in. A machine with neither a
-  GitHub sign-in nor an OAuth credential gets `{ text: "", error: "No OAuth
-  sign-in for inline completion…" }` and an empty suggestion; an explicit
+  "包含 github copilot 的补全"), then every OAuth sign-in that has a completion
+  adapter (DeepSeek FIM, Kiro/CodeWhisperer). A machine with neither a GitHub
+  sign-in nor such a credential gets `{ text: "", error: "No OAuth sign-in for
+  inline completion…" }` and an empty suggestion; a machine signed in only to
+  providers without a completion endpoint gets the same empty suggestion with
+  `No OAuth sign-in with a completion endpoint … (signed in: …)`. An explicit
   `deepseek/deepseek-v4-pro` with `completion.baseUrl:
   "https://api.deepseek.com/beta"` is still the way to name a FIM endpoint.
-  A chat-model suggestion costs a full turn at keystroke cadence: the reply is
-  capped at `completion.maxTokens`, but latency is seconds, not the FIM
-  engine's, and the model may still explain itself — the prompt and the fence
-  strip are what keep the suggestion insertable.
-- `completeInline` now needs `listCredentials`, `getAvailableSnapshot` and
-  `completeSimple` on the runtime, so `CompletionDeps.modelRuntime` names those
-  (the `webui-server` passes `session.model?.provider` as `preferredProvider`,
-  which is how the session's own provider is tried first).
+  There is no chat-turn source left: every source is one HTTP request against
+  an endpoint that takes prefix+suffix.
+- `completeInline` needs `listCredentials`, `getAvailableSnapshot` and
+  `getModels` on the runtime, so `CompletionDeps.modelRuntime` names those
+  (`completeSimple` is no longer needed) — the `webui-server` passes
+  `session.model?.provider` as `preferredProvider`, which is how the session's
+  own provider is tried first.
 - The extension now activates on `onStartupFinished` (it used to activate only
   on the `Open Web UI` command) so the inline provider is registered without
   opening the panel. Once a completion has been served, the workspace's CLI
@@ -198,13 +261,19 @@ first line would otherwise duplicate it on accept.
   the only state.
 - Verification: `packages/coding-agent/test/inline-completion.test.ts` (the
   Copilot token exchange and FIM POST body, the runtime-authenticated FIM path,
-  prompt/suggestion trimming and fence stripping, SSE parsing, the OAuth chat
-  fallback picking the cheapest model, the session's own provider first, and
-  API-key providers being skipped),
+  prompt/suggestion trimming, SSE parsing, the session's own provider first,
+  API-key providers being skipped, and — `per-provider OAuth completion
+  adapters` — DeepSeek's account token against `/beta/completions`, Kiro's
+  CodeWhisperer body and host, the language-id mapping, both CodeWhisperer
+  response shapes, a provider without an endpoint being skipped (alone, and in
+  favour of the next provider), an explicit `deepseek/<model>` going through
+  the adapter, and an adapter failure falling to the next OAuth provider),
   `packages/coding-agent/test/webui-completions.test.ts` (the `/completions`
-  route against a local FIM server: text, error shape, 401),
+  route against a local FIM server: text, error shape, 401, and a `kiro`
+  provider configured in `models.json` taking the CodeWhisperer body with
+  `filename`/`language` forwarded),
   `plugins/vsc/test/completion.test.ts` (prefix/suffix caps, bearer token,
-  failure shape, abort), `plugins/vsc/test/workspace-servers.test.ts` (shared
+  failure shape, abort, and the file name/language being forwarded), `plugins/vsc/test/workspace-servers.test.ts` (shared
   child, last owner stops it, failed start not cached, stopAll, a stale panel
   release leaving a reopened panel's child alone).
 

@@ -37,6 +37,28 @@ test("posts prefix and suffix with the session token and returns the text", asyn
 	assert.deepEqual(JSON.parse(String(calls[0].init.body)), { prefix: "function add(a, b) {", suffix: "\n}" });
 });
 
+// Issue #1105: Kiro's CodeWhisperer completion route wants the file name and the
+// language; they ride along when the caller knows them, and are left out
+// otherwise so a provider that ignores them sees the same body as before.
+test("forwards the file name and language when the editor knows them", async () => {
+	const calls: Array<{ init: RequestInit }> = [];
+	const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+		calls.push({ init: init ?? {} });
+		return Response.json({ text: "return a + b;", source: "kiro" });
+	};
+	await requestCompletion(
+		SERVER,
+		{ prefix: "x", suffix: "", filename: "src/add.ts", language: "typescript" },
+		{ fetch: fetch as typeof globalThis.fetch },
+	);
+	assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+		prefix: "x",
+		suffix: "",
+		filename: "src/add.ts",
+		language: "typescript",
+	});
+});
+
 test("a server error comes back as an empty suggestion with the reason, not a throw", async () => {
 	const fetch = async (): Promise<Response> => Response.json({ text: "", error: "No GitHub sign-in" });
 	const result = await requestCompletion(

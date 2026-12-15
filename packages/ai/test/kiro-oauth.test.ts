@@ -255,4 +255,22 @@ describe("Kiro OAuth device flow", () => {
 			apiKey: "token",
 		});
 	});
+
+	// The region is on the credential, not in the model catalog (which only lists
+	// us-east-1), so toAuth has to carry the region's endpoint for the request
+	// path to reach the host the token was issued on.
+	it("puts the credential region's api endpoint into the auth base URL", async () => {
+		await expect(
+			kiroOAuth.toAuth({ type: "oauth", access: "token", refresh: "r", expires: 0, region: "eu-central-1" }),
+		).resolves.toEqual({
+			apiKey: "token",
+			baseUrl: "https://q.eu-central-1.amazonaws.com/generateAssistantResponse",
+		});
+		await expect(
+			kiroOAuth.toAuth({ type: "oauth", access: "token", refresh: "r", expires: 0, region: "ap-southeast-2" }),
+		).resolves.toEqual({
+			apiKey: "token",
+			baseUrl: "https://q.ap-southeast-2.amazonaws.com/generateAssistantResponse",
+		});
+	});
 });
