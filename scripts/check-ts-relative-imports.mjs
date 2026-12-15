@@ -29,7 +29,6 @@ const vendoredModulePaths = new Set([
 	"packages/coding-agent/src/modules/pi-simplify",
 	"packages/coding-agent/src/modules/pi-smart-flow",
 	"packages/coding-agent/src/modules/pi-subagent-mini",
-	"packages/coding-agent/src/modules/pi-token-usage",
 	"packages/coding-agent/src/modules/pi-ui",
 	"packages/coding-agent/src/modules/todo-lite",
 	"packages/coding-agent/src/modules/tool-result-store",

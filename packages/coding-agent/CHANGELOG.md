@@ -33,6 +33,7 @@
 
 - Stopped publishing the CLI to GitHub Packages for releases and nightly builds. Existing npm users can switch to the [single-file installer or Debian package](docs/quickstart.md#1-install-nanopi).
 - Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud --provider github-copilot`.
+- Removed `/token-usage`; its current-session totals by period and per-model breakdown are sections of `/status`, and all-session totals were already the `Usage totals` row there (issue [#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Removed the unused `truncateMiddle` helper from `core/tools/truncate.ts`; it lost its only caller when codemode/MCP was removed.
 
 ## [20261212]
