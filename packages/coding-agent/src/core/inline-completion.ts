@@ -206,12 +206,21 @@ async function resolveSource(
 	if (!model) return undefined;
 	const auth = await deps.modelRuntime.getAuth(model, { signal });
 	if (!auth) return undefined;
+	// `null` in the header set is the adapter's way of suppressing a default
+	// header (DeepSeek's account login does this for Authorization), so it has to
+	// be honored here too or the placeholder key would be sent alongside the real
+	// credential.
 	const headers: Record<string, string> = {};
+	const suppressed = new Set<string>();
 	for (const [name, value] of Object.entries(auth.auth.headers ?? {})) {
-		if (value !== null) headers[name] = value;
+		const lower = name.toLowerCase();
+		if (value === null) suppressed.add(lower);
+		else headers[name] = value;
 	}
 	const hasAuthorization = Object.keys(headers).some((name) => name.toLowerCase() === "authorization");
-	if (auth.auth.apiKey && !hasAuthorization) headers.Authorization = `Bearer ${auth.auth.apiKey}`;
+	if (auth.auth.apiKey && !hasAuthorization && !suppressed.has("authorization")) {
+		headers.Authorization = `Bearer ${auth.auth.apiKey}`;
+	}
 	const baseUrl = (deps.settings.baseUrl ?? auth.auth.baseUrl ?? model.baseUrl).replace(/\/+$/u, "");
 	return {
 		source: modelRef,
