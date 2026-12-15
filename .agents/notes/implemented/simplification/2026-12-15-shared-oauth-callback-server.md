@@ -8,7 +8,7 @@ Status: implemented
 `startOAuthCallbackServer` 供 Anthropic、OpenAI Codex、OpenRouter、Antigravity、Devin 使用；
 `openai-chatgpt.ts` 自己再写了一个 `startCallbackServer`，也 import 了 `node:http`。
 
-两份实现已经分叉：ChatGPT 版没有 `frame-ancestors` CSP 头，没有 `timeoutMs`，错误页与成功页
+两份实现已经分叉：ChatGPT 版没有 `frame-ancestors` CSP 头，错误页与成功页
 各写一套文案，`close()` 自己调 `closeAllConnections()`，而共享版的 `close()` 只调 `server.close()`。
 issue #1104 问「为什么 ts 源码里既有 `node:http` 又有 `node:http2`，能不能统一一下」。
 
@@ -48,7 +48,7 @@ ChatGPT 原 `close()` 里的 `closeAllConnections()` 没有搬进共享版：Nod
 ## Alternatives considered
 
 - **保留 ChatGPT 自己的回调服务器，只统一页面文案**：重复实现的代价就是这次暴露的这些问题——
-  它没有 CSP 头、没有 `timeoutMs`、自己重复渲染 oauth 页面。文案统一不解决实现分叉。
+  它没有 CSP 头、自己重复渲染 oauth 页面。文案统一不解决实现分叉。
 - **把 `client_id` 校验扔进 `complete` 抛错**：共享服务器把 `complete` 的异常渲染成
   502 `ChatGPT sign-in failed.` 并结束登录。原行为是 400 页面、登录继续等待（用户可能重走
   authorize 或换账号重试），两者不可互换，所以需要「拒绝但不 claim」的钩子。
@@ -60,7 +60,8 @@ ChatGPT 原 `close()` 里的 `closeAllConnections()` 没有搬进共享版：Nod
 ## Consequences
 
 - 收益：`packages/ai/src` 的 `node:http` 只剩 `callback-server.ts` 一处；ChatGPT 登录获得共享
-  服务器的 `frame-ancestors`、`timeoutMs`、统一的关闭/中止逻辑。
+  服务器的 `frame-ancestors` CSP 头与统一的关闭/中止逻辑。`timeoutMs` 是共享服务器的可选参数，
+  ChatGPT、Anthropic、Codex 都不传它（只有 OpenRouter 与 Devin 传），这次不改变 ChatGPT 登录的等待时长。
 - 代价：ChatGPT 回调页文案与其他 provider 统一，依赖旧字样的脚本/文档（如有）需要跟着改。
   测试同步更新为 `State mismatch.`。
 - 上限与重访信号：`invalidCallbackMessage` 与 `state` 匹配器是为 ChatGPT 开的两口子。若再出现第三个
