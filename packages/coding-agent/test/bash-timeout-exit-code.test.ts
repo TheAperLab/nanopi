@@ -54,24 +54,24 @@ async function advance(ms: number): Promise<void> {
 	await realTick();
 }
 
-/** `exec` awaits a real `fs.access` before it spawns, so several real ticks can pass first. */
-async function waitForSpawn(): Promise<void> {
-	for (let attempt = 0; attempt < 50 && spawnMock.mock.calls.length === 0; attempt += 1) {
-		await realTick();
-	}
-	if (spawnMock.mock.calls.length === 0) throw new Error("the local backend never spawned a shell");
-}
-
 /** Run `task` against a fake shell, keeping the pipe active until past the deadline. */
 async function runExitedShell<T>(task: () => Promise<T>): Promise<T> {
 	const shell = createFakeShell();
-	spawnMock.mockReturnValue(shell.child);
+	const spawned = Promise.withResolvers<void>();
+	spawnMock.mockImplementation((() => {
+		spawned.resolve();
+		return shell.child;
+	}) as unknown as typeof ChildProcess.spawn);
 	// The fake shell has no process group, so the backend's tree kill must not reach the OS: the
 	// stub answers "killed" instead of letting a hardcoded pid reach the host.
 	const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
 	try {
 		const outcome = task();
-		await waitForSpawn();
+		// `exec` awaits a real `fs.access` before it spawns. Counting event-loop ticks for that
+		// ran out on a loaded CI runner — the backend spawned after the budget was spent, so the
+		// test failed with "never spawned a shell" and left that exec running. Wait for the
+		// spawn itself; a hang fails the test on vitest's timeout instead.
+		await spawned.promise;
 		shell.exit(3);
 		// The grace timer is re-armed on every chunk, so it never elapses before the deadline.
 		for (let elapsed = 0; elapsed <= TIMEOUT_SECONDS * 1000 + CHUNK_INTERVAL_MS; elapsed += CHUNK_INTERVAL_MS) {

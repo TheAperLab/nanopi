@@ -30,7 +30,13 @@ Status: implemented
 长跑 runner 上恰好存在这个 pid 时就会打死无关进程。
 
 时钟只伪造 `setTimeout` / `clearTimeout`（`toFake`），`fs` 仍是真实 I/O：本地后端在 spawn
-之前 `await fsAccess(cwd)`，所以驱动前要先用 `setImmediate` 轮询等 `spawn` 真的被调用。
+之前 `await fsAccess(cwd)`，所以驱动前要先等 `spawn` 真的被调用。第一版用
+`setImmediate` 轮询 50 个 tick 等它，CI 上 4c8g 跑全量测试时轮询先跑完、`fs.access` 的回调
+还没到，用例报 `the local backend never spawned a shell` 并把这轮 `exec` 留在后台，同文件
+另外两条跟着超时（`cnb-4vi-1k9sksb3k`，3 条全红）。现在把等待改成事件驱动：mock 的
+`spawn` 实现里 resolve 一个 `Promise.withResolvers()`，测试 `await` 它。等不到不再有
+「轮询次数用完」这个提前失败，而是落到 vitest 的用例超时上。本机 12 路 CPU 满负载下，
+旧代码 6 次红 5 次，改完 8 次全绿。
 
 两条断言一字未放松：仍然是 `ShellTimeoutError`、`exitCode === 3`、`message === "timeout:0.2"`，
 以及模型看到的 `Command timed out after 0.2 seconds and exited with code 3`。变异验证：
@@ -55,7 +61,7 @@ grace，任何负载都排不出竞态。`spawnMock` 默认转发给真实的 `s
 
 ## Consequences
 
-- 这组用例对主机负载免疫：12 路 CPU 争抢下连跑 5 次全绿，无负载下连跑 10 次全绿。
+- 这组用例对主机负载免疫：12 路 CPU 争抢下连跑 8 次全绿，无负载下连跑 10 次全绿。
 - 代价是测试文件多了 `vi.mock("child_process")` 与 `process.kill` stub；`spawnMock` 必须默认
   转发给真实 `spawn`，否则同文件的 `sleep 30` 用例会挂死（实测 30s 超时）。
 - 真子进程的行为（`exit` 后 stdout 仍被持有、grace 放行）仍由
