@@ -64,7 +64,7 @@ import type {
 } from "@nanopi/pi-coding-agent";
 import { installFooter } from "./footer.ts";
 import { installSectionHeadingStyle } from "./section-heading.ts";
-import { installExternalToolRenderers, installShellRenderer, installToolRenderers } from "./tools.ts";
+import { installExternalToolRenderers, installShellRenderer, installToolRenderers, installWriteDiffHooks } from "./tools.ts";
 import { SUBAGENT_VIEW_CHANNEL } from "../../shared-channels.ts";
 import {
   EXPLORING_MESSAGE_TYPE,
@@ -129,15 +129,17 @@ export default function (pi: ModuleEventsSurface &
   installExploringBlock(pi as unknown as ModuleApi);
   pi.registerMessageRenderer(EXPLORING_MESSAGE_TYPE, exploringHistoryRenderer);
 
-  // Register Codex-style tool renderers at load time. Most built-ins are
-  // overridden by name; grep/find use the renderer-only prototype redirect so
-  // extension-owned implementations remain intact regardless of load order.
-  // Factory failures are isolated per tool. Renderers only run in TUI mode.
+  // Register Codex-style tool renderers at load time. The built-ins get a
+  // `registerToolRenderer` resolver, which swaps only how the row is drawn:
+  // re-registering `read`/`bash`/`ls` by name would replace the session's own
+  // definitions, dropping the toolOutput limits, shellPath, and shell backends
+  // they were built with. Renderers only run in TUI mode.
   try {
-    installToolRenderers(pi, process.cwd());
+    installToolRenderers(pi);
   } catch {
     // Never let a rendering swap block extension load.
   }
+  installWriteDiffHooks(pi);
 
   // Register the working-indicator lifecycle handlers once (pi.on has no
   // unregister — registering per session_start would stack duplicate timers).

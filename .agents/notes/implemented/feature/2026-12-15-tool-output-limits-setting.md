@@ -16,6 +16,8 @@ ISSUE #1107 对照 dsh-flash-presets 的省 token 做法，问 nanopi 是否该�
 
 裁剪仍然只发生在工具执行时。已进入会话的工具结果不改写，因为前缀缓存是严格前缀匹配，重写历史会让其后所有缓存失效。全文的可召回路径不变：`read`/`grep`/`find`/`ls` 存 `tool-result-store` 并给 `recall_tool_result` 的 ref，`bash` 写临时文件，`structuredContent.output` 保留最多 1MB。
 
+pi-ui 不再用 `createReadToolDefinition(cwd)` 这类工厂重新注册同名工具，改为 `registerToolRenderer` 只替换行渲染；`write` 的 diff 从「包裹 `execute`」改成 `tool_call` 记下旧文件内容、`tool_result` 附上 diff。模块注册的同名工具会覆盖会话构造的内置定义（`definitionRegistry.set` 与 `toolRegistry.set` 都是后者覆盖前者），所以默认构建里 `read`/`bash`/`ls` 实际执行的是 pi-ui 那份没有 `limits`、没有 `shellPath`、也没有 shell 后端连接的定义：收紧的 `toolOutput` 只对没有同名重注册的 `grep`/`find` 生效，`bash` 的 sandbox 后端同样被绕过。`registerToolRowRenderer` 不适用——它只给没有自有定义的工具补行，pi-ui 自带的 `codexifyTool` 需要保留内置工具的 row 渲染器（`renderShell: "self"`、diff 展开、折叠预览）。
+
 `truncateMiddle()` 与其 `MiddleTruncationResult` 一并删除；它保头尾加中间省略标记的语义与本次的 opt-in 阈值无关，也没有调用方与测试。
 
 ## Alternatives considered
@@ -25,6 +27,8 @@ ISSUE #1107 对照 dsh-flash-presets 的省 token 做法，问 nanopi 是否该�
 **复用 `truncateMiddle()` 当作小预算裁剪。** 中间裁剪看似保留信息最多，但工具输出几乎都是「头是结论、尾是提示」，中段省略标记对齐不了缓存与读法；保留 `truncateHead`/`truncateTail` 的既有语义只换阈值，行为差异更容易解释。
 
 **按模型上下文窗口自动分档。** 窗口大的模型不需要更小预算，窗口小的模型阈值又不好定；自动档位需要新的模型元数据与文档，先用 opt-in 的两个显式数字把收益量出来。
+
+**让 pi-ui 继续同名重注册，把 `limits` 推迟到 `execute` 里读。** 那样 `limits` 能生效，但 `shellPath`、sandbox 后端、以及 `operationsProviders` 仍随重注册一起被换掉，重注册这件事本身就是 bug；而且 `read` 的 `description` 是构造期算的字符串，推迟读取后描述仍写死 50KB。改渲染层，让定义只有一个来源。
 
 **给设置值允许 0 表示关闭上限。** `0` 在「不限」与「什么都不留」之间歧义，且一个错值就能把每条工具结果清空；回退到默认值更安全。
 
@@ -37,4 +41,5 @@ ISSUE #1107 对照 dsh-flash-presets 的省 token 做法，问 nanopi 是否该�
 
 ## Testing
 
-- `packages/coding-agent/test/tool-output-limits.test.ts`：默认值与脏值回退，`read` 按配置的行上限截断并在提示里写出行数，`bash` 与 `executeBashWithOperations` 按配置字节上限留尾，以及会话把设置接到六个工具的描述与执行上。
+- `packages/coding-agent/test/tool-output-limits.test.ts`：默认值与脏值回退，`read` 按配置的行上限截断并在提示里写出行数，`bash` 与 `executeBashWithOperations` 按配置字节上限留尾，会话把设置接到六个工具的描述与执行上，以及带上默认模块（含 pi-ui）时会话仍保持同一份描述与实际截断。
+- `packages/coding-agent/test/pi-ui-write-diff.test.ts`：pi-ui 只注册渲染器、不注册工具，`write` 的 diff 由 `tool_call`/`tool_result` 事件挂上，失败结果不带 diff。

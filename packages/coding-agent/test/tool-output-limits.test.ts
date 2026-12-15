@@ -10,6 +10,7 @@ import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createBashToolDefinition } from "../src/core/tools/bash.ts";
 import { createReadToolDefinition } from "../src/core/tools/read.ts";
+import { enabledModules } from "../src/modules/index.ts";
 
 let tempDir: string;
 let agentDir: string;
@@ -109,6 +110,48 @@ describe("tool output limits setting", () => {
 			expect(description("grep")).toContain("8KB");
 			expect(description("find")).toContain("8KB");
 			expect(description("ls")).toContain("8KB");
+		} finally {
+			session.dispose();
+		}
+	});
+
+	// The default build loads pi-ui, which draws the rows of read/bash/ls. A
+	// pi-ui that re-registered those tools by name shadowed the definitions
+	// built above, so toolOutput did nothing outside the module-free session.
+	it("keeps the limits when the default modules are loaded", async () => {
+		const settingsManager = SettingsManager.inMemory({
+			toolOutput: { maxBytes: 8 * 1024, maxLines: 250 },
+		});
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: tempDir,
+			agentDir,
+			settingsManager,
+			modules: enabledModules(),
+			noSkills: true,
+			noPromptTemplates: true,
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
+			settingsManager,
+			sessionManager: SessionManager.inMemory(tempDir),
+			resourceLoader,
+		});
+		try {
+			const description = (name: string) => session.getToolDefinition(name)?.description ?? "";
+			expect(description("read")).toContain("250 lines or 8KB");
+			expect(description("bash")).toContain("last 250 lines or 8KB");
+			expect(description("ls")).toContain("8KB");
+
+			const file = join(tempDir, "big.txt");
+			writeFileSync(file, Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n"));
+			const read = session.getToolDefinition("read")!;
+			const result = await read.execute("call", { path: file }, undefined, undefined, undefined as never);
+			const output = result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
+			expect(output).toContain("line 250");
+			expect(output).not.toContain("line 251");
 		} finally {
 			session.dispose();
 		}
