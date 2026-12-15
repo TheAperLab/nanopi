@@ -310,8 +310,8 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		await vi.waitFor(async () => {
 			const view = await screen();
 			expect(view).toContain("Cloud Context");
-			expect(view).toContain("12.0k / 200k tokens (6.0%)");
-			expect(view).toContain("Last turn: 12.0k input");
+			expect(view).toContain("16.0k / 200k tokens (8.0%)");
+			expect(view).toContain("Last turn: 16.0k prompt (12.0k input + 4.0k cache read)");
 			expect(view).toContain("Model: model-1");
 		});
 		terminal.sendInput("\x1b");

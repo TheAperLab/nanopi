@@ -14,7 +14,7 @@
 - Added `/copy`, `/hotkeys`, `/name`, `/retry`, `/session`, and `/status` to cloud chat.
 - Added a searchable `/resume` picker and task ID or link switching to cloud chat.
 - Added `nanopi cloud --provider openai` for Codex Cloud sessions on ChatGPT Plus and higher plans.
-- Added `/context` to cloud chat. It shows the latest turn's input and output tokens and the session total against the model's context window, using the host's per-turn token usage ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109))
+- Added `/context` to cloud chat. It shows the latest turn's prompt (input plus cache read) and output tokens and the session total against the model's context window, using the host's per-turn token usage ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109))
 - Cloud chat passes `/init` and `/review` through to the cloud agent instead of reporting that they are only available in local sessions
 
 ### Changed

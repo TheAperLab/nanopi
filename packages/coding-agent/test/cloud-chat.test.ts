@@ -154,7 +154,6 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 			shellOutput: "/workspaces/test",
 			shellExitCode: 0,
 		});
-
 		chat.onModelUnavailable = vi.fn();
 		chat.send("write a plan", "test-model");
 		expect(relay.dispatch).toHaveBeenLastCalledWith(
@@ -229,6 +228,24 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 		});
 		expect([...(parts?.keys() ?? [])]).toEqual(["before", "inspect", "after"]);
 		expect(parts?.get("inspect")).toMatchObject({ status: "completed", output: "Read failed", isError: true });
+
+		// A live session reports usage only through chat/usage actions; the snapshot
+		// field covers resumed turns.
+		relay.onAction?.({
+			channel,
+			serverSeq: 29,
+			action: {
+				type: "chat/usage",
+				turnId: shell.turnId,
+				usage: { inputTokens: 250, outputTokens: 40, cacheReadTokens: 1_000, model: "test-model" },
+			},
+		});
+		expect(chat.turns.get(shell.turnId)?.usage).toEqual({
+			input: 250,
+			output: 40,
+			cacheRead: 1_000,
+			model: "test-model",
+		});
 
 		expect(chat.title).toBe("Initial cloud title");
 		chat.setTitle("Renamed cloud session");

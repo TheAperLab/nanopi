@@ -59,9 +59,11 @@ export function formatCloudContextReport(counted: CloudContextTotals, limits: Cl
 	if (!usage) {
 		return "No token usage reported by the cloud host yet. Context usage appears after the first finished turn.";
 	}
-	// The latest turn's input is the current prompt footprint: it was built from
-	// the whole conversation context, so it is the number to compare with the window.
-	const used = usage.input;
+	// The latest turn's prompt footprint: the host built it from the whole
+	// conversation context, so it is the number to compare with the window. Cache
+	// hits are reported apart from input, the same split nanopi's own Usage uses,
+	// so they have to be added back or a mostly cached prompt reads as near-empty.
+	const used = usage.input + usage.cacheRead;
 	// Match the local /context headline: the hosted model's context window is the
 	// denominator; the prompt allowance is the fallback when the host omits it.
 	const window = limits?.maxContextWindow ?? limits?.maxPromptTokens;
@@ -73,8 +75,11 @@ export function formatCloudContextReport(counted: CloudContextTotals, limits: Cl
 		lines.push(`${formatTokens(used)} tokens used; the cloud host did not report a context window limit`);
 	}
 	lines.push("");
-	lines.push(`Last turn: ${formatTokens(usage.input)} input · ${formatTokens(usage.output)} output`);
-	if (usage.cacheRead > 0) lines.push(`  cache read: ${formatTokens(usage.cacheRead)} tokens`);
+	const promptDetail =
+		usage.cacheRead > 0
+			? ` (${formatTokens(usage.input)} input + ${formatTokens(usage.cacheRead)} cache read)`
+			: ` (${formatTokens(usage.input)} input)`;
+	lines.push(`Last turn: ${formatTokens(used)} prompt${promptDetail} · ${formatTokens(usage.output)} output`);
 	if (model) lines.push(`Model: ${model}`);
 	lines.push(
 		`Session turns with usage: ${turns} · total ${formatTokens(totals.input)} input · ${formatTokens(totals.output)} output${
