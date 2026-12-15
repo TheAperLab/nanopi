@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	completeInline,
 	parseCompletionStream,
@@ -12,6 +12,12 @@ import {
 // either talks GitHub Copilot's fill-in-the-middle engine (GitHub user token
 // exchanged for a short-lived Copilot token) or a configured FIM model through
 // the model runtime.
+
+const mocks = vi.hoisted(() => ({ gh: vi.fn() }));
+vi.mock("node:child_process", () => ({
+	execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: mocks.gh }),
+}));
+vi.mock("../src/core/auth-storage.ts", () => ({ readStoredCredential: () => undefined }));
 
 function sse(chunks: string[]): string {
 	return `${chunks.map((text) => `data: ${JSON.stringify({ choices: [{ text }] })}\n\n`).join("")}data: [DONE]\n\n`;
@@ -51,6 +57,14 @@ describe("prompt and suggestion trimming", () => {
 
 describe("completeInline", () => {
 	const originalToken = process.env.GH_TOKEN;
+
+	beforeEach(() => {
+		// The "no GitHub sign-in" cases below must hold on a machine that is
+		// signed in: `gh` is mocked to fail and `.netrc` points nowhere, so only
+		// the environment variables each case clears can supply a token.
+		mocks.gh.mockRejectedValue(new Error("gh is not installed"));
+		vi.stubEnv("NETRC", "/invalid-netrc-path-for-test");
+	});
 
 	afterEach(() => {
 		resetCompletionCaches();

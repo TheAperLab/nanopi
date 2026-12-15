@@ -11,11 +11,15 @@ import { WorkspaceServers } from "./workspace-servers.ts";
 
 interface WorkspaceSession {
 	panel: vscode.WebviewPanel;
+	/** This panel's owner id in `WorkspaceServers`. Unique per panel, not a shared
+	 * constant: a panel closed while its child starts releases its own id, and a
+	 * panel reopened in the same folder must keep the child it took over. */
+	owner: string;
 }
 
 const sessions = new Map<string, WorkspaceSession>();
-const PANEL_OWNER = "panel";
 const COMPLETION_OWNER = "completion";
+let nextPanelOwner = 0;
 const servers = new WorkspaceServers((cwd) => startWebui({ command: executable(), cwd }));
 
 function targetFolder(): vscode.WorkspaceFolder | undefined {
@@ -28,12 +32,14 @@ function executable(): string {
 	return vscode.workspace.getConfiguration("nanopi").get<string>("executable") || "nanopi";
 }
 
-async function closeSession(key: string): Promise<void> {
+async function closeSession(key: string, panel?: vscode.WebviewPanel): Promise<void> {
 	const session = sessions.get(key);
 	if (session === undefined) return;
+	// A panel that is already gone must not take a newer panel's session with it.
+	if (panel !== undefined && session.panel !== panel) return;
 	sessions.delete(key);
 	session.panel.dispose();
-	await servers.release(key, PANEL_OWNER);
+	await servers.release(key, session.owner);
 }
 
 async function openWebUi(): Promise<void> {
@@ -65,27 +71,28 @@ async function openWebUi(): Promise<void> {
 	});
 	panel.webview.html = loadingDocument().html;
 
+	const owner = `panel:${++nextPanelOwner}`;
 	// Claimed before the child starts: a second `Open Web UI` during the CLI
 	// cold start would otherwise pass the `sessions.get(key)` check above and
 	// spawn a second server. The placeholder reveals the loading panel instead.
-	sessions.set(key, { panel });
+	sessions.set(key, { panel, owner });
 
 	// Registered before the child starts: closing the panel during startup has
 	// to stop the server too, not leak it until the window exits.
 	let disposed = false;
 	panel.onDidDispose(() => {
 		disposed = true;
-		void closeSession(key);
+		void closeSession(key, panel);
 	});
 
-	const server = await servers.acquire(key, PANEL_OWNER);
+	const server = await servers.acquire(key, owner);
 	if (server === undefined && !disposed) {
 		void vscode.window.showErrorMessage(`NanoPi: could not start \`${executable()} webui\` in ${key}.`);
 	}
 	if (server === undefined || disposed || sessions.get(key)?.panel !== panel) {
 		// Failed, or the panel was closed / replaced while the child was starting.
 		if (sessions.get(key)?.panel === panel) sessions.delete(key);
-		await servers.release(key, PANEL_OWNER);
+		await servers.release(key, owner);
 		if (!disposed) panel.dispose();
 		return;
 	}

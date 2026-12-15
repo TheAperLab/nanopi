@@ -18,6 +18,17 @@ test("the webview panel allows scripts so the nested webui iframe can run", () =
 	assert.doesNotMatch(source, /enableScripts: false/);
 });
 
+// PR #1113 review: the panel's owner id must identify that panel. With one
+// shared `"panel"` constant, a panel closed during the CLI cold start releases
+// that constant after the reopened panel has claimed the folder, emptying the
+// owner set and stopping the child the second panel just started.
+test("each panel owns the workspace server under its own id", () => {
+	assert.match(source, /owner: string/);
+	assert.match(source, /`panel:\$\{/);
+	assert.doesNotMatch(source, /PANEL_OWNER/);
+	assert.doesNotMatch(source, /acquire\(key, "panel"\)/);
+});
+
 test("the extension registers an inline completion provider", () => {
 	assert.match(source, /registerInlineCompletionItemProvider/);
 	assert.match(source, /getConfiguration\("nanopi"\)\.get<boolean>\("inlineCompletion"/);

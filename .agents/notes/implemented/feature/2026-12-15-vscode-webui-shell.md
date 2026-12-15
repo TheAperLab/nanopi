@@ -32,13 +32,26 @@ or the agent; it only:
    writes onto stderr),
 3. sets that URL as an iframe in a `WebviewPanel` whose CSP `frame-src` names
    only `http://127.0.0.1:<port>` (`src/panel-html.ts`),
-4. kills the process group when the panel closes.
+4. releases its claim on the folder's child, which is killed once no owner is
+   left for that folder — the inline completion provider holds a claim from its
+   first request until the extension deactivates
+   ([the inline completion note](2026-12-15-inline-completion.md)), so a folder
+   that has served a completion keeps its child after the panel closes.
 
 One panel per workspace folder, keyed by folder path; running the command
 again reveals the same panel. The map slot is claimed with the panel before the
 child starts, because the CLI cold start takes seconds and a second command
 during it would otherwise pass the "already open" check and spawn a second
 server that the first panel's close would then stop.
+
+The owner id the panel releases is per panel (`panel:3`), not one shared
+`"panel"` constant. With a shared id, a panel disposed during the cold start
+reaches its late `release(key, "panel")` after a new panel has opened in the
+same folder: that release empties the owner set of the new entry, stops the
+child the new panel just started, and the new panel's next `acquire` returns
+undefined, so its panel is disposed — the second open fails for no reason.
+`closeSession` also ignores a dispose event from a panel that is no longer the
+session's, so a stale panel cannot delete a newer session.
 
 On Windows the spawn goes through a shell: the npm shim is `nanopi.cmd`, which
 libuv does not find by name without one. Going through `cmd.exe` moves the

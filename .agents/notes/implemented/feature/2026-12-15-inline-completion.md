@@ -67,8 +67,13 @@ a subprocess.
 
 The extension (`plugins/vsc`) shares the one `nanopi webui` child per workspace
 between the panel and completion: `src/workspace-servers.ts` is a refcounted
-registry (owners: `panel`, `completion`; the child stops when the last owner
-releases). The completion provider claims an owner only on its first request and
+registry (owners: `panel:<n>` per panel and `completion`; the child stops when
+the last owner releases). The panel's owner id identifies that panel rather than
+a shared `"panel"` constant, so a panel closed during the cold start releases
+its own id and cannot empty the owner set of a panel reopened in the same
+folder — see
+[the webui shell note](2026-12-15-vscode-webui-shell.md). The completion
+provider claims an owner only on its first request and
 keeps it until the extension deactivates or its workspace folder is removed,
 so a window whose editor is never completed in spawns nothing. An idle timer was
 considered and dropped: it turned the first completion after the quiet period
@@ -150,4 +155,12 @@ first line would otherwise duplicate it on accept.
   route against a local FIM server: text, error shape, 401),
   `plugins/vsc/test/completion.test.ts` (prefix/suffix caps, bearer token,
   failure shape, abort), `plugins/vsc/test/workspace-servers.test.ts` (shared
-  child, last owner stops it, failed start not cached, stopAll).
+  child, last owner stops it, failed start not cached, stopAll, a stale panel
+  release leaving a reopened panel's child alone).
+
+The "no GitHub sign-in" cases in `inline-completion.test.ts` have to hold on a
+machine that is signed in: the file mocks `gh` to fail, stubs `NETRC` to a
+missing path and mocks the stored-credential read, so only the env vars each
+case clears can supply a token. Without that isolation a developer with
+`gh auth login` gets a token, the token exchange runs against the mocked fetch
+and the case fails with an unrelated `reading 'ok'` error.
