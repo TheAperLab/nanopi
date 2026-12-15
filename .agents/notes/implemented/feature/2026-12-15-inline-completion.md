@@ -215,9 +215,9 @@ first line would otherwise duplicate it on accept.
   and a config surface for model choice. Rejected.
 
 - **Probe whether the other OAuth providers have a completion route.** Each of the
-  seven is checked against its SDK source and docs, not only a live probe: a fake
+  eight is checked against its SDK source and docs, not only a live probe: a fake
   token's 401 says a route exists, and does not say it takes `suffix`. None of them
-  can serve a fill-in-the-middle completion.
+  has a request shape that serves a fill-in-the-middle completion.
 
   - **Anthropic.** `/v1/complete` exists: it is the legacy Text Completions API,
     and "every path answers 401 before routing" was an artifact of probing with
@@ -275,6 +275,18 @@ first line would otherwise duplicate it on accept.
     `v1internal:generateContent`, and the public antigravity repositories (CLI,
     SDK, Antigravity Manager, CLIProxyAPI, antigravity-proxy) contain no
     prediction or completion call.
+  - **Devin.** nanopi's adapter (`packages/ai/src/devin/endpoint.ts`) speaks three
+    Connect RPCs on `server.codeium.com` — `ApiServerService/GetChatMessage`,
+    `GetCliModelConfigs` and `GetUserStatus` — and none of them is a completion
+    route. The host does route `ApiServerService/GetCompletions` and
+    `GetChatCompletions`: a malformed proto body answers 400 `unmarshal message:
+    unmarshal into *api_server_pb.GetCompletionsRequest` where `…/ZzzNope` is
+    404. What is missing is the request, as with Antigravity. The Codeium/Windsurf
+    extension's `GetCompletions` is a different service
+    (`exa.language_server_pb.LanguageServerService`, taking a `Document` with
+    `text` and `cursor_offset` plus `EditorOptions`), and that service answers
+    404 on `server.codeium.com` — it is the local language server's RPC, not a
+    host route the OAuth token can reach.
 
   Adding an unverified route to an adapter would ship a request nobody has seen
   answer, so those providers have no adapter and `auto` skips them rather than
