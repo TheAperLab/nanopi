@@ -4,7 +4,7 @@ import { handleSimplifyCommand, COMMAND_NAME } from "./simplify-command.js";
 export default function (pi: ModuleCommandsSurface & ModuleActionsSurface & ModuleSessionSurface): void {
   pi.registerCommand(COMMAND_NAME, {
     description:
-      "Review recently changed code for clarity, consistency, and maintainability improvements",
+      "Apply readability cleanups to recently changed lines (edits files)",
     handler: (args: string, ctx: ModuleCommandContext) =>
       handleSimplifyCommand(args, ctx, pi),
   });
