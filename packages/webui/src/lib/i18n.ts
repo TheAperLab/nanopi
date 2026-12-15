@@ -230,6 +230,11 @@ const EN: Record<string, string> = {
 	"步骤": "steps",
 	"验证": "verify",
 	"只允许这一次": "Allow once",
+	"批准更改": "Approve change",
+	"新文件": "New file",
+	"改动过长，只显示了前面一部分": "The change is long; only the start is shown",
+	"文件还没有改动：批准后才写入。拒绝和只允许这一次都只针对这一次调用。":
+		"The file is unchanged: nothing is written until you approve. Deny and Allow once apply to this call only.",
 	"拒绝和只允许这一次都只针对这一次调用；本次会话允许会记住这个工具；让 AI 决定则由模型裁决这一类调用。":
 		"Reject and Allow once apply to this call only; Allow this session remembers the tool; Let the AI decide rules on this kind of call.",
 	"解释这次调用": "Explain what this does",

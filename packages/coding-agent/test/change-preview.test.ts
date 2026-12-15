@@ -1,0 +1,77 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { MAX_PREVIEW_PATCH_CHARS, previewFileChange } from "../src/core/tools/change-preview.ts";
+
+// Issue #1124: the webui permission card shows the change an `edit`/`write` call
+// would make, so the user approves a diff rather than a replacement argument.
+// The preview is computed without writing anything.
+
+async function workdir(): Promise<string> {
+	const dir = await mkdtemp(join(tmpdir(), "nanopi-change-preview-"));
+	await writeFile(join(dir, "a.txt"), "one\ntwo\nthree\n", "utf8");
+	return dir;
+}
+
+describe("previewFileChange", () => {
+	it("shows the patch an edit would make and leaves the file untouched", async () => {
+		const cwd = await workdir();
+		const preview = previewFileChange(
+			"edit",
+			{ path: "a.txt", edits: [{ oldText: "two", newText: "TWO\nand a half" }] },
+			cwd,
+		);
+		expect(preview?.path).toBe("a.txt");
+		expect(preview?.created).toBe(false);
+		expect(preview?.truncated).toBe(false);
+		expect(preview?.additions).toBe(2);
+		expect(preview?.deletions).toBe(1);
+		expect(preview?.patch).toContain("-two");
+		expect(preview?.patch).toContain("+TWO");
+		expect(preview?.patch).toContain("+and a half");
+	});
+
+	it("previews a write to a file that does not exist as a creation", async () => {
+		const cwd = await workdir();
+		const preview = previewFileChange("write", { path: "nested/new.txt", content: "hi\n" }, cwd);
+		expect(preview?.created).toBe(true);
+		expect(preview?.additions).toBe(1);
+		expect(preview?.deletions).toBe(0);
+		expect(preview?.patch).toContain("+hi");
+	});
+
+	it("previews a whole-file rewrite as a diff against what is there", async () => {
+		const cwd = await workdir();
+		const preview = previewFileChange("write", { path: "a.txt", content: "one\nthree\n" }, cwd);
+		expect(preview?.created).toBe(false);
+		expect(preview?.deletions).toBe(1);
+		expect(preview?.patch).toContain("-two");
+	});
+
+	it("gives no preview when the edit would not match the file", async () => {
+		const cwd = await workdir();
+		expect(
+			previewFileChange("edit", { path: "a.txt", edits: [{ oldText: "missing", newText: "x" }] }, cwd),
+		).toBeUndefined();
+		expect(
+			previewFileChange("edit", { path: "gone.txt", edits: [{ oldText: "a", newText: "b" }] }, cwd),
+		).toBeUndefined();
+	});
+
+	it("ignores tools and arguments that are not a single-file change", async () => {
+		const cwd = await workdir();
+		expect(previewFileChange("bash", { command: "echo hi" }, cwd)).toBeUndefined();
+		expect(previewFileChange("edit", { path: "a.txt", edits: [] }, cwd)).toBeUndefined();
+		expect(previewFileChange("write", { path: "a.txt" }, cwd)).toBeUndefined();
+		expect(previewFileChange("edit", { edits: [{ oldText: "a", newText: "b" }] }, cwd)).toBeUndefined();
+	});
+
+	it("cuts a very long patch and says it was cut", async () => {
+		const cwd = await workdir();
+		const content = `${"x".repeat(MAX_PREVIEW_PATCH_CHARS)}\n`;
+		const preview = previewFileChange("write", { path: "big.txt", content }, cwd);
+		expect(preview?.truncated).toBe(true);
+		expect(preview?.patch.length).toBe(MAX_PREVIEW_PATCH_CHARS);
+	});
+});

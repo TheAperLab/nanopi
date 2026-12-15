@@ -1,8 +1,60 @@
 "use client";
 
 import { ShieldAlert } from "lucide-react";
+import type { ChangePreview } from "@/lib/api";
 import type { PendingPermission, PermissionRequest } from "@/lib/use-chat";
 import { t } from "@/lib/i18n";
+
+/**
+ * One line of a unified patch: `+` added, `-` removed, `@` a hunk header, or
+ * unchanged context. The card must be scannable before approving, so the sign
+ * is colour-coded rather than the whole line.
+ */
+function PatchLine({ line }: { line: string }) {
+	if (line.startsWith("@@")) {
+		return <div className="text-muted-foreground/70">{line}</div>;
+	}
+	if (line.startsWith("+++") || line.startsWith("---")) {
+		return <div className="text-muted-foreground/70">{line}</div>;
+	}
+	if (line.startsWith("+")) {
+		return <div className="bg-success/10 text-success">{line}</div>;
+	}
+	if (line.startsWith("-")) {
+		return <div className="bg-destructive/10 text-destructive">{line}</div>;
+	}
+	return <div className="text-muted-foreground">{line}</div>;
+}
+
+function ChangeBlock({ change }: { change: ChangePreview }) {
+	const lines = change.patch.split("\n");
+	// The patch ends with a newline; one empty trailing row reads as a real line.
+	if (lines.at(-1) === "") lines.pop();
+	return (
+		<div className="mt-2 overflow-hidden rounded-lg border border-border">
+			<div className="flex items-center gap-2 border-b border-border bg-muted px-2.5 py-1.5">
+				<span className="min-w-0 flex-1 truncate font-mono text-caption text-foreground" title={change.path}>
+					{change.path}
+				</span>
+				{change.created ? (
+					<span className="shrink-0 rounded bg-success/15 px-1.5 text-caption text-success">{t("新文件")}</span>
+				) : null}
+				<span className="shrink-0 tabular-nums text-caption text-success">+{change.additions}</span>
+				<span className="shrink-0 tabular-nums text-caption text-destructive">-{change.deletions}</span>
+			</div>
+			<div className="max-h-72 overflow-auto bg-surface-editor px-2.5 py-2 font-mono text-caption leading-[1.5] whitespace-pre">
+				{lines.map((line, index) => (
+					<PatchLine key={index} line={line} />
+				))}
+			</div>
+			{change.truncated ? (
+				<p className="border-t border-border px-2.5 py-1.5 text-caption text-muted-foreground">
+					{t("改动过长，只显示了前面一部分")}
+				</p>
+			) : null}
+		</div>
+	);
+}
 
 export function PermissionCard({
 	pending,
@@ -13,6 +65,10 @@ export function PermissionCard({
 }) {
 	const raw = pending.arguments;
 	const args = typeof raw === "string" ? raw : JSON.stringify(raw ?? {}, null, 2);
+	// An edit/write call carries the change it would make. The card prints that
+	// instead of the arguments: nobody can approve a replacement pair or a whole
+	// file body by reading it, which is where a diff belongs.
+	const change = pending.change;
 
 	return (
 		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
@@ -23,11 +79,15 @@ export function PermissionCard({
 					</span>
 					<div className="min-w-0 flex-1">
 						<div className="flex items-baseline gap-2">
-							<h3 className="text-label font-medium text-foreground">{t('需要确认')}</h3>
+							<h3 className="text-label font-medium text-foreground">
+								{change ? t("批准更改") : t("需要确认")}
+							</h3>
 							<span className="truncate text-caption text-muted-foreground">{pending.toolName}</span>
 						</div>
 						<p className="mt-0.5 text-caption leading-5 text-muted-foreground">{pending.reason}</p>
-						{args && args !== "{}" ? (
+						{change ? (
+							<ChangeBlock change={change} />
+						) : args && args !== "{}" ? (
 							<pre className="mt-2 max-h-32 overflow-auto rounded-lg bg-muted px-2.5 py-2 font-mono text-caption leading-[1.5] text-muted-foreground whitespace-pre-wrap break-words">
 								{args.slice(0, 2000)}
 							</pre>
@@ -35,7 +95,9 @@ export function PermissionCard({
 						<p className="mt-2 text-caption leading-5 text-muted-foreground">
 							{pending.explaining
 								? t("解释如下，读完后在这里决定：只允许这一次、本次会话允许，或拒绝。")
-								: t("拒绝和只允许这一次都只针对这一次调用；本次会话允许会记住这个工具；让 AI 决定则由模型裁决这一类调用。")}
+								: change
+									? t("文件还没有改动：批准后才写入。拒绝和只允许这一次都只针对这一次调用。")
+									: t("拒绝和只允许这一次都只针对这一次调用；本次会话允许会记住这个工具；让 AI 决定则由模型裁决这一类调用。")}
 						</p>
 						<div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
 							{pending.explainable && !pending.explaining ? (
@@ -73,7 +135,7 @@ export function PermissionCard({
 								onClick={() => onAnswer("allow_once")}
 								className="h-8 max-md:h-11 rounded-lg border border-border px-2.5 text-label text-foreground transition-colors hover:bg-overlay-hover"
 							>
-								{t("只允许这一次")}
+								{t(change ? "批准更改" : "只允许这一次")}
 							</button>
 						</div>
 					</div>

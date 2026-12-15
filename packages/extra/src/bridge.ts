@@ -10,6 +10,7 @@
 
 import { type JudgeModel, type JudgeModelRegistry, judgeWithModel } from "./ai-judge.ts";
 import { AskBroker, type AskBrokerEvent } from "./ask-broker.ts";
+import { type IdeContextSnapshot, normalizeIdeContext } from "./ide-context.ts";
 import { type ModeEngine, modeEngine } from "./mode-engine.ts";
 import { PermissionBroker, type PermissionBrokerEvent } from "./permissions.ts";
 import {
@@ -58,6 +59,15 @@ export class ExtraBridge {
 
 	/** Whether a webui server is running and can answer asks/permission cards. */
 	webuiServerActive = false;
+
+	/**
+	 * The editor's open files, posted by an embedded shell (the VS Code
+	 * extension). One snapshot per process: the shell starts one daemon per
+	 * workspace folder, so this is a folder's list. Read by the extension's
+	 * `before_agent_start` handler, which renders it as the `ide_context` prompt
+	 * section.
+	 */
+	private ide: IdeContextSnapshot | undefined;
 
 	private binding: { hooks: BridgeExtensionHooks; cwd: string; judge: BridgeJudgeContext } | undefined;
 
@@ -110,6 +120,17 @@ export class ExtraBridge {
 	 */
 	continueSuggestion?(): string | undefined {
 		return this.binding?.hooks.continueSuggestion?.();
+	}
+
+	/** Replace the editor's open-file snapshot; an unusable body clears it. */
+	setIdeContext(value: unknown): IdeContextSnapshot | undefined {
+		this.ide = normalizeIdeContext(value);
+		return this.ide;
+	}
+
+	/** The last snapshot the editor posted, or undefined when it has none. */
+	ideContext(): IdeContextSnapshot | undefined {
+		return this.ide;
 	}
 
 	/** Bind new prompts to their originating session, even when it has no streaming turn. */

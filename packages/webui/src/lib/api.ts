@@ -593,6 +593,22 @@ export interface PlanItem {
 	isVerification?: boolean;
 }
 
+/**
+ * The change an `edit`/`write` call would make, computed by the daemon without
+ * writing. The card renders the patch so the user approves a change, not a
+ * replacement argument.
+ */
+export interface ChangePreview {
+	path: string;
+	patch: string;
+	additions: number;
+	deletions: number;
+	/** The call creates the file. */
+	created: boolean;
+	/** The patch was cut at the daemon's cap; the rest is not shown. */
+	truncated: boolean;
+}
+
 export interface PermissionRequestEvent extends CardIdentity {
 	type: "permission_request";
 	tool_name: string;
@@ -602,6 +618,8 @@ export interface PermissionRequestEvent extends CardIdentity {
 	allow_all_bash?: boolean;
 	explainable?: boolean;
 	explaining?: boolean;
+	/** Present for `edit`/`write` calls the daemon could preview. */
+	change?: ChangePreview;
 }
 
 export type SSEEvent =

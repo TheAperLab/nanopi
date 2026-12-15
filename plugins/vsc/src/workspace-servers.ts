@@ -51,6 +51,11 @@ export class WorkspaceServers {
 		return server;
 	}
 
+	/** The running server for `cwd`, without claiming it or starting one. */
+	peek(cwd: string): WebuiServer | undefined {
+		return this.#entries.get(cwd)?.server;
+	}
+
 	/** Drop one owner; stops the child once no owner is left. */
 	async release(cwd: string, owner: string): Promise<void> {
 		const entry = this.#entries.get(cwd);

@@ -1,0 +1,102 @@
+# Agent Note: Approving an edit as a diff, and reporting the editor's open files
+
+Status: implemented
+
+Ref #1124
+
+## Problem
+
+The VS Code shell (`plugins/vsc`, #1105) opened the webui and added inline
+completion, but the panel did nothing an editor shell is expected to do. Two
+gaps, both visible the first time someone asked the model to change a file from
+that panel:
+
+- **A file change could not be reviewed.** Non-yolo sessions gate `edit`/`write`,
+  and the permission card printed the call's raw arguments. For `edit` that is
+  `{ path, edits: [{ oldText, newText }] }`, for `write` it is the entire new file
+  body. Neither is a thing a person can approve with confidence, and approving
+  without reading is how the gate stops being a gate.
+- **The model could not see the editor.** The webui's prompt knows the `cwd` and
+  whatever the user pasted; the files they have open, and which one is active, are
+  state only the editor holds. The user had to describe what they were looking at.
+
+## Decision
+
+Two additions, both on the existing loopback daemon so the shell stays a thin
+client of it and no editor code reaches the CLI.
+
+**`edit`/`write` approval carries a diff.** `previewFileChange`
+(`packages/coding-agent/src/core/tools/change-preview.ts`) reads the target file
+from disk, runs the tool's own matcher (`applyEditsToNormalizedContent`) and
+emits `generateUnifiedPatch` — no write. The webui server calls it when it builds
+a `permission_request` (`permissionEvent`), and the event carries `change:
+{ path, patch, additions, deletions, created, truncated }`. The card
+(`packages/webui/src/components/permission-card.tsx`) renders that patch in place
+of the arguments, colors `+`/`-`, and only says "Approve change" once a diff is
+there. The file on disk is untouched until the user's answer arrives through
+`POST /chat/permission`, because the gate has already blocked the call before the
+card exists: the diff is the content of the gate, not a preview of something
+already applied.
+
+A call whose `oldText` no longer matches, or whose arguments do not parse, gets
+no `change` at all and the card falls back to the arguments; the tool itself is
+where the matching error is reported, and a diff the matcher would refuse to
+apply is worse than no diff. The preview is cut at `MAX_PREVIEW_PATCH_CHARS` and
+says so; the count still reflects the shown part.
+
+**The shell reports its open files.** `POST /ide/context` on the daemon stores a
+snapshot in `ExtraBridge` (`packages/extra/src/ide-context.ts`), normalized,
+capped at `MAX_IDE_CONTEXT_FILES` and cleared by an empty post. The extra
+extension's `before_agent_start` handler renders it as its own `<ide_context>`
+prompt section, next to the mode paragraph: the snapshot is the editor's state,
+not the session's, so it rides the same channel a mode paragraph does. The VS
+Code shell (`plugins/vsc/src/ide-context.ts`) collects the text editors of the
+folder from `tabGroups`, active file first, and posts on tab/active-editor
+changes debounced, plus once when a daemon comes up.
+
+The shell only posts to a daemon that is already running (`WorkspaceServers.peek`):
+reporting context must not spawn a CLI child for a window whose user never opened
+the panel or completed.
+
+## Alternatives considered
+
+- **Put the diff in the browser (a client-side diff of the arguments).** Rejected:
+  the arguments of `edit` are exact-text replacements, not the file's content;
+  computing a real patch client-side means either shipping the file to the
+  browser (it already can read it over `/fs/read`) or duplicating the matcher the
+  tool uses. The daemon has the matcher, the file and the `cwd` already.
+- **Apply-then-review (write the change, show the diff, offer revert).**
+  Rejected: it is the opposite of what the gate is for. In non-yolo mode the write
+  must wait for approval, so the diff has to describe a change that has not
+  happened.
+- **Push live editor state (cursor, selection) to the CLI.** Deferred to issue
+  #1125. The open-file snapshot is a per-turn input with a clear owner (the
+  daemon); live state is a transport between an editor process and a CLI process
+  and needs a discovery + auth story of its own (the qwen-code `~/.qwen/ide/*.lock`
+  approach).
+- **A `ide_context` message instead of a prompt section.** Rejected: the same
+  snapshot is re-posted as the user switches tabs, and a custom message would
+  grow the transcript per tab switch. A prompt section is diffed by
+  `diffSystemPromptSections`, so the transcript keeps one changing section.
+- **Visual Studio hosting the webui page in WebView2 (the current README).**
+  Superseded by the direction in #1124: the VS shell draws a native C# UI
+  (WPF/VisualStudio.Extensibility) and talks to the same daemon HTTP API, rather
+  than reusing `packages/webui` or `plugins/vsc`. `plugins/vs/README.md` now says
+  so; nothing there is implemented yet.
+
+## Consequences
+
+- The webui's permission card shows a diff for file changes in every frontend,
+  including the browser, which is the same daemon event: the CLI's TUI dialog is
+  unchanged.
+- `/ide/context` is behind the same bearer token as every other route, so an
+  embedded shell with the launch URL can post to it and nothing else needs to
+  know the token.
+- A build flavor without the extra module (`module/extra`) answers `/ide/context`
+  with 404 and leaves the prompt without the section; the webui server's
+  `extraBridge.available` check is the one place that decides this.
+- The diff preview costs one file read per `edit`/`write` prompt. It is bounded
+  by the tool's own limits on the file and by `MAX_PREVIEW_PATCH_CHARS` on the
+  patch, and only runs when the gate is about to ask.
+- Live cursor/selection state pushed to a CLI session is discussed in #1125;
+  the open-file list is what this version covers.

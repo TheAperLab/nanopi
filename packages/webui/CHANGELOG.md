@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- The permission card for an `edit`/`write` call shows the unified patch the call would make, with additions/deletions and a created-file marker, so the change is approved as a diff ([#1124](https://cnb.cool/shinytale/agent/nanopi/-/issues/1124))
+
 ## [20261212]
 
 ### Added
