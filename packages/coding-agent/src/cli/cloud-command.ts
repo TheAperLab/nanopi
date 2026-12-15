@@ -11,6 +11,7 @@ import {
 	stripTerminalSequences,
 } from "@nanopi/pi-tui";
 import { CLOUD_AUTO_MODEL, CloudChat } from "../cloud/chat.ts";
+import { countCloudContext, formatCloudContextReport, pickModelLimits } from "../cloud/context.ts";
 import { CloudError, type CloudSession, cloudId } from "../cloud/github.ts";
 import { authenticateCloud } from "../cloud/github-auth.ts";
 import { openAICloudError } from "../cloud/openai.ts";
@@ -399,7 +400,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	const localCommands = new Map(builtinSlashCommands().map((command) => [command.name, command]));
 	const commands: (Omit<BuiltinSlashCommand, "description"> & {
 		description?: string;
-		run: (active: CloudChat, value: string) => void;
+		/** Send the whole input to the cloud agent instead of handling it locally. */
+		passthrough?: true;
+		run?: (active: CloudChat, value: string) => void;
 	})[] = [
 		{
 			name: "usage",
@@ -512,6 +515,32 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 					"Checking GitHub AI credit usage…",
 				),
 		},
+		{
+			name: "context",
+			description: "Show cloud context usage and token totals",
+			run: (active) =>
+				openReport(
+					"Cloud Context",
+					async (signal) => {
+						const counted = countCloudContext(active.turns);
+						const limits = await active.modelLimits(signal);
+						return formatCloudContextReport(counted, pickModelLimits(limits, counted.model));
+					},
+					"Reading cloud context usage…",
+				),
+		},
+		{
+			name: "init",
+			description: "Generate an AGENTS.md guide in the cloud sandbox",
+			passthrough: true,
+			argumentHint: "[instructions]",
+		},
+		{
+			name: "review",
+			description: "Ask the cloud agent to review the workspace changes",
+			passthrough: true,
+			argumentHint: "[instructions]",
+		},
 	];
 	const slashCommands = new CombinedAutocompleteProvider(
 		commands.map(({ name, description, argumentHint }) => ({
@@ -553,12 +582,16 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 			if (match) {
 				const [, name, value = ""] = match;
 				const command = commands.find((entry) => entry.name === name);
-				if (command) {
-					if (value && !command.argumentHint) throw new CloudError(`Use /${name} without arguments.`);
-					command.run(chat, value);
-					return;
+				// `/init` and `/review` are slash commands on the cloud agent too, so
+				// pass them through as the prompt instead of handling them locally.
+				if (!command?.passthrough) {
+					if (command) {
+						if (value && !command.argumentHint) throw new CloudError(`Use /${name} without arguments.`);
+						command.run?.(chat, value);
+						return;
+					}
+					if (localCommands.has(name)) throw new CloudError(`/${name} is only available in local sessions.`);
 				}
-				if (localCommands.has(name)) throw new CloudError(`/${name} is only available in local sessions.`);
 			}
 			if (chat.waitingForApproval) throw new CloudError("Respond to the pending tool approval first.");
 			chat.send(prompt, selectedModel);

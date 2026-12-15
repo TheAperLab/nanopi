@@ -64,14 +64,31 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 										},
 									},
 								],
+								usage: { inputTokens: 1_200, outputTokens: 80, cacheReadTokens: 400, model: "hidden-model" },
 							},
 						],
 					},
 				},
 			})
-			.mockResolvedValueOnce({
+			.mockResolvedValue({
 				snapshot: {
-					state: { agents: [{ provider: "copilot", models: [{ id: "test-model", name: "Host model" }] }] },
+					state: {
+						agents: [
+							{
+								provider: "copilot",
+								models: [
+									{
+										id: "test-model",
+										name: "Host model",
+										maxContextWindow: 200_000,
+										maxPromptTokens: 180_000,
+									},
+									{ id: "prompt-only", name: "Prompt only", maxPromptTokens: 64_000 },
+									{ id: "unbounded", name: "Unbounded" },
+								],
+							},
+						],
+					},
 				},
 			}),
 		onAction: undefined as ((envelope: JsonObject) => void) | undefined,
@@ -100,11 +117,25 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 	);
 	try {
 		expect(chat.supportsShell).toBe(true);
-		await expect(chat.listModels(github, signal)).resolves.toEqual([{ id: "test-model", name: "Host model" }]);
+		await expect(chat.listModels(github, signal)).resolves.toEqual([
+			{ id: "test-model", name: "Host model", maxContextWindow: 200_000, maxPromptTokens: 180_000 },
+			{ id: "prompt-only", name: "Prompt only", maxPromptTokens: 64_000 },
+			{ id: "unbounded", name: "Unbounded" },
+		]);
 		expect(catalog).not.toHaveBeenCalled();
+		// The model catalog is the only source of window limits for /context, so the
+		// root-state field names have to be pinned here; a model that advertises only
+		// the prompt allowance still reports one, and one that advertises neither is left out.
+		await expect(chat.modelLimits(signal)).resolves.toEqual(
+			new Map([
+				["test-model", { maxContextWindow: 200_000, maxPromptTokens: 180_000 }],
+				["prompt-only", { maxPromptTokens: 64_000 }],
+			]),
+		);
 		expect(chat.turns.get("previous")).toMatchObject({
 			stopReason: "error",
 			errorMessage: '[query] Execution failed: Model "hidden-model" is not available.',
+			usage: { input: 1_200, output: 80, cacheRead: 400, model: "hidden-model" },
 		});
 		expect(chat.approvalModes).toEqual(["manual", "assisted"]);
 		expect(() => chat.setApprovalMode("allow-all")).toThrow(/does not offer/);
@@ -152,7 +183,6 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 			shellOutput: "/workspaces/test",
 			shellExitCode: 0,
 		});
-
 		chat.onModelUnavailable = vi.fn();
 		chat.send("write a plan", "test-model");
 		expect(relay.dispatch).toHaveBeenLastCalledWith(
@@ -227,6 +257,24 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 		});
 		expect([...(parts?.keys() ?? [])]).toEqual(["before", "inspect", "after"]);
 		expect(parts?.get("inspect")).toMatchObject({ status: "completed", output: "Read failed", isError: true });
+
+		// A live session reports usage only through chat/usage actions; the snapshot
+		// field covers resumed turns.
+		relay.onAction?.({
+			channel,
+			serverSeq: 29,
+			action: {
+				type: "chat/usage",
+				turnId: shell.turnId,
+				usage: { inputTokens: 250, outputTokens: 40, cacheReadTokens: 1_000, model: "test-model" },
+			},
+		});
+		expect(chat.turns.get(shell.turnId)?.usage).toEqual({
+			input: 250,
+			output: 40,
+			cacheRead: 1_000,
+			model: "test-model",
+		});
 
 		expect(chat.title).toBe("Initial cloud title");
 		chat.setTitle("Renamed cloud session");
