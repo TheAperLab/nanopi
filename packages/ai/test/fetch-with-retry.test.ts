@@ -82,6 +82,18 @@ describe("fetchJsonWithRetry", () => {
 		expect(fetchImpl).toHaveBeenCalledTimes(3);
 	});
 
+	it("outlasts an upstream outage with the default attempt budget", async () => {
+		// CI #1106 lost a build to a Vercel AI Gateway outage of about two minutes:
+		// the 3-attempt default ran out twice while the same URL answered later in
+		// the same job. The default budget must span that outage, not one dropped packet.
+		const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(connectTimeout());
+
+		await expect(fetchJsonWithRetry("https://example.test/models", { fetchImpl, delayMs: noDelay })).rejects.toThrow(
+			"fetch failed",
+		);
+		expect(fetchImpl).toHaveBeenCalledTimes(8);
+	});
+
 	it("cancels an unfinished HTTP error response before retrying", async () => {
 		const cancel = vi.fn();
 		const body = new ReadableStream<Uint8Array>({ cancel });
