@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import { anthropicOAuth } from "../src/auth/oauth/anthropic.ts";
+import { deepseekOAuth } from "../src/auth/oauth/deepseek.ts";
 import { kimiCodingOAuth } from "../src/auth/oauth/kimi-coding.ts";
 import { openaiChatGPTOAuth } from "../src/auth/oauth/openai-chatgpt.ts";
 import { openaiCodexOAuth } from "../src/auth/oauth/openai-codex.ts";
@@ -32,6 +33,7 @@ describe("OAuthAuth adapters", { concurrent: false }, () => {
 			expect(oauth.isSubscription).toBe(true);
 		}
 		expect(openRouterOAuth.isSubscription).not.toBe(true);
+		expect(deepseekOAuth.isSubscription).not.toBe(true);
 	});
 
 	it("anthropic toAuth derives the api key from the access token", async () => {
@@ -58,6 +60,11 @@ describe("OAuthAuth adapters", { concurrent: false }, () => {
 		const credential = { type: "oauth" as const, access: "token", refresh: "", expires: Number.MAX_SAFE_INTEGER };
 		expect(await openRouterOAuth.toAuth(credential)).toEqual({ apiKey: "token" });
 		expect(await openRouterOAuth.refresh(credential, neverAbortedSignal)).toBe(credential);
+	});
+
+	it("deepseek toAuth sends the account token in its own header", async () => {
+		const auth = await deepseekOAuth.toAuth({ type: "oauth", access: "token", refresh: "", expires: 0 });
+		expect(auth).toEqual({ headers: { "x-dsh-auth-token": "token", Authorization: null } });
 	});
 
 	it("xAI toAuth derives the api key from the access token", async () => {

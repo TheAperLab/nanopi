@@ -189,14 +189,14 @@ $:
           type: npc:go
           options:
             # 单次上限，防止反复 push 或卡住的会话把积分烧穿；按优惠前积分计。
-            # 100 不够：平台默认模型换成 deepseek-v4.1-flash 后，走完 10 步流程的审查实测
-            # 46~157 次请求、20.9~126.9 积分（`cnb build get-build-ai-audit` 的
-            # original_milli_credit，2026-12-15 的 12 轮）；上限 100 时有 8 轮在
-            # submit-review 前一步被中止，停在 100.0~102.4 积分（本 PR 那次 93 次请求、
-            # 100.08 积分就撞线），评审结论一条没落。150 相对最贵的一轮 126.9 积分只有
-            # 1.2 倍余量，仍能把失控会话封顶；150 本身也被撞过一次——cnb-1hd-1k9sg46sb
-            # 跑到 136 次请求、154.23 积分才被中止。
-            maxCredits: 150
+            # 100 不够：平台默认模型换成 deepseek-v4.1-flash 后，2026-12-15 走完 10 步流程的
+            # 12 轮审查实测 20.9~126.9 积分（`cnb build get-build-ai-audit` 的
+            # original_milli_credit）；撞 100 的会话（cnb-mq6-1k9si2kiu、cnb-6sl-1k9shjmln、
+            # cnb-d86-1k9shnvn0 等 8 轮）都停在 100.0~102.4 积分，在 submit-review 前一步被
+            # 中止，评审结论一条没落。上限不是保证：cnb-1hd-1k9sg46sb 在 150 上限下跑到
+            # 154.23 积分才被中止。中止的会话照样计费，设低了不是省钱。取 200 覆盖实测
+            # 上限并留余量。
+            maxCredits: 200
             userPrompt: |
               按 .agents/prompts/pr-cnb.md 的完整流程审查当前 PR。
               PR 编号：${CNB_PULL_REQUEST_IID}

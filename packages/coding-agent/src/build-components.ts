@@ -131,6 +131,7 @@ export function builtinToolNames(): readonly string[] | undefined {
 const OAUTH_FLOW_IDS: readonly string[] = [
 	"anthropic",
 	"antigravity",
+	"deepseek",
 	"kimi-coding",
 	"kiro",
 	"meta",

@@ -31,6 +31,7 @@ describe("oauth flows outside a flavored bundle", () => {
 		expect(enabledOAuthFlows()).toEqual([
 			"anthropic",
 			"antigravity",
+			"deepseek",
 			"kimi-coding",
 			"kiro",
 			"meta",
