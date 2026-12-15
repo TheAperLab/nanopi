@@ -14,8 +14,9 @@
  * `SandboxConfig`, `PlanCommandAnalysis` and `EnvProviderConfig` are the
  * parameter or return type of an exported function (`createExtraExtension`,
  * `normalizeSandboxConfig`, `analyzeCommandForPlan`, `resolveEnvProvider`) and
- * could not be named from the root, and `extension-api.ts` and
- * `permission-types.ts` published nothing at all.
+ * could not be named from the root. `extension-api.ts` published nothing at
+ * all, and `permission-types.ts` published only `PermissionCallInfo` and
+ * `PermissionOutcome`.
  *
  * The boundary stays where the other roots put it: a name that must not be
  * public loses its `export` at the declaration, not a line here.

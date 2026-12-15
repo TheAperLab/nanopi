@@ -40,7 +40,8 @@ describe("package root barrel", () => {
 	it("publishes the contract types a caller cannot name through a value import", () => {
 		// The three shapes #1116 reported: a type that ships with an exported value
 		// (`extraInlineExtension: ExtraInlineExtension`), a return type
-		// (`normalizeSandboxConfig(...): SandboxConfig`), and a file that published nothing at all.
+		// (`normalizeSandboxConfig(...): SandboxConfig`), and `extension-api.ts`, whose types were
+		// unreachable from the root.
 		const source = readFileSync(barrelPath, "utf8");
 		expect(source).toContain('export * from "./extension-api.ts"');
 		expect(source).toContain('export * from "./permission-types.ts"');

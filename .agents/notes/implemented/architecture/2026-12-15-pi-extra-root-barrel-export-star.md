@@ -9,13 +9,13 @@ Issue #1116 asked why new packages had no exports in `packages/*/src/index.ts`. 
 ```ts
 export type { JudgeModelRegistry } from "./ai-judge.ts";
 export { judgeWithModel } from "./ai-judge.ts";
-// …81 names over 19 sources
+// …81 names over 17 sources
 ```
 
 The list was not curated by judgement — its header stated the rule: list a name only when a caller outside the package uses it, and ship a type with the value it describes. The rule still lost names, in the same three shapes the coding-agent root lost them before #506:
 
-- `extension-api.ts` (the structural slices `ExtraExtensionAPI`, `ExtraInlineExtension`, …) and `permission-types.ts` published nothing from the root at all, while the root exported `extraInlineExtension` whose type is declared in `extension-api.ts`. A caller importing the value could not annotate it.
-- `SandboxConfig`, `EnvProviderConfig`, `PlanCommandAnalysis`, `JudgeModel`, `ExtraSettingsPatch` are the parameter or return type of exported functions (`normalizeSandboxConfig`, `resolveEnvProvider`, `analyzeCommandForPlan`, `judgeWithModel`, `loadExtraSettings`) and had no name at the root.
+- `extension-api.ts` (the structural slices `ExtraExtensionAPI`, `ExtraInlineExtension`, …) published nothing from the root at all, while the root exported `extraInlineExtension` whose type is declared in `extension-api.ts`. A caller importing the value could not annotate it. `permission-types.ts` published only `PermissionCallInfo` and `PermissionOutcome`.
+- `SandboxConfig`, `EnvProviderConfig`, `PlanCommandAnalysis`, `JudgeModel` are the parameter or return type of exported functions (`normalizeSandboxConfig`, `resolveEnvProvider`, `analyzeCommandForPlan`, `judgeWithModel`) and had no name at the root.
 - `shellLabel`, `narrowsToItself`, `shellGuardHazard`, `normalizeExtraSettings`, `resolveGuardSwitch` and the other 4 guard-switch helpers were exported from their sources, tested by `packages/extra/test/`, and absent from the barrel — so a host could not reach the same predicates the tests exercise.
 
 Nothing failed, because the only callers reach the names they need (`extraBridge`, `extraInlineExtension`, `modeEngine`, `AskBroker`, `PermissionCallInfo`).
@@ -41,7 +41,7 @@ The package has no entry-graph budget in `scripts/check-entry-graphs.mjs` (its r
 ## Consequences
 
 - Gain: a caller can name the type of what the root exports (`ExtraInlineExtension` for `extraInlineExtension`, `SandboxConfig` for `normalizeSandboxConfig`), and a new source in `packages/extra/src` reaches the root without a second edit.
-- Gain: the barrel drops from 81 hand-listed lines to 18 `export *` lines; the forbidden-name rule is now checkable at the declaration, as in the other roots.
+- Gain: the barrel drops from 81 hand-listed names over 17 sources to 18 `export *` lines; the forbidden-name rule is now checkable at the declaration, as in the other roots.
 - Cost: the root publishes 116 names instead of 81. Package-internal helpers that happen to be `export`ed in their source (`settings-store.ts`'s `resolveGuardSwitch`, `extension.ts`'s `narrowsToItself`) are now visible from `@nanopi/pi-extra`. They are tested from `packages/extra/test/` and have no host caller; hiding one is a one-line edit at its declaration.
 - Verified by `pnpm run check` (biome, entry-graph budgets, typecheck) and `pnpm --filter ./packages/extra run test` (15 files, 179 tests including the new `packages/extra/test/root-barrel-exports.test.ts`).
 
