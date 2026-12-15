@@ -78,6 +78,16 @@ describe("webui port parsing", () => {
 		expect(parseWebuiPort(undefined)).toBeUndefined();
 		expect(parseWebuiPort("abc")).toBeUndefined();
 	});
+
+	// Review of #1105: `Number.parseInt` reads the digits at the front of
+	// `0.5`, `0abc`, `0x10` and `8080abc`, so a typo passed the range check.
+	test("rejects a numeric prefix with trailing junk", () => {
+		expect(parseWebuiPort("8080abc")).toBeUndefined();
+		expect(parseWebuiPort("0abc")).toBeUndefined();
+		expect(parseWebuiPort("0x10")).toBeUndefined();
+		expect(parseWebuiPort("0.5")).toBeUndefined();
+		expect(parseWebuiPort(" 8080")).toBeUndefined();
+	});
 });
 
 describe("webui token expiry log", () => {

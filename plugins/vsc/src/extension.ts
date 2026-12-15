@@ -7,8 +7,9 @@ import { startWebui, type WebuiServer } from "./supervisor.ts";
 // closing the panel stops the child.
 
 interface WorkspaceSession {
-	server: WebuiServer;
 	panel: vscode.WebviewPanel;
+	/** Undefined while the child is still starting; the panel then shows the loading page. */
+	server: WebuiServer | undefined;
 }
 
 const sessions = new Map<string, WorkspaceSession>();
@@ -28,7 +29,7 @@ async function closeSession(key: string): Promise<void> {
 	if (session === undefined) return;
 	sessions.delete(key);
 	session.panel.dispose();
-	await session.server.stop();
+	await session.server?.stop();
 }
 
 async function openWebUi(): Promise<void> {
@@ -52,6 +53,11 @@ async function openWebUi(): Promise<void> {
 	});
 	panel.webview.html = loadingDocument().html;
 
+	// Claimed before the child starts: a second `Open Web UI` during the CLI
+	// cold start would otherwise pass the `sessions.get(key)` check above and
+	// spawn a second server. The placeholder reveals the loading panel instead.
+	sessions.set(key, { panel, server: undefined });
+
 	// Registered before the child starts: closing the panel during startup has
 	// to stop the server too, not leak it until the window exits.
 	let disposed = false;
@@ -64,16 +70,16 @@ async function openWebUi(): Promise<void> {
 		void vscode.window.showErrorMessage(`NanoPi: ${error instanceof Error ? error.message : String(error)}`);
 		return undefined;
 	});
-	if (server === undefined) {
+	const session = sessions.get(key);
+	if (server === undefined || disposed || session?.panel !== panel) {
+		// Failed, or the panel was closed / replaced while the child was starting.
+		if (server !== undefined) await server.stop();
+		if (session?.panel === panel) sessions.delete(key);
 		if (!disposed) panel.dispose();
 		return;
 	}
-	if (disposed) {
-		await server.stop();
-		return;
-	}
 
-	sessions.set(key, { server, panel });
+	session.server = server;
 	panel.webview.html = buildPanelDocument(server.url).html;
 }
 

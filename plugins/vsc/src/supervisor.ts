@@ -87,6 +87,9 @@ export async function startWebui(options: WebuiOptions): Promise<WebuiServer> {
 		env: { ...process.env, ...options.env },
 		// Piped so the banner is captured; stdin is not read by the webui mode.
 		stdio: ["ignore", "pipe", "pipe"],
+		// The npm shim on Windows is `nanopi.cmd`; libuv only looks for
+		// `nanopi` / `nanopi.exe` on PATH unless the command goes through a shell.
+		shell: process.platform === "win32",
 		detached: process.platform !== "win32",
 		windowsHide: true,
 	});

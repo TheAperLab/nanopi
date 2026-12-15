@@ -35,10 +35,16 @@ or the agent; it only:
 4. kills the process group when the panel closes.
 
 One panel per workspace folder, keyed by folder path; running the command
-again reveals the same panel.
+again reveals the same panel. The map slot is claimed with the panel before the
+child starts, because the CLI cold start takes seconds and a second command
+during it would otherwise pass the "already open" check and spawn a second
+server that the first panel's close would then stop. On Windows the spawn goes
+through a shell: the npm shim is `nanopi.cmd`, which libuv does not find by
+name without one.
 
 `nanopi webui -p 0` is now accepted (`parseWebuiPort` in
-`packages/coding-agent/src/modes/webui/webui-server.ts`). The banner already
+`packages/coding-agent/src/modes/webui/webui-server.ts`, digits only so
+`-p 0.5` / `-p 0x2071` still exit instead of starting on an arbitrary port). The banner already
 reported `server.address()`'s real port, so nothing else on the CLI side had
 to move. The extension needs the OS-assigned port: two windows on the fixed
 5335 would collide, and a panel cannot pick an arbitrary "next free" port

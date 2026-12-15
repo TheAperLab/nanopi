@@ -370,8 +370,11 @@ export function parseTokenTtl(value: string | undefined): number | undefined {
  */
 export function parseWebuiPort(value: string | undefined): number | undefined {
 	if (value === undefined) return undefined;
-	const port = Number.parseInt(value, 10);
-	return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : undefined;
+	// Digits only: `Number.parseInt` accepts the prefix of `8080abc` / `0x2071`
+	// and would silently start on a port nobody asked for.
+	if (!/^\d+$/.test(value)) return undefined;
+	const port = Number(value);
+	return port <= 65535 ? port : undefined;
 }
 
 /** Whether a token issued at `issuedAt` is still usable at `now`; no TTL never expires. */
