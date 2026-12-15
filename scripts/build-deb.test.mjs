@@ -84,7 +84,7 @@ test("buildDebianPackage builds an Architecture: all .deb that installs and runs
 	const info = spawnSync("dpkg-deb", ["--info", debPath], { encoding: "utf8" });
 	assert.equal(info.status, 0, info.stderr);
 	assert.match(info.stdout, /Package: nanopi/);
-	assert.match(info.stdout, new RegExp(`Version: ${version.replace(/[.+]/g, "\\$&")}`));
+	assert.match(info.stdout, new RegExp(`Version: ${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 	assert.match(info.stdout, /Architecture: all/);
 	assert.match(info.stdout, /Depends: nodejs \(>= 24\)/);
 
