@@ -4,6 +4,7 @@
 
 ### Added
 
+- Added DeepSeek account login: the `deepseek` provider now carries a browser OAuth flow (`nanopi auth login --provider deepseek`) that authorizes against `platform.deepseek.com` and sends the account token as `x-dsh-auth-token`. The token is the account's app-managed Platform key and has no expiry or refresh ([#1102](https://cnb.cool/shinytale/agent/nanopi/-/issues/1102))
 - Added the `claudeCodeToolNames` option (`anthropicProvider({ claudeCodeToolNames: false })`, `anthropicMessagesApi(settings)`, or per request on `AnthropicOptions`) to send tools under their own names with an Anthropic OAuth token instead of Claude Code's (`read` instead of `Read`). Default: renamed, as before. ([#1086](https://cnb.cool/shinytale/agent/nanopi/-/issues/1086), upstream `4377bdf8`, `Earendil-Works/pi#13015`)
 
 ### Fixed

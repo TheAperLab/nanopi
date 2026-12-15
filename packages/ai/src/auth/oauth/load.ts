@@ -25,6 +25,7 @@ const importOAuthModule = (specifier: string): Promise<unknown> => {
 
 type OAuthFlowLoaders = {
 	anthropic: () => OAuthAuth | Promise<OAuthAuth>;
+	deepseek: () => OAuthAuth | Promise<OAuthAuth>;
 	devin: () => OAuthAuth | Promise<OAuthAuth>;
 	antigravity: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiCodex: () => OAuthAuth | Promise<OAuthAuth>;
@@ -46,6 +47,11 @@ export function registerBundledOAuthFlowLoaders(loaders: OAuthFlowLoaders): void
 export const loadAnthropicOAuth = async (): Promise<OAuthAuth> => {
 	if (bundledLoaders) return bundledLoaders.anthropic();
 	return ((await importOAuthModule("./anthropic.ts")) as { anthropicOAuth: OAuthAuth }).anthropicOAuth;
+};
+
+export const loadDeepseekOAuth = async (): Promise<OAuthAuth> => {
+	if (bundledLoaders) return bundledLoaders.deepseek();
+	return ((await importOAuthModule("./deepseek.ts")) as { deepseekOAuth: OAuthAuth }).deepseekOAuth;
 };
 
 export const loadDevinOAuth = async (): Promise<OAuthAuth> => {

@@ -19,6 +19,7 @@ import { join } from "node:path";
 export const OAUTH_FLOWS = [
 	{ module: "anthropic", loader: "anthropic", exportName: "anthropicOAuth" },
 	{ module: "antigravity", loader: "antigravity", exportName: "antigravityOAuth" },
+	{ module: "deepseek", loader: "deepseek", exportName: "deepseekOAuth" },
 	{ module: "devin", loader: "devin", exportName: "devinOAuth" },
 	{ module: "kimi-coding", loader: "kimiCoding", exportName: "kimiCodingOAuth" },
 	{ module: "kiro", loader: "kiro", exportName: "kiroOAuth" },

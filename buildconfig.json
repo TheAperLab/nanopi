@@ -151,6 +151,9 @@
 		"oauth/antigravity": {
 			"description": "Google Antigravity OAuth login flow"
 		},
+		"oauth/deepseek": {
+			"description": "DeepSeek account browser OAuth login with a loopback callback"
+		},
 		"oauth/devin": {
 			"description": "Devin browser OAuth login with a loopback callback"
 		},
