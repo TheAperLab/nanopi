@@ -40,10 +40,11 @@ slash command 用的，保持原样不动；另建 `.agents/prompts/pr-cnb.md` �
 - 循环由事件关闭：作者推新提交 → 新的 `pull_request` 事件 → 新一轮审查。配置里不设
   「最多 N 轮」的计数器，避免把状态存在第三方系统里；恶意 PR 的烧钱风险由平台的
   `maxCredits` 和评论数上限兜底，这里显式设一个 `maxCredits` 让成本有上界。
-  上限取 200：平台默认模型换成 `deepseek-v4.1-flash` 后，一轮完整审查的实测用量在
-  83~155 积分（`cnb-3io-1k9sfvjdj` 83 收工，`cnb-1hd-1k9sg46sb` 154 撞 150 被中止），
-  而撞 100 的三次（`cnb-mq6-1k9si2kiu`、`cnb-6sl-1k9shjmln`、`cnb-d86-1k9shnvn0`）都在
-  `submit-review` 前一步被中止，评审结论一条没落——中止的会话照样计费，设低了不是省钱。
+  上限取 200：平台默认模型换成 `deepseek-v4.1-flash` 后，2026-12-15 走完 10 步流程的
+  12 轮审查实测 46~157 次请求、20.9~126.9 积分（`cnb build get-build-ai-audit` 的
+  `original_milli_credit`）。上限 100 时有 8 轮停在 100.0~102.4 积分，在 `submit-review`
+  前一步被中止，评审结论一条没落；上限 150 也撞过——`cnb-1hd-1k9sg46sb` 跑到 136 次请求、
+  154.23 积分才被中止。200 覆盖实测上限并留余量。中止的会话照样计费，设低了不是省钱。
 
 ## Alternatives considered
 

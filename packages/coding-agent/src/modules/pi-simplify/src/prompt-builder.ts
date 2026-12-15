@@ -42,6 +42,10 @@ ${fileList}
 4. After all changes, run existing tests to verify nothing is broken
 5. Summarize what you changed and why
 
+Stay inside readability: do not run a defect audit. If you notice a correctness or
+security problem while editing, leave that code alone and list the finding in the
+summary so it can be handed to \`/review\`.
+
 Do NOT add new features, change public APIs, or refactor code outside the listed
 line ranges. If a worthwhile simplification would require editing unchanged code,
 leave it alone and mention it in the summary instead.`;
