@@ -98,35 +98,137 @@ function parseCommandArgs(argsString: string): string[] {
 function substituteArgs(content: string, args: string[]): string {
 	const allArgs = args.join(" ");
 
-	return content.replace(
-		/\$\{(\d+|ARGUMENTS|@):-([^}]*)\}|\$\{@:(\d+)(?::(\d+))?\}|\$(ARGUMENTS|@|\d+)/g,
-		(_match, defaultTarget, defaultValue, sliceStart, sliceLength, simple) => {
-			if (defaultTarget) {
-				const value =
-					defaultTarget === "@" || defaultTarget === "ARGUMENTS" ? allArgs : args[parseInt(defaultTarget, 10) - 1];
-				return value ? value : defaultValue;
+	let out = "";
+	let cursor = 0;
+	for (let index = 0; index < content.length; index++) {
+		if (content[index] !== "$") continue;
+		const parsed = parsePlaceholder(content, index);
+		if (!parsed) continue;
+		out += content.slice(cursor, index) + renderPlaceholder(parsed.match, parsed.groups, args, allArgs);
+		cursor = parsed.end;
+		index = parsed.end - 1;
+	}
+	return cursor === 0 ? content : out + content.slice(cursor);
+}
+
+/** The groups a placeholder carries, mirroring the old regex's capture groups. */
+interface PlaceholderGroups {
+	defaultTarget?: string;
+	defaultValue?: string;
+	sliceStart?: string;
+	sliceLength?: string;
+	simple?: string;
+}
+
+/**
+ * Match one placeholder starting at `start`, in the old regex's alternation order:
+ * `${N:-default}`, `${@:N[:L]}`, then `$N` / `$@` / `$ARGUMENTS`.
+ *
+ * Scanned by hand rather than with a regex: `${...:-...}` has a `[^}]*` body and an
+ * unterminated `${1:-` prefix at every position made the whole substitution quadratic in the
+ * template length (80k characters took ~1 s).
+ */
+function parsePlaceholder(
+	content: string,
+	start: number,
+): { match: string; groups: PlaceholderGroups; end: number } | undefined {
+	if (content[start + 1] === "{") {
+		const defaultTarget = readDefaultTarget(content, start + 2);
+		if (defaultTarget !== undefined && content.startsWith(":-", defaultTarget.end)) {
+			const close = content.indexOf("}", defaultTarget.end + 2);
+			if (close >= 0) {
+				const end = close + 1;
+				return {
+					match: content.slice(start, end),
+					groups: { defaultTarget: defaultTarget.text, defaultValue: content.slice(defaultTarget.end + 2, close) },
+					end,
+				};
 			}
+		}
 
-			if (sliceStart) {
-				let start = parseInt(sliceStart, 10) - 1; // Convert to 0-indexed (user provides 1-indexed)
-				// Treat 0 as 1 (bash convention: args start at 1)
-				if (start < 0) start = 0;
-
-				if (sliceLength) {
-					const length = parseInt(sliceLength, 10);
-					return args.slice(start, start + length).join(" ");
+		if (content.startsWith("@:", start + 2)) {
+			const sliceStart = readDigits(content, start + 4);
+			if (sliceStart !== undefined) {
+				if (content[sliceStart.end] === "}") {
+					const end = sliceStart.end + 1;
+					return {
+						match: content.slice(start, end),
+						groups: { sliceStart: sliceStart.text },
+						end,
+					};
 				}
-				return args.slice(start).join(" ");
+				if (content[sliceStart.end] === ":") {
+					const sliceLength = readDigits(content, sliceStart.end + 1);
+					if (sliceLength !== undefined && content[sliceLength.end] === "}") {
+						const end = sliceLength.end + 1;
+						return {
+							match: content.slice(start, end),
+							groups: { sliceStart: sliceStart.text, sliceLength: sliceLength.text },
+							end,
+						};
+					}
+				}
 			}
+		}
+	}
 
-			if (simple === "ARGUMENTS" || simple === "@") {
-				return allArgs;
-			}
+	if (content.startsWith("$ARGUMENTS", start)) {
+		return { match: "$ARGUMENTS", groups: { simple: "ARGUMENTS" }, end: start + "$ARGUMENTS".length };
+	}
+	if (content[start + 1] === "@") {
+		return { match: "$@", groups: { simple: "@" }, end: start + 2 };
+	}
+	const digits = readDigits(content, start + 1);
+	if (digits !== undefined) {
+		return { match: `$${digits.text}`, groups: { simple: digits.text }, end: digits.end };
+	}
+	return undefined;
+}
 
-			const index = parseInt(simple, 10) - 1;
-			return args[index] ?? "";
-		},
-	);
+/** `${` followed by `\d+`, `ARGUMENTS` or `@`, closest to the opener's `:-`. */
+function readDefaultTarget(content: string, start: number): { text: string; end: number } | undefined {
+	if (content.startsWith("ARGUMENTS", start)) return { text: "ARGUMENTS", end: start + "ARGUMENTS".length };
+	if (content[start] === "@") return { text: "@", end: start + 1 };
+	return readDigits(content, start);
+}
+
+function readDigits(content: string, start: number): { text: string; end: number } | undefined {
+	let end = start;
+	while (end < content.length) {
+		const char = content[end] ?? "";
+		if (char < "0" || char > "9") break;
+		end++;
+	}
+	return end === start ? undefined : { text: content.slice(start, end), end };
+}
+
+function renderPlaceholder(match: string, groups: PlaceholderGroups, args: string[], allArgs: string): string {
+	const { defaultTarget, defaultValue, sliceStart, sliceLength, simple } = groups;
+	if (defaultTarget) {
+		const value =
+			defaultTarget === "@" || defaultTarget === "ARGUMENTS" ? allArgs : args[parseInt(defaultTarget, 10) - 1];
+		return value ? value : (defaultValue ?? "");
+	}
+
+	if (sliceStart) {
+		let start = parseInt(sliceStart, 10) - 1; // Convert to 0-indexed (user provides 1-indexed)
+		// Treat 0 as 1 (bash convention: args start at 1)
+		if (start < 0) start = 0;
+
+		if (sliceLength) {
+			const length = parseInt(sliceLength, 10);
+			return args.slice(start, start + length).join(" ");
+		}
+		return args.slice(start).join(" ");
+	}
+
+	if (simple === "ARGUMENTS" || simple === "@") {
+		return allArgs;
+	}
+
+	if (simple === undefined) return match;
+	const index = parseInt(simple, 10) - 1;
+	return args[index] ?? "";
 }
 
 function loadTemplateFromFile(

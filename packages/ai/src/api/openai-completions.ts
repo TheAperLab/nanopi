@@ -1705,7 +1705,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 	const isGrok = provider === "xai" || matchesHostname(baseUrl, "x.ai");
 	// The developer role is OpenAI's. Other hosts' chat templates often reject it (#10741),
 	// so only api.openai.com gets developer by default; every other host uses system.
-	const isOpenAI = provider === "openai" || baseUrl.includes("api.openai.com");
+	const isOpenAI = provider === "openai" || matchesHostname(baseUrl, "api.openai.com");
 	const cacheControlFormat = provider === "openrouter" && model.id.startsWith("anthropic/") ? "anthropic" : undefined;
 
 	return {

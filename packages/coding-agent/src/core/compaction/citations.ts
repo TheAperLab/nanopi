@@ -16,11 +16,68 @@
 /** `[r1]`, the tag written after a line that points at a recoverable session entry. */
 const REF_PATTERN = /\[r(\d+)\]/g;
 
-/** The `<refs>` block, which defines what each tag index stands for. */
-const REFS_BLOCK = /<refs>([\s\S]*?)<\/refs>/;
+/**
+ * The body of the first `<refs>` block, which defines what each tag index stands for, or
+ * undefined when the summary carries no complete block.
+ *
+ * Scanned with `indexOf` rather than `/<refs>([\s\S]*?)<\/refs>/`: the lazy body rescans to
+ * the end of the summary for every opener, so a summary full of unclosed `<refs>` is quadratic
+ * in its length (16k openers took ~250 ms).
+ */
+function refsBlock(summary: string): string | undefined {
+	let from = 0;
+	for (;;) {
+		const open = summary.indexOf("<refs>", from);
+		if (open < 0) return undefined;
+		const start = open + "<refs>".length;
+		const close = summary.indexOf("</refs>", start);
+		if (close >= 0) return summary.slice(start, close);
+		// An opener with no closing tag: the regex would retry the match at the next opener.
+		from = start;
+	}
+}
 
 /** Tag index to the entry ids it cites. */
 export type SummaryRefs = Map<number, string[]>;
+
+/**
+ * One `<refs>` bullet: `- [r3] id-a id-b`. The index and the rest are split by hand, since
+ * `/^\s*[-*]\s*\[r(\d+)\]\s*(.*)$/` backtracks over the whitespace runs when the line ends in
+ * `\r` (split on `\n` keeps it) or never reaches the tag.
+ */
+function parseRefBullet(line: string): { index: string; rest: string } | undefined {
+	let cursor = skipSpaces(line, 0);
+	const marker = line[cursor];
+	if (marker !== "-" && marker !== "*") return undefined;
+	cursor = skipSpaces(line, cursor + 1);
+	if (!line.startsWith("[r", cursor)) return undefined;
+	const digitsStart = cursor + 2;
+	let digitsEnd = digitsStart;
+	while (digitsEnd < line.length && line[digitsEnd] >= "0" && line[digitsEnd] <= "9") digitsEnd++;
+	if (digitsEnd === digitsStart || line[digitsEnd] !== "]") return undefined;
+	return { index: line.slice(digitsStart, digitsEnd), rest: line.slice(skipSpaces(line, digitsEnd + 1)) };
+}
+
+/** Index of the first character at or after `from` that is not ASCII whitespace. */
+function skipSpaces(text: string, from: number): number {
+	let index = from;
+	while (index < text.length && /\s/.test(text[index] ?? "")) index++;
+	return index;
+}
+
+/**
+ * Drop wrapping punctuation from one cited entry id: `/^[`"'([{]+|[`"'\])}.,;:]+$/g` in a single
+ * pass, because the two anchored `+` runs backtrack from every split point of a long run.
+ */
+function trimTokenPunctuation(token: string): string {
+	const leading = /[`"'([{]/;
+	const trailing = /[`"'\])}.,;:]/;
+	let start = 0;
+	while (start < token.length && leading.test(token[start] ?? "")) start++;
+	let end = token.length;
+	while (end > start && trailing.test(token[end - 1] ?? "")) end--;
+	return token.slice(start, end);
+}
 
 /**
  * Read the `<refs>` block: one bullet per tag index, listing the entry ids it stands for.
@@ -29,17 +86,20 @@ export type SummaryRefs = Map<number, string[]>;
  */
 export function parseSummaryRefs(summary: string): SummaryRefs {
 	const byIndex: SummaryRefs = new Map();
-	const block = REFS_BLOCK.exec(summary);
-	if (!block) return byIndex;
+	const block = refsBlock(summary);
+	if (block === undefined) return byIndex;
 
-	for (const line of block[1].split("\n")) {
-		const bullet = /^\s*[-*]\s*\[r(\d+)\]\s*(.*)$/.exec(line);
+	for (const rawLine of block.split("\n")) {
+		// A CRLF summary keeps the `\r` after `split("\n")`, which rejected the whole line:
+		// `.` and `$` never meet across it. Strip it so Windows-style summaries resolve too.
+		const line = rawLine.trimEnd();
+		const bullet = parseRefBullet(line);
 		if (!bullet) continue;
-		const index = Number.parseInt(bullet[1], 10);
+		const index = Number.parseInt(bullet.index, 10);
 		if (!Number.isSafeInteger(index)) continue;
-		const entryIds = bullet[2]
+		const entryIds = bullet.rest
 			.split(/[\s,]+/)
-			.map((token) => token.trim().replace(/^[`"'([{]+|[`"'\])}.,;:]+$/g, ""))
+			.map((token) => trimTokenPunctuation(token))
 			.filter((token) => token.length > 0);
 		byIndex.set(index, entryIds);
 	}
@@ -48,7 +108,8 @@ export function parseSummaryRefs(summary: string): SummaryRefs {
 
 /** Tag indexes a summary cites in its body, ignoring the `<refs>` block that defines them. */
 export function citedRefIndexes(summary: string): number[] {
-	const body = summary.replace(REFS_BLOCK, "");
+	const block = refsBlock(summary);
+	const body = block === undefined ? summary : summary.replace(`<refs>${block}</refs>`, "");
 	const seen = new Set<number>();
 	const indexes: number[] = [];
 	for (const match of body.matchAll(REF_PATTERN)) {

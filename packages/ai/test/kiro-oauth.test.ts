@@ -137,7 +137,13 @@ describe("Kiro OAuth device flow", () => {
 			await vi.advanceTimersByTimeAsync(1000);
 			const credential = await loginPromise;
 			expect(credential.region).toBe("eu-central-1");
-			expect(urls.every((url) => url.startsWith("https://prod.eu-central-1.auth.desktop.kiro.dev"))).toBe(true);
+			// Compare the parsed hostname, not a URL string prefix: a prefix check also accepts
+			// `prod.eu-central-1.auth.desktop.kiro.dev.evil.tld`, so a host boundary regression
+			// would slip through (CodeQL #32).
+			expect(urls.length).toBeGreaterThan(0);
+			for (const url of urls) {
+				expect(new URL(url).hostname).toBe("prod.eu-central-1.auth.desktop.kiro.dev");
+			}
 		} finally {
 			if (previous === undefined) delete process.env.KIRO_REGION;
 			else process.env.KIRO_REGION = previous;

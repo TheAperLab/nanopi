@@ -1208,6 +1208,39 @@ describe("openai-completions tool_choice", () => {
 		}
 	});
 
+	it("does not treat a base URL that only mentions api.openai.com as OpenAI", async () => {
+		// CodeQL #31: `baseUrl.includes("api.openai.com")` matched a path or query, so a proxy
+		// at `https://proxy.example/?to=api.openai.com` got the `developer` role that other
+		// hosts reject.
+		for (const baseUrl of ["https://proxy.example/?to=api.openai.com", "https://api.openai.com.evil.tld/v1"]) {
+			const model = {
+				...localOpenAICompletionsModel,
+				id: "qwen3.8-27b",
+				name: "Qwen3.8 27B",
+				baseUrl,
+				compat: undefined,
+			};
+			let payload: unknown;
+
+			await streamSimple(
+				model,
+				{
+					systemPrompt: "Follow instructions.",
+					messages: [{ role: "user", content: "Hi", timestamp: Date.now() }],
+				},
+				{
+					apiKey: "test",
+					onPayload: (params: unknown) => {
+						payload = params;
+					},
+				},
+			).result();
+
+			const params = payload as { messages?: Array<{ role?: string }> };
+			expect(params.messages?.[0]?.role).toBe("system");
+		}
+	});
+
 	it("keeps developer messages for OpenAI reasoning model instructions", async () => {
 		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-5.5")!;
 		const model = { ...baseModel, api: "openai-completions" } as const;

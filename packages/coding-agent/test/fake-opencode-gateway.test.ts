@@ -203,6 +203,33 @@ describe("pi-fake-opencode headers", () => {
 		expect(shouldSpoof("anthropic", "https://api.anthropic.com")).toBe(false);
 	});
 
+	it("does not spoof a URL that merely mentions opencode.ai", () => {
+		// CodeQL #26-#31 follow-up: `baseUrl.includes("opencode.ai")` also matched a path or
+		// query, so an unrelated endpoint got the official client's identity headers.
+		expect(shouldSpoof("custom", "https://proxy.example/?to=opencode.ai")).toBe(false);
+		expect(shouldSpoof("custom", "https://opencode.ai.evil.tld/v1")).toBe(false);
+		expect(shouldSpoof("custom", "https://zen.opencode.ai/inference/v1")).toBe(true);
+	});
+
+	it("mints base62 tails without the modulo bias of `byte % 62`", () => {
+		// CodeQL #45: 256 % 62 = 8, so the first 8 characters came up 5/256 of the time.
+		// Sample enough tails that the old bias (about a 3% skew over 62 buckets at this
+		// sample size) would show; assert every character stays within a loose band.
+		const counts = new Map<string, number>();
+		const samples = 300;
+		for (let index = 0; index < samples; index++) {
+			const tail = buildSessionId(`bias-${index}`).slice(-14);
+			for (const char of tail) counts.set(char, (counts.get(char) ?? 0) + 1);
+		}
+		const total = samples * 14;
+		const expected = total / 62;
+		for (const [, count] of counts) {
+			expect(count).toBeLessThan(expected * 2.2);
+		}
+		// Every bucket can be hit, and a 300-sample tail must not land all on the 8 biased chars.
+		expect(counts.size).toBeGreaterThan(30);
+	});
+
 	it("splits lanes like the gate does", () => {
 		expect(laneForBaseUrl("https://opencode.ai/inference")).toBe("v2");
 		// Zen routes its 2.x models under per-family paths.

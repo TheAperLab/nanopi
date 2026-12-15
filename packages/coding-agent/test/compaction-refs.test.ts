@@ -29,6 +29,28 @@ describe("summary references", () => {
 		deepStrictEqual(citedRefIndexes("no tags at all"), []);
 	});
 
+	it("parses refs lines and token cleanup in linear time", () => {
+		// CodeQL #47/#48/#49/#50: the refs block, the bullet, and the token cleanup each
+		// backtracked over repeated input. Each of these took hundreds of ms to seconds as
+		// regexes; all three now finish well under the budget.
+		const longBackticks = `a${"`".repeat(32_000)}a`;
+		const summary = `<refs>\n- [r1] ${longBackticks} \`\`entry-2\`\`\n</refs>`;
+		const started = Date.now();
+		const refs = parseSummaryRefs(`${summary}\n${"<refs>".repeat(16_000)}`);
+		strictEqual(refs.get(1)?.length, 2);
+		// A run in the middle of a token is not punctuation to strip; only its edges are.
+		strictEqual(refs.get(1)?.[0], longBackticks);
+		strictEqual(refs.get(1)?.[1], "entry-2");
+		deepStrictEqual(citedRefIndexes(`- [r1] x ${"<refs>".repeat(16_000)}`), [1]);
+		strictEqual(parseSummaryRefs(`<refs>\n- [r1] x${" ".repeat(32_000)}\nx\n</refs>`).get(1)?.[0], "x");
+		strictEqual(Date.now() - started < 1000, true);
+	});
+
+	it("keeps a refs bullet readable when the line ends in a carriage return", () => {
+		// split("\n") keeps the \r, which is what made the old `/^\s*[-*]\s*...$/` backtrack.
+		strictEqual(parseSummaryRefs("<refs>\n- [r1] entry-1\r\n- [r2] entry-2\r\n</refs>").get(1)?.[0], "entry-1");
+	});
+
 	it("treats a (none) block as citing nothing", () => {
 		const summary = "## Goal\n- plain summary\n\n<refs>\n(none)\n</refs>";
 		strictEqual(parseSummaryRefs(summary).size, 0);

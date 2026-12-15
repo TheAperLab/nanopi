@@ -40,6 +40,11 @@ host 只是「provider 字段不对但地址指向该厂商」时的兜底。
 `provider-attribution.ts` 删掉自己的 `matchesHost`，改从 `@nanopi/pi-ai/utils/endpoint`
 取 `matchesHostname`（该子路径已在 `packages/ai/package.json` 的 exports 里）。
 
+本次漏改了两处，后续补上：`isOpenRouterModel` 仍留着 `baseUrl.includes(OPENROUTER_HOST)`，
+`generate-models.ts` 的 14 处与 `openai-completions.ts` 的 `isOpenAI`、
+`pi-fake-opencode` 的 `shouldSpoof` 也未替换，见
+[2026-12-15](2026-12-15-quadratic-regex-fixes.md)。
+
 ## Alternatives considered
 
 - **在 4 个文件里各保留一份 `matchesHost`**：否。issue 里点名的就是这个，

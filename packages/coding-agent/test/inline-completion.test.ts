@@ -71,6 +71,16 @@ describe("prompt and suggestion trimming", () => {
 		expect(trimSuggestion("  const x = 1;\n", "")).toBe("  const x = 1;");
 	});
 
+	it("trims a long whitespace tail from a suggestion in linear time", () => {
+		// CodeQL #57: `/\s+$/u` rescanned the run from every position, so 32k spaces took ~1 s.
+		const started = Date.now();
+		expect(trimSuggestion(`const x = 1;${" ".repeat(32_000)}`, "")).toBe("const x = 1;");
+		expect(trimSuggestion(`const x = 1;${" ".repeat(32_000)}const x = 1;`, "const x = 1;\nrest")).toBe(
+			"const x = 1;",
+		);
+		expect(Date.now() - started).toBeLessThan(1000);
+	});
+
 	it("parses an SSE completion stream and a non-stream body", () => {
 		expect(parseCompletionStream(sse(["foo(", "bar)"]))).toBe("foo(bar)");
 		expect(parseCompletionStream("data: not-json\n\n")).toBe("");

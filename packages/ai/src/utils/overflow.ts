@@ -70,7 +70,30 @@ const OVERFLOW_PATTERNS = [
 	/^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))/i,
 ];
 
-const CEREBRAS_BODYLESS_OVERFLOW_PATTERN = /^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i;
+const CEREBRAS_WHITESPACE = /\s*/y;
+
+function skipCerebrasWhitespace(text: string, index: number): number {
+	CEREBRAS_WHITESPACE.lastIndex = index;
+	CEREBRAS_WHITESPACE.exec(text);
+	return CEREBRAS_WHITESPACE.lastIndex;
+}
+
+/**
+ * Cerebras answers an oversized request with a bodyless 400/413, "400 status code (no body)".
+ *
+ * Scanned by hand rather than `/^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i`: the two
+ * unbounded `\s*` runs each backtrack over the same whitespace when the message never reaches
+ * "(no body)", which is quadratic in the run length (a 32k-space body took ~900 ms to reject).
+ */
+function isCerebrasBodylessOverflow(message: string): boolean {
+	const status = message.slice(0, 3);
+	if (status !== "400" && status !== "413") return false;
+	let index = skipCerebrasWhitespace(message, 3);
+	if (message.slice(index, index + 11).toLowerCase() === "status code") {
+		index = skipCerebrasWhitespace(message, index + 11);
+	}
+	return message.slice(index, index + 9).toLowerCase() === "(no body)";
+}
 
 /**
  * Patterns that indicate non-overflow errors (e.g. rate limiting, server errors).
@@ -154,7 +177,7 @@ export function isContextOverflow(message: AssistantMessage, contextWindow?: num
 			if (OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage!))) {
 				return true;
 			}
-			if (message.provider === "cerebras" && CEREBRAS_BODYLESS_OVERFLOW_PATTERN.test(message.errorMessage)) {
+			if (message.provider === "cerebras" && isCerebrasBodylessOverflow(message.errorMessage)) {
 				return true;
 			}
 		}

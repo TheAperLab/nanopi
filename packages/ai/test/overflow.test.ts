@@ -157,6 +157,20 @@ describe("isContextOverflow", () => {
 		expect(isContextOverflow(createErrorMessage(errorMessage, "opencode-go"), 1000000)).toBe(false);
 	});
 
+	it("handles a long whitespace run in a bodyless Cerebras error without backtracking", () => {
+		// CodeQL #38: the two `\s*` runs each rescanned the same whitespace when the message
+		// never reached "(no body)". 32k spaces + a mismatching tail took ~900 ms as a regex.
+		const errorMessage = `400${" ".repeat(32_000)}x`;
+		const started = Date.now();
+		for (let index = 0; index < 5; index++) {
+			expect(isContextOverflow(createErrorMessage(errorMessage, "cerebras"), 131072)).toBe(false);
+		}
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(
+			isContextOverflow(createErrorMessage(`413${" ".repeat(32_000)}status code\t(no body)`, "cerebras"), 131072),
+		).toBe(true);
+	});
+
 	it("detects OpenCode Go request byte-size limits as overflow", () => {
 		const message = createErrorMessage(
 			'400: {"error":{"message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"},"type":"error"}',
