@@ -46,6 +46,19 @@ describe("PermissionCard", () => {
 		expect(html).toContain("文件还没有改动");
 	});
 
+	it("names the approve button in the hint rather than a button the card does not have", () => {
+		const html = renderToStaticMarkup(createElement(PermissionCard, { pending: pending(change), onAnswer: () => {} }));
+		// The card with a diff has "批准更改", not "只允许这一次".
+		expect(html).toContain("批准更改");
+		expect(html).not.toContain("只允许这一次");
+
+		const explaining = renderToStaticMarkup(
+			createElement(PermissionCard, { pending: { ...pending(change), explaining: true }, onAnswer: () => {} }),
+		);
+		expect(explaining).toContain("批准更改");
+		expect(explaining).not.toContain("只允许这一次");
+	});
+
 	it("marks a created file and a cut patch", () => {
 		const html = renderToStaticMarkup(
 			createElement(PermissionCard, {

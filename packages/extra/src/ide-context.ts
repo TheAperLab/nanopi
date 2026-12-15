@@ -10,7 +10,7 @@
  */
 
 export interface IdeContextSnapshot {
-	/** Workspace-relative paths of the files open in the editor, most recent first. */
+	/** Workspace-relative paths of the files open in the editor, active file first, then editor tab order. */
 	files: string[];
 	/** The file the editor is showing, when it is one of `files`. */
 	active?: string;
@@ -42,7 +42,7 @@ export function normalizeIdeContext(value: unknown): IdeContextSnapshot | undefi
 
 /** The prompt paragraph for one snapshot. */
 export function formatIdeContext(snapshot: IdeContextSnapshot): string {
-	const lines = ["Files the user has open in their editor, most recent first:"];
+	const lines = ["Files the user has open in their editor, active file first, then editor tab order:"];
 	for (const file of snapshot.files) lines.push(file === snapshot.active ? `- ${file} (active)` : `- ${file}`);
 	return lines.join("\n");
 }

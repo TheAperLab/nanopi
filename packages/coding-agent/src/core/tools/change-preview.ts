@@ -75,16 +75,25 @@ function boundedPatch(path: string, before: string, after: string): string | und
 	return generateBoundedUnifiedPatch(path, before, after, MAX_PREVIEW_EDIT_DISTANCE);
 }
 
-function finish(path: string, patch: string, created: boolean): ChangePreview {
+/**
+ * The card's preview, or undefined when the patch carries no change at all: a
+ * `write` of the file's current content diffs to just the two file headers, and
+ * a card showing that empty box would hide the arguments behind nothing to review.
+ * The `edit` path already lands here, the matcher throws "No changes made".
+ */
+function finish(path: string, patch: string, created: boolean): ChangePreview | undefined {
 	const truncated = patch.length > MAX_PREVIEW_PATCH_CHARS;
 	const shown = truncated ? patch.slice(0, MAX_PREVIEW_PATCH_CHARS) : patch;
-	return { path, patch: shown, ...countChanges(shown), created, truncated };
+	const counts = countChanges(shown);
+	if (counts.additions + counts.deletions === 0) return undefined;
+	return { path, patch: shown, ...counts, created, truncated };
 }
 
 /**
  * The diff a call would make, or undefined when there is nothing to preview: a
  * tool that does not change a single file, arguments that do not parse, a file
- * the matcher cannot resolve (the tool reports that error itself), or a diff past
+ * the matcher cannot resolve (the tool reports that error itself), a change that
+ * is a no-op (`write` of the content already on disk), or a diff past
  * `MAX_PREVIEW_FILE_BYTES` / `MAX_PREVIEW_EDIT_DISTANCE`, where the card shows the
  * arguments instead.
  */

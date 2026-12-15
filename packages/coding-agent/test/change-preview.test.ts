@@ -53,6 +53,15 @@ describe("previewFileChange", () => {
 		expect(preview?.patch).toContain("-two");
 	});
 
+	it("gives no preview when a write would leave the file exactly as it is", async () => {
+		const cwd = await workdir();
+		expect(previewFileChange("write", { path: "a.txt", content: "one\ntwo\nthree\n" }, cwd)).toBeUndefined();
+		// The edit path already refuses a no-op through the matcher; both sides agree.
+		expect(
+			previewFileChange("edit", { path: "a.txt", edits: [{ oldText: "two", newText: "two" }] }, cwd),
+		).toBeUndefined();
+	});
+
 	it("gives no preview when the edit would not match the file", async () => {
 		const cwd = await workdir();
 		expect(

@@ -94,9 +94,11 @@ export function PermissionCard({
 						) : null}
 						<p className="mt-2 text-caption leading-5 text-muted-foreground">
 							{pending.explaining
-								? t("解释如下，读完后在这里决定：只允许这一次、本次会话允许，或拒绝。")
+								? change
+									? t("解释如下，读完后在这里决定：批准更改、本次会话允许，或拒绝。")
+									: t("解释如下，读完后在这里决定：只允许这一次、本次会话允许，或拒绝。")
 								: change
-									? t("文件还没有改动：批准后才写入。拒绝和只允许这一次都只针对这一次调用。")
+									? t("文件还没有改动：批准后才写入。拒绝和批准更改都只针对这一次调用。")
 									: t("拒绝和只允许这一次都只针对这一次调用；本次会话允许会记住这个工具；让 AI 决定则由模型裁决这一类调用。")}
 						</p>
 						<div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">

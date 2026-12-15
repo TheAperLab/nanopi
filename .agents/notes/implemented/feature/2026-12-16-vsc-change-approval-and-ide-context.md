@@ -48,8 +48,11 @@ dropped when the card settles.
 A call whose `oldText` no longer matches, or whose arguments do not parse, gets
 no `change` at all and the card falls back to the arguments; the tool itself is
 where the matching error is reported, and a diff the matcher would refuse to
-apply is worse than no diff. The preview is cut at `MAX_PREVIEW_PATCH_CHARS` and
-says so; the count still reflects the shown part. Two bounds keep the preview from
+apply is worse than no diff. The same goes for a diff with no changed lines: a
+`write` of the content already on disk diffs to the two file headers alone, and
+an empty box labelled "Approve change" hides the arguments behind nothing to
+review. Zero additions and deletions is treated as no preview on both paths. The preview
+is cut at `MAX_PREVIEW_PATCH_CHARS` and says so; the count still reflects the shown part. Two bounds keep the preview from
 stalling the daemon's single event loop, which it shares with SSE and the terminal
 WebSocket:
 

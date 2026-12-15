@@ -37,7 +37,7 @@ describe("ide context snapshot", () => {
 	test("renders the list with the active file marked", () => {
 		const text = formatIdeContext({ files: ["src/a.ts", "src/b.ts"], active: "src/b.ts" });
 		expect(text.split("\n")).toEqual([
-			"Files the user has open in their editor, most recent first:",
+			"Files the user has open in their editor, active file first, then editor tab order:",
 			"- src/a.ts",
 			"- src/b.ts (active)",
 		]);
