@@ -17,7 +17,7 @@ import type { ModelRuntime } from "./model-runtime.ts";
 export const MAX_PREFIX_CHARS = 6_000;
 export const MAX_SUFFIX_CHARS = 1_500;
 
-/** How the completion source is chosen; `auto` and `github-copilot` are not chat providers. */
+/** How the completion source is chosen; `auto` and `github-copilot` are not provider ids. */
 export type CompletionSourceSetting = string | undefined;
 
 export interface CompletionRequest {
@@ -25,21 +25,22 @@ export interface CompletionRequest {
 	prefix: string;
 	/** Text after the cursor. */
 	suffix: string;
+	/** Path the editor knows the file by; relative, so no absolute path leaves the machine. */
+	filename?: string;
+	/** Language id of the file (VS Code's `languageId`); providers that want one map it themselves. */
+	language?: string;
 	maxTokens?: number;
 	signal?: AbortSignal;
 }
 
 export interface CompletionResult {
 	text: string;
-	/** `github-copilot` or `<provider>/<modelId>`. */
+	/** The source that answered: `github-copilot`, `kiro`, `deepseek/<model>` or `<provider>/<modelId>`. */
 	source: string;
 }
 
 export interface CompletionDeps {
-	modelRuntime: Pick<
-		ModelRuntime,
-		"getModel" | "getAuth" | "completeSimple" | "listCredentials" | "getAvailableSnapshot" | "getModels"
-	>;
+	modelRuntime: Pick<ModelRuntime, "getModel" | "getAuth" | "listCredentials" | "getAvailableSnapshot" | "getModels">;
 	/** `completion.model` and friends from settings.json. */
 	settings: { model?: CompletionSourceSetting; baseUrl?: string; maxTokens?: number; temperature?: number };
 	fetch?: typeof globalThis.fetch;
@@ -69,16 +70,16 @@ export function trimSuggestion(text: string, _suffix: string): string {
 	return text;
 }
 
-/** One chat turn asking for the text between the two halves of the file. */
-export function buildChatPrompt(_prefix: string, _suffix: string): string {
-	return "";
-}
-
 /** Test hook: forget the cached GitHub token and Copilot sessions. */
 export function resetCompletionCaches(): void {}
 
 /** Append every `choices[0].text` delta of an OpenAI-style completions stream. */
 export function parseCompletionStream(_body: string): string {
+	return "";
+}
+
+/** `{ completions: [{ content }] }` or `{ predictions: [{ completion: { content } }] }`. */
+export function parseCodeWhispererCompletion(_raw: string): string {
 	return "";
 }
 

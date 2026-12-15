@@ -82,6 +82,12 @@ describe("validateComponentStubExports", () => {
 		validateComponentStubExports(fixture());
 	});
 
+	it("keeps the checked-in coding-agent stubs in step with their modules", () => {
+		// A pr that adds an export to a component module has to mirror it in the
+		// stub beside it; without this the drift only surfaces in the bundle build.
+		validateComponentStubExports(join(import.meta.dirname, "..", "packages", "coding-agent"));
+	});
+
 	it("rejects a stub that dropped an export", () => {
 		throws(
 			() => validateComponentStubExports(fixture({ stubSource: "export const other = 1;\n" })),

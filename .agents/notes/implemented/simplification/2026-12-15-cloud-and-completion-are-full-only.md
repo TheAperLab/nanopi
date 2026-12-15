@@ -53,8 +53,9 @@ Both are read the way `export-markdown` and `jiti-modules` are:
 - `cloud-command-disabled.ts` throws "cloud chat is not included in this
   build"; `inline-completion-disabled.ts` throws "inline completion is not
   included in this build". Only `trimPrompt` keeps its real body (it is pure);
-  `trimSuggestion` returns its input, `buildChatPrompt` and
-  `parseCompletionStream` return the empty string, and `completeInline` answers.
+  `trimSuggestion` returns its input, `parseCompletionStream` and
+  `parseCodeWhispererCompletion` return the empty string, and `completeInline`
+  answers.
 - `main.ts` checks `isBuildComponentEnabled("cloud")` before it dispatches the
   `cloud` subcommand and before it accepts `auth login --cloud`. Both then
   print the component error and exit 1, like the `webui` subcommand does; a
@@ -109,9 +110,12 @@ every component enabled.
   signature change in a real module still compiles against a stale stub, because
   the importers read their types from the real module (the alias only swaps the
   file the bundle links) and nothing type-checks a stub against its module. The
-  stub bodies for the helper exports (`trimSuggestion`, `buildChatPrompt`,
-  `parseCompletionStream`) are placeholders, so a trimmed build answers those
-  differently.
+  stub bodies for the helper exports (`trimSuggestion`, `parseCompletionStream`,
+  `parseCodeWhispererCompletion`) are placeholders, so a trimmed build answers
+  those differently. `scripts/build-components.test.mjs` runs the check against
+  the checked-in stubs too: main added `parseCodeWhispererCompletion` to
+  `inline-completion.ts` after this branch forked, and nothing before the
+  bundle build noticed the stub had fallen behind.
 - Verification: `scripts/buildconfig.test.mjs` pins the flavor matrix,
   `scripts/build-components.test.mjs` that the aliasing picks the stand-ins,
   and `packages/coding-agent/test/full-only-components.test.ts` the `main.ts`
