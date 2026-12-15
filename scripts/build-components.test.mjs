@@ -11,7 +11,7 @@ import {
 	validateComponentStubExports,
 } from "./build-components.mjs";
 
-let tempDirs = [];
+const tempDirs = [];
 
 function tempDir() {
 	const dir = mkdtempSync(join(tmpdir(), "nanopi-component-stubs-test-"));
@@ -22,17 +22,23 @@ function tempDir() {
 const JITI_LOADER_EXPORTS = "export function loadDiskModules(): Promise<void> {\n\treturn Promise.resolve();\n}\n";
 
 /** A coding-agent source + dist pair with each component module and its stand-in. */
-function fixture({ stubSource = 'export function highlight(code: string): string { return code; }\n' } = {}) {
+function fixture({ stubSource = "export function highlight(code: string): string { return code; }\n" } = {}) {
 	const dir = tempDir();
 	mkdirSync(join(dir, "src/utils"), { recursive: true });
 	mkdirSync(join(dir, "dist/utils"), { recursive: true });
 	mkdirSync(join(dir, "dist/modes/interactive/theme"), { recursive: true });
-	writeFileSync(join(dir, "src/utils/syntax-highlight.ts"), "export function highlight(code: string): string { return code; }\n");
+	writeFileSync(
+		join(dir, "src/utils/syntax-highlight.ts"),
+		"export function highlight(code: string): string { return code; }\n",
+	);
 	writeFileSync(join(dir, "src/utils/syntax-highlight-disabled.ts"), stubSource);
 	writeFileSync(join(dir, "dist/utils/syntax-highlight.ts"), "export function highlight(code) { return code; }\n");
 	writeFileSync(join(dir, "dist/utils/syntax-highlight.js"), "export function highlight(code) { return code; }\n");
 	writeFileSync(join(dir, "dist/utils/syntax-highlight-disabled.ts"), stubSource);
-	writeFileSync(join(dir, "dist/utils/syntax-highlight-disabled.js"), "export function highlight(code) { return code; }\n");
+	writeFileSync(
+		join(dir, "dist/utils/syntax-highlight-disabled.js"),
+		"export function highlight(code) { return code; }\n",
+	);
 	writeFileSync(join(dir, "dist/modes/interactive/theme/theme.js"), "");
 	// Every component module needs a module + stub pair in the fixture.
 	mkdirSync(join(dir, "src/core/modules"), { recursive: true });
@@ -44,6 +50,20 @@ function fixture({ stubSource = 'export function highlight(code: string): string
 		writeFileSync(join(dir, "src/core", component, "index.ts"), source);
 		writeFileSync(join(dir, "src/core", component, "index-disabled.ts"), source);
 	}
+	// The two components an importer reaches by file, not by folder.
+	mkdirSync(join(dir, "src/cli"), { recursive: true });
+	mkdirSync(join(dir, "dist/cli"), { recursive: true });
+	mkdirSync(join(dir, "dist/core"), { recursive: true });
+	const cloudSource = "export async function runCloudCommand(): Promise<void> {}\n";
+	writeFileSync(join(dir, "src/cli/cloud-command.ts"), cloudSource);
+	writeFileSync(join(dir, "src/cli/cloud-command-disabled.ts"), cloudSource);
+	writeFileSync(join(dir, "dist/cli/cloud-command.js"), cloudSource);
+	writeFileSync(join(dir, "dist/cli/cloud-command-disabled.js"), cloudSource);
+	const completionSource = "export async function completeInline(): Promise<void> {}\n";
+	writeFileSync(join(dir, "src/core/inline-completion.ts"), completionSource);
+	writeFileSync(join(dir, "src/core/inline-completion-disabled.ts"), completionSource);
+	writeFileSync(join(dir, "dist/core/inline-completion.js"), completionSource);
+	writeFileSync(join(dir, "dist/core/inline-completion-disabled.js"), completionSource);
 	return dir;
 }
 
@@ -62,8 +82,17 @@ describe("validateComponentStubExports", () => {
 		validateComponentStubExports(fixture());
 	});
 
+	it("keeps the checked-in coding-agent stubs in step with their modules", () => {
+		// A pr that adds an export to a component module has to mirror it in the
+		// stub beside it; without this the drift only surfaces in the bundle build.
+		validateComponentStubExports(join(import.meta.dirname, "..", "packages", "coding-agent"));
+	});
+
 	it("rejects a stub that dropped an export", () => {
-		throws(() => validateComponentStubExports(fixture({ stubSource: "export const other = 1;\n" })), /missing exports/);
+		throws(
+			() => validateComponentStubExports(fixture({ stubSource: "export const other = 1;\n" })),
+			/missing exports/,
+		);
 	});
 });
 
@@ -107,6 +136,28 @@ describe("createComponentStubPlugin", () => {
 		});
 		strictEqual(resolveWith(plugin, { path: "highlight.js/lib/core", resolveDir: "/repo" }), undefined);
 	});
+
+	// Issue #1120: the cloud chat and editor inline completion are full-flavor
+	// features. A flavor that drops them has to lose the modules, because
+	// `main.ts` and the webui server import both statically and the cloud half
+	// drags the GitHub relay, the OpenAI cloud gRPC client, and the GitHub
+	// credential readers in with it.
+	it("swaps out the cloud command and the completion source when the flavor drops them", () => {
+		const dir = fixture();
+		const { plugin, disabledModules } = createComponentStubPlugin({
+			components: { cloud: false, "inline-completion": false },
+			codingAgentDir: dir,
+		});
+		strictEqual(disabledModules.length, 2);
+		strictEqual(
+			resolveWith(plugin, { path: "./cloud-command.js", resolveDir: join(dir, "dist/cli") })?.path,
+			join(dir, "dist/cli/cloud-command-disabled.js"),
+		);
+		strictEqual(
+			resolveWith(plugin, { path: "./inline-completion.js", resolveDir: join(dir, "dist/core") })?.path,
+			join(dir, "dist/core/inline-completion-disabled.js"),
+		);
+	});
 });
 
 describe("resolveComponentSwitches", () => {
@@ -141,8 +192,6 @@ describe("createLazyImportDropPlugin", () => {
 		strictEqual(resolvePath(plugin, "some-other-package"), undefined);
 	});
 });
-
-
 
 describe("createGrammarDropPlugin", () => {
 	function resolvePath(plugin, path) {

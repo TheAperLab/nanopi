@@ -24,6 +24,7 @@
 
 ### Changed
 
+- `nanopi cloud` and editor inline completion (`POST /completions`) are `full`-flavor features (issue [#1120](https://cnb.cool/shinytale/agent/nanopi/-/issues/1120)). The `cloud` and `inline-completion` build components are off in `base` and `minimal`: the cloud chat, its GitHub relay and OpenAI cloud gRPC client, and the GitHub credential readers go with them, `nanopi cloud` and `nanopi auth login --provider openai --cloud` answer "not included in this build", and the webui completion route answers with the same error instead of an empty suggestion. `full` is unchanged.
 - Terminal input uses a blue `>` for chat, a red `>` for shell commands, and a yellow `>` for Plan mode.
 - `/review` and `/simplify` now name their difference in the command description: `/review` is a read-only defect reviewer, `/simplify` edits the changed lines. `/simplify` leaves defect auditing to `/review` and reports what it noticed in its summary ([#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Cloud tool calls use the same tool rows and output expansion shortcut as local interactive sessions.

@@ -75,6 +75,8 @@ Need a PDF? Export HTML, open the file in a browser, and print it. The print sty
 
 A `minimal` build carries neither format and drops `/export`; `base` carries Markdown and HTML.
 
+Two features ride only in `full`: the cloud chat (`nanopi cloud`, `auth login --provider openai --cloud`) and the editor inline completion the webui serves at `POST /completions`. `base` and `minimal` drop the `cloud` and `inline-completion` build components and answer "not included in this build".
+
 ## Share your OSS coding agent sessions
 
 If you use nanopi for open source work, please share your coding agent sessions.
