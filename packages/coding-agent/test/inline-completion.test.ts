@@ -286,10 +286,12 @@ describe("completeInline", () => {
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	// PR #1113 review: `getCompletionSettings()` fills `model` in with
-	// "github-copilot", so the default source reached this branch as a truthy
-	// model name and reported "model not available" to users with no GitHub
-	// sign-in, hiding the actionable "No GitHub sign-in…" message.
+	// PR #1113 review: covers only the explicit `github-copilot` source. The
+	// default is `auto`, which falls back to the OAuth providers and reports
+	// "No OAuth sign-in for inline completion…" when none is signed in (see the
+	// api_key-only case below); `getCompletionSettings()` filling the default in
+	// is why the message has to be picked by source kind instead of by whether
+	// the setting is truthy.
 	it("reports the missing GitHub sign-in for the explicit Copilot source, not a missing model", async () => {
 		delete process.env.GH_TOKEN;
 		vi.stubEnv("GH_TOKEN", "");

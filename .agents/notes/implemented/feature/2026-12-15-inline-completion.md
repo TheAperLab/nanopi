@@ -103,11 +103,22 @@ Failure shape: `POST /completions` always answers 200 with `{ text }`, and
 calls a provider on every pause in typing; a non-2xx or a thrown error would
 surface as a notification per keystroke. The extension logs the reason to a
 "NanoPi" output channel instead. The message names the missing piece and is
-chosen by the source kind, not by whether the setting is truthy: no GitHub
-sign-in when `completion.model` is unset or `github-copilot`, `Completion model
-"…" is not available` otherwise. `getCompletionSettings()` always fills the
-default in, so testing the setting alone reported a missing model to everyone
-without a GitHub sign-in.
+chosen by the source kind, not by whether the setting is truthy (the default is
+`auto`, and `getCompletionSettings()` always fills it in):
+
+- `github-copilot`: no GitHub token resolves → `No GitHub sign-in for GitHub
+  Copilot completions.`
+- `auto` (the default, and what an unset `completion.model` resolves to): the
+  Copilot step is skipped when it has no token, then every OAuth provider is
+  tried. Nothing signed in → `No OAuth sign-in for inline completion…`; sources
+  that exist but all fail → `Inline completion failed: …` with per-source
+  reasons.
+- `<provider>/<modelId>`: the model is not in the catalog → `Completion model
+  "…" is not available`.
+- `""`: `Inline completion is disabled (completion.model is empty)`.
+
+Testing the setting for truthiness alone reported a missing model to everyone on
+the default path, hiding the actionable message.
 
 Prompt trimming runs twice from the same numbers: the extension caps the
 document around the cursor (6000 prefix / 1500 suffix chars) and the server
