@@ -48,8 +48,11 @@ Both are read the way `export-markdown` and `jiti-modules` are:
   names of their modules (`validateComponentStubExports` compares the two name
   sets and fails the build when the stub is missing one), so the importers
   compile and link unchanged, and the real module — and the cloud credential
-  readers behind it — stays out of the bundle. Signatures are not compared:
-  they are copied by hand and a change in the real module has to be mirrored.
+  readers behind it — stays out of the bundle. Signatures are the other half:
+  `packages/coding-agent/test/component-stub-types.test.ts` asserts
+  `Same<typeof stub, typeof module>` per stub and `Same<StubType, ModuleType>`
+  per redeclared type, so a signature change on either side fails `tsc --noEmit`
+  under `pnpm run check` instead of a `base` / `minimal` bundle at run time.
 - `cloud-command-disabled.ts` throws "cloud chat is not included in this
   build"; `inline-completion-disabled.ts` throws "inline completion is not
   included in this build". Only `trimPrompt` keeps its real body (it is pure);
@@ -104,20 +107,26 @@ every component enabled.
 - A new module that a trimmed flavor should drop needs both a component entry
   and a stub: `validateComponentStubExports` catches a stub that loses an
   export, but not a component that a flavor's map forgets.
-- The stubs are hand-written copies of their modules' export names, and only
-  those names are checked: `validateComponentStubExports` scans both files with
-  a regex for `export` declarations, not with the TypeScript compiler. A
-  signature change in a real module still compiles against a stale stub, because
-  the importers read their types from the real module (the alias only swaps the
-  file the bundle links) and nothing type-checks a stub against its module. The
-  stub bodies for the helper exports (`trimSuggestion`, `parseCompletionStream`,
-  `parseCodeWhispererCompletion`) are placeholders, so a trimmed build answers
-  those differently. `scripts/build-components.test.mjs` runs the check against
-  the checked-in stubs too: main added `parseCodeWhispererCompletion` to
-  `inline-completion.ts` after this branch forked, and nothing before the
-  bundle build noticed the stub had fallen behind.
+- The stubs are hand-written copies of their modules, guarded by two checks that
+  do not overlap. `validateComponentStubExports` scans both files with a regex
+  for `export` declarations and fails any build when a stub has lost an export
+  name; `scripts/build-components.test.mjs` runs it against the checked-in stubs,
+  so a name added to a module fails the test run too (main added
+  `parseCodeWhispererCompletion` to `inline-completion.ts` after this branch
+  forked, and nothing before the bundle build noticed). It compares names, not
+  types. `packages/coding-agent/test/component-stub-types.test.ts` covers the
+  types with mutual `Same<A, B>` assertions (value exports via `typeof`, the four
+  redeclared completion types one by one) under `pnpm run check`. Neither guard
+  reaches the stub bodies, and the hole is not specific to these two components:
+  `syntax-highlight`, `jiti-loader`, and `export-markdown` have the same
+  hand-written stubs and no type assertion. The bodies for the helper exports
+  (`trimSuggestion`, `parseCompletionStream`, `parseCodeWhispererCompletion`)
+  are placeholders, so a trimmed build answers those differently.
 - Verification: `scripts/buildconfig.test.mjs` pins the flavor matrix,
-  `scripts/build-components.test.mjs` that the aliasing picks the stand-ins,
-  and `packages/coding-agent/test/full-only-components.test.ts` the `main.ts`
-  gates and the stub errors. Building `base` and checking the artifact for the
-  cloud and completion strings is the end-to-end check.
+  `scripts/build-components.test.mjs` that the aliasing picks the stand-ins and
+  the checked-in stubs still export every module name,
+  `packages/coding-agent/test/component-stub-types.test.ts` that the stand-ins
+  type-check against their modules, and
+  `packages/coding-agent/test/full-only-components.test.ts` the `main.ts` gates
+  and the stub errors. Building `base` and checking the artifact for the cloud
+  and completion strings is the end-to-end check.
