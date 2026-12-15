@@ -70,9 +70,25 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 					},
 				},
 			})
-			.mockResolvedValueOnce({
+			.mockResolvedValue({
 				snapshot: {
-					state: { agents: [{ provider: "copilot", models: [{ id: "test-model", name: "Host model" }] }] },
+					state: {
+						agents: [
+							{
+								provider: "copilot",
+								models: [
+									{
+										id: "test-model",
+										name: "Host model",
+										maxContextWindow: 200_000,
+										maxPromptTokens: 180_000,
+									},
+									{ id: "prompt-only", name: "Prompt only", maxPromptTokens: 64_000 },
+									{ id: "unbounded", name: "Unbounded" },
+								],
+							},
+						],
+					},
 				},
 			}),
 		onAction: undefined as ((envelope: JsonObject) => void) | undefined,
@@ -101,8 +117,21 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 	);
 	try {
 		expect(chat.supportsShell).toBe(true);
-		await expect(chat.listModels(github, signal)).resolves.toEqual([{ id: "test-model", name: "Host model" }]);
+		await expect(chat.listModels(github, signal)).resolves.toEqual([
+			{ id: "test-model", name: "Host model", maxContextWindow: 200_000, maxPromptTokens: 180_000 },
+			{ id: "prompt-only", name: "Prompt only", maxPromptTokens: 64_000 },
+			{ id: "unbounded", name: "Unbounded" },
+		]);
 		expect(catalog).not.toHaveBeenCalled();
+		// The model catalog is the only source of window limits for /context, so the
+		// root-state field names have to be pinned here; a model that advertises only
+		// the prompt allowance still reports one, and one that advertises neither is left out.
+		await expect(chat.modelLimits(signal)).resolves.toEqual(
+			new Map([
+				["test-model", { maxContextWindow: 200_000, maxPromptTokens: 180_000 }],
+				["prompt-only", { maxPromptTokens: 64_000 }],
+			]),
+		);
 		expect(chat.turns.get("previous")).toMatchObject({
 			stopReason: "error",
 			errorMessage: '[query] Execution failed: Model "hidden-model" is not available.',

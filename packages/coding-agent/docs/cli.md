@@ -81,7 +81,7 @@ Copilot tool calls appear in the transcript as they run. Use the configured tool
 
 `/context` shows the latest turn's prompt tokens against the model's context window. The prompt is the uncached input plus the cache-read tokens, since the host reports cache hits apart from input and both occupy the window. The numbers come from the host's per-turn token usage and the model catalog, so the system prompt, instructions, skills, and tool definitions stay unattributed: that breakdown exists only in local sessions.
 
-`/init` and `/review` are the cloud agent's own commands. nanopi sends them to the cloud chat unchanged instead of running the local versions, so the sandbox's AGENTS.md generation and review behavior follows the hosted agent.
+`/init` and `/review` are the cloud agent's own commands. nanopi sends them to the cloud chat unchanged, so the sandbox's AGENTS.md generation and review behavior follows the hosted agent; both are offered in completion.
 
 Credentials are tried in this order:
 

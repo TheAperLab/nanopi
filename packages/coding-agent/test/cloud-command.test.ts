@@ -274,6 +274,17 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("\x1b");
 		expect(chat.cancel).not.toHaveBeenCalled();
 		terminal.sendInput("\x03");
+		// `/init` and `/review` are the hosted agent's commands; they are listed in
+		// completion so the user can find them.
+		for (const [typed, description] of [
+			["/ini", "Generate an AGENTS.md guide in the cloud sandbox"],
+			["/rev", "Ask the cloud agent to review the workspace changes"],
+		] as const) {
+			terminal.sendInput(typed);
+			await vi.waitFor(async () => expect(await screen()).toContain(description));
+			terminal.sendInput("\x1b");
+			terminal.sendInput("\x03");
+		}
 		terminal.sendInput("/usage");
 		terminal.sendInput("\r");
 		await vi.waitFor(async () => {
@@ -409,12 +420,14 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("new session prompt");
 		terminal.sendInput("\r");
 		expect(resumed.send).toHaveBeenCalledExactlyOnceWith("new session prompt", "auto");
+		// `/init` already reached chat.send before this change; `/review` used to be
+		// rejected as local-only. Both keep their arguments and reach the host verbatim.
 		terminal.sendInput("/init keep the CI notes");
 		terminal.sendInput("\r");
 		expect(resumed.send).toHaveBeenLastCalledWith("/init keep the CI notes", "auto");
-		terminal.sendInput("/review");
+		terminal.sendInput("/review focus on the CLI changes");
 		terminal.sendInput("\r");
-		expect(resumed.send).toHaveBeenLastCalledWith("/review", "auto");
+		expect(resumed.send).toHaveBeenLastCalledWith("/review focus on the CLI changes", "auto");
 		terminal.sendInput("/exit");
 		terminal.sendInput("\r");
 		await command;
