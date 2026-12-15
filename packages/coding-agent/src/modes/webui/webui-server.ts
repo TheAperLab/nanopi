@@ -362,6 +362,18 @@ export function parseTokenTtl(value: string | undefined): number | undefined {
 	return Number.isSafeInteger(ms) && ms <= MAX_TOKEN_TTL_MS ? ms : undefined;
 }
 
+/**
+ * Parse `-p/--port` for `nanopi webui`. `0` asks the OS for a free port and is
+ * valid: an embedding host (the VS Code panel) starts the child with `-p 0` and
+ * reads the real port from the `Open:` banner, so two panels never race for
+ * the fixed default.
+ */
+export function parseWebuiPort(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	const port = Number.parseInt(value, 10);
+	return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : undefined;
+}
+
 /** Whether a token issued at `issuedAt` is still usable at `now`; no TTL never expires. */
 export function tokenWithinTtl(now: number, issuedAt: number, ttlMs: number | undefined): boolean {
 	return ttlMs === undefined || now - issuedAt < ttlMs;

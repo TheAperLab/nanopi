@@ -3,6 +3,7 @@ import {
 	bearerTokenMatches,
 	describeProviderError,
 	parseTokenTtl,
+	parseWebuiPort,
 	reasoningEffortOf,
 	scheduleTokenExpiryLog,
 	tokenWithinTtl,
@@ -57,6 +58,25 @@ describe("webui token TTL", () => {
 		expect(tokenWithinTtl(issuedAt + 29_999, issuedAt, 30_000)).toBe(true);
 		expect(tokenWithinTtl(issuedAt + 30_000, issuedAt, 30_000)).toBe(false);
 		expect(tokenWithinTtl(issuedAt + 10 * 86_400_000, issuedAt, undefined)).toBe(true);
+	});
+});
+
+describe("webui port parsing", () => {
+	// Issue #1105: the VS Code panel starts `nanopi webui -p 0` and reads the
+	// real port from the banner, so 0 has to be a valid port rather than the
+	// "Invalid webui port" exit it was.
+	test("accepts 0 as an OS-assigned port and the whole valid range", () => {
+		expect(parseWebuiPort("0")).toBe(0);
+		expect(parseWebuiPort("5335")).toBe(5335);
+		expect(parseWebuiPort("65535")).toBe(65535);
+	});
+
+	test("rejects negative, oversized, non-numeric, and missing values", () => {
+		expect(parseWebuiPort("-1")).toBeUndefined();
+		expect(parseWebuiPort("65536")).toBeUndefined();
+		expect(parseWebuiPort("")).toBeUndefined();
+		expect(parseWebuiPort(undefined)).toBeUndefined();
+		expect(parseWebuiPort("abc")).toBeUndefined();
 	});
 });
 

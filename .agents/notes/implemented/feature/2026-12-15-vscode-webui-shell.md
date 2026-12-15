@@ -1,0 +1,80 @@
+# Agent Note: VS Code shell for the webui, and why Visual Studio is a separate package
+
+Status: implemented
+
+## Problem
+
+Issue #1105 asked for VS Code and Visual Studio extensions backed by nanopi,
+with the UI taken from the webui, and then asked for one shared "vsix". The
+shared-package part of that request does not hold:
+
+- A VSIX is a zip, but the manifest decides where it installs. vsce writes
+  `<InstallationTarget Id="Microsoft.VisualStudio.Code"/>` plus a Node
+  extension-host asset. Visual Studio's VSIXInstaller accepts only
+  `Microsoft.VisualStudio.Community/Pro/Enterprise` SKUs and rejects a VS Code
+  VSIX with `NoApplicableSKUsException`. The reverse also fails.
+- Even if the two sets of assets were jammed into one archive, there is no
+  line of shared code between them: a VS Code extension is JS/TS against the
+  `vscode` API, a Visual Studio extension is .NET assemblies plus a pkgdef/MEF
+  or VisualStudio.Extensibility. The only shared surface is the webui page.
+
+So the deliverable is one frontend and two thin shells, not one VSIX.
+
+## Decision
+
+`plugins/vsc` is a TypeScript VS Code extension shell. It never imports the SDK
+or the agent; it only:
+
+1. spawns `nanopi webui -p 0` with the workspace folder as cwd
+   (`src/supervisor.ts`),
+2. parses the `Open: http://127.0.0.1:<port>/?token=<hex>` line from the
+   child's output (both streams: the CLI's `takeOverStdout()` rewrites stdout
+   writes onto stderr),
+3. sets that URL as an iframe in a `WebviewPanel` whose CSP `frame-src` names
+   only `http://127.0.0.1:<port>` (`src/panel-html.ts`),
+4. kills the process group when the panel closes.
+
+One panel per workspace folder, keyed by folder path; running the command
+again reveals the same panel.
+
+`nanopi webui -p 0` is now accepted (`parseWebuiPort` in
+`packages/coding-agent/src/modes/webui/webui-server.ts`). The banner already
+reported `server.address()`'s real port, so nothing else on the CLI side had
+to move. The extension needs the OS-assigned port: two windows on the fixed
+5335 would collide, and a panel cannot pick an arbitrary "next free" port
+without racing another process that does the same thing.
+
+`plugins/vs` holds only a README: the Visual Studio shell needs a .NET SDK and
+MSBuild on Windows, neither of which the repository's CI has, so it cannot be
+built or verified from here.
+
+## Alternatives considered
+
+- **One VSIX for both editors.** Rejected, see Problem: the installation target
+  differs and the two halves share no code, so the combined archive would be
+  two unrelated packages with one publish step.
+- **Run the agent in the extension host and talk to the webview over
+  postMessage.** Rejected: the extension host's Node version trails the
+  `engines` floor of `>=24.0.0`, and it would need a transport abstraction in
+  `packages/webui/src/lib` — the prerequisite the desktop-shell note
+  (`rejected/architecture/2026-10-27-desktop-shell-webview-engine.md`) says is
+  only worth doing together with a host that uses it.
+- **Fixed port 5335 in the shell.** Rejected: this is the collision `-p 0`
+  removes, and it would make a second window fail to start.
+- **Open the webui with `vscode.env.openExternal` instead of a webview.**
+  Rejected as the starting point: it leaves the user in a browser tab, which is
+  what the panel is meant to avoid. The webview is the smaller ask.
+
+## Consequences
+
+- The extension ships no agent code and adds no dependency to the CLI beyond
+  `-p 0`; the webui's token stays inside the URL and never enters a script
+  context because the webview document has `enableScripts: false`.
+- The panel's iframe is a cross-origin frame (`vscode-webview://` →
+  `http://127.0.0.1`). If VS Code's CSP rewriting rejects that on a given
+  release, the fallback is the built-in Simple Browser (`vscode.open` on the
+  launch URL), not a frontend change.
+- Anything that needs the server to know which file the editor is showing
+  (open-file links, "@ selection") is not in this version. It would need the
+  webui's frontend to call back out, which is the transport work the note
+  above keeps out of scope.
