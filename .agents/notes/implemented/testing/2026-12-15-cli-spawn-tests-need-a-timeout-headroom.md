@@ -27,7 +27,10 @@ PR #1113 的 check 流水线（构建 `cnb-m5s-1k9sgg6hj-002`，4c8g）里，
 同类的 CLI 用例已经各自付过这笔钱：`packages/coding-agent/test/models-json-error-diagnostic.test.ts`
 的四条和 `packages/coding-agent/test/webui-provider-account-add.test.ts` 的三条都写了
 `}, 60_000)`，`packages/coding-agent/test/startup-session-name.test.ts` 的
-`runCli` 还自带 `10_000` 的 `SIGKILL` 兜底。漏掉的是同一批里没写预算的那几条。
+`runCli` 还自带 `10_000` 的 `SIGKILL` 兜底（这一条 main 已经自己修了，见
+`.agents/notes/implemented/bug-fix/2026-12-15-startup-session-name-kill-deadline.md`：
+兜底提到 `60_000`、用例预算 `90_000`、超时改为 reject）。漏掉的是同一批里没写预算
+的那几条。
 
 ## Decision
 
@@ -37,9 +40,9 @@ PR #1113 的 check 流水线（构建 `cnb-m5s-1k9sgg6hj-002`，4c8g）里，
 - `packages/coding-agent/test/session-file-invalid.test.ts` 一条。
 - `packages/coding-agent/test/session-id-readonly.test.ts` 里
   `does not persist a custom ID for metadata commands` 一条，它用同一个 `runCli`。
-- `packages/coding-agent/test/startup-session-name.test.ts` 那条也给上 `60_000`，
-  并把 `runCli` 内部的 `SIGKILL` 兜底从 `10_000` 提到 `30_000`，否则子进程在 30s
-  超时前就被自己杀掉，外层预算等于没加。
+- `packages/coding-agent/test/startup-session-name.test.ts` 那条的兜底与预算是 main
+  一侧的 `bug-fix/2026-12-15-startup-session-name-kill-deadline.md` 定的（`60_000` 兜底、
+  `90_000` 预算），这里不再重复改，合并时按 main 的取值保留。
 
 断言一条没放宽：仍在验「stdout 里有 Usage、stderr 里没有」「错误信息不出现堆栈」
 「非 session 文件内容不被改写」。改的只是「等这个子进程多久算失败」。
@@ -65,7 +68,5 @@ PR #1113 的 check 流水线（构建 `cnb-m5s-1k9sgg6hj-002`，4c8g）里，
 
 - 四条用例（含超时的那三条）在 4c8g、五包并跑的 CI 上有了两倍余量；本机单跑（~2s）不受影响。
 - 代价是这几条用例万一真挂死，要 60s 才报错而不是 30s。CI 只有这几条，可接受。
-- `packages/coding-agent/test/startup-session-name.test.ts` 的 `SIGKILL` 时机从
-  10s 变成 30s，本地一次卡死会多等 20s 才拿到 signal 断言。
 - 漏掉的同类用例下次还会漏：判据是「这个 `it()` 里 spawn 了完整 CLI 进程吗」，
   不是文件名。新增 CLI 用例时照这批写 `}, 60_000)`。

@@ -11,6 +11,9 @@ const cliPath = resolve(__dirname, "../src/cli.ts");
 // Strip TypeScript through the repo esbuild preload on Node builds without built-in type stripping.
 const typeScriptPreloadUrl = pathToFileURL(resolve(__dirname, "../../../ts-import.mjs")).href;
 const sourceResolverUrl = pathToFileURL(resolve(__dirname, "../scripts/source-resolver.ts")).href;
+// Every spawn pays for the esbuild preload plus the whole source graph. On a loaded runner that
+// can take longer than a few seconds, so the kill deadline must not be tighter than the test's.
+const CLI_TIMEOUT_MS = 60_000;
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -90,7 +93,8 @@ async function runCli(args: string[], dirs: CliDirs): Promise<CliResult> {
 	return new Promise((resolvePromise, reject) => {
 		const timeout = setTimeout(() => {
 			child.kill("SIGKILL");
-		}, 30_000);
+			reject(new Error(`CLI did not exit within ${CLI_TIMEOUT_MS}ms`));
+		}, CLI_TIMEOUT_MS);
 		child.on("error", (error) => {
 			clearTimeout(timeout);
 			reject(error);
@@ -126,5 +130,5 @@ describe("startup session name", () => {
 		expect(result.code).toBe(1);
 		expect(result.signal).toBeNull();
 		expect(readSessionInfoNames(dirs.sessionFile)).toEqual(["CLI Named Session"]);
-	}, 60_000);
+	}, 90_000);
 });

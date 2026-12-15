@@ -57,6 +57,30 @@ A runtime reload enables tools newly added to `defaultTools`. It does not disabl
 
 CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `nanopi --tools +grep`. On a runtime reload, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
 
+### Tool output
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `toolOutput.maxBytes` | number | `51200` | Bytes a tool result keeps; whichever of `maxBytes` and `maxLines` is hit first cuts it. |
+| `toolOutput.maxLines` | number | `2000` | Lines a tool result keeps. Applies to `read`, `bash`, and `powershell`; `grep`, `find`, and `ls` cap matches and entries with their own limits. |
+
+Both limits are read when the built-in tools are built, so a change takes effect on the next session or
+runtime reload. `read`, `grep`, `find`, and `ls` keep the head of the result; `bash` and `powershell`
+keep the tail. Truncation never touches history: results already in the session stay as they were sent.
+
+The full output is not lost at a smaller limit. `read`, `grep`, `find`, and `ls` save it to the
+tool-result store and name a ref `recall_tool_result` can page through, `bash` writes it to a temp file
+named in the result, and `ctx.executeTool()` callers still get up to 1MB in `structuredContent.output`.
+Set both values lower to spend fewer tokens per tool call at the cost of extra recall round trips:
+
+```json
+{
+  "toolOutput": { "maxBytes": 8192, "maxLines": 200 }
+}
+```
+
+Values below 1 or non-integers fall back to the default instead of emptying every result.
+
 ### Modules
 
 | Setting | Type | Default | Description |

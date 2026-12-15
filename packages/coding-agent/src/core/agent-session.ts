@@ -4641,6 +4641,7 @@ export class AgentSession {
 		const autoResizeImages = this.settingsManager.getImageAutoResize();
 		const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
+		const outputLimits = this.settingsManager.getToolOutputLimits();
 		const baseToolDefinitions = this._baseToolsOverride
 			? Object.fromEntries(
 					Object.entries(this._baseToolsOverride).map(([name, tool]) => [
@@ -4651,13 +4652,18 @@ export class AgentSession {
 			: createAllToolDefinitions(
 					this._cwd,
 					{
-						read: { autoResizeImages },
+						read: { autoResizeImages, limits: outputLimits },
 						bash: {
 							commandPrefix: shellCommandPrefix,
 							shellPath,
+							limits: outputLimits,
 							operationsProviders: () => Object.fromEntries(this._bashOperationsBackends),
 							operationsProvider: () => this._activeBashOperations,
 						},
+						powershell: { limits: outputLimits },
+						grep: { limits: outputLimits },
+						find: { limits: outputLimits },
+						ls: { limits: outputLimits },
 					},
 					// A bash-only build (the buildconfig.json `toolset: "bash"` component)
 					// registers the shell tools alone, so the rest cannot be activated by
@@ -4922,6 +4928,7 @@ export class AgentSession {
 						this._emit({ type: "bash_execution_update", id: options?.id, delta });
 					},
 					signal: abortController.signal,
+					limits: this.settingsManager.getToolOutputLimits(),
 				},
 			);
 

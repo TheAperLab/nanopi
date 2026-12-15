@@ -130,6 +130,25 @@
         }
       }
     },
+    "toolOutput": {
+      "type": "object",
+      "properties": {
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Byte limit for a tool result; whichever of `maxBytes` and `maxLines` is hit first cuts the result. The full output stays recallable from its saved file or ref.",
+          "default": 51200
+        },
+        "maxLines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Line limit for a tool result. The full output stays recallable from its saved file or ref.",
+          "default": 2000
+        }
+      }
+    },
     "modelRouting": {
       "type": "object",
       "properties": {
