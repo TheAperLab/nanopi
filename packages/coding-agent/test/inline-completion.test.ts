@@ -12,9 +12,10 @@ import {
 // completion. `completeInline` is the backend behind `POST /completions`: it
 // talks GitHub Copilot's fill-in-the-middle engine (GitHub user token exchanged
 // for a short-lived Copilot token), a configured FIM model through the model
-// runtime, or — the `auto` default — any provider the user signed in to with
-// OAuth: DeepSeek's account token against its FIM endpoint, Kiro against the
-// CodeWhisperer completions route, and the rest through one chat turn.
+// runtime, or — the `auto` default — an OAuth sign-in that has a completion
+// adapter of its own: DeepSeek's account token against its FIM endpoint, Kiro
+// against the CodeWhisperer completions route. A provider without such an
+// endpoint is skipped: a chat turn per keystroke is too slow for a suggestion.
 
 function modelOf(provider: string, id: string, outputCost: number, inputCost: number) {
 	return {
@@ -51,9 +52,6 @@ function sseResponse(chunks: string[]): Response {
 const noModelRuntime = {
 	getModel: () => undefined,
 	getAuth: async () => undefined,
-	completeSimple: async () => {
-		throw new Error("completeSimple is not available in this test");
-	},
 	listCredentials: async () => [],
 	getAvailableSnapshot: () => [],
 	getModels: () => [],
@@ -71,13 +69,6 @@ describe("prompt and suggestion trimming", () => {
 	it("drops a suggestion that repeats the line after the cursor", () => {
 		expect(trimSuggestion("return a + b;\n  return a + b;", "  return a + b;\n}")).toBe("return a + b;");
 		expect(trimSuggestion("  const x = 1;\n", "")).toBe("  const x = 1;");
-	});
-
-	// A chat model asked for the middle of a file sometimes wraps the code in a
-	// fence; accepting that would paste the backticks into the file.
-	it("strips a markdown fence a chat model wrapped its answer in", () => {
-		expect(trimSuggestion("```ts\nreturn a + b;\n```", "\n}")).toBe("return a + b;");
-		expect(trimSuggestion("```\nreturn a + b;\n```", "")).toBe("return a + b;");
 	});
 
 	it("parses an SSE completion stream and a non-stream body", () => {
@@ -309,42 +300,27 @@ describe("completeInline", () => {
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it("asks the first OAuth provider's cheapest model in one chat turn", async () => {
+	// Issue #1105 follow-up: the chat-turn fallback is gone. A provider signed in
+	// with OAuth but without a completion endpoint of its own is skipped instead
+	// of being asked one chat turn per keystroke.
+	it("skips an OAuth provider that has no completion endpoint of its own", async () => {
 		delete process.env.GH_TOKEN;
 		vi.stubEnv("GH_TOKEN", "");
 		vi.stubEnv("GITHUB_TOKEN", "");
 		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
-		const messages: Array<Record<string, unknown>> = [];
-		const models = [
-			{ ...modelOf("anthropic", "claude-opus-5-5", 25, 5) },
-			{ ...modelOf("anthropic", "claude-haiku-4-5", 5, 1) },
-		];
+		const fetch = vi.fn();
 		const modelRuntime = {
 			...noModelRuntime,
 			listCredentials: async () => [{ providerId: "anthropic", type: "oauth" as const }],
-			getAvailableSnapshot: () => models,
-			completeSimple: async (
-				_model: unknown,
-				context: { messages: Array<{ content: string }> },
-				options: unknown,
-			) => {
-				messages.push({ context, options } as Record<string, unknown>);
-				return {
-					role: "assistant",
-					content: [{ type: "text", text: "return a + b;" }],
-					stopReason: "stop",
-				};
-			},
+			getAvailableSnapshot: () => [modelOf("anthropic", "claude-haiku-4-5", 5, 1)],
 		};
-		const result = await completeInline(
-			{ prefix: "function add(a, b) {\n  ", suffix: "\n}" },
-			{ modelRuntime: modelRuntime as never, settings: { model: "auto" }, fetch: vi.fn() as never },
-		);
-
-		expect(result.source).toBe("anthropic/claude-haiku-4-5");
-		expect(result.text).toBe("return a + b;");
-		const userTurn = (messages[0] as { context: { messages: Array<{ content: string }> } }).context.messages[0];
-		expect(userTurn?.content).toBe("<prefix>\nfunction add(a, b) {\n  \n</prefix>\n<suffix>\n\n}\n</suffix>");
+		await expect(
+			completeInline(
+				{ prefix: "a", suffix: "" },
+				{ modelRuntime: modelRuntime as never, settings: { model: "auto" }, fetch: fetch as never },
+			),
+		).rejects.toThrow(/No OAuth sign-in with a completion endpoint.*anthropic/);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
 	it("tries the session's own OAuth provider first and falls back to the next one", async () => {
@@ -356,30 +332,31 @@ describe("completeInline", () => {
 		const modelRuntime = {
 			...noModelRuntime,
 			listCredentials: async () => [
-				{ providerId: "anthropic", type: "oauth" as const },
-				{ providerId: "kimi-coding", type: "oauth" as const },
+				{ providerId: "deepseek", type: "oauth" as const },
+				{ providerId: "kiro", type: "oauth" as const },
 			],
 			getAvailableSnapshot: () => [
-				modelOf("anthropic", "claude-haiku-4-5", 5, 1),
-				modelOf("kimi-coding", "kimi-for-coding", 4, 1),
+				modelOf("deepseek", "deepseek-flash", 1, 0),
+				modelOf("kiro", "claude-sonnet-4.5", 0, 0),
 			],
-			completeSimple: async (model: { provider: string }) => {
+			getAuth: async (model: { provider: string }) => {
 				tried.push(model.provider);
-				if (model.provider === "kimi-coding") throw new Error("rate limited");
-				return { role: "assistant", content: [{ type: "text", text: "return x;" }], stopReason: "stop" };
+				if (model.provider === "kiro") throw new Error("rate limited");
+				return { auth: { apiKey: "sk-test" } };
 			},
 		};
+		const fetch = vi.fn(async () => sseResponse(["return x;"]));
 		const result = await completeInline(
 			{ prefix: "a", suffix: "" },
 			{
 				modelRuntime: modelRuntime as never,
 				settings: { model: "auto" },
-				preferredProvider: "kimi-coding",
-				fetch: vi.fn() as never,
+				preferredProvider: "kiro",
+				fetch: fetch as unknown as typeof globalThis.fetch,
 			},
 		);
-		expect(tried).toEqual(["kimi-coding", "anthropic"]);
-		expect(result.source).toBe("anthropic/claude-haiku-4-5");
+		expect(tried).toEqual(["kiro", "deepseek"]);
+		expect(result.source).toBe("deepseek/deepseek-flash");
 	});
 
 	it("skips API-key providers in auto, even when they have a model", async () => {
@@ -387,26 +364,26 @@ describe("completeInline", () => {
 		vi.stubEnv("GH_TOKEN", "");
 		vi.stubEnv("GITHUB_TOKEN", "");
 		vi.stubEnv("COPILOT_GITHUB_TOKEN", "");
-		const completeSimple = vi.fn();
+		const fetch = vi.fn();
 		const modelRuntime = {
 			...noModelRuntime,
 			listCredentials: async () => [{ providerId: "deepseek-api-key", type: "api_key" as const }],
 			getAvailableSnapshot: () => [modelOf("deepseek-api-key", "deepseek-v4-pro", 4, 1)],
-			completeSimple,
 		};
 		await expect(
 			completeInline(
 				{ prefix: "a", suffix: "" },
-				{ modelRuntime: modelRuntime as never, settings: { model: "auto" }, fetch: vi.fn() as never },
+				{ modelRuntime: modelRuntime as never, settings: { model: "auto" }, fetch: fetch as never },
 			),
 		).rejects.toThrow(/No OAuth sign-in/);
-		expect(completeSimple).not.toHaveBeenCalled();
+		expect(fetch).not.toHaveBeenCalled();
 	});
 });
 
 // Issue #1105: the user asked for completion to adapt every OAuth sign-in, not
-// just Copilot. DeepSeek and Kiro each serve a completion endpoint of their own,
-// so those two skip the chat turn; the rest still answer through `completeSimple`.
+// just Copilot. DeepSeek and Kiro each serve a completion endpoint of their own
+// and are the two `auto` asks; a provider with nothing but a chat endpoint is
+// skipped rather than asked a chat turn per keystroke.
 describe("per-provider OAuth completion adapters", () => {
 	const originalToken = process.env.GH_TOKEN;
 	const NO_GITHUB_ENV = { GH_TOKEN: "", GITHUB_TOKEN: "", COPILOT_GITHUB_TOKEN: "" };
@@ -555,31 +532,31 @@ describe("per-provider OAuth completion adapters", () => {
 		expect(parseCodeWhispererCompletion("not json")).toBe("");
 	});
 
-	// A provider signed in with OAuth but with no completion endpoint still has
-	// to answer; Kiro and DeepSeek take their own routes, everything else falls
-	// through to the chat turn.
-	it("falls back to a chat turn for a provider without a completion endpoint", async () => {
-		const completeSimple = vi.fn(async () => ({
-			role: "assistant",
-			content: [{ type: "text", text: "return x;" }],
-			stopReason: "stop",
-		}));
+	// A provider signed in with OAuth but with no completion endpoint is skipped:
+	// it is not asked one chat turn per keystroke, and it does not block the next
+	// provider that can answer.
+	it("skips a provider without a completion endpoint and asks the next one", async () => {
+		const fetch = vi.fn(async () => sseResponse(["return x;"]));
 		const modelRuntime = {
 			...noModelRuntime,
-			listCredentials: async () => [{ providerId: "xai", type: "oauth" as const }],
-			getAvailableSnapshot: () => [modelOf("xai", "grok-4.3", 2, 1)],
-			completeSimple,
+			listCredentials: async () => [
+				{ providerId: "xai", type: "oauth" as const },
+				{ providerId: "deepseek", type: "oauth" as const },
+			],
+			getAvailableSnapshot: () => [modelOf("xai", "grok-4.3", 2, 1), modelOf("deepseek", "deepseek-flash", 1, 0)],
+			getAuth: async () => ({ auth: { apiKey: "sk-test" } }),
 		};
 		const result = await completeInline(
 			{ prefix: "a", suffix: "" },
 			{
 				modelRuntime: modelRuntime as never,
 				settings: { model: "auto" },
-				fetch: vi.fn() as never,
+				fetch: fetch as unknown as typeof globalThis.fetch,
 			},
 		);
-		expect(result.source).toBe("xai/grok-4.3");
-		expect(completeSimple).toHaveBeenCalledTimes(1);
+		expect(result.source).toBe("deepseek/deepseek-flash");
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(String((fetch.mock.calls[0] as unknown as [string])[0])).toBe("https://api.deepseek.com/beta/completions");
 	});
 
 	it("uses the named model's provider adapter for an explicit provider/model id", async () => {
@@ -605,24 +582,22 @@ describe("per-provider OAuth completion adapters", () => {
 	});
 
 	it("reports a failing adapter and moves on to the next OAuth provider in auto", async () => {
-		const fetch = vi.fn(async () => new Response("boom", { status: 500 }));
-		const completeSimple = vi.fn(async () => ({
-			role: "assistant",
-			content: [{ type: "text", text: "return y;" }],
-			stopReason: "stop",
-		}));
+		const fetch = vi.fn(async (url: string | URL) =>
+			String(url).endsWith("/generatecompletions")
+				? Response.json({ completions: [{ content: "return y;" }] })
+				: new Response("boom", { status: 500 }),
+		);
 		const modelRuntime = {
 			...noModelRuntime,
 			listCredentials: async () => [
 				{ providerId: "deepseek", type: "oauth" as const },
-				{ providerId: "anthropic", type: "oauth" as const },
+				{ providerId: "kiro", type: "oauth" as const },
 			],
 			getAvailableSnapshot: () => [
 				modelOf("deepseek", "deepseek-flash", 1, 0),
-				modelOf("anthropic", "claude-haiku-4-5", 5, 1),
+				modelOf("kiro", "claude-sonnet-4.5", 0, 0),
 			],
 			getAuth: async () => ({ auth: { apiKey: "sk-test" } }),
-			completeSimple,
 		};
 		const result = await completeInline(
 			{ prefix: "a", suffix: "" },
@@ -632,7 +607,8 @@ describe("per-provider OAuth completion adapters", () => {
 				fetch: fetch as unknown as typeof globalThis.fetch,
 			},
 		);
-		expect(result.source).toBe("anthropic/claude-haiku-4-5");
-		expect(completeSimple).toHaveBeenCalledTimes(1);
+		expect(result.source).toBe("kiro");
+		expect(result.text).toBe("return y;");
+		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 });

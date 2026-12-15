@@ -28,9 +28,9 @@ server. The server owns the model and the credentials:
   that can answer. GitHub Copilot is tried first, with the GitHub sign-in
   `nanopi cloud --provider github-copilot` already reads (`gh auth token`, a
   stored credential, `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, or
-  `.netrc`) against GitHub's fill-in-the-middle engine. Then every provider
-  whose stored credential is an OAuth sign-in, the session's own provider
-  first, each through the best endpoint it has:
+  `.netrc`) against GitHub's fill-in-the-middle engine. Then every OAuth
+  sign-in that has a completion endpoint of its own, the session's own provider
+  first:
 
   - `deepseek` (account sign-in): its FIM Completion API,
     `POST https://api.deepseek.com/beta/completions` with `prompt` + `suffix`,
@@ -42,8 +42,9 @@ server. The server owns the model and the credentials:
     file's workspace-relative name and VS Code language id for this one; the
     other providers ignore both.
   - Anthropic, Kimi Code, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter
-    have no completion endpoint of their own, so they answer through one chat
-    turn against their cheapest model.
+    have no completion endpoint of their own and are skipped, not asked a chat
+    turn per keystroke; with only those signed in, `auto` returns an empty
+    suggestion and an error naming them.
 
   API-key providers are not part of `auto`.
 - `completion.model: "github-copilot"` limits it to GitHub Copilot. Set it to a

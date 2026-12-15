@@ -9,13 +9,12 @@
  *   → a fill-in-the-middle engine). Then every provider with a stored OAuth
  *   credential, the session's own provider first, each through its own
  *   completion adapter (see `PROVIDER_COMPLETIONS`): DeepSeek's account token
- *   answers its FIM endpoint (`POST https://api.deepseek.com/beta/completions`),
- *   Kiro answers the CodeWhisperer completions route its OAuth scope already
- *   covers (`POST {origin}/generatecompletions`), and the providers with no
- *   completion endpoint of their own (Anthropic, Kimi Code, xAI, Meta,
- *   Antigravity, Devin, ChatGPT, OpenRouter) answer through one chat turn with
- *   the prefix and suffix in the prompt. API-key providers are not part of
- *   `auto`.
+ *   answers its FIM endpoint (`POST https://api.deepseek.com/beta/completions`)
+ *   and Kiro answers the CodeWhisperer completions route its OAuth scope already
+ *   covers (`POST {origin}/generatecompletions`). A provider with no completion
+ *   endpoint is skipped rather than asked through a chat turn: one chat turn per
+ *   keystroke costs a second, and its answer needs prose and fence trimming to
+ *   be insertable at all. API-key providers are not part of `auto` either.
  * - `github-copilot`: only the Copilot fill-in-the-middle engine.
  * - `<provider>/<modelId>`: a FIM model through the model runtime, or the
  *   provider's own completion adapter when it has one. The generic request is
@@ -27,7 +26,7 @@
  * (`gh`, a stored Copilot OAuth credential, the environment, `.netrc`).
  */
 
-import type { Api, Context, Model, ModelAuth } from "@nanopi/pi-ai";
+import type { Api, Model, ModelAuth } from "@nanopi/pi-ai";
 import { firstGitHubToken } from "../cloud/github-auth.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 
@@ -63,21 +62,7 @@ const CODEWHISPERER_LANGUAGE_ALIASES: Record<string, string> = {
 	hcl: "tf",
 };
 
-/**
- * Chat models have no fill-in-the-middle endpoint, so the two halves of the file
- * go into one user turn and the model is told to answer with the middle only.
- * The markers keep the boundary unambiguous: an instruction in prose would leave
- * the model guessing where the cursor is inside the text it was given.
- */
-const CHAT_SYSTEM_PROMPT = [
-	"You are a code completion engine.",
-	"You receive the file text before the cursor (<prefix>) and after it (<suffix>).",
-	"Reply with only the code that belongs at the cursor.",
-	"No explanation, no markdown fence, no repetition of the surrounding code.",
-	"If nothing fits, reply with an empty string.",
-].join(" ");
-
-/** How the completion source is chosen; `auto` and `github-copilot` are not chat providers. */
+/** How the completion source is chosen; `auto` and `github-copilot` are not provider ids. */
 export type CompletionSourceSetting = string | undefined;
 
 export interface CompletionRequest {
@@ -100,10 +85,7 @@ export interface CompletionResult {
 }
 
 export interface CompletionDeps {
-	modelRuntime: Pick<
-		ModelRuntime,
-		"getModel" | "getAuth" | "completeSimple" | "listCredentials" | "getAvailableSnapshot" | "getModels"
-	>;
+	modelRuntime: Pick<ModelRuntime, "getModel" | "getAuth" | "listCredentials" | "getAvailableSnapshot" | "getModels">;
 	/** `completion.model` and friends from settings.json. */
 	settings: { model?: CompletionSourceSetting; baseUrl?: string; maxTokens?: number; temperature?: number };
 	fetch?: typeof globalThis.fetch;
@@ -131,27 +113,16 @@ export function trimPrompt(prefix: string, suffix: string): { prefix: string; su
 	};
 }
 
-/** Drop a markdown fence a chat model wrapped its answer in. */
-function stripFences(text: string): string {
-	const match = /^\s*```[^\n]*\n([\s\S]*?)\n?```\s*$/u.exec(text);
-	return match ? (match[1] ?? "") : text;
-}
-
 /**
  * Trim a suggestion to what an editor can insert at the cursor. Models often
  * repeat the line that follows the cursor, and accepting that would duplicate
  * it.
  */
 export function trimSuggestion(text: string, suffix: string): string {
-	let value = stripFences(text).replace(/\s+$/u, "");
+	let value = text.replace(/\s+$/u, "");
 	const line = (suffix.split(/\r?\n/u, 1)[0] ?? "").trimEnd();
 	if (line.length > 0 && value.endsWith(line)) value = value.slice(0, value.length - line.length).replace(/\s+$/u, "");
 	return value;
-}
-
-/** One chat turn asking for the text between the two halves of the file. */
-export function buildChatPrompt(prefix: string, suffix: string): string {
-	return `<prefix>\n${prefix}\n</prefix>\n<suffix>\n${suffix}\n</suffix>`;
 }
 
 function combineSignals(signal: AbortSignal | undefined, timeoutMs = REQUEST_TIMEOUT_MS): AbortSignal {
@@ -332,10 +303,11 @@ type ProviderCompletion = (input: {
 }) => CompletionSource;
 
 /**
- * Completion adapters keyed by provider id. Everything else answers through one
- * chat turn (`completeViaChat`), which costs a second per keystroke and depends
- * on the model ignoring the surrounding prose; these are the providers that
- * serve a completion endpoint of their own.
+ * Completion adapters keyed by provider id. These are the only providers that
+ * serve a completion endpoint of their own, so they are the only ones `auto`
+ * asks: a chat turn per keystroke costs a second and its answer needs prose and
+ * markdown-fence trimming before it can be inserted, which is why the chat
+ * fallback is gone.
  *
  * - `deepseek`: DeepSeek's FIM Completion API (Beta), `POST /beta/completions`
  *   with `{ model, prompt, suffix, max_tokens, temperature, stream }`. The
@@ -508,47 +480,16 @@ async function completeViaSource(
 }
 
 /**
- * One chat turn against a model the user signed in to with OAuth. Providers with
- * a fill-in-the-middle endpoint do not come through here; this is the fallback
- * that lets an account login answer a completion without one.
+ * A catalog model of the provider, used to ask the runtime for the sign-in's
+ * auth and, for Kiro, to read the host the completions route lives on. `auto`
+ * has no chat model choice of its own any more, so the first model the provider
+ * lists is enough; the availability snapshot comes first because it already
+ * applied the provider's account filter.
  */
-async function completeViaChat(
-	model: Model<Api>,
-	request: CompletionRequest,
-	deps: CompletionDeps,
-	signal: AbortSignal,
-): Promise<string> {
-	const prompt = trimPrompt(request.prefix, request.suffix);
-	const context: Context = {
-		systemPrompt: CHAT_SYSTEM_PROMPT,
-		messages: [{ role: "user", content: buildChatPrompt(prompt.prefix, prompt.suffix), timestamp: Date.now() }],
-	};
-	const message = await deps.modelRuntime.completeSimple(model, context, {
-		signal,
-		maxTokens: maxTokensFor(request, deps),
-		temperature: deps.settings.temperature ?? 0,
-	});
-	if (message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "deferred") {
-		throw new Error(message.errorMessage ?? `Completion request failed (${message.stopReason})`);
-	}
-	return message.content
-		.filter((block): block is { type: "text"; text: string } => block.type === "text")
-		.map((block) => block.text)
-		.join("");
-}
-
-/**
- * One model to try for an OAuth provider: the cheapest chat model the provider
- * lists, so a keystroke does not bill the flagship model. Cost is the catalog's
- * output price; subscription providers report 0 and keep catalog order.
- */
-function chatModelFor(providerId: string, deps: CompletionDeps): Model<Api> | undefined {
-	// The availability snapshot already applied the provider's account filter (a
-	// ChatGPT free plan does not reach the paid tiers); the plain catalog is the
-	// fallback for a provider whose check has not run yet.
+function providerModel(providerId: string, deps: CompletionDeps): Model<Api> | undefined {
 	const snapshot = deps.modelRuntime.getAvailableSnapshot().filter((model) => model.provider === providerId);
-	const models = snapshot.length > 0 ? snapshot : deps.modelRuntime.getModels(providerId);
-	return [...models].sort((a, b) => a.cost.output - b.cost.output || a.cost.input - b.cost.input)[0];
+	if (snapshot.length > 0) return snapshot[0];
+	return deps.modelRuntime.getModels(providerId)[0];
 }
 
 /**
@@ -568,29 +509,23 @@ async function oauthProviders(deps: CompletionDeps, signal: AbortSignal): Promis
 }
 
 /**
- * One OAuth provider, whichever way it can answer: its own completion adapter
- * when it has one (DeepSeek FIM, Kiro/CodeWhisperer), otherwise one chat turn
- * against its cheapest model. `undefined` when the provider is signed in but
- * has no model that can serve a suggestion.
+ * One OAuth provider through its own completion adapter (DeepSeek FIM,
+ * Kiro/CodeWhisperer). Throws when the provider has no model in the catalog to
+ * resolve its sign-in against or the resolution returns nothing, so the caller
+ * reports that provider's reason instead of skipping it silently.
  */
 async function completeFromProvider(
 	providerId: string,
+	adapter: ProviderCompletion,
 	request: CompletionRequest,
 	deps: CompletionDeps,
 	requestFetch: typeof globalThis.fetch,
 	signal: AbortSignal,
-): Promise<CompletionResult | undefined> {
-	const model = chatModelFor(providerId, deps);
-	if (!model) return undefined;
-	const adapter = PROVIDER_COMPLETIONS[providerId];
-	if (!adapter) {
-		const text = await completeViaChat(model, request, deps, signal);
-		return { text: trimSuggestion(text, request.suffix), source: `${model.provider}/${model.id}` };
-	}
-	// The adapter sends its own request, so it needs the auth resolution the
-	// runtime would otherwise do for the chat turn.
+): Promise<CompletionResult> {
+	const model = providerModel(providerId, deps);
+	if (!model) throw new Error("no model in the catalog to resolve the sign-in against");
 	const auth = await deps.modelRuntime.getAuth(model, { signal });
-	if (!auth) return undefined;
+	if (!auth) throw new Error("the stored sign-in did not resolve to a credential");
 	const context = completionContext(request, deps);
 	const source = adapter({
 		model,
@@ -634,7 +569,8 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 		return { text: trimSuggestion(text, request.suffix), source: source.source };
 	}
 
-	// `auto`: Copilot's fill-in-the-middle engine first, then any OAuth sign-in.
+	// `auto`: Copilot's fill-in-the-middle engine first, then every OAuth sign-in
+	// that has a completion adapter of its own.
 	const errors: string[] = [];
 	try {
 		const source = await copilotSource(requestFetch, signal);
@@ -646,19 +582,27 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 		errors.push(`github-copilot: ${errorMessage(error)}`);
 	}
 
-	for (const providerId of await oauthProviders(deps, signal)) {
+	const signedIn = await oauthProviders(deps, signal);
+	for (const providerId of signedIn) {
+		const adapter = PROVIDER_COMPLETIONS[providerId];
+		// A provider without a completion endpoint is not asked at all: a chat
+		// turn per keystroke is too slow to be a suggestion.
+		if (!adapter) continue;
 		signal.throwIfAborted();
 		try {
-			const result = await completeFromProvider(providerId, request, deps, requestFetch, signal);
-			if (result) return result;
+			return await completeFromProvider(providerId, adapter, request, deps, requestFetch, signal);
 		} catch (error) {
 			errors.push(`${providerId}: ${errorMessage(error)}`);
 		}
 	}
+	if (errors.length > 0) throw new Error(`Inline completion failed: ${errors.join("; ")}`);
+	if (signedIn.length > 0) {
+		throw new Error(
+			`No OAuth sign-in with a completion endpoint for inline completion (signed in: ${signedIn.join(", ")}). Set completion.model to "<provider>/<modelId>" for a FIM endpoint.`,
+		);
+	}
 	throw new Error(
-		errors.length > 0
-			? `Inline completion failed: ${errors.join("; ")}`
-			: "No OAuth sign-in for inline completion. Sign in with `/login <provider>` or set completion.model to a provider/model id.",
+		"No OAuth sign-in for inline completion. Sign in with `/login <provider>` or set completion.model to a provider/model id.",
 	);
 }
 
