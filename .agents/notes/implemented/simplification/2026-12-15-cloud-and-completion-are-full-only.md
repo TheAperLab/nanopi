@@ -45,14 +45,16 @@ Both are read the way `export-markdown` and `jiti-modules` are:
   the same resolve-time swap `syntax-highlight` and `export-markdown` use:
   `src/cli/cloud-command-disabled.ts` and
   `src/core/inline-completion-disabled.ts`. The stand-ins keep the export
-  names and signatures of their modules (`validateComponentStubExports` fails
-  the build when they drift), so the importers compile and link unchanged, and
-  the real module — and the cloud credential readers behind it — stays out of
-  the bundle.
+  names of their modules (`validateComponentStubExports` compares the two name
+  sets and fails the build when the stub is missing one), so the importers
+  compile and link unchanged, and the real module — and the cloud credential
+  readers behind it — stays out of the bundle. Signatures are not compared:
+  they are copied by hand and a change in the real module has to be mirrored.
 - `cloud-command-disabled.ts` throws "cloud chat is not included in this
   build"; `inline-completion-disabled.ts` throws "inline completion is not
-  included in this build". The stub's trimming helpers keep their real bodies:
-  they are pure, and only `completeInline` answers.
+  included in this build". Only `trimPrompt` keeps its real body (it is pure);
+  `trimSuggestion` returns its input, `buildChatPrompt` and
+  `parseCompletionStream` return the empty string, and `completeInline` answers.
 - `main.ts` checks `isBuildComponentEnabled("cloud")` before it dispatches the
   `cloud` subcommand and before it accepts `auth login --cloud`. Both then
   print the component error and exit 1, like the `webui` subcommand does; a
@@ -101,10 +103,15 @@ every component enabled.
 - A new module that a trimmed flavor should drop needs both a component entry
   and a stub: `validateComponentStubExports` catches a stub that loses an
   export, but not a component that a flavor's map forgets.
-- The completion stub and the cloud stub are thin copies of their modules'
-  types. Drift in a signature is a type error at the importer, not a silent
-  difference: the stub is compiled in every package build, and the aliasing
-  changes only the runtime file the bundle links.
+- The stubs are hand-written copies of their modules' export names, and only
+  those names are checked: `validateComponentStubExports` scans both files with
+  a regex for `export` declarations, not with the TypeScript compiler. A
+  signature change in a real module still compiles against a stale stub, because
+  the importers read their types from the real module (the alias only swaps the
+  file the bundle links) and nothing type-checks a stub against its module. The
+  stub bodies for the helper exports (`trimSuggestion`, `buildChatPrompt`,
+  `parseCompletionStream`) are placeholders, so a trimmed build answers those
+  differently.
 - Verification: `scripts/buildconfig.test.mjs` pins the flavor matrix,
   `scripts/build-components.test.mjs` that the aliasing picks the stand-ins,
   and `packages/coding-agent/test/full-only-components.test.ts` the `main.ts`

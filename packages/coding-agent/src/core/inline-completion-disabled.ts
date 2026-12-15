@@ -7,8 +7,9 @@
  * it, so a flavor that ships neither the completion endpoint nor the cloud
  * chat swaps this file in at resolve time (scripts/build-components.mjs).
  *
- * The export names and signatures match `inline-completion.ts`; only the body
- * differs. A call reports the build flavor instead of answering.
+ * The export names match `inline-completion.ts` (validateComponentStubExports
+ * checks those, not the signatures); only `trimPrompt` keeps its real body.
+ * `completeInline` reports the build flavor instead of answering.
  */
 
 import type { ModelRuntime } from "./model-runtime.ts";
