@@ -80,8 +80,9 @@ The source is `completion.model` in settings:
     (workspace-relative path and VS Code language id from the extension) and the
     adapter maps `typescriptreact` → `typescript` and friends.
 
-  The providers with no completion endpoint (Anthropic, Kimi Code, xAI, Meta,
-  Antigravity, Devin, ChatGPT, OpenRouter) are skipped: `auto` never asks them.
+  The providers with no fill-in-the-middle endpoint — no route at all, or a legacy
+  one that takes no `suffix` (Anthropic, OpenRouter, Kimi Code, xAI, Meta,
+  Antigravity, Devin, ChatGPT) — are skipped: `auto` never asks them.
   An earlier revision sent each of them one chat turn — a system prompt saying
   "reply with only the code at the cursor, no fence, no explanation", the user
   turn carrying `<prefix>…</prefix>\n<suffix>…</suffix>`, the text blocks of
@@ -213,21 +214,83 @@ first line would otherwise duplicate it on accept.
   its own sign-in state. It would replace one POST with a whole second process
   and a config surface for model choice. Rejected.
 
-- **Probe whether the other OAuth providers have a completion route.** Done, and
-  they do not, or not one reachable from nanopi: Anthropic answers 401 on every
-  path before routing (`/v1/completions` and a nonsense path both come back
-  `authentication_error`), OpenRouter's published OpenAPI spec has only
-  `/chat/completions` and `/responses` (its `/api/v1/completions` is the legacy
-  OpenAI route, not in the spec and not documented), Kimi's coding host 404s on
-  `/v1/completions` and `/v1/fim/completions`, Meta's and xAI's hosts timed out
-  from this network and their docs list no completions route, ChatGPT's backend
-  has no completions route, and Antigravity's `v1internal:completeCode` and
-  `v1internal:generateCode` exist but their request shape is not documented
-  anywhere nanopi can verify (the Gemini CLI and the Antigravity protocol both
-  send `generateContent`, which is a chat turn with different framing, not a
-  FIM endpoint). Adding an unverified route to an adapter would ship a request
-  nobody has seen answer, so those providers have no adapter and `auto` skips
-  them rather than falling back to a chat turn.
+- **Probe whether the other OAuth providers have a completion route.** Each of the
+  eight is checked against its SDK source and docs, not only a live probe: a fake
+  token's 401 says a route exists, and does not say it takes `suffix`. None of them
+  has a request shape that serves a fill-in-the-middle completion.
+
+  - **Anthropic.** `/v1/complete` exists: it is the legacy Text Completions API,
+    and "every path answers 401 before routing" was an artifact of probing with
+    a fake key. Without credentials `/v1/complete` answers 404 while
+    `/v1/messages` answers 401, so the route is resolved before auth runs. The
+    blocker is the request and the retirement: `CompletionCreateParamsBase` in
+    `@anthropic-ai/sdk` 0.137.0 has `prompt`, `max_tokens_to_sample`,
+    `stop_sequences`, `temperature` and no `suffix`, so it cannot carry the text
+    after the cursor; the SDK marked the API legacy in 0.14.1, deprecated it in
+    0.132.0 and deleted `src/resources/completions.ts` in 1.0.0 (API version
+    2026-10-21).
+  - **OpenRouter.** The route exists: `POST /api/v1/completions` answers 401 with
+    a fake bearer where `/api/v1/zzz` answers 404, and OpenRouter's own
+    router-metadata page lists it as "legacy text completions". What it lacks is
+    `suffix`: the published `openapi.json` (145 paths) has only
+    `/chat/completions` and `/presets/{slug}/chat/completions`, the documented
+    request schema has `prompt?: string` and no `suffix`, and none of the 469
+    models in `GET /api/v1/models` lists `suffix` in `supported_parameters`
+    (Codestral 2508 advertises the endpoint and does not list it either). The
+    generic `<provider>/<modelId>` branch can already try it with
+    `completion.baseUrl: "https://openrouter.ai/api/v1"`; it stays out of `auto`
+    until someone with a key confirms `suffix` is forwarded.
+  - **Kimi Code.** The coding host is the one that lacks the route:
+    `/coding/v1/completions` and `/coding/v1/fim/completions` both 404 where
+    `/coding/v1/messages` 401s, and `MoonshotAI/kimi-code` has no completion or
+    FIM code. The open-platform host `api.moonshot.cn` does have
+    `/v1/completions` (401, not the 404 an unknown path gets), but a Kimi Code
+    OAuth token is issued for `api.kimi.com/coding`, not for that host;
+    Moonshot's documented continuation is Partial Mode (`{"role": "assistant",
+    "content": prefix, "partial": true}`), an assistant prefill inside a chat
+    request, not a FIM endpoint.
+  - **Meta.** The host still does not answer from this network (connection
+    reset), but the docs settle it: Meta's API is an OpenAI-compatible Responses
+    endpoint (`POST https://api.meta.ai/v1/responses`), and `model/complete` in
+    `@muse-code/sdk` is an in-session command, not an HTTP route.
+  - **xAI.** `api.x.ai` still times out here; the SDK settles it instead. The
+    npm `xai-sdk` is an empty placeholder (24-byte `dist/index.js`), so the real
+    client is the Python `xai-sdk` 1.21.0: its generated `sample.proto` has
+    `SampleTextRequest` (`prompt`, `model`, `max_tokens`, `stop`, `temperature`,
+    no `suffix`) and `SampleTextResponse` (`choices[].text`), and the client
+    exposes only chat, batch, collections, files, image, models, tokenize and
+    video. A sampling endpoint with no `suffix` is not a fill-in-the-middle
+    endpoint.
+  - **ChatGPT.** The OAuth credential goes to `chatgpt.com/backend-api` (the
+    Codex Responses backend, `packages/ai/src/providers/openai-codex.ts`), which
+    has no completion route. OpenAI's public `/v1/completions` does have
+    `suffix` in `openai@7.74.1`'s `resources/completions.d.ts`, but the field's
+    own doc comment says it is "only supported for `gpt-3.5-turbo-instruct`", a
+    model that is not in the ChatGPT subscription catalog and is not reachable
+    with an OAuth token.
+  - **Antigravity.** Unchanged, with more negative evidence: the actions exist
+    (`v1internal:completeCode` and `v1internal:generateCode` answer 401 for a
+    fake token where `v1internal:zzzNope` is a 404), the request shape is still
+    nowhere — `@google/gemini-cli-core` 0.73.0's `code_assist` speaks only
+    `v1internal:generateContent`, and the public antigravity repositories (CLI,
+    SDK, Antigravity Manager, CLIProxyAPI, antigravity-proxy) contain no
+    prediction or completion call.
+  - **Devin.** nanopi's adapter (`packages/ai/src/devin/endpoint.ts`) speaks three
+    Connect RPCs on `server.codeium.com` — `ApiServerService/GetChatMessage`,
+    `GetCliModelConfigs` and `GetUserStatus` — and none of them is a completion
+    route. The host does route `ApiServerService/GetCompletions` and
+    `GetChatCompletions`: a malformed proto body answers 400 `unmarshal message:
+    unmarshal into *api_server_pb.GetCompletionsRequest` where `…/ZzzNope` is
+    404. What is missing is the request, as with Antigravity. The Codeium/Windsurf
+    extension's `GetCompletions` is a different service
+    (`exa.language_server_pb.LanguageServerService`, taking a `Document` with
+    `text` and `cursor_offset` plus `EditorOptions`), and that service answers
+    404 on `server.codeium.com` — it is the local language server's RPC, not a
+    host route the OAuth token can reach.
+
+  Adding an unverified route to an adapter would ship a request nobody has seen
+  answer, so those providers have no adapter and `auto` skips them rather than
+  falling back to a chat turn.
 
 ## Consequences
 
