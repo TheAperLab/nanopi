@@ -38,6 +38,13 @@ there. The file on disk is untouched until the user's answer arrives through
 card exists: the diff is the content of the gate, not a preview of something
 already applied.
 
+The preview is computed once per card and reused across renders: `pendingCards`
+is on the `/chat/active` path, and a browser with a card up re-polls once a
+second until it answers, so computing the diff there would `readFileSync` and
+diff the target file on every poll of every tab. The gate holds the write while
+the card is up, so the diff cannot change while the user reads it; the entry is
+dropped when the card settles.
+
 A call whose `oldText` no longer matches, or whose arguments do not parse, gets
 no `change` at all and the card falls back to the arguments; the tool itself is
 where the matching error is reported, and a diff the matcher would refuse to
@@ -100,8 +107,11 @@ the panel or completed.
 - A build flavor without the extra module (`module/extra`) answers `/ide/context`
   with 404 and leaves the prompt without the section; the webui server's
   `extraBridge.available` check is the one place that decides this.
-- The diff preview costs one file read per `edit`/`write` prompt. It is bounded
-  by the tool's own limits on the file and by `MAX_PREVIEW_PATCH_CHARS` on the
-  patch, and only runs when the gate is about to ask.
+- The diff preview costs one file read per `edit`/`write` card, not per render.
+  `pendingCards` runs on every `/chat/active` poll and a browser with a card on
+  screen re-polls once a second, so the preview is computed when the prompt is
+  emitted and kept until the card settles (answered, explained past, dismissed or
+  cancelled). The file a gated call targets is not being written while the card
+  is up, so the diff cannot change under the user.
 - Live cursor/selection state pushed to a CLI session is discussed in #1125;
   the open-file list is what this version covers.

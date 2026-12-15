@@ -302,6 +302,42 @@ describe("webui change preview in the permission card", () => {
 		expect(turn.events.find((event) => event.type === "tool_result")?.success).toBe(false);
 	}, 40_000);
 
+	it("computes the preview once per card, not on every /chat/active poll", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		expect(prompt.change.patch).toContain("-beta");
+
+		// A browser with a card up re-polls `/chat/active` once a second; the gate
+		// holds the write, so the diff the card shows is the one computed when the
+		// prompt appeared. Editing the file underneath proves the polls do not
+		// re-read and re-diff it.
+		await writeFile(join(cwd, "note.txt"), "alpha\nchanged underneath\n", "utf8");
+		const cards = async () => {
+			const { body } = await api(`/chat/active?session_id=${prompt.session_id}`);
+			return (body as { permission?: any }[]).flatMap((entry) => (entry.permission ? [entry.permission] : []));
+		};
+		for (let i = 0; i < 3; i++) {
+			expect(await cards()).toEqual([prompt]);
+		}
+
+		await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "deny" }),
+		});
+		await turn.done;
+		expect(await cards()).toEqual([]);
+	}, 40_000);
+
 	it("sends no change for a call that is not a single-file change", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([

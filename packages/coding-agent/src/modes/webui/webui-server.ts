@@ -1719,12 +1719,32 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		return opened ? sessionCwdOf(opened) : runtime.cwd;
 	}
 
+	/**
+	 * Each pending card's change preview, computed once.
+	 *
+	 * `pendingCards` runs on every `/chat/active` poll, and a browser with a card
+	 * on screen re-polls once a second until it is answered. Recomputing the
+	 * preview there would `readFileSync` and diff the target file on every poll of
+	 * every open tab while the call waits on the gate. A card's diff cannot change
+	 * while it is up - the gate holds the write and the arguments are fixed - so
+	 * it is computed when the prompt is emitted and dropped when the card settles.
+	 */
+	const cardChanges = new Map<string, ReturnType<typeof previewFileChange>>();
+
+	function cardChange(sessionId: string, requestId: number, info: PermissionCallInfo) {
+		const key = `${sessionId}\u0000${requestId}`;
+		if (cardChanges.has(key)) return cardChanges.get(key);
+		const change = previewFileChange(info.toolName, info.args, cwdForSession(sessionId));
+		cardChanges.set(key, change);
+		return change;
+	}
+
 	function permissionEvent(sessionId: string, requestId: number, info: PermissionCallInfo, explaining = false) {
 		// An `edit`/`write` call shows the change it would make before the user
 		// approves it: the raw arguments of a replacement list or a whole file body
 		// are not something anyone can approve with confidence. Absent when the call
 		// changes no single file, or its arguments no longer match the file.
-		const change = previewFileChange(info.toolName, info.args, cwdForSession(sessionId));
+		const change = cardChange(sessionId, requestId, info);
 		return {
 			type: "permission_request",
 			session_id: sessionId,
@@ -1762,6 +1782,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 						: { type: "user_input_resolved", ...identity },
 				);
 			} else {
+				// The card is gone (answered, dismissed, cancelled): so is its preview.
+				if (event.type === "resolved") cardChanges.delete(`${sessionId}\u0000${event.requestId}`);
 				turn?.emitPrompt(
 					event.type === "prompt"
 						? permissionEvent(sessionId, event.requestId, event.info)
