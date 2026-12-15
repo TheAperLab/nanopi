@@ -49,7 +49,27 @@ A call whose `oldText` no longer matches, or whose arguments do not parse, gets
 no `change` at all and the card falls back to the arguments; the tool itself is
 where the matching error is reported, and a diff the matcher would refuse to
 apply is worse than no diff. The preview is cut at `MAX_PREVIEW_PATCH_CHARS` and
-says so; the count still reflects the shown part.
+says so; the count still reflects the shown part. Two bounds keep the preview from
+stalling the daemon's single event loop, which it shares with SSE and the terminal
+WebSocket:
+
+- `MAX_PREVIEW_EDIT_DISTANCE` (1000 lines) is passed to the diff as
+  `maxEditLength`. The character cut bounds the patch that comes back, not the
+  work that produces it: Myers is O(ND), so a file whose every line differs
+  measured 46 s at 1 MiB (1 s at 300 KiB) even though the patch is cut at 60 000
+  characters. A real edit is a handful of lines, and 1000 changed lines is already
+  far past the cut; giving up there costs ~90 ms worst case, measured across file
+  sizes and change counts. `generateBoundedUnifiedPatch` in `edit-diff.ts` is the
+  bounded form; the edit tool keeps the unbounded one, it has already written.
+- `MAX_PREVIEW_FILE_BYTES` (256 KiB) short-circuits before the read. The read is
+  cheap (~25 ms per MiB); the matcher is not, it costs about 4 ms per edit at
+  256 KiB and 70 ms per edit at 1 MiB, because each `oldText` is searched over
+  the whole file. The same cap applies to a `write` body, the other side of the
+  same diff, which `statSync` cannot see. A file created from nothing still gets
+  its preview at any size under the cap: an empty before-side costs nothing.
+
+A card whose diff is skipped this way falls back to the arguments, like one whose
+`oldText` no longer matches.
 
 **The shell reports its open files.** `POST /ide/context` on the daemon stores a
 snapshot in `ExtraBridge` (`packages/extra/src/ide-context.ts`), normalized,
@@ -113,5 +133,9 @@ the panel or completed.
   emitted and kept until the card settles (answered, explained past, dismissed or
   cancelled). The file a gated call targets is not being written while the card
   is up, so the diff cannot change under the user.
+- A card whose change is expensive to diff (past 1000 changed lines, or a side
+  past 256 KiB) shows the raw arguments instead of a diff. Both bounds trade a diff
+  nobody could read in full for a bounded pause on the event loop; the arguments
+  are always still there.
 - Live cursor/selection state pushed to a CLI session is discussed in #1125;
   the open-file list is what this version covers.

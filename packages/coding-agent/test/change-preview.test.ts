@@ -2,7 +2,11 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { MAX_PREVIEW_PATCH_CHARS, previewFileChange } from "../src/core/tools/change-preview.ts";
+import {
+	MAX_PREVIEW_FILE_BYTES,
+	MAX_PREVIEW_PATCH_CHARS,
+	previewFileChange,
+} from "../src/core/tools/change-preview.ts";
 
 // Issue #1124: the webui permission card shows the change an `edit`/`write` call
 // would make, so the user approves a diff rather than a replacement argument.
@@ -65,6 +69,34 @@ describe("previewFileChange", () => {
 		expect(previewFileChange("edit", { path: "a.txt", edits: [] }, cwd)).toBeUndefined();
 		expect(previewFileChange("write", { path: "a.txt" }, cwd)).toBeUndefined();
 		expect(previewFileChange("edit", { edits: [{ oldText: "a", newText: "b" }] }, cwd)).toBeUndefined();
+	});
+
+	it("gives no preview when the file or the new body is past the size limit", async () => {
+		const cwd = await workdir();
+		const big = `${"x".repeat(MAX_PREVIEW_FILE_BYTES)}\n`;
+		await writeFile(join(cwd, "big.txt"), big, "utf8");
+		expect(previewFileChange("write", { path: "big.txt", content: "small\n" }, cwd)).toBeUndefined();
+		expect(
+			previewFileChange("edit", { path: "big.txt", edits: [{ oldText: "x", newText: "y" }] }, cwd),
+		).toBeUndefined();
+		expect(previewFileChange("write", { path: "a.txt", content: big }, cwd)).toBeUndefined();
+	});
+
+	it("gives no preview when the diff would run past its edit distance", async () => {
+		const cwd = await workdir();
+		const before = `${Array.from({ length: 3000 }, (_, i) => `line ${i}`).join("\n")}\n`;
+		const after = `${Array.from({ length: 3000 }, (_, i) => `other ${i}`).join("\n")}\n`;
+		await writeFile(join(cwd, "rewrite.txt"), before, "utf8");
+		expect(previewFileChange("write", { path: "rewrite.txt", content: after }, cwd)).toBeUndefined();
+
+		// A real edit of the same file is a handful of lines and still gets its diff.
+		const preview = previewFileChange(
+			"edit",
+			{ path: "rewrite.txt", edits: [{ oldText: "line 2999", newText: "last" }] },
+			cwd,
+		);
+		expect(preview?.patch).toContain("-line 2999");
+		expect(preview?.patch).toContain("+last");
 	});
 
 	it("cuts a very long patch and says it was cut", async () => {

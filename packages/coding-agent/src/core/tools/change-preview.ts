@@ -9,12 +9,13 @@
  * diff the tool would then fail to apply.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { splitBom } from "../../utils/text.ts";
 import {
 	applyEditsToNormalizedContent,
 	decodeFileForEdit,
 	type Edit,
+	generateBoundedUnifiedPatch,
 	generateUnifiedPatch,
 	normalizeToLF,
 } from "./edit-diff.ts";
@@ -22,6 +23,28 @@ import { resolveToCwd } from "./path-utils.ts";
 
 /** Past this length the patch is cut; the card says so. */
 export const MAX_PREVIEW_PATCH_CHARS = 60_000;
+
+/**
+ * Past this size a side of the diff is not diffed at all: the card shows the
+ * arguments.
+ *
+ * `MAX_PREVIEW_PATCH_CHARS` bounds the patch that comes back, not the work that
+ * produces it. The whole preview is synchronous on the daemon's single event
+ * loop, and the read is the cheap part: matching N edits against a file costs
+ * ~4 ms per edit at 256 KiB and ~70 ms per edit at 1 MiB (measured). 256 KiB
+ * covers the largest source file in this repo (238 KB) with room to spare.
+ */
+export const MAX_PREVIEW_FILE_BYTES = 256 * 1024;
+
+/**
+ * How far Myers may go before the preview gives up: the edit distance, in lines.
+ *
+ * A whole-file rewrite is O(ND) with D near N, and measured 46 s for a 1 MiB file
+ * whose every line differs - the size cap alone does not catch it. A real edit is
+ * a handful of lines, and reaching 1000 changed lines already means the patch is
+ * far past `MAX_PREVIEW_PATCH_CHARS`. Calling off there costs ~90 ms worst case.
+ */
+export const MAX_PREVIEW_EDIT_DISTANCE = 1000;
 
 export interface ChangePreview {
 	/** Path as the call named it, which is what the card prints. */
@@ -47,6 +70,11 @@ function countChanges(patch: string): { additions: number; deletions: number } {
 	return { additions, deletions };
 }
 
+/** The patch, or undefined when the diff would cost more than it is worth. */
+function boundedPatch(path: string, before: string, after: string): string | undefined {
+	return generateBoundedUnifiedPatch(path, before, after, MAX_PREVIEW_EDIT_DISTANCE);
+}
+
 function finish(path: string, patch: string, created: boolean): ChangePreview {
 	const truncated = patch.length > MAX_PREVIEW_PATCH_CHARS;
 	const shown = truncated ? patch.slice(0, MAX_PREVIEW_PATCH_CHARS) : patch;
@@ -55,8 +83,10 @@ function finish(path: string, patch: string, created: boolean): ChangePreview {
 
 /**
  * The diff a call would make, or undefined when there is nothing to preview: a
- * tool that does not change a single file, arguments that do not parse, or a
- * file the matcher cannot resolve (the tool reports that error itself).
+ * tool that does not change a single file, arguments that do not parse, a file
+ * the matcher cannot resolve (the tool reports that error itself), or a diff past
+ * `MAX_PREVIEW_FILE_BYTES` / `MAX_PREVIEW_EDIT_DISTANCE`, where the card shows the
+ * arguments instead.
  */
 export function previewFileChange(toolName: string, args: unknown, cwd: string): ChangePreview | undefined {
 	if (toolName !== "edit" && toolName !== "write") return undefined;
@@ -66,9 +96,21 @@ export function previewFileChange(toolName: string, args: unknown, cwd: string):
 	const path = record.path;
 	const absolutePath = resolveToCwd(path, cwd);
 
+	// A file past the cap is not read: `write` to a huge file and `edit` in one are
+	// both a synchronous whole-file read away from the event loop stalling. A
+	// missing file stats as ENOENT and is a creation, not a skip.
+	try {
+		if (statSync(absolutePath).size > MAX_PREVIEW_FILE_BYTES) return undefined;
+	} catch {
+		// No file yet, or unreadable: what happens next decides.
+	}
+
 	try {
 		if (toolName === "write") {
 			if (typeof record.content !== "string") return undefined;
+			// The body is the other side of the same diff, and `statSync` above
+			// says nothing about it.
+			if (Buffer.byteLength(record.content) > MAX_PREVIEW_FILE_BYTES) return undefined;
 			let existing = "";
 			let created = false;
 			try {
@@ -79,7 +121,10 @@ export function previewFileChange(toolName: string, args: unknown, cwd: string):
 			}
 			const content = normalizeToLF(existing);
 			const next = normalizeToLF(record.content);
-			return finish(path, generateUnifiedPatch(path, content, next), created);
+			// Nothing on disk yet (or an empty file): every line is an addition, so
+			// there is nothing to search and no diff work to bound.
+			const patch = content === "" ? generateUnifiedPatch(path, content, next) : boundedPatch(path, content, next);
+			return patch === undefined ? undefined : finish(path, patch, created);
 		}
 
 		if (!Array.isArray(record.edits) || record.edits.length === 0) return undefined;
@@ -92,7 +137,8 @@ export function previewFileChange(toolName: string, args: unknown, cwd: string):
 		}
 		const { text } = splitBom(decodeFileForEdit(readFileSync(absolutePath), path));
 		const { baseContent, newContent } = applyEditsToNormalizedContent(normalizeToLF(text), edits, path);
-		return finish(path, generateUnifiedPatch(path, baseContent, newContent), false);
+		const patch = boundedPatch(path, baseContent, newContent);
+		return patch === undefined ? undefined : finish(path, patch, false);
 	} catch {
 		// Unreadable file, no such file, or `oldText` does not match: the tool itself
 		// is the place that reports why, and the card falls back to the raw arguments.
