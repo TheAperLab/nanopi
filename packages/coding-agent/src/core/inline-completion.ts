@@ -38,6 +38,7 @@ const REQUEST_TIMEOUT_MS = 15_000;
 /** One keystroke should not upload a whole file: keep the tail of the prefix and the head of the suffix. */
 export const MAX_PREFIX_CHARS = 6_000;
 export const MAX_SUFFIX_CHARS = 1_500;
+/** Fallback for `completion.maxTokens`; a default, not a ceiling: the setting wins. */
 const DEFAULT_MAX_TOKENS = 256;
 
 /** How the completion source is chosen; `"github-copilot"` is not a chat provider. */
@@ -262,7 +263,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 			...source.body,
 			prompt: prompt.prefix,
 			suffix: prompt.suffix,
-			max_tokens: Math.min(request.maxTokens ?? deps.settings.maxTokens ?? DEFAULT_MAX_TOKENS, DEFAULT_MAX_TOKENS),
+			max_tokens: request.maxTokens ?? deps.settings.maxTokens ?? DEFAULT_MAX_TOKENS,
 			temperature: deps.settings.temperature ?? 0,
 			stream: true,
 		}),

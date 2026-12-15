@@ -3,9 +3,9 @@ import type { WebuiServer } from "./supervisor.ts";
 // One `nanopi webui` child per workspace folder, shared by the webview panel and
 // inline completion. Each consumer registers as an owner and releases when it no
 // longer needs the server; the child stops when the last owner is gone, so
-// closing the panel still tears the process group down. The completion provider
-// only claims a server on its first request, so a window whose editor is never
-// completed in never spawns a CLI child.
+// closing the panel tears the process group down once completion has not claimed
+// it. The completion provider only claims a server on its first request, so a
+// window whose editor is never completed in never spawns a CLI child.
 
 interface Entry {
 	owners: Set<string>;

@@ -48,6 +48,12 @@ The source is `completion.model` in settings:
   `https://api.deepseek.com/beta`, Mistral's `/v1/fim/completions`,
   SiliconFlow's is its chat route with top-level `prefix`/`suffix` instead.
 
+`max_tokens` is `completion.maxTokens` (`request.maxTokens` from the POST body
+when the extension sends one), falling back to the 256 default. The default is
+only a fallback, not a ceiling: the setting's schema range is
+`0..MAX_SAFE_INTEGER`, so clamping to the default would turn a value the schema
+accepts into a silent 256.
+
 The GitHub user token for the Copilot path comes from the existing cloud
 credential order: `gh auth token`, a stored `github-copilot` OAuth credential,
 then `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, then `.netrc`.

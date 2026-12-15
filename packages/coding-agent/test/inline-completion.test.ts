@@ -130,6 +130,40 @@ describe("completeInline", () => {
 		expect(new Headers(init.headers).get("authorization")).toBe("Bearer sk-test");
 	});
 
+	// PR #1113 review: `max_tokens` used to be clamped by the default (256), so a
+	// `completion.maxTokens` above the default passed schema validation and was
+	// silently sent as 256.
+	it("sends completion.maxTokens above the default unchanged", async () => {
+		const fetch = vi.fn(async () => sseResponse(["  return a;"]));
+		const model = {
+			id: "deepseek-v4-pro",
+			name: "DeepSeek V4 Pro",
+			api: "openai-completions" as const,
+			provider: "deepseek",
+			baseUrl: "https://api.deepseek.com",
+			reasoning: false,
+			input: ["text" as const],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 4096,
+		};
+		const modelRuntime = {
+			getModel: (provider: string, id: string) => (provider === "deepseek" && id === model.id ? model : undefined),
+			getAuth: async () => ({ auth: { apiKey: "sk-test" } }),
+		};
+		await completeInline(
+			{ prefix: "a", suffix: "" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "deepseek/deepseek-v4-pro", baseUrl: "https://api.deepseek.com/beta", maxTokens: 512 },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+		const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+		const sent = JSON.parse(String(init.body)) as Record<string, unknown>;
+		expect(sent.max_tokens).toBe(512);
+	});
+
 	it("sends OAuth header auth as-is and never a placeholder bearer token", async () => {
 		const fetch = vi.fn(async () => sseResponse(["  return a;"]));
 		const model = {
