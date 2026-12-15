@@ -17,7 +17,6 @@ const vendoredModulePaths = [
 	"pi-simplify",
 	"pi-smart-flow",
 	"pi-subagent-mini",
-	"pi-token-usage",
 	"pi-ui",
 	"todo-lite",
 	"tool-result-store",

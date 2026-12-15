@@ -31,7 +31,6 @@ import piRewind from "./pi-rewind/src/index.ts";
 import piSimplify from "./pi-simplify/src/index.ts";
 import piSmartFlow from "./pi-smart-flow/src/index.ts";
 import piSubagentMini from "./pi-subagent-mini/src/index.ts";
-import piTokenUsage from "./pi-token-usage/src/index.ts";
 import piUi from "./pi-ui/src/index.ts";
 import quotaGuard from "./quota-guard/index.ts";
 import todoLite from "./todo-lite/index.ts";
@@ -65,7 +64,6 @@ const BUILTIN_MODULES: SessionModule[] = [
 	{ name: "pi-smart-flow", factory: piSmartFlow },
 	{ name: "pi-subagent-mini", factory: piSubagentMini },
 	{ name: "pi-git-tools", factory: piGitTools },
-	{ name: "pi-token-usage", factory: piTokenUsage },
 	{ name: "pi-ui", factory: piUi },
 	{ name: "todo-lite", factory: todoLite },
 	{ name: "tool-result-store", factory: toolResultStore },

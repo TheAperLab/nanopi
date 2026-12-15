@@ -108,7 +108,6 @@
 		"packages/coding-agent/src/modules/pi-simplify/**/__tests__/**",
 		"packages/coding-agent/src/modules/pi-smart-flow/**/__tests__/**",
 		"packages/coding-agent/src/modules/pi-subagent-mini/**/__tests__/**",
-		"packages/coding-agent/src/modules/pi-token-usage/**/__tests__/**",
 		"packages/coding-agent/src/modules/pi-ui/**/__tests__/**",
 		"packages/coding-agent/src/modules/todo-lite/**/__tests__/**",
 		"packages/coding-agent/src/modules/tool-result-store/**/__tests__/**",
