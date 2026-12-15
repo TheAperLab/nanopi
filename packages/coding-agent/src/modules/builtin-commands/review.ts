@@ -28,8 +28,7 @@ import {
 
 const COMMAND = "review";
 const MESSAGE_TYPE = "review-complete";
-const DESCRIPTION =
-	"Read-only reviewer for defects and risks in a diff, no edits (branch, uncommitted, commit, custom)";
+const DESCRIPTION = "Read-only reviewer for defects (no edits; branch, uncommitted, commit, custom)";
 
 /** Text blocks of a model response; tool calls carry no review findings. */
 function textOf(message: AgentMessage): string {

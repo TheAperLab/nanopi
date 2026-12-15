@@ -18,7 +18,7 @@ correctness bugs it found, and `/review`'s rubric lists maintainability.
 
 The descriptions carry the difference in their first line:
 
-- `/review` — "Read-only reviewer for defects and risks in a diff (no edits)"
+- `/review` — "Read-only reviewer for defects (no edits)"
   (`packages/coding-agent/src/modules/builtin-commands/review.ts`,
   `packages/coding-agent/src/core/slash-commands.ts`,
   `packages/coding-agent/docs/slash-commands.md`).
