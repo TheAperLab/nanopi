@@ -16,8 +16,6 @@ interface WorkspaceSession {
 const sessions = new Map<string, WorkspaceSession>();
 const PANEL_OWNER = "panel";
 const COMPLETION_OWNER = "completion";
-/** Drop the completion's claim on the child after this long without a request. */
-const COMPLETION_IDLE_MS = 5 * 60_000;
 const servers = new WorkspaceServers((cwd) => startWebui({ command: executable(), cwd }));
 
 function targetFolder(): vscode.WorkspaceFolder | undefined {
@@ -107,7 +105,7 @@ function inlineCompletionProvider(): vscode.InlineCompletionItemProvider {
 			const folder = vscode.workspace.getWorkspaceFolder(document.uri);
 			if (folder === undefined) return undefined;
 			const offset = document.offsetAt(position);
-			const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER, { idleMs: COMPLETION_IDLE_MS });
+			const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER);
 			if (server === undefined) return undefined;
 			const prompt = promptAround(document.getText(), offset);
 			const controller = new AbortController();
@@ -137,7 +135,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.languages.registerInlineCompletionItemProvider({ pattern: "**" }, inlineCompletionProvider()),
 		vscode.workspace.onDidChangeWorkspaceFolders((event) => {
-			for (const folder of event.removed) void closeSession(folder.uri.fsPath);
+			for (const folder of event.removed) {
+				void closeSession(folder.uri.fsPath);
+				void servers.release(folder.uri.fsPath, COMPLETION_OWNER);
+			}
 		}),
 	);
 }

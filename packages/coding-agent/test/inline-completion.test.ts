@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { completeInline, parseCompletionStream, trimPrompt, trimSuggestion } from "../src/core/inline-completion.ts";
+import {
+	completeInline,
+	parseCompletionStream,
+	resetCompletionCaches,
+	trimPrompt,
+	trimSuggestion,
+} from "../src/core/inline-completion.ts";
 
 // Issue #1105: the VS Code extension asks the webui for editor inline
 // completion. `completeInline` is the backend behind `POST /completions`: it
@@ -47,6 +53,7 @@ describe("completeInline", () => {
 	const originalToken = process.env.GH_TOKEN;
 
 	afterEach(() => {
+		resetCompletionCaches();
 		vi.unstubAllGlobals();
 		if (originalToken === undefined) delete process.env.GH_TOKEN;
 		else process.env.GH_TOKEN = originalToken;

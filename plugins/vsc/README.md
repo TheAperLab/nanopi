@@ -33,8 +33,9 @@ server. The server owns the model and the credentials:
   editor; `completion.model: ""` disables it on the server.
 
 The panel and the completion provider share one `nanopi webui` child per
-workspace folder (`src/workspace-servers.ts`). The child stops when the panel is
-closed and completion has been idle for five minutes.
+workspace folder (`src/workspace-servers.ts`). The child starts on the first
+completion request or panel open, and stops when the extension deactivates or
+the panel and completion both release the folder.
 
 ## Layout
 
@@ -43,8 +44,8 @@ closed and completion has been idle for five minutes.
   stop. Pure Node, no `vscode` import, so it is testable outside the editor.
 - `src/panel-html.ts` — the webview document and its CSP.
 - `src/completion.ts` — prefix/suffix trimming and the `POST /completions` call.
-- `src/workspace-servers.ts` — refcounted one-child-per-folder registry shared
-  by the panel and completion.
+- `src/workspace-servers.ts` — one-child-per-folder registry shared by the
+  panel and completion.
 - `src/extension.ts` — command and inline-completion registration, one webview
   panel per workspace folder.
 - `scripts/build.mjs` — esbuild bundle to `dist/extension.cjs`.

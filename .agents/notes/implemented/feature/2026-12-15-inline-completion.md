@@ -54,15 +54,21 @@ then `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, then `.netrc`.
 `cloud/github-auth.ts` now exposes that list as `githubTokenReaders(signal,
 { deviceSignIn })` and `firstGitHubToken(signal)` (no prompting; the cloud flow
 keeps the interactive device sign-in). A short-lived Copilot token is cached in
-process memory keyed by the GitHub token until a minute before `expires_at`.
+process memory keyed by the GitHub token until a minute before `expires_at`,
+and the GitHub user token lookup (a `gh auth token` spawn plus a `.netrc` read)
+is cached for a minute (ten seconds for a miss) so a keystroke does not pay for
+a subprocess.
 
 The extension (`plugins/vsc`) shares the one `nanopi webui` child per workspace
 between the panel and completion: `src/workspace-servers.ts` is a refcounted
-registry with per-owner idle release (`completion.idleMs` drops the server
-five minutes after the last request) so closing the panel still stops the
-process group while the completion provider keeps working afterwards.
-`nanopi.inlineCompletion` (default true) turns the provider off;
-`completion.model` set to `""` disables the server endpoint.
+registry (owners: `panel`, `completion`; the child stops when the last owner
+releases). The completion provider claims an owner only on its first request and
+keeps it until the extension deactivates or its workspace folder is removed,
+so a window whose editor is never completed in spawns nothing. An idle timer was
+considered and dropped: it turned the first completion after the quiet period
+into a CLI cold start (seconds of latency on a keystroke). `nanopi.inlineCompletion`
+(default true) turns the provider off; `completion.model` set to `""` disables
+the server endpoint.
 
 Failure shape: `POST /completions` always answers 200 with `{ text }`, and
 `{ text: "", error }` when there is no source or the request failed. VS Code
@@ -116,7 +122,9 @@ first line would otherwise duplicate it on accept.
   is the documented fallback.
 - The extension now activates on `onStartupFinished` (it used to activate only
   on the `Open Web UI` command) so the inline provider is registered without
-  opening the panel.
+  opening the panel. Once a completion has been served, the workspace's CLI
+  child stays alive until deactivation: closing the panel no longer stops it on
+  its own.
 - Settings schema, defaults and `SettingsManager.getCompletionSettings()` gain
   a `completion` block, so `schemas/settings.schema.json` is regenerated.
 - Not covered: `completion.model` is not in the webui settings page; editing

@@ -105,6 +105,30 @@ function errorMessage(error: unknown): string {
 /** Copilot token cache, keyed by the GitHub user token it was exchanged for. */
 const copilotTokens = new Map<string, { token: string; expiresAt: number; proxyUrl: string }>();
 
+/**
+ * The GitHub user token lookup runs `gh auth token` (a subprocess) and reads
+ * `.netrc`, so it is cached too: an editor asks on every pause in typing, and a
+ * spawn per keystroke would dominate the latency. Misses are cached briefly as
+ * well so a machine without a GitHub login does not re-spawn `gh` for each one.
+ */
+const githubTokenCache: { token: string | undefined; expiresAt: number } = { token: undefined, expiresAt: 0 };
+const GITHUB_TOKEN_TTL_MS = 60_000;
+
+/** Test hook: forget the cached GitHub token and Copilot sessions. */
+export function resetCompletionCaches(): void {
+	githubTokenCache.token = undefined;
+	githubTokenCache.expiresAt = 0;
+	copilotTokens.clear();
+}
+
+async function cachedGitHubToken(signal: AbortSignal, missTtlMs = 10_000): Promise<string | undefined> {
+	if (githubTokenCache.expiresAt > Date.now()) return githubTokenCache.token;
+	const token = await firstGitHubToken(signal);
+	githubTokenCache.token = token;
+	githubTokenCache.expiresAt = Date.now() + (token === undefined ? missTtlMs : GITHUB_TOKEN_TTL_MS);
+	return token;
+}
+
 async function copilotToken(
 	githubToken: string,
 	requestFetch: typeof globalThis.fetch,
@@ -208,7 +232,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	const signal = combineSignals(request.signal ?? deps.signal);
 	const githubToken =
 		deps.settings.model === undefined || deps.settings.model === "github-copilot"
-			? await firstGitHubToken(signal)
+			? await cachedGitHubToken(signal)
 			: undefined;
 	const source = await resolveSource(deps.settings.model, deps, githubToken, requestFetch, signal).catch((error) => {
 		throw new Error(errorMessage(error));
