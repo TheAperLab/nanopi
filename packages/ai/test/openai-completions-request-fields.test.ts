@@ -122,6 +122,40 @@ describe("openai-completions self-hosted endpoint defaults", () => {
 	});
 });
 
+describe("openai-completions compat host detection", () => {
+	beforeEach(() => {
+		mockState.lastParams = undefined;
+	});
+
+	// `detectCompat` matched only `moonshot.cn`, but the built-in `moonshotai` catalog and the
+	// webui's `moonshot` preset both point at `https://api.moonshot.ai/v1`. Moonshot rejects
+	// `max_completion_tokens` and `store`, so the compat must follow both hosts.
+	it.each(["https://api.moonshot.ai/v1", "https://api.moonshot.cn/v1"] as const)(
+		"treats the %s endpoint as Moonshot",
+		async (baseUrl) => {
+			const payload = await captureRequest(
+				createModel({ provider: "moonshot", baseUrl, reasoning: true, maxTokens: 16384 }),
+				{ reasoning: "high" },
+			);
+
+			expect(payload?.max_tokens).toBe(16384);
+			expect(payload?.max_completion_tokens).toBeUndefined();
+			expect(payload?.store).toBeUndefined();
+			expect(payload?.reasoning_effort).toBeUndefined();
+		},
+	);
+
+	it("does not treat a lookalike host as Moonshot", async () => {
+		const payload = await captureRequest(
+			createModel({ provider: "custom", baseUrl: "https://api.moonshot.ai.evil.tld/v1", reasoning: true }),
+			{ reasoning: "high" },
+		);
+
+		expect(payload?.max_completion_tokens).toBe(16384);
+		expect(payload?.max_tokens).toBeUndefined();
+	});
+});
+
 describe("openai-completions OpenRouter output cap", () => {
 	beforeEach(() => {
 		mockState.lastParams = undefined;

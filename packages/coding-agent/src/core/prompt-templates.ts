@@ -97,18 +97,36 @@ function parseCommandArgs(argsString: string): string[] {
  */
 function substituteArgs(content: string, args: string[]): string {
 	const allArgs = args.join(" ");
+	const closeBraceAt = createCloseBraceScanner(content);
 
 	let out = "";
 	let cursor = 0;
 	for (let index = 0; index < content.length; index++) {
 		if (content[index] !== "$") continue;
-		const parsed = parsePlaceholder(content, index);
+		const parsed = parsePlaceholder(content, index, closeBraceAt);
 		if (!parsed) continue;
 		out += content.slice(cursor, index) + renderPlaceholder(parsed.match, parsed.groups, args, allArgs);
 		cursor = parsed.end;
 		index = parsed.end - 1;
 	}
 	return cursor === 0 ? content : out + content.slice(cursor);
+}
+
+/**
+ * `content.indexOf("}", from)` for a caller that only ever asks for a larger `from`: the
+ * search resumes where the last `}` was found, so the template is walked once in total.
+ *
+ * `substituteArgs` looks for the closing brace of every `${N:-` opener it sees, from a
+ * position that only increases. A template made of unterminated openers (`${1:-` repeated)
+ * rescanned to its end once per opener, quadratic in its length (200k characters, ~4e9
+ * characters scanned, ~1 s).
+ */
+function createCloseBraceScanner(content: string): (from: number) => number {
+	let next = content.indexOf("}");
+	return (from: number): number => {
+		while (next >= 0 && next < from) next = content.indexOf("}", next + 1);
+		return next;
+	};
 }
 
 /** The groups a placeholder carries, mirroring the old regex's capture groups. */
@@ -131,11 +149,12 @@ interface PlaceholderGroups {
 function parsePlaceholder(
 	content: string,
 	start: number,
+	closeBraceAt: (from: number) => number,
 ): { match: string; groups: PlaceholderGroups; end: number } | undefined {
 	if (content[start + 1] === "{") {
 		const defaultTarget = readDefaultTarget(content, start + 2);
 		if (defaultTarget !== undefined && content.startsWith(":-", defaultTarget.end)) {
-			const close = content.indexOf("}", defaultTarget.end + 2);
+			const close = closeBraceAt(defaultTarget.end + 2);
 			if (close >= 0) {
 				const end = close + 1;
 				return {

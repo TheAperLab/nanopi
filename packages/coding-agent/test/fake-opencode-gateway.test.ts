@@ -212,21 +212,24 @@ describe("pi-fake-opencode headers", () => {
 	});
 
 	it("mints base62 tails without the modulo bias of `byte % 62`", () => {
-		// CodeQL #45: 256 % 62 = 8, so the first 8 characters came up 5/256 of the time.
-		// Sample enough tails that the old bias (about a 3% skew over 62 buckets at this
-		// sample size) would show; assert every character stays within a loose band.
+		// CodeQL #45: 256 % 62 = 8, so the first 8 characters came up 5/256 of the time
+		// (p=0.0195) against 4/256 (p=0.0156) for the other 54. Their mean count over a
+		// uniform generator sits at 1.0x the average bucket; `byte % 62` puts it at ~1.2x.
+		// 5000 tails make that gap ~7 sigma, so the biased generator fails here.
 		const counts = new Map<string, number>();
-		const samples = 300;
+		const samples = 5000;
 		for (let index = 0; index < samples; index++) {
 			const tail = buildSessionId(`bias-${index}`).slice(-14);
 			for (const char of tail) counts.set(char, (counts.get(char) ?? 0) + 1);
 		}
 		const total = samples * 14;
 		const expected = total / 62;
+		const biasedMean = "01234567".split("").reduce((sum, char) => sum + (counts.get(char) ?? 0), 0) / 8;
+		expect(biasedMean).toBeLessThan(expected * 1.1);
 		for (const [, count] of counts) {
-			expect(count).toBeLessThan(expected * 2.2);
+			expect(count).toBeLessThan(expected * 1.25);
 		}
-		// Every bucket can be hit, and a 300-sample tail must not land all on the 8 biased chars.
+		// Every bucket can be hit, and no tail lands only on the 8 biased chars.
 		expect(counts.size).toBeGreaterThan(30);
 	});
 

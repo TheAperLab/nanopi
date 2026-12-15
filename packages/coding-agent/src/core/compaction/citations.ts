@@ -25,16 +25,13 @@ const REF_PATTERN = /\[r(\d+)\]/g;
  * in its length (16k openers took ~250 ms).
  */
 function refsBlock(summary: string): string | undefined {
-	let from = 0;
-	for (;;) {
-		const open = summary.indexOf("<refs>", from);
-		if (open < 0) return undefined;
-		const start = open + "<refs>".length;
-		const close = summary.indexOf("</refs>", start);
-		if (close >= 0) return summary.slice(start, close);
-		// An opener with no closing tag: the regex would retry the match at the next opener.
-		from = start;
-	}
+	const open = summary.indexOf("<refs>");
+	if (open < 0) return undefined;
+	const start = open + "<refs>".length;
+	// Leftmost match: when the first opener has no closing tag, no later opener has one either.
+	const close = summary.indexOf("</refs>", start);
+	if (close < 0) return undefined;
+	return summary.slice(start, close);
 }
 
 /** Tag index to the entry ids it cites. */

@@ -42,6 +42,18 @@ CodeQL 在扫描提交 `c2498fa54` 上报了 16 条告警（`shinytale/nanopi#11
 - `markdown.ts` 的 `stripHtmlComments` 导出，回归测试直接测该函数，不经过 `marked` 的词法
   分析（后者在同一输入上仍是二次方，属上游行为，不在本次范围）。
 
+评审补的四处（第一版写法还留着原来的二次方面，逐一堵掉）：
+
+- `refsBlock` 去掉「找不到 `</refs>` 就换下一个 opener 再扫」的循环。最左匹配下第一个 opener
+  之后没有 `</refs>`，后面的 opener 也不会有，一遍 `indexOf` 就够。
+- `prompt-templates.ts` 的 `${N:-` 展开复用一个单调前进的 `indexOf("}")` 扫描器
+  （`createCloseBraceScanner`），整趟模板只扫一次，而不是每个 opener 都扫到末尾。
+- `isMoonshot` 补上 `moonshot.ai`：webui 的 `moonshot` 预设和内置 `moonshotai` 目录用的都是
+  `https://api.moonshot.ai/v1`，只认 `moonshot.cn` 会让这类账户丢掉 `max_tokens` 字段、
+  重新发 `store`。`openai-completions.ts` 与 `generate-models.ts` 两处一起改，并加用例。
+- `fake-opencode-gateway.test.ts` 的偏差断言收紧：5000 条尾部、前 8 个字符桶均值 < 1.1×、
+  单桶 < 1.25×。原来的 `expected * 2.2` 上限对 `byte % 62` 也成立，守不住回归。
+
 ## Alternatives considered
 
 - 给正则加上限（如 `{0,1000}`）：否。仍是每个起点重试，长输入只是从慢变成慢一点，而且上限会

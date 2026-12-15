@@ -1665,7 +1665,8 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		matchesHostname(baseUrl, "bigmodel.cn");
 	const isTogether =
 		provider === "together" || matchesHostname(baseUrl, "together.ai") || matchesHostname(baseUrl, "together.xyz");
-	const isMoonshot = provider === "moonshotai" || matchesHostname(baseUrl, "moonshot.cn");
+	const isMoonshot =
+		provider === "moonshotai" || matchesHostname(baseUrl, "moonshot.cn") || matchesHostname(baseUrl, "moonshot.ai");
 	const isOpenRouter = provider === "openrouter" || matchesHostname(baseUrl, "openrouter.ai");
 	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || matchesHostname(baseUrl, "cloudflare.com");
 	const isCloudflareAiGateway =
