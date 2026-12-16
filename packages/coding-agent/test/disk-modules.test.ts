@@ -89,6 +89,22 @@ describe("disk modules", () => {
 		expect(typeof modules[0]?.factory).toBe("function");
 	});
 
+	it("resolves workspace package subpaths in module files", async () => {
+		const file = join(agentDir, "extensions", "ai-subpath.ts");
+		writeFileSync(
+			file,
+			`import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@nanopi/pi-ai/utils/retry";
+
+			if (typeof DEFAULT_MAX_AGENT_RETRY_DELAY_MS !== "number") throw new Error("missing retry default");
+
+			export default { name: "ai-subpath", factory: () => {} };
+			`,
+		);
+		const { modules, errors } = await loadDiskModules([file]);
+		expect(errors).toEqual([]);
+		expect(modules.map((module) => module.name)).toEqual(["ai-subpath"]);
+	});
+
 	it("keeps the other modules when one fails to load", async () => {
 		const good = join(agentDir, "extensions", "good.ts");
 		const bad = join(agentDir, "extensions", "bad.ts");
