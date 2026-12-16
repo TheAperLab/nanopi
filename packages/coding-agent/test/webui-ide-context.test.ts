@@ -1,8 +1,9 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@nanopi/pi-ai/compat";
-import { extraBridge, modeEngine } from "@nanopi/pi-extra";
+import { modeEngine } from "@nanopi/pi-extra";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
@@ -12,10 +13,12 @@ import { SettingsManager } from "../src/core/settings-manager.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 import { enabledModules } from "../src/modules/index.ts";
 
-// Issue #1124: the VS Code shell posts the editor's open files to the workspace
-// daemon (`POST /ide/context`), the daemon renders them into the next turn's
-// prompt, and an `edit`/`write` permission card carries the diff the call would
-// make. A file change is approved from that diff, never applied before it.
+// Issue #1124/#1125: an embedded shell (the VS Code extension) starts the CLI
+// child with a loopback channel URL in `NANOPI_IDE_ENDPOINT`, the session pulls
+// the editor's open files from it once per run and renders them into that
+// turn's prompt. An `edit`/`write` permission card carries the diff the call
+// would make, and the daemon serves both sides of it in full for the editor's
+// own diff view. A file change is approved from that diff, never applied before it.
 
 let runtime: AgentSessionRuntime | undefined;
 let root = "";
@@ -176,7 +179,6 @@ beforeEach(async () => {
 	);
 	await writeFile(join(agentDir, "auth.json"), JSON.stringify({ faux: { type: "api_key", key: "test" } }), "utf8");
 	modeEngine.setMode("standard");
-	extraBridge.setIdeContext(undefined);
 	await startWebui();
 }, 40_000);
 
@@ -188,22 +190,51 @@ afterEach(async () => {
 	runtime = undefined;
 	faux?.unregister();
 	faux = undefined;
-	extraBridge.setIdeContext(undefined);
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
 	if (previousOffline === undefined) delete process.env.NANOPI_OFFLINE;
 	else process.env.NANOPI_OFFLINE = previousOffline;
 });
 
-describe("webui editor context", () => {
-	it("stores the posted open files and shows them to the model on the next turn", async () => {
+/** Stands in for the shell's channel: one loopback listener answering `/ide/context`. */
+async function startIdeChannel(snapshot: () => unknown): Promise<{ url: string; stop: () => Promise<void> }> {
+	const server: Server = createServer((req, res) => {
+		const url = new URL(req.url ?? "/", "http://127.0.0.1");
+		if (url.pathname !== "/ide/context") {
+			res.writeHead(404).end();
+			return;
+		}
+		res.writeHead(200, { "content-type": "application/json" });
+		res.end(JSON.stringify(snapshot()));
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const address = server.address();
+	const port = typeof address === "object" && address ? address.port : 0;
+	return {
+		url: `http://127.0.0.1:${port}/?token=test-token`,
+		stop: () => new Promise<void>((resolve) => server.close(() => resolve())),
+	};
+}
+
+describe("ide context pulled from the editor channel", () => {
+	let ideChannel: { url: string; stop: () => Promise<void> } | undefined;
+	let previousEndpoint: string | undefined;
+
+	beforeEach(() => {
+		previousEndpoint = process.env.NANOPI_IDE_ENDPOINT;
+	});
+	afterEach(async () => {
+		if (previousEndpoint === undefined) delete process.env.NANOPI_IDE_ENDPOINT;
+		else process.env.NANOPI_IDE_ENDPOINT = previousEndpoint;
+		if (ideChannel) await ideChannel.stop();
+		ideChannel = undefined;
+	});
+
+	it("shows the editor's open files to the model on the next turn", async () => {
 		if (!faux) throw new Error("no faux provider");
-		const posted = await api("/ide/context", {
-			method: "POST",
-			body: JSON.stringify({ files: ["src/a.ts", "src/b.ts"], active: "src/b.ts" }),
-		});
-		expect(posted.status).toBe(200);
-		expect(posted.body).toMatchObject({ ok: true, context: { files: ["src/a.ts", "src/b.ts"], active: "src/b.ts" } });
+		const files = ["src/a.ts", "src/b.ts"];
+		ideChannel = await startIdeChannel(() => ({ files, active: "src/b.ts" }));
+		process.env.NANOPI_IDE_ENDPOINT = ideChannel.url;
 
 		const requests: any[] = [];
 		faux.setResponses([
@@ -221,8 +252,12 @@ describe("webui editor context", () => {
 		expect(prompt).toContain("src/a.ts");
 	}, 40_000);
 
-	it("leaves the section out of a prompt when no editor reported, and clears on an empty post", async () => {
+	it("leaves the section out when the editor answers an empty list, once the tabs are closed", async () => {
 		if (!faux) throw new Error("no faux provider");
+		let files = ["src/a.ts"];
+		ideChannel = await startIdeChannel(() => ({ files, active: files[0] }));
+		process.env.NANOPI_IDE_ENDPOINT = ideChannel.url;
+
 		const requests: any[] = [];
 		faux.setResponses([
 			(context) => {
@@ -234,14 +269,31 @@ describe("webui editor context", () => {
 				return fauxAssistantMessage("second");
 			},
 		]);
-		await (await startTurn("no editor here")).done;
-		expect(JSON.stringify(requests[0].messages)).not.toContain("ide_context");
+		await (await startTurn("first")).done;
+		expect(JSON.stringify(requests[0].messages)).toContain("ide_context");
 
-		await api("/ide/context", { method: "POST", body: JSON.stringify({ files: ["src/a.ts"] }) });
-		const cleared = await api("/ide/context", { method: "POST", body: JSON.stringify({ files: [] }) });
-		expect(cleared.body.context).toBeNull();
-		await (await startTurn("still no editor")).done;
-		expect(JSON.stringify(requests[1].messages)).not.toContain("ide_context");
+		// The snapshot is computed when asked, so a closed tab needs no report: the
+		// next turn simply cannot see it. The transcript keeps the diff that drops it
+		// (`ide_context: null`) next to the first turn's copy.
+		files = [];
+		await (await startTurn("second")).done;
+		const sent = requests[1].messages as Array<{ role?: string; sections?: Record<string, unknown> }>;
+		const systemPatches = sent.filter((message) => message.role === "system").map((message) => message.sections);
+		expect(systemPatches.at(-1)?.ide_context).toBeNull();
+	}, 40_000);
+
+	it("a session with no editor channel gets no section", async () => {
+		if (!faux) throw new Error("no faux provider");
+		delete process.env.NANOPI_IDE_ENDPOINT;
+		const requests: any[] = [];
+		faux.setResponses([
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("no editor here");
+			},
+		]);
+		await (await startTurn("no editor")).done;
+		expect(JSON.stringify(requests[0].messages)).not.toContain("ide_context");
 	}, 40_000);
 });
 
@@ -336,6 +388,45 @@ describe("webui change preview in the permission card", () => {
 		});
 		await turn.done;
 		expect(await cards()).toEqual([]);
+	}, 40_000);
+
+	// Issue #1125: the editor's diff view wants both sides in full, not the
+	// card's cut patch, so the daemon serves them for a card that is still pending.
+	it("serves both sides of a pending change for the editor's diff view", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		const change = await api(
+			`/chat/permission/change?session_id=${prompt.session_id}&request_id=${prompt.request_id}`,
+		);
+		expect(change.status).toBe(200);
+		expect(change.body).toMatchObject({ path: "note.txt", created: false });
+		expect(change.body.before).toBe("alpha\nbeta\n");
+		expect(change.body.after).toBe("alpha\ngamma\n");
+
+		// An unknown card is a 404, and so is a call that changes no single file.
+		const missing = await api(`/chat/permission/change?session_id=${prompt.session_id}&request_id=999`);
+		expect(missing.status).toBe(404);
+
+		await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "deny" }),
+		});
+		await turn.done;
+		// Once answered the change is no longer pending, so there is nothing to open.
+		const answered = await api(
+			`/chat/permission/change?session_id=${prompt.session_id}&request_id=${prompt.request_id}`,
+		);
+		expect(answered.status).toBe(404);
 	}, 40_000);
 
 	it("sends no change for a call that is not a single-file change", async () => {

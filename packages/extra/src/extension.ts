@@ -22,7 +22,7 @@ import type {
 	ExtraToolCallResult,
 } from "./extension-api.ts";
 import { analyzeShellCommand, gitGuardNotice, listWorktrees } from "./git-guard.ts";
-import { formatIdeContext, IDE_CONTEXT_SECTION } from "./ide-context.ts";
+import { formatIdeContext, IDE_CONTEXT_SECTION, pullIdeContext } from "./ide-context.ts";
 import { isMcpToolName, MCP_MAIN_AGENT_BLOCK_REASON, MCP_SUBAGENT_ONLY_GUIDELINE } from "./mcp-policy.ts";
 import { modeEngine } from "./mode-engine.ts";
 import type {
@@ -690,7 +690,8 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			createSandboxedBashOperations({
 				config: sandboxConfig,
 				availability: sandboxAvailability,
-				exec: (command, execCwd, options) => execInLocalShell(command, execCwd, options.onData, options.signal),
+				exec: (command, execCwd, options) =>
+					execInLocalShell(command, execCwd, options.onData, options.signal, options.env),
 				home: resolveSandboxHome(sandboxConfig),
 			}),
 		);
@@ -1322,7 +1323,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	});
 
 	// --- System prompt injection (only while active) ---
-	nanopi.on("before_agent_start", (event) => {
+	nanopi.on("before_agent_start", async (event) => {
 		if (initMd !== undefined && event.systemPromptOptions.customPrompt === undefined) {
 			event.systemPromptOptions.customPrompt = initMd;
 		}
@@ -1334,10 +1335,13 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		if (engine.mode === "plan") sections.push(PLAN_GUIDELINE);
 		else if (engine.mode === "minimal") guidelines.push(MINIMAL_GUIDELINE);
 		event.systemPromptOptions.guidelineSections = sections;
-		// What the user has open in an embedded editor shell (the VS Code panel).
-		// The snapshot is the editor's, not the session's, so it rides the prompt
-		// the way the mode paragraph does and leaves when the editor clears it.
-		const ide = extraBridge.ideContext();
+		// What the user has open in the embedded editor shell that started this
+		// session: pulled once per run, because the shell computes it on demand and
+		// a session started by hand has no editor at all. The snapshot is the
+		// editor's, not the session's, so it rides the prompt the way the mode
+		// paragraph does, and dropping it when the pull says "no editor" is how the
+		// section leaves again.
+		const ide = await pullIdeContext();
 		if (ide) {
 			event.systemPromptOptions.sections = {
 				...(event.systemPromptOptions.sections ?? {}),

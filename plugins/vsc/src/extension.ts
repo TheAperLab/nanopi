@@ -1,7 +1,9 @@
 import * as vscode from "vscode";
+import { CHANGE_SCHEME, changeDocumentKey, changeSides, changeTitle, fetchFileChange } from "./change-diff.ts";
 import { promptAround, requestCompletion } from "./completion.ts";
-import { buildIdeContext, type IdeContextSnapshot, ideContextKey, postIdeContext } from "./ide-context.ts";
-import { buildPanelDocument, loadingDocument } from "./panel-html.ts";
+import { IDE_ENDPOINT_ENV, startIdeChannel } from "./ide-channel.ts";
+import { buildIdeContext, type IdeContextSnapshot } from "./ide-context.ts";
+import { buildPanelDocument, loadingDocument, OPEN_DIFF_MESSAGE } from "./panel-html.ts";
 import { startWebui } from "./supervisor.ts";
 import { WorkspaceServers } from "./workspace-servers.ts";
 
@@ -9,6 +11,12 @@ import { WorkspaceServers } from "./workspace-servers.ts";
 // the inline completion provider. Opening the panel again reveals the same
 // server instead of starting a second one on a second port; the child stops
 // when neither the panel nor an editor in that folder needs it.
+//
+// Every child is started with an IDE channel of its own: a loopback listener
+// created here, whose URL and token go into that child's environment
+// (`NANOPI_IDE_ENDPOINT`). The CLI pulls the editor's open files from it once
+// per run, and the listener dies with the child. A session the editor did not
+// start has no channel and no editor state.
 
 interface WorkspaceSession {
 	panel: vscode.WebviewPanel;
@@ -21,7 +29,14 @@ interface WorkspaceSession {
 const sessions = new Map<string, WorkspaceSession>();
 const COMPLETION_OWNER = "completion";
 let nextPanelOwner = 0;
-const servers = new WorkspaceServers((cwd) => startWebui({ command: executable(), cwd }));
+const servers = new WorkspaceServers((cwd) => startChild(cwd));
+
+/**
+ * The document texts behind the change diff views, keyed by the document's
+ * path and query. One entry per side of one opened diff; the oldest pairs are
+ * dropped once a handful are open, which the next diff opening replaces anyway.
+ */
+const changedTexts = new Map<string, string>();
 
 function targetFolder(): vscode.WorkspaceFolder | undefined {
 	const active = vscode.window.activeTextEditor?.document.uri;
@@ -32,6 +47,116 @@ function targetFolder(): vscode.WorkspaceFolder | undefined {
 function executable(): string {
 	return vscode.workspace.getConfiguration("nanopi").get<string>("executable") || "nanopi";
 }
+
+/**
+ * Start one CLI child together with the channel it reads its editor state
+ * from.
+ *
+ * The channel is up before the child is spawned and closed when the child
+ * stops (its last owner released, or the extension deactivating): the token it
+ * hands out is that child's alone and never outlives it.
+ */
+async function startChild(cwd: string) {
+	const channel = await startIdeChannel({ snapshot: () => editorSnapshot(cwd) });
+	try {
+		const child = await startWebui({
+			command: executable(),
+			cwd,
+			env: { ...process.env, [IDE_ENDPOINT_ENV]: channel.endpoint },
+		});
+		return {
+			url: child.url,
+			pid: child.pid,
+			stop: async () => {
+				try {
+					await child.stop();
+				} finally {
+					await channel.close();
+				}
+			},
+		};
+	} catch (error) {
+		await channel.close();
+		throw error;
+	}
+}
+
+/** Open editors of one folder, active file first, as workspace-relative paths. */
+function editorSnapshot(key: string): IdeContextSnapshot {
+	const folder = vscode.workspace.workspaceFolders?.find((entry) => entry.uri.fsPath === key);
+	if (folder === undefined) return buildIdeContext([], undefined);
+	const paths: string[] = [];
+	let active: string | undefined;
+	const activeUri = vscode.window.activeTextEditor?.document.uri;
+	for (const group of vscode.window.tabGroups.all) {
+		for (const tab of group.tabs) {
+			// Only text editors: a settings page or an image tab has no path to report,
+			// and a diff tab (`TabInputTextDiff`) is a change being reviewed, not a file
+			// the user has open.
+			if (!(tab.input instanceof vscode.TabInputText)) continue;
+			const uri = tab.input.uri;
+			if (uri.scheme !== "file" || vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath !== key) continue;
+			const relative = vscode.workspace.asRelativePath(uri, false);
+			if (!paths.includes(relative)) paths.push(relative);
+			if (activeUri !== undefined && uri.toString() === activeUri.toString()) active = relative;
+		}
+	}
+	return buildIdeContext(paths, active);
+}
+
+/**
+ * Open one pending change in the editor's diff view: the file as it is on disk
+ * on the left, the text the call would leave behind on the right.
+ *
+ * Both sides are virtual documents, so nothing is written and the approval gate
+ * keeps holding the change. The right-hand text comes from the daemon on
+ * demand, which is why this is a click and not something every card does.
+ */
+async function openChangeDiff(key: string, identity: { sessionId: string; requestId: number }): Promise<void> {
+	// `peek`: the panel that posted the message owns a child, so nothing has to be
+	// started; an absent one means the child went away and the card is stale.
+	const server = servers.peek(key);
+	if (server === undefined) return;
+	const change = await fetchFileChange(server, identity);
+	if (change === undefined) {
+		void vscode.window.showInformationMessage("NanoPi: this change is no longer pending.");
+		return;
+	}
+	const { left, right } = changeSides(change, identity.requestId);
+	const leftKey = changeDocumentKey(left.path, left.query);
+	const rightKey = changeDocumentKey(right.path, right.query);
+	rememberChangeText(leftKey, change.before);
+	rememberChangeText(rightKey, change.after);
+	const leftUri = vscode.Uri.from({ scheme: CHANGE_SCHEME, path: left.path, query: left.query });
+	const rightUri = vscode.Uri.from({ scheme: CHANGE_SCHEME, path: right.path, query: right.query });
+	// `preserveFocus` keeps the caret in the webview panel: the diff is what the
+	// user looks at while deciding, but the buttons are what they click.
+	await vscode.commands.executeCommand("vscode.diff", leftUri, rightUri, changeTitle(change.path), {
+		viewColumn: vscode.ViewColumn.Beside,
+		preserveFocus: true,
+		preview: true,
+	});
+}
+
+/** Store one side's text, dropping the oldest pairs once the map has grown past a few diffs. */
+function rememberChangeText(key: string, text: string): void {
+	changedTexts.set(key, text);
+	// Two entries (one pair) per opened diff; preview tabs are reused, so a
+	// handful of pairs cover what can still be on screen at once.
+	while (changedTexts.size > MAX_CHANGE_TEXTS) {
+		const oldest = changedTexts.keys().next().value;
+		if (oldest === undefined) break;
+		changedTexts.delete(oldest);
+	}
+}
+const MAX_CHANGE_TEXTS = 16;
+
+/** Serves the two sides of an opened change diff; nothing else is a valid document. */
+const changeContentProvider: vscode.TextDocumentContentProvider = {
+	provideTextDocumentContent(uri) {
+		return changedTexts.get(changeDocumentKey(uri.path, uri.query)) ?? "";
+	},
+};
 
 async function closeSession(key: string, panel?: vscode.WebviewPanel): Promise<void> {
 	const session = sessions.get(key);
@@ -63,10 +188,11 @@ async function openWebUi(): Promise<void> {
 		// below would load the webui's HTML but run none of its JavaScript, and the
 		// webui is a SPA that reads the token from the URL before it renders.
 		//
-		// This document still evaluates no script of its own: it carries an iframe
-		// and a `default-src 'none'` CSP, so the token in the iframe URL stays out
-		// of any script context here. The nested frame's script is the webui's own
-		// document and our CSP does not apply to it.
+		// The document's one script of its own is the diff bridge (`panel-html.ts`):
+		// it forwards a `nanopi:open-diff` message from the webui's origin and never
+		// reads the iframe's URL, so the launch token stays out of a script context
+		// here. The nested frame's script is the webui's own document and our CSP
+		// does not apply to it.
 		enableScripts: true,
 		retainContextWhenHidden: true,
 	});
@@ -85,6 +211,13 @@ async function openWebUi(): Promise<void> {
 		disposed = true;
 		void closeSession(key, panel);
 	});
+	panel.webview.onDidReceiveMessage((message: unknown) => {
+		if (!message || typeof message !== "object") return;
+		const data = message as { type?: unknown; sessionId?: unknown; requestId?: unknown };
+		if (data.type !== OPEN_DIFF_MESSAGE) return;
+		if (typeof data.sessionId !== "string" || typeof data.requestId !== "number") return;
+		void openChangeDiff(key, { sessionId: data.sessionId, requestId: data.requestId });
+	});
 
 	const server = await servers.acquire(key, owner);
 	if (server === undefined && !disposed) {
@@ -99,66 +232,7 @@ async function openWebUi(): Promise<void> {
 	}
 
 	panel.webview.html = buildPanelDocument(server.url).html;
-	// A daemon just started for this folder: give it the editor's open files so
-	// the first turn already sees them.
-	scheduleIdePush();
 }
-
-/**
- * Tells the workspace's daemon which files the editor has open and which one is
- * active, so the model sees what the user is working in. A folder with no
- * running daemon is skipped, not started: reporting context must not spawn a
- * CLI child for a window whose user never opened the panel or completed in it.
- */
-async function pushIdeContext(folder: vscode.WorkspaceFolder): Promise<void> {
-	const key = folder.uri.fsPath;
-	const server = servers.peek(key);
-	if (server === undefined) {
-		// No child right now: a later one starts empty and needs the snapshot again.
-		idePosted.delete(key);
-		return;
-	}
-	// An empty list is a report too: it is what clears the daemon's copy once the
-	// last editor of the folder is closed.
-	const snapshot = editorSnapshot(folder);
-	const posted = ideContextKey(server, snapshot);
-	if (idePosted.get(key) === posted) return;
-	if (await postIdeContext(server, snapshot)) idePosted.set(key, posted);
-}
-
-/** Open editors of one folder, active file first, as workspace-relative paths. */
-function editorSnapshot(folder: vscode.WorkspaceFolder): IdeContextSnapshot {
-	const paths: string[] = [];
-	let active: string | undefined;
-	const activeUri = vscode.window.activeTextEditor?.document.uri;
-	for (const group of vscode.window.tabGroups.all) {
-		for (const tab of group.tabs) {
-			// Only text editors: a settings page or an image tab has no path to report.
-			if (!(tab.input instanceof vscode.TabInputText)) continue;
-			const uri = tab.input.uri;
-			if (uri.scheme !== "file" || vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath !== folder.uri.fsPath)
-				continue;
-			const relative = vscode.workspace.asRelativePath(uri, false);
-			if (!paths.includes(relative)) paths.push(relative);
-			if (activeUri !== undefined && uri.toString() === activeUri.toString()) active = relative;
-		}
-	}
-	return buildIdeContext(paths, active);
-}
-
-/** The `ideContextKey` each folder's daemon last accepted, so an unchanged one is not re-posted. */
-const idePosted = new Map<string, string>();
-
-/** Push after the last change settles, so one tab switch is not three posts. */
-let idePushTimer: NodeJS.Timeout | undefined;
-function scheduleIdePush(): void {
-	if (idePushTimer !== undefined) clearTimeout(idePushTimer);
-	idePushTimer = setTimeout(() => {
-		idePushTimer = undefined;
-		for (const folder of vscode.workspace.workspaceFolders ?? []) void pushIdeContext(folder);
-	}, IDE_PUSH_DEBOUNCE_MS);
-}
-const IDE_PUSH_DEBOUNCE_MS = 500;
 
 /**
  * Inline completion: builds (prefix, suffix) around the cursor and asks the
@@ -174,10 +248,6 @@ function inlineCompletionProvider(): vscode.InlineCompletionItemProvider {
 			const offset = document.offsetAt(position);
 			const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER);
 			if (server === undefined) return undefined;
-			// The completion provider can be what brought the daemon up for a window
-			// that never opened the panel, so the first request pushes the editor's
-			// open files. Later ones post nothing: the snapshot is unchanged.
-			scheduleIdePush();
 			const prompt = {
 				...promptAround(document.getText(), offset),
 				// Relative to the folder the server runs in: the provider that wants a
@@ -212,13 +282,11 @@ export function activate(context: vscode.ExtensionContext): void {
 			void openWebUi();
 		}),
 		vscode.languages.registerInlineCompletionItemProvider({ pattern: "**" }, inlineCompletionProvider()),
-		vscode.window.tabGroups.onDidChangeTabs(() => scheduleIdePush()),
-		vscode.window.onDidChangeActiveTextEditor(() => scheduleIdePush()),
+		vscode.workspace.registerTextDocumentContentProvider(CHANGE_SCHEME, changeContentProvider),
 		vscode.workspace.onDidChangeWorkspaceFolders((event) => {
 			for (const folder of event.removed) {
 				void closeSession(folder.uri.fsPath);
 				void servers.release(folder.uri.fsPath, COMPLETION_OWNER);
-				idePosted.delete(folder.uri.fsPath);
 			}
 		}),
 	);

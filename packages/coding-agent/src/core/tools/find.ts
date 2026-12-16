@@ -5,6 +5,7 @@ import { minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
 import { getAgentDir } from "../../config.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
 import { storeToolResult } from "../../utils/tool-result-store.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
@@ -43,7 +44,7 @@ const findSchema = Type.Object({
 
 /** fd gained `--no-require-git` in 9.0; 8.x rejects the flag. */
 function supportsNoRequireGit(fdPath: string): boolean {
-	const result = spawnSync(fdPath, ["--help"], { encoding: "utf8" });
+	const result = spawnSync(fdPath, ["--help"], { encoding: "utf8", env: withoutSessionEnv() });
 	return `${result.stdout ?? ""}${result.stderr ?? ""}`.includes("--no-require-git");
 }
 
@@ -345,7 +346,11 @@ export function createFindToolDefinition(
 
 						const runFd = (args: string[]): Promise<{ code: number | null; stderr: string; lines: string[] }> =>
 							new Promise((resolveFd, rejectFd) => {
-								const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+								const child = spawn(fdPath, args, {
+									// fd is a child process: no editor channel URL, no parent session metadata.
+									env: withoutSessionEnv(),
+									stdio: ["ignore", "pipe", "pipe"],
+								});
 								const rl = createInterface({ input: child.stdout });
 								let stderr = "";
 								const lines: string[] = [];

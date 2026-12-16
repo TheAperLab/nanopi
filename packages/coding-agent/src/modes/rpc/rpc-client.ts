@@ -12,6 +12,7 @@ import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { SessionExportFormat } from "../../core/session-export-formats.ts";
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
 import type { JsonAgentSessionEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "./rpc-types.ts";
@@ -94,7 +95,9 @@ export class RpcClient {
 
 		const childProcess = spawn("node", [cliPath, ...args], {
 			cwd: this.options.cwd,
-			env: { ...process.env, ...this.options.env },
+			// The RPC child is a session of its own: the parent's editor channel and
+			// session metadata stay with the parent unless a caller passes them.
+			env: { ...withoutSessionEnv(), ...this.options.env },
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.process = childProcess;

@@ -40,8 +40,6 @@ export interface CompletionDeps {
 	 * for chat is the one completing code.
 	 */
 	preferredProvider?: string;
-	/** Cancels the request. */
-	signal?: AbortSignal;
 }
 
 /**

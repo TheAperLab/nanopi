@@ -13,6 +13,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { killProcessTree } from "../../../utils/shell.ts";
 
 export type PreferredCli = "nanopi" | "claude" | "codex" | "agy";
@@ -190,7 +191,9 @@ export function collectCliOutput(
 export function spawnCli(launch: CliLaunch, cwd: string, brief: string): ChildProcess {
 	const proc = spawn(launch.cmd, launch.args, {
 		cwd,
-		env: process.env,
+		// Same rule as the nanopi child: the parent's editor channel does not
+		// travel into a CLI this session delegates work to.
+		env: withoutSessionEnv(),
 		stdio: [launch.stdin ? "pipe" : "ignore", "pipe", "pipe"],
 		detached: process.platform !== "win32",
 	});

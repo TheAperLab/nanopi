@@ -232,6 +232,7 @@ const EN: Record<string, string> = {
 	"只允许这一次": "Allow once",
 	"批准更改": "Approve change",
 	"新文件": "New file",
+	"在编辑器中查看": "Open in editor",
 	"改动过长，只显示了前面一部分": "The change is long; only the start is shown",
 	"文件还没有改动：批准后才写入。拒绝和批准更改都只针对这一次调用。":
 		"The file is unchanged: nothing is written until you approve. Deny and Approve change apply to this call only.",

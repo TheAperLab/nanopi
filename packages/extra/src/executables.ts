@@ -53,9 +53,18 @@ export function execInLocalShell(
 	cwd: string,
 	onData: (data: Buffer) => void,
 	signal?: AbortSignal,
+	env?: NodeJS.ProcessEnv,
 ): Promise<{ exitCode: number | null }> {
 	return new Promise((resolve, reject) => {
-		const child = spawn("/bin/sh", ["-c", command], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+		// `env` is the caller's already-prepared spawn environment: the sandbox
+		// backend is handed the shell tool's env, and inheriting ours instead
+		// would put the session's variables (the editor channel URL among them)
+		// into a command the tool never meant to expose them to.
+		const child = spawn("/bin/sh", ["-c", command], {
+			cwd,
+			env: env ?? process.env,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
 		child.stdout?.on("data", onData);
 		child.stderr?.on("data", onData);
 		child.on("error", reject);

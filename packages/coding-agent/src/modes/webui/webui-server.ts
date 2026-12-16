@@ -62,7 +62,7 @@ import {
 	type SessionMetadata,
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
-import { previewFileChange } from "../../core/tools/change-preview.ts";
+import { fileChangeText, previewFileChange } from "../../core/tools/change-preview.ts";
 import {
 	hasTrustRequiringProjectResources,
 	isMcpModuleConfigured,
@@ -73,6 +73,7 @@ import { completeInline } from "../../inline-completion/index.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
 import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
 import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "../../utils/shell.ts";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "./model-list.ts";
 import {
@@ -775,7 +776,9 @@ export function startTerminal(cwd: string): TerminalSession {
 			return new Promise((resolve) => {
 				const child = spawn(shell, ["-c", command], {
 					cwd: session.cwd,
-					env: { ...process.env, TERM: "dumb" },
+					// The terminal is the user's own shell, not the editor's channel: it
+					// takes the inherited env minus this session's variables.
+					env: { ...withoutSessionEnv(), TERM: "dumb" },
 					// Own process group, so cancel reaches any process the command spawns.
 					// spawns (`sh -c "make"` leaves make in the shell's group, not ours).
 					detached: process.platform !== "win32",
@@ -3103,6 +3106,30 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			);
 			return;
 		}
+		// Both sides of a pending change card in full, for an editor shell that
+		// opens the change in its native diff view. The card's `change.patch` is
+		// cut at `MAX_PREVIEW_PATCH_CHARS` and is a patch; a diff editor wants the
+		// two texts. Read on demand (a click), not carried on every card event.
+		if (path === "/chat/permission/change" && req.method === "GET") {
+			if (!extraBridge.available) {
+				json(res, 404, { error: "permissions are not included in this build" });
+				return;
+			}
+			const sessionId = url.searchParams.get("session_id");
+			const requestId = Number(url.searchParams.get("request_id"));
+			const pending = sessionId ? extraBridge.findSessionPrompts(sessionId)?.permissions.pending : undefined;
+			if (!sessionId || !pending || pending.requestId !== requestId) {
+				json(res, 404, { error: "no matching permission request is pending" });
+				return;
+			}
+			const change = fileChangeText(pending.info.toolName, pending.info.args, cwdForSession(sessionId));
+			if (!change) {
+				json(res, 404, { error: "this call has no change to show" });
+				return;
+			}
+			json(res, 200, change);
+			return;
+		}
 		if (path === "/chat/user-input" && req.method === "POST") {
 			if (!extraBridge.available) {
 				json(res, 200, { accepted: false, error: "structured input is not included in this build" });
@@ -3649,18 +3676,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			} catch (error) {
 				json(res, 200, { text: "", error: (error as Error).message });
 			}
-			return;
-		}
-		// Editor context from an embedded shell (the VS Code extension). The shell
-		// posts the files the user has open whenever they change; the extra module
-		// reads the last snapshot when it builds the next run's prompt.
-		if (path === "/ide/context" && req.method === "POST") {
-			if (!extraBridge.available) {
-				json(res, 404, { error: "run modes are not included in this build" });
-				return;
-			}
-			const body = await readBody(req);
-			json(res, 200, { ok: true, context: extraBridge.setIdeContext(body) ?? null });
 			return;
 		}
 		if (path === "/command" && req.method === "POST") {

@@ -19,6 +19,7 @@ import type { ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { getShellConfig } from "../../../utils/shell.ts";
 
 const MAX_TAIL_BYTES = 64 * 1024;
@@ -656,7 +657,9 @@ export function registerBashBg(pi: ModuleEventsSurface & ModuleToolsSurface & Mo
       child = spawn(shellConfig.shell, [...shellConfig.args, command], {
         cwd: workdir,
         detached: processGroupsSupported(),
-        env: process.env,
+        // A background job is a child process the model asked for: no editor
+        // channel URL, no parent session metadata.
+        env: withoutSessionEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });

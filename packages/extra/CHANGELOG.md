@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- The editor's open files are pulled once per run from the shell that started the session (`NANOPI_IDE_ENDPOINT`) and rendered as the `<ide_context>` prompt section ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
+
+### Removed
+
+- `ExtraBridge.setIdeContext` / `ideContext`: the last snapshot is no longer stored between turns ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
+
 ## [20261212]
 
 ### Breaking Changes

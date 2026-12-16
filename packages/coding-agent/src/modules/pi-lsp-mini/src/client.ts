@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { RpcConnection } from "./jsonrpc.ts";
 import { Methods, type CallHierarchyItem, type Diagnostic, type DocumentSymbol, type Hover, type Location, type SymbolInformation, type TextEdit, type WorkspaceEdit } from "./lsp-types.ts";
+import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { requestTimeoutFor, type LspServerConfig } from "./config.ts";
 import type { Budget } from "./budget.ts";
 
@@ -114,7 +115,9 @@ export class LspClient {
 	private async start(signal?: AbortSignal): Promise<void> {
 		const child = spawn(this.command.bin, this.command.args, {
 			cwd: this.root,
-			env: process.env,
+			// A language server is a child process: no editor channel URL, no
+			// parent session metadata.
+			env: withoutSessionEnv(),
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.process = child;

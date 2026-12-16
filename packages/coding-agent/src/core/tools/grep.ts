@@ -6,6 +6,7 @@ import { minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
 import { getAgentDir } from "../../config.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
 import { storeToolResult } from "../../utils/tool-result-store.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
@@ -307,6 +308,9 @@ export function createGrepToolDefinition(
 										// --glob is rooted at the child's cwd (#634), so the search path has to
 										// be inside it or the glob means something else entirely.
 										cwd: isDirectory ? searchPath : undefined,
+										// ripgrep is a child process: no editor channel URL, no parent session
+										// metadata (see `withoutSessionEnv`).
+										env: withoutSessionEnv(),
 										stdio: ["ignore", "pipe", "pipe"],
 									},
 								)

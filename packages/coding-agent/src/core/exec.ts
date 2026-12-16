@@ -3,7 +3,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { waitForChildProcess } from "../utils/child-process.ts";
+import { waitForChildProcess, withoutSessionEnv } from "../utils/child-process.ts";
 
 /**
  * Options for executing shell commands.
@@ -40,6 +40,9 @@ export async function execCommand(
 	return new Promise((resolve) => {
 		const proc = spawn(command, args, {
 			cwd,
+			// `pi.exec` is a child process, not a continuation of the session: the
+			// editor channel URL and the session metadata stay with this process.
+			env: withoutSessionEnv(),
 			shell: false,
 			stdio: ["ignore", "pipe", "pipe"],
 		});

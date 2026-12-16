@@ -41,7 +41,7 @@ export function promptAround(text: string, offset: number): CompletionPrompt {
 export async function requestCompletion(
 	server: Pick<WebuiServer, "url">,
 	prompt: CompletionPrompt,
-	options: { signal?: AbortSignal; fetch?: typeof globalThis.fetch; maxTokens?: number } = {},
+	options: { signal?: AbortSignal; fetch?: typeof globalThis.fetch } = {},
 ): Promise<CompletionResult> {
 	const launch = new URL(server.url);
 	const token = launch.searchParams.get("token") ?? "";
@@ -56,7 +56,6 @@ export async function requestCompletion(
 				suffix: prompt.suffix,
 				...(prompt.filename === undefined ? {} : { filename: prompt.filename }),
 				...(prompt.language === undefined ? {} : { language: prompt.language }),
-				...(options.maxTokens === undefined ? {} : { max_tokens: options.maxTokens }),
 			}),
 			signal: options.signal,
 		});

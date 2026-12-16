@@ -2,6 +2,7 @@ import { accessSync, constants } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
+import { withoutSessionEnv } from "./child-process.ts";
 
 export interface ShellConfig {
 	shell: string;
@@ -205,8 +206,12 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 	const hasBinDir = pathEntries.includes(binDir);
 	const updatedPath = hasBinDir ? currentPath : [binDir, currentPath].filter(Boolean).join(delimiter);
 
+	// A shell child starts from the inherited environment minus this session's own
+	// variables: the editor channel URL (`NANOPI_IDE_ENDPOINT`, whose token is the
+	// whole check the editor shell makes) and the session metadata the shell tool
+	// re-adds when the tool exposes it.
 	return {
-		...process.env,
+		...withoutSessionEnv(),
 		[pathKey]: updatedPath,
 	};
 }

@@ -47,7 +47,6 @@ const CODEWHISPERER_LANGUAGE_ALIASES: Record<string, string> = {
 export type ProviderCompletion = (input: {
 	model: Model<Api>;
 	auth: ModelAuth;
-	context: CompletionContext;
 	/** `completion.baseUrl`, when the user set one; the adapter's own default otherwise. */
 	baseUrlOverride: string | undefined;
 }) => CompletionSource;

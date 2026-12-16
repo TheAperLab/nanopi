@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { withoutSessionEnv } from "../../../utils/child-process.ts";
 
 /**
  * The pre-merge self-check for an isolated job's branch.
@@ -63,7 +64,14 @@ function changedFiles(top: string, branch: string): string[] {
  */
 export function runCheck(top: string): { status: "passed" | "failed" | "skipped"; output?: string } {
 	if (!existsSync(path.join(top, "package.json"))) return { status: "skipped" };
-	const result = spawnSync("pnpm", ["run", "check"], { cwd: top, encoding: "utf8", timeout: CHECK_TIMEOUT_MS });
+	const result = spawnSync("pnpm", ["run", "check"], {
+		cwd: top,
+		// The repository's own scripts are children of this session: no editor channel
+		// URL, no parent session metadata.
+		env: withoutSessionEnv(),
+		encoding: "utf8",
+		timeout: CHECK_TIMEOUT_MS,
+	});
 	if (result.error) return { status: "failed", output: result.error.message };
 	if (result.status === 0) return { status: "passed" };
 	const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();

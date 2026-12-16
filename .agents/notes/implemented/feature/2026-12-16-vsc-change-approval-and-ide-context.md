@@ -89,24 +89,60 @@ patch's first two lines are the `---`/`+++` headers, and a later `+++i;` (an
 added `++i;`) or `--- note` (a removed `-- note`) is an ordinary addition or
 deletion and keeps its color.
 
-**The shell reports its open files.** `POST /ide/context` on the daemon stores a
-snapshot in `ExtraBridge` (`packages/extra/src/ide-context.ts`), normalized,
-capped at `MAX_IDE_CONTEXT_FILES` and cleared by an empty post. The extra
-extension's `before_agent_start` handler renders it as its own `<ide_context>`
-prompt section, next to the mode paragraph: the snapshot is the editor's state,
-not the session's, so it rides the same channel a mode paragraph does. The VS
-Code shell (`plugins/vsc/src/ide-context.ts`) collects the text editors of the
-folder from `tabGroups`, active file first, and posts on tab/active-editor
-changes debounced, plus once when a daemon comes up. Closing the last editor
-posts `{ files: [] }` rather than nothing: the daemon holds the last snapshot
-until a post replaces it, and an unreported empty list leaves the model reading
-a file the user has closed. The shell's record of what it already posted is
-keyed by the daemon's launch URL as well as the snapshot, because a panel closed
-and reopened in the same folder gets a new child with an empty bridge.
+**The session pulls its editor's open files from the shell that started it.**
+The direction was settled in #1125: the shell starts a loopback listener before
+it spawns the CLI child and puts its URL in that child's `NANOPI_IDE_ENDPOINT`
+(`http://127.0.0.1:<port>/?token=<uuid>`, a fresh token per child,
+`plugins/vsc/src/ide-channel.ts`). The listener answers `GET /ide/context` from
+`tabGroups`, active file first (`plugins/vsc/src/ide-context.ts`), computed per
+request. The extra extension's `before_agent_start` handler pulls it once and
+renders it as its own `<ide_context>` prompt section, next to the mode
+paragraph: the snapshot is the editor's state, not the session's, so it rides
+the same channel a mode paragraph does, and a pull that finds nothing drops the
+section.
 
-The shell only posts to a daemon that is already running (`WorkspaceServers.peek`):
-reporting context must not spawn a CLI child for a window whose user never opened
-the panel or completed.
+Nothing is stored between turns: no snapshot in `ExtraBridge`, no push on tab
+changes, no expiry, no heartbeat, and no "all tabs closed" report to keep in
+sync — the next pull simply sees the new state. The token exists only in that
+child's environment, so there is no lock directory to clean up after a crash.
+The listener closes when the child stops. A session the editor did not start (a
+`nanopi` typed by hand, print mode) has no endpoint and therefore no editor
+state; that is the cost of the one-way arrangement.
+
+Because the URL carries the token, it is a capability and does not travel: the
+CLI drops `NANOPI_IDE_ENDPOINT` — and the `NANOPI_SESSION_*` / `NANOPI_MODEL`
+family, which an inherited copy would turn into a false claim about the parent's
+session — from the environment of the processes the session spawns for the
+model. `withoutSessionEnv` (`packages/coding-agent/src/utils/child-process.ts`)
+is the one list, applied in `getShellEnv()` (so a `bash` command and the `!`
+path share it), the subagent's two spawns and its worktree `pnpm run check`,
+`bash_bg`, `pi.exec`, a config `!command`, the `grep` and `find` ripgrep/fd
+children, the MCP and LSP clients, the RPC client and the webui terminal. The
+helper processes a session spawns for its own bookkeeping (git, fd/rg probes)
+are not on that list. A subagent therefore has no editor state of its own and
+cannot see the parent window's, and no shell command of the model's carries the
+token.
+
+**The pending change opens in the editor's own diff view.** The card has an
+`在编辑器中查看` button when the panel is embedded. It posts
+`nanopi:open-diff` out of the webui's iframe; the panel document's bridge
+(`plugins/vsc/src/panel-html.ts`) checks the message's origin against the exact
+webui origin and forwards it to the extension host. That fetches both sides from
+`GET /chat/permission/change` (the card's `change.patch` is cut at 60 000
+characters, and a diff editor wants both texts) and runs `vscode.diff` on two
+`nanopi-change:` documents served by a `TextDocumentContentProvider`
+(`plugins/vsc/src/change-diff.ts`). Left is the text on disk, right is what the
+call would leave behind; nothing is written, and the gate keeps holding the
+change. The tab is `TabInputTextDiff`, which `editorSnapshot` skips: the diff
+being reviewed is not a file the user has open.
+
+The layout is the editor's own call, not ours: `diffEditor.renderSideBySide`
+with `useInlineViewWhenSpaceIsLimited` and
+`renderSideBySideInlineBreakpoint` (both on by default, breakpoint 900 px) pick
+two columns when the column is wide enough and the inline view when it is not.
+`vscode.diff` takes only `TextDocumentShowOptions`, so there is no per-call
+override to write; overriding the user's `diffEditor` settings instead would be
+the shell picking a layout the user already configured.
 
 ## Alternatives considered
 
@@ -119,11 +155,22 @@ the panel or completed.
   Rejected: it is the opposite of what the gate is for. In non-yolo mode the write
   must wait for approval, so the diff has to describe a change that has not
   happened.
-- **Push live editor state (cursor, selection) to the CLI.** Deferred to issue
-  #1125. The open-file snapshot is a per-turn input with a clear owner (the
-  daemon); live state is a transport between an editor process and a CLI process
-  and needs a discovery + auth story of its own (the qwen-code `~/.qwen/ide/*.lock`
-  approach).
+- **Push editor state to the CLI (the first version of this).** Rejected in
+  #1125: a snapshot stored in the daemon has to be cleared on every "the editor
+  is gone" case, and the shell had to keep a report record keyed by daemon URL
+  to avoid re-posting. Pulling from a listener the shell owns has none of that:
+  no store, no expiry, no discovery (the qwen-code `~/.qwen/ide/*.lock` approach
+  was the alternative, and it needs a lock directory to clean up after a crash).
+  Live cursor and selection state is still not in this version.
+- **Override `diffEditor.renderSideBySide` to force two columns.** Rejected: the
+  user's `diffEditor` settings already decide when a column is too narrow
+  (`useInlineViewWhenSpaceIsLimited`), and `vscode.diff` has no per-call option
+  to override them anyway. Width decides: wide columns get two columns, narrow
+  ones the inline view.
+- **Render the diff inside the webview panel.** Rejected: the webview has no API
+  to embed a native diff editor, and the proposed `ChatResponseMultiDiffPart` is
+  proposed-only and renders in VS Code's own Chat view, not in our iframe. The
+  diff belongs to the editor beside the panel.
 - **A `ide_context` message instead of a prompt section.** Rejected: the same
   snapshot is re-posted as the user switches tabs, and a custom message would
   grow the transcript per tab switch. A prompt section is diffed by
@@ -139,12 +186,21 @@ the panel or completed.
 - The webui's permission card shows a diff for file changes in every frontend,
   including the browser, which is the same daemon event: the CLI's TUI dialog is
   unchanged.
-- `/ide/context` is behind the same bearer token as every other route, so an
-  embedded shell with the launch URL can post to it and nothing else needs to
-  know the token.
-- A build flavor without the extra module (`module/extra`) answers `/ide/context`
-  with 404 and leaves the prompt without the section; the webui server's
-  `extraBridge.available` check is the one place that decides this.
+- `/ide/context` is served by the shell's own loopback listener, not by the
+  daemon: the token is created per child and checked against the whole query
+  string, so an unauthenticated request learns nothing (not even which routes
+  exist), and a prefix of a valid token is refused. Only
+  `http://127.0.0.1:<port>/?token=<uuid>` is accepted as an endpoint; anything
+  else would send editor state off the machine.
+- `GET /chat/permission/change` is behind the same bearer token as every other
+  route and only answers for a card that is still pending: an answered or
+  dismissed card is a 404, and a call with no change to show is one too.
+- A card whose diff was skipped (no match, too large, too many changed lines)
+  falls back to the arguments and the button is absent, because there is no
+  second side to fetch.
+- A build flavor without the extra module (`module/extra`) has no
+  `before_agent_start` handler, so the prompt has no section and the env var
+  goes unread.
 - The diff preview costs one file read per `edit`/`write` card, not per render.
   `pendingCards` runs on every `/chat/active` poll and a browser with a card on
   screen re-polls once a second, so the preview is computed when the prompt is
@@ -155,5 +211,37 @@ the panel or completed.
   past 256 KiB) shows the raw arguments instead of a diff. Both bounds trade a diff
   nobody could read in full for a bounded pause on the event loop; the arguments
   are always still there.
-- Live cursor/selection state pushed to a CLI session is discussed in #1125;
-  the open-file list is what this version covers.
+- Live cursor and selection state is still not covered: the channel answers one
+  endpoint (`GET /ide/context`) with the open file list and the active file, and
+  a per-turn pull is the only reason it exists.
+
+## Verification
+
+- `plugins/vsc/test/ide-channel.test.ts` — a fresh token and port per channel,
+  the snapshot computed per request, no answer without the token or with a
+  prefix of it, a throwing provider is a 500, closing stops the listener, and
+  the env var name is `NANOPI_IDE_ENDPOINT`.
+- `packages/extra/test/ide-context.test.ts` — the normalization and the prompt
+  section, plus the endpoint check (loopback only, token required), a session
+  with no endpoint pulling nothing, and the pull's failure shapes.
+- `packages/coding-agent/test/webui-ide-context.test.ts` — a real loopback
+  channel with a real session: the files reach the prompt, an empty list drops
+  the section on the next turn without any report, a session with no channel has
+  no section, and `GET /chat/permission/change` serves both sides while a card is
+  pending and 404s once it is answered.
+- `packages/coding-agent/test/suite/regressions/ide-endpoint-child-env.test.ts` —
+  `withoutSessionEnv` drops the editor endpoint and the session metadata out of
+  the child environment, a `bash` command sees no inherited copy (exposed session
+  env or not), a subagent's child process runs with `NANOPI_IDE_ENDPOINT` unset
+  even when the parent has it, and the `grep`/`find` ripgrep and fd children, a
+  config `!command` and the subagent worktree's `pnpm run check` see no copy
+  either.
+- `packages/coding-agent/test/change-preview.test.ts` — `fileChangeText` hands
+  over both sides in full, a creation has an empty before side, and a no-op or a
+  non-matching edit has none.
+- `plugins/vsc/test/change-diff.test.ts` — the two documents are keyed by the
+  request id, the tab is named after the file, the daemon request carries the
+  session token, and a card that is gone comes back as undefined.
+- `plugins/vsc/test/panel-html.test.ts` — the panel document's only script is the
+  nonce-gated bridge, it checks the origin, it carries no token, and the launch
+  URL's own `<script>` stays escaped.
