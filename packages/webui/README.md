@@ -82,6 +82,19 @@ SSE sends the same cards and jobs during a turn and replays them on `/chat/attac
 Both answer endpoints require the card's `session_id` and `request_id`;
 permission answers use the card's request ID, not `call_id`.
 
+`POST /chat/permission` also takes an optional `content` string, for a client
+that shows the pending change in a diff view and lets the user correct it before
+approving. Sent with `allow` or `allow_once`, it is stored under the call's id
+and the tool call handler substitutes it into the arguments before the tool
+runs: `write` takes the text verbatim, `edit` becomes one replacement whose
+`oldText` is the whole current file, so the write keeps going through the
+tool's own path. An empty string is a text, not an absent field: accepting an
+empty right-hand side writes an empty file. A tool other than `write` or
+`edit`, an `edit` whose file is empty on disk, or an accepted text over
+1,000,000 characters refuses the accepted text rather than running the model's
+version. `content` with any other decision is ignored. The text is read once
+and dropped, so a second read finds nothing.
+
 The sidebar terminal is the one route outside that list: it upgrades to a
 WebSocket at `/terminal`, speaks one JSON frame per message, and the token
 arrives as a `?token=` query parameter or a `sec-websocket-protocol` entry
