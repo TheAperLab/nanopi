@@ -174,11 +174,30 @@ test("a card that is already answered comes back false, not a throw", async () =
 	);
 });
 
+// PR #1139 review: the right-hand document is reopened from the path and query
+// the diff was built with, not by splitting the document key back apart.
+test("an opened diff keeps the right-hand document's path and query", () => {
+	const diffs = new OpenDiffs();
+	const sides = changeSides(CHANGE, 7);
+	const diff = {
+		leftKey: changeDocumentKey(sides.left.path, sides.left.query),
+		rightKey: changeDocumentKey(sides.right.path, sides.right.query),
+		right: sides.right,
+		folder: "/w",
+		identity: { sessionId: "s1", requestId: 7 },
+		title: changeTitle(CHANGE.path),
+		proposed: CHANGE.after,
+	};
+	diffs.add(diff);
+	assert.deepEqual(diffs.find(diff.rightKey)?.right, { path: "/src/note.txt", query: "after/7" });
+});
+
 test("either side of an opened diff finds the card it answers, and a removed one is gone", () => {
 	const diffs = new OpenDiffs();
 	const diff = {
 		leftKey: changeDocumentKey("/src/note.txt", "before/7"),
 		rightKey: changeDocumentKey("/src/note.txt", "after/7"),
+		right: { path: "/src/note.txt", query: "after/7" },
 		folder: "/w",
 		identity: { sessionId: "s1", requestId: 7 },
 		title: "note.txt (NanoPi change)",

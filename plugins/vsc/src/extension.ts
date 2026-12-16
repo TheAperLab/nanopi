@@ -241,13 +241,16 @@ async function openChangeDiff(key: string, identity: { sessionId: string; reques
 	const diff: OpenDiff = {
 		leftKey,
 		rightKey,
+		right,
 		folder: key,
 		identity,
 		title: changeTitle(change.path),
 		proposed: change.after,
 	};
+	// Registered before the tab opens: the tab events the open raises resolve the
+	// diff by its document keys, and a diff not yet in the map would look like a
+	// tab that is not ours.
 	openDiffs.add(diff);
-	await vscode.commands.executeCommand("setContext", "nanopi.diff.isVisible", true);
 	const leftUri = vscode.Uri.from({ scheme: CHANGE_SCHEME, path: left.path, query: left.query });
 	const rightUri = vscode.Uri.from({ scheme: CHANGE_SCHEME, path: right.path, query: right.query });
 	// `preserveFocus` keeps the caret in the webview panel: the diff is what the
@@ -262,6 +265,8 @@ async function openChangeDiff(key: string, identity: { sessionId: string; reques
 	// editor's buffer until `nanopi.diff.accept` reads it, so the file on disk is
 	// untouched either way.
 	await vscode.commands.executeCommand("workbench.action.files.setActiveEditorWriteableInSession");
+	// `vscode.diff` opened the tab: raise the key the accept/cancel commands read.
+	syncDiffContext();
 }
 
 /**
@@ -291,7 +296,34 @@ async function answerDiff(uri: vscode.Uri | undefined, decision: "allow_once" | 
 	openDiffs.remove(diff);
 	changedTexts.delete(diff.leftKey);
 	changedTexts.delete(diff.rightKey);
-	if (openDiffs.size === 0) await vscode.commands.executeCommand("setContext", "nanopi.diff.isVisible", false);
+	// Answered: the diff is out of the map, so the tab it is still shown in no
+	// longer counts as one and the commands it raised fall with the diff.
+	syncDiffContext();
+}
+
+/** The opened diff a tab shows, resolved by the document keys of its two sides. */
+function changeDiffOf(input: unknown): OpenDiff | undefined {
+	if (!(input instanceof vscode.TabInputTextDiff)) return undefined;
+	for (const uri of [input.original, input.modified]) {
+		if (uri.scheme !== CHANGE_SCHEME) continue;
+		const diff = openDiffs.find(changeDocumentKey(uri.path, uri.query));
+		if (diff !== undefined) return diff;
+	}
+	return undefined;
+}
+
+/**
+ * Raise `nanopi.diff.focused`, the key the diff commands and the accept
+ * keybinding are gated by.
+ *
+ * It is read from the active tab rather than from a flag an opening sets and an
+ * answer clears: a flag stays true for a diff tab the user closed by hand, and
+ * then the accept keybinding takes `ctrl+s` away from every editor in the
+ * window while saving them does nothing.
+ */
+function syncDiffContext(): void {
+	const focused = changeDiffOf(vscode.window.tabGroups.activeTabGroup.activeTab?.input) !== undefined;
+	void vscode.commands.executeCommand("setContext", "nanopi.diff.focused", focused);
 }
 
 /**
@@ -300,10 +332,10 @@ async function answerDiff(uri: vscode.Uri | undefined, decision: "allow_once" | 
  * already closed: an unchanged approval approves the model's own call.
  */
 async function editedRightText(diff: OpenDiff): Promise<string | undefined> {
-	const [path, query] = diff.rightKey.split("\u0000");
-	if (path === undefined || query === undefined) return undefined;
 	try {
-		const document = await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: CHANGE_SCHEME, path, query }));
+		const document = await vscode.workspace.openTextDocument(
+			vscode.Uri.from({ scheme: CHANGE_SCHEME, ...diff.right }),
+		);
 		return acceptedContent(diff.proposed, document.getText());
 	} catch {
 		return undefined;
@@ -529,11 +561,18 @@ function watchEditor(): vscode.Disposable[] {
 			void pending.then((channel) => channel?.notify());
 		}
 	};
+	// The diff context key comes from the same events: the active tab decides
+	// whether the user is looking at a change being reviewed.
+	const follow = () => {
+		notify();
+		syncDiffContext();
+	};
 	return [
-		vscode.window.onDidChangeActiveTextEditor(notify),
+		vscode.window.onDidChangeActiveTextEditor(follow),
 		vscode.window.onDidChangeTextEditorSelection(notify),
-		vscode.window.tabGroups.onDidChangeTabs(notify),
-		vscode.window.onDidChangeVisibleTextEditors(notify),
+		vscode.window.tabGroups.onDidChangeTabs(follow),
+		vscode.window.tabGroups.onDidChangeTabGroups(syncDiffContext),
+		vscode.window.onDidChangeVisibleTextEditors(follow),
 	];
 }
 

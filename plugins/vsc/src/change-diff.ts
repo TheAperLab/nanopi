@@ -165,6 +165,12 @@ export async function answerPendingChange(
 export interface OpenDiff {
 	leftKey: string;
 	rightKey: string;
+	/**
+	 * The right-hand document's path and query, kept as they were built: the
+	 * provider's key joins them with a NUL, so reopening the document from the
+	 * key would need a split whose order is easy to get wrong.
+	 */
+	right: { path: string; query: string };
 	/** Workspace folder whose daemon serves the card, for the answer to go back to. */
 	folder: string;
 	identity: ChangeIdentity;

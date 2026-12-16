@@ -134,8 +134,10 @@ two columns when the column is wide enough and the inline view when it is not.
 The shell overrides neither setting.
 
 The diff tab answers the card from its title bar: `NanoPi: Accept Change`
-(`ctrl+s` / `cmd+s`) and `NanoPi: Reject Change`, with `nanopi.diff.isVisible`
-gating both the buttons and the keybinding.
+(`ctrl+s` / `cmd+s`) and `NanoPi: Reject Change`. Both buttons and the keybinding
+are gated by `nanopi.diff.focused`, raised from the active tab: it is true only
+while the tab in front is a change diff, so a closed or hidden diff tab never
+takes `ctrl+s` away from the editors that save real files.
 
 - **Accept** sends `allow_once` — this call, not the tool for the rest of the
   session. The right-hand side is made writable for the session, so the user can
@@ -148,7 +150,8 @@ gating both the buttons and the keybinding.
 - **Reject** sends `deny`.
 
 Both commands drop the diff's documents afterwards, so the same tab cannot answer
-the card a second time.
+the card a second time; the context key falls at the same time, and the tab's
+buttons go with it.
 
 ## Layout
 

@@ -79,22 +79,22 @@
 			"commandPalette": [
 				{
 					"command": "nanopi.diff.accept",
-					"when": "nanopi.diff.isVisible"
+					"when": "nanopi.diff.focused"
 				},
 				{
 					"command": "nanopi.diff.cancel",
-					"when": "nanopi.diff.isVisible"
+					"when": "nanopi.diff.focused"
 				}
 			],
 			"editor/title": [
 				{
 					"command": "nanopi.diff.accept",
-					"when": "nanopi.diff.isVisible",
+					"when": "nanopi.diff.focused",
 					"group": "navigation"
 				},
 				{
 					"command": "nanopi.diff.cancel",
-					"when": "nanopi.diff.isVisible",
+					"when": "nanopi.diff.focused",
 					"group": "navigation"
 				}
 			]
@@ -109,7 +109,7 @@
 				"command": "nanopi.diff.accept",
 				"key": "ctrl+s",
 				"mac": "cmd+s",
-				"when": "nanopi.diff.isVisible"
+				"when": "nanopi.diff.focused && editorTextFocus"
 			}
 		],
 		"configuration": {

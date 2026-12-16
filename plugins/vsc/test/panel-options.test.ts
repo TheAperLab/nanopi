@@ -12,6 +12,12 @@ import test from "node:test";
 // instead of the module.
 
 const source = readFileSync(join(import.meta.dirname, "..", "src", "extension.ts"), "utf8");
+const manifest = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as {
+	contributes: {
+		keybindings: Array<{ command: string; key: string; when?: string }>;
+		menus: { "editor/title": Array<{ command: string; when?: string }> };
+	};
+};
 
 test("the webview panel allows scripts so the nested webui iframe can run", () => {
 	assert.match(source, /enableScripts: true/);
@@ -87,4 +93,22 @@ test("editor changes reach the running channels", () => {
 test("the active editor's caret and selection go into the snapshot", () => {
 	assert.match(source, /editor\.selection\.active/);
 	assert.match(source, /editor\.document\.getText\(editor\.selection\)/);
+});
+
+// PR #1139 review: the accept keybinding must not take `ctrl+s` away from a real
+// editor. `nanopi.diff.isVisible` was set when a diff opened and only cleared by
+// an answer, so a diff tab the user closed by hand kept the binding alive, and
+// the save of whatever file was in front of them was swallowed.
+test("the accept keybinding is gated on the active tab being a change diff", () => {
+	const binding = manifest.contributes.keybindings.find((entry) => entry.command === "nanopi.diff.accept");
+	assert.ok(binding, "the accept keybinding is declared");
+	assert.match(binding.when ?? "", /nanopi\.diff\.focused/);
+	assert.match(binding.when ?? "", /editorTextFocus/);
+	for (const menu of manifest.contributes.menus["editor/title"]) {
+		assert.match(menu.when ?? "", /nanopi\.diff\.focused/);
+	}
+	assert.doesNotMatch(JSON.stringify(manifest.contributes), /nanopi\.diff\.isVisible/);
+	// The key comes from the active tab, not from a flag the extension sets.
+	assert.match(source, /nanopi\.diff\.focused/);
+	assert.doesNotMatch(source, /setContext", "nanopi\.diff\.isVisible/);
 });

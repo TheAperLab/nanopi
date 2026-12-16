@@ -62,8 +62,18 @@ empty one.
 **The diff tab answers the card.** `nanopi.diff.accept` sends the same
 `allow_once` the card's allow button sends, `nanopi.diff.cancel` sends `deny`,
 and both drop the diff's virtual documents so the tab cannot answer twice. Both
-are gated by `nanopi.diff.isVisible`, set when a diff opens and cleared when the
-last one is answered.
+are gated by `nanopi.diff.focused`, which is read from the active tab on every
+tab event rather than raised by an opening and cleared by an answer: a boolean
+set on open stays true for a tab the user closed by hand, and the accept
+keybinding then takes `ctrl+s` away from every editor in the window while the
+save it intercepts does nothing. The accept keybinding also requires
+`editorTextFocus`, so it only fires from the diff's own editor.
+
+A diff reopens its right-hand document from the `{ path, query }` pair the URI
+was built from (kept on `OpenDiff.right`), not by splitting `rightKey` back
+apart: the key is `${query}\u0000${path}`, so a split read in `[path, query]`
+order puts the two halves in each other's place and the reopened document comes
+back empty.
 
 **An accepted change can carry corrected text.** The right-hand side is made
 writable for the session
