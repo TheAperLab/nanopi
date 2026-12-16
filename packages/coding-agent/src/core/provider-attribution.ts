@@ -11,7 +11,7 @@ const OPENCODE_HOST = "opencode.ai";
 const OPENCODE_PROVIDERS = new Set(["opencode", "opencode-go"]);
 
 function isOpenRouterModel(model: Model<Api>): boolean {
-	return model.provider === "openrouter" || model.baseUrl.includes(OPENROUTER_HOST);
+	return model.provider === "openrouter" || matchesHostname(model.baseUrl, OPENROUTER_HOST);
 }
 
 function isNvidiaNimModel(model: Model<Api>): boolean {

@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- The Cerebras bodyless-overflow check and the compat host checks no longer backtrack or match a host name that only appears in a URL path or a lookalike host ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
 - Retargeted tests to current OpenAI model IDs after the upstream catalog retired the original GPT-5 family, so `pnpm check` and `node test.mjs` pass on a fresh checkout ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))
 - Fixed the fallback token limits for the original GPT-5 family.
 - Scoped HTTP Responses continuation to cache-enabled sessions and the credentials sent on the request. Context compaction releases the previous checkpoint. A missing response pauses continuation for five minutes.

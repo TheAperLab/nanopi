@@ -35,7 +35,7 @@
  * as usual.
  *
  * Scope: requests whose provider is `opencode` / `opencode-go`, whose base URL
- * contains `opencode.ai`, whose provider id is listed in
+ * hostname is `opencode.ai` or a subdomain of it, whose provider id is listed in
  * `PI_FAKE_OPENCODE_PROVIDERS`, or any request when `PI_FAKE_OPENCODE_ALL` is
  * set. Body shaping covers the four chat protocols the gate inspects; System
  * One decision payloads are not agent traffic and are left alone.

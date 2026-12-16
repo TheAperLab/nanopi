@@ -165,12 +165,21 @@ describe("createAgentSession provider attribution headers", () => {
 		expect(headers?.["X-OpenRouter-Categories"]).toBe("cli-agent");
 	});
 
-	it("preserves legacy OpenRouter base URL substring attribution matching", async () => {
-		const headers = await captureHeaders(createModel("custom-openrouter", "not-a-url-openrouter.ai"));
+	it("does not attribute an OpenRouter lookalike or a URL that only mentions the host", async () => {
+		// CodeQL #26-#31: `baseUrl.includes("openrouter.ai")` matched a path or query and a
+		// lookalike host, so an unrelated endpoint carried OpenRouter's attribution headers.
+		// Hostname matching replaced it; a base URL that does not parse gets nothing.
+		for (const baseUrl of [
+			"not-a-url-openrouter.ai",
+			"https://evilopenrouter.ai/v1",
+			"https://proxy.example/?to=openrouter.ai",
+		]) {
+			const headers = await captureHeaders(createModel("custom-openrouter", baseUrl));
 
-		expect(headers?.["HTTP-Referer"]).toBe("https://github.com/NekoSekaiMoe/nanopi");
-		expect(headers?.["X-OpenRouter-Title"]).toBe("nanopi");
-		expect(headers?.["X-OpenRouter-Categories"]).toBe("cli-agent");
+			expect(headers?.["HTTP-Referer"]).toBeUndefined();
+			expect(headers?.["X-OpenRouter-Title"]).toBeUndefined();
+			expect(headers?.["X-OpenRouter-Categories"]).toBeUndefined();
+		}
 	});
 
 	it("lets provider and request headers override the defaults", async () => {

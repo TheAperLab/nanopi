@@ -3,7 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Chalk } from "chalk";
 import { Marked, type Token } from "marked";
-import { Markdown, type MarkdownTheme } from "../src/components/markdown.ts";
+import { Markdown, type MarkdownTheme, stripHtmlComments } from "../src/components/markdown.ts";
 import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.ts";
 import type { Component, TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
@@ -1962,6 +1962,18 @@ bar`,
 			assert.ok(plain.includes("after"), plain);
 			assert.ok(!plain.includes("TODO"), plain);
 			assert.ok(!plain.includes("trailing note"), plain);
+		});
+
+		it("strips HTML comments from a long token of unclosed openers in linear time", () => {
+			// CodeQL #41: `/<!--[\s\S]*?-->/g` rescanned to the end of the token for every
+			// opener, so 32k openers took ~1.5 s; the index scan finishes immediately.
+			// Called directly: marked's own lexer is quadratic on the same input, which is not
+			// what this asserts.
+			const raw = `before <!--${"<!--".repeat(32_000)}after`;
+			const started = Date.now();
+			assert.strictEqual(stripHtmlComments(raw), raw);
+			assert.strictEqual(stripHtmlComments("a <!--x--> b <!--y--> c"), "a  b  c");
+			assert.ok(Date.now() - started < 1000);
 		});
 
 		it("should leave an unterminated HTML comment visible", () => {

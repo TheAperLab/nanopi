@@ -93,8 +93,27 @@ export const V1_OPENCODE_VERSION = "1.19.3";
  */
 export const OPENCODE_PROVIDER_IDS = new Set(["opencode", "opencode-go"]);
 
-/** Base-URL substring that marks a custom provider as pointing at Zen. */
+/** Host that marks a custom provider as pointing at Zen. */
 export const OPENCODE_BASEURL_MARKER = "opencode.ai";
+
+/**
+ * Whether a base URL is served by `domain` or one of its subdomains.
+ *
+ * The module does not depend on `@nanopi/pi-ai`, so this repeats the hostname
+ * check inline. `baseUrl.includes("opencode.ai")` also matched a path or query
+ * (`https://proxy/?to=opencode.ai`) and a lookalike host
+ * (`https://opencode.ai.evil.tld`), both of which then got the official
+ * client's identity.
+ */
+function isHostOf(baseUrl: string, domain: string): boolean {
+	let hostname: string;
+	try {
+		hostname = new URL(baseUrl).hostname.toLowerCase();
+	} catch {
+		return false;
+	}
+	return hostname === domain || hostname.endsWith(`.${domain}`);
+}
 
 /** The User-Agent the 2.x CLI sends on both v2 lanes: `opencode/<channel>/<version>/<client>`. */
 export function buildV2UserAgent(): string {
@@ -152,11 +171,25 @@ function envList(name: string): Set<string> {
 	);
 }
 
-/** Random bytes as base62-ish characters, mirroring opencode's identifier tail. */
+/**
+ * Random bytes as base62-ish characters, mirroring opencode's identifier tail.
+ *
+ * Rejection sampling rather than `byte % 62`: 256 is 62*4 + 8, so the first 8
+ * characters would show up 5/256 of the time and the rest 4/256, and the ids
+ * carry the session's identity. Bytes at or above the largest multiple of the
+ * alphabet length are redrawn instead.
+ */
 function randomChars(count: number): string {
-	const bytes = randomBytes(count);
+	const alphabet = IDENTIFIER_CHARS.length;
+	const limit = Math.floor(256 / alphabet) * alphabet;
 	let out = "";
-	for (const byte of bytes) out += IDENTIFIER_CHARS[byte % IDENTIFIER_CHARS.length];
+	while (out.length < count) {
+		for (const byte of randomBytes(count - out.length + 8)) {
+			if (byte >= limit) continue;
+			out += IDENTIFIER_CHARS[byte % alphabet];
+			if (out.length === count) break;
+		}
+	}
 	return out;
 }
 
@@ -386,8 +419,9 @@ export function buildIdentityHeaders(context: IdentityContext): Record<string, s
  *   2. The model's provider is `opencode` / `opencode-go`, or listed in the
  *      comma-separated `PI_FAKE_OPENCODE_PROVIDERS` env var (for custom
  *      provider ids that point at Zen).
- *   3. The model's base URL contains `opencode.ai` (models.json providers
- *      configured with `https://opencode.ai/inference/v1` or similar).
+ *   3. The model's base URL hostname is `opencode.ai` or a subdomain of it
+ *      (models.json providers configured with
+ *      `https://opencode.ai/inference/v1` or similar).
  *
  * Untouched requests keep pi's own identity, so unrelated providers are never
  * affected.
@@ -401,7 +435,7 @@ export function shouldSpoof(provider: string | undefined, baseUrl: string | unde
 		if (envList("PI_FAKE_OPENCODE_PROVIDERS").has(id)) return true;
 	}
 
-	if (baseUrl && baseUrl.toLowerCase().includes(OPENCODE_BASEURL_MARKER)) {
+	if (baseUrl && isHostOf(baseUrl, OPENCODE_BASEURL_MARKER)) {
 		return true;
 	}
 

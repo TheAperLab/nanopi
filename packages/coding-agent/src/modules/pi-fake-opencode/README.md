@@ -64,7 +64,7 @@ Authorization, the endpoint, and every other header stay exactly as nanopi and t
 A request is spoofed when **any** of these holds:
 
 - the model's provider is `opencode` or `opencode-go` (nanopi's built-in Zen providers), or
-- the model's base URL contains `opencode.ai` (custom `models.json` providers pointing at `https://opencode.ai/inference`), or
+- the model's base URL hostname is `opencode.ai` or one of its subdomains (custom `models.json` providers pointing at `https://opencode.ai/inference`), or
 - the provider id is listed in `PI_FAKE_OPENCODE_PROVIDERS`, or
 - `PI_FAKE_OPENCODE_ALL` is set truthy.
 

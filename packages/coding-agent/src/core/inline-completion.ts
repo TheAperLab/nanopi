@@ -28,6 +28,7 @@
 
 import type { Api, Model, ModelAuth } from "@nanopi/pi-ai";
 import { firstGitHubToken } from "../cloud/github-auth.ts";
+import { stripTrailingRun } from "../utils/text.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 
 const COPILOT_TOKEN_URL = "https://api.github.com/copilot_internal/v2/token";
@@ -119,9 +120,9 @@ export function trimPrompt(prefix: string, suffix: string): { prefix: string; su
  * it.
  */
 export function trimSuggestion(text: string, suffix: string): string {
-	let value = text.replace(/\s+$/u, "");
+	let value = text.trimEnd();
 	const line = (suffix.split(/\r?\n/u, 1)[0] ?? "").trimEnd();
-	if (line.length > 0 && value.endsWith(line)) value = value.slice(0, value.length - line.length).replace(/\s+$/u, "");
+	if (line.length > 0 && value.endsWith(line)) value = value.slice(0, value.length - line.length).trimEnd();
 	return value;
 }
 
@@ -282,7 +283,7 @@ async function copilotSource(
 	const session = await copilotToken(githubToken, requestFetch, signal);
 	return {
 		source: "github-copilot",
-		url: `${session.proxyUrl.replace(/\/+$/u, "")}${COPILOT_ENGINE_PATH}`,
+		url: `${stripTrailingRun(session.proxyUrl, "/")}${COPILOT_ENGINE_PATH}`,
 		headers: {
 			Authorization: `Bearer ${session.token}`,
 			...COPILOT_HEADERS,
@@ -335,7 +336,7 @@ const PROVIDER_COMPLETIONS: Record<string, ProviderCompletion> = {
 		// (`https://api.deepseek.com`) is not the FIM endpoint, so it is not a
 		// fallback here. Either the base (`…/beta`) or the endpoint itself
 		// (`…/beta/completions`) is accepted, as in the generic branch.
-		const baseUrl = (baseUrlOverride ?? DEEPSEEK_FIM_BASE_URL).replace(/\/+$/u, "");
+		const baseUrl = stripTrailingRun(baseUrlOverride ?? DEEPSEEK_FIM_BASE_URL, "/");
 		// The FIM endpoint takes only the two models its docs list; anything else
 		// configured for chat falls to the cheapest one instead of a 400.
 		const modelId = DEEPSEEK_FIM_MODELS.includes(model.id) ? model.id : DEEPSEEK_FIM_MODELS[0];
@@ -449,7 +450,7 @@ async function modelSource(
 	if (adapter) {
 		return adapter({ model, auth: auth.auth, context: completionContext(request, deps), baseUrlOverride: override });
 	}
-	const baseUrl = (override ?? auth.auth.baseUrl ?? model.baseUrl).replace(/\/+$/u, "");
+	const baseUrl = stripTrailingRun(override ?? auth.auth.baseUrl ?? model.baseUrl, "/");
 	return {
 		source: modelRef,
 		url: completionsEndpoint(baseUrl),

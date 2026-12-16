@@ -151,6 +151,18 @@ describe("provider attribution headers", () => {
 		expect(headers[0]).toEqual({ "User-Agent": "nanopi/1.0" });
 	});
 
+	it("does not send OpenRouter attribution to a URL that only mentions openrouter.ai", async () => {
+		// CodeQL #26-#31: the attribution and compat checks used `baseUrl.includes(host)`, so a
+		// custom provider at `https://proxy.example/?to=openrouter.ai` inherited OpenRouter's
+		// headers.
+		for (const baseUrl of ["https://proxy.example/?to=openrouter.ai", "https://evilopenrouter.ai/v1"]) {
+			const model = createModel("my-proxy", baseUrl);
+			const headers = await captureWireHeaders(model, 1);
+			expect(headers[0]?.["HTTP-Referer"]).toBeUndefined();
+			expect(headers[0]?.["X-OpenRouter-Title"]).toBeUndefined();
+		}
+	});
+
 	it("adds nothing for a provider that has no attribution", async () => {
 		const model = createModel("local-proxy", "https://proxy.example/v1");
 
