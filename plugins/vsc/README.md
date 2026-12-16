@@ -77,10 +77,11 @@ the child stops. Live cursor and selection state is not in this version.
 
 The endpoint is a capability, so it stays with the child the shell started: the
 CLI drops `NANOPI_IDE_ENDPOINT` (and the session metadata next to it) from the
-environment of every process it spawns — shell commands, `bash_bg` jobs,
-subagents and other CLI children, MCP servers, LSP servers, the webui terminal.
-A subagent therefore has no editor state either, and the model's own commands
-never carry the token.
+environment of the processes it spawns for the model — shell commands, `bash_bg`
+jobs, the `grep`/`find` ripgrep and fd children, subagents and other CLI
+children, the subagent worktree's `pnpm run check`, config `!command` values,
+MCP servers, LSP servers, the webui terminal. A subagent therefore has no
+editor state either, and the model's own commands never carry the token.
 
 ## Approval of file changes
 

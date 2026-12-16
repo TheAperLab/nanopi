@@ -33,7 +33,7 @@
 
 ### Fixed
 
-- `NANOPI_IDE_ENDPOINT` — the loopback URL an editor shell hands its CLI child, whose query token is the whole check on `GET /ide/context` — no longer reaches the processes that child spawns: shell commands, `bash_bg` jobs, subagents, MCP and LSP servers, the RPC client and the webui terminal all run without it, so a subagent sees no editor state and the model's commands never carry the token ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
+- `NANOPI_IDE_ENDPOINT` — the loopback URL an editor shell hands its CLI child, whose query token is the whole check on `GET /ide/context` — no longer reaches the processes that child spawns: shell commands, `bash_bg` jobs, the `grep`/`find` ripgrep and fd children, subagents and their worktree `pnpm run check`, config `!command` values, MCP and LSP servers, the RPC client and the webui terminal all run without it, so a subagent sees no editor state and the model's commands never carry the token ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
 - Summary `<refs>` parsing, prompt-template placeholder expansion, Markdown export newline trimming, and inline-completion whitespace trimming now scan each input once instead of backtracking on long runs ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
 - OpenRouter attribution and `pi-fake-opencode` spoofing compare the URL hostname instead of a baseUrl substring, so a proxy path or a lookalike host no longer receives another provider's headers ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
 - Fixed Cloud model selection and Auto recovery. Hosted turn errors now display GitHub's error type and message in the shared interactive transcript.

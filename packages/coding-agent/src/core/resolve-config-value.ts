@@ -207,6 +207,9 @@ function executeWithConfiguredShell(command: string): { executed: boolean; value
 function executeWithDefaultShell(command: string): string | undefined {
 	try {
 		const output = execSync(command, {
+			// Same child as the configured-shell path below: no session variables,
+			// and no editor channel URL in particular.
+			env: withoutSessionEnv(),
 			encoding: "utf-8",
 			timeout: 10000,
 			stdio: ["ignore", "pipe", "ignore"],
