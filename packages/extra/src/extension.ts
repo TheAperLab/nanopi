@@ -690,7 +690,8 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			createSandboxedBashOperations({
 				config: sandboxConfig,
 				availability: sandboxAvailability,
-				exec: (command, execCwd, options) => execInLocalShell(command, execCwd, options.onData, options.signal),
+				exec: (command, execCwd, options) =>
+					execInLocalShell(command, execCwd, options.onData, options.signal, options.env),
 				home: resolveSandboxHome(sandboxConfig),
 			}),
 		);

@@ -3,6 +3,7 @@
 // Adapted: trust/review toggles removed (pi-fake-codex has no trust store);
 // hookHandlerId/hookHandlerIdentity imports dropped with them.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { withoutSessionEnv } from "../../../../utils/child-process.ts";
 import type {
   CodexCommandHook,
   CodexHookEvent,
@@ -116,14 +117,19 @@ export function runCommandHook(
     const command = process.platform === "win32" && handler.commandWindows
       ? handler.commandWindows
       : handler.command;
+    // A hook command is a child process: no editor channel URL, no parent
+    // session metadata.
+    const hookEnv = withoutSessionEnv();
     const child = process.platform === "win32"
       ? spawn(process.execPath, ["-e", WINDOWS_COMMAND_WRAPPER, command], {
           cwd,
+          env: hookEnv,
           windowsHide: true,
           stdio: ["pipe", "pipe", "pipe", "pipe"],
         })
       : spawn(command, {
           cwd,
+          env: hookEnv,
           detached: true,
           shell: true,
           windowsHide: true,

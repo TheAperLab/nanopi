@@ -4,6 +4,7 @@
  */
 
 import { execSync, spawnSync } from "child_process";
+import { withoutSessionEnv } from "../utils/child-process.ts";
 import { getShellConfig } from "../utils/shell.ts";
 
 // Cache for shell command results (persists for process lifetime)
@@ -173,6 +174,9 @@ function executeWithConfiguredShell(command: string): { executed: boolean; value
 		const { shell, args, commandTransport } = getShellConfig();
 		const commandFromStdin = commandTransport === "stdin";
 		const result = spawnSync(shell, commandFromStdin ? args : [...args, command], {
+			// A configured `!command` is a child process: no session variables, and
+			// no editor channel URL in particular.
+			env: withoutSessionEnv(),
 			encoding: "utf-8",
 			input: commandFromStdin ? command : undefined,
 			timeout: 10000,

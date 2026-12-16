@@ -72,6 +72,8 @@ const powershellTool = createPowerShellTool(cwd, {
 
 When disabled, nanopi removes inherited values for these variables so nested nanopi processes do not expose stale parent-session metadata.
 
+Every child process nanopi spawns starts from the inherited environment minus this session's own variables: the six above, plus `NANOPI_IDE_ENDPOINT` — the loopback URL an editor shell hands its CLI child, whose query token is the whole check that shell makes on `GET /ide/context`. Shell commands, `bash_bg` jobs, subagents and the other CLIs they start, MCP and LSP servers, the RPC client and the webui terminal all drop it, and `NANOPI_IDE_ENDPOINT` is never re-added: a session the editor did not start has no editor state.
+
 ## nanopi Process Configuration
 
 These variables are read by nanopi itself:

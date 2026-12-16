@@ -106,8 +106,19 @@ changes, no expiry, no heartbeat, and no "all tabs closed" report to keep in
 sync — the next pull simply sees the new state. The token exists only in that
 child's environment, so there is no lock directory to clean up after a crash.
 The listener closes when the child stops. A session the editor did not start (a
-`nanopi` typed by hand, print mode, a subagent) has no endpoint and therefore no
-editor state; that is the cost of the one-way arrangement.
+`nanopi` typed by hand, print mode) has no endpoint and therefore no editor
+state; that is the cost of the one-way arrangement.
+
+Because the URL carries the token, it is a capability and does not travel: the
+CLI drops `NANOPI_IDE_ENDPOINT` — and the `NANOPI_SESSION_*` / `NANOPI_MODEL`
+family, which an inherited copy would turn into a false claim about the parent's
+session — from the environment of every child it spawns. `withoutSessionEnv`
+(`packages/coding-agent/src/utils/child-process.ts`) is the one list, applied in
+`getShellEnv()` (so a `bash` command and the `!` path share it), the subagent's
+two spawns, `bash_bg`, `pi.exec`, the MCP and LSP clients, the RPC client and
+the webui terminal. A subagent therefore has no editor state of its own and
+cannot see the parent window's, and no shell command of the model's carries the
+token.
 
 **The pending change opens in the editor's own diff view.** The card has an
 `在编辑器中查看` button when the panel is embedded. It posts
@@ -215,6 +226,11 @@ the shell picking a layout the user already configured.
   the section on the next turn without any report, a session with no channel has
   no section, and `GET /chat/permission/change` serves both sides while a card is
   pending and 404s once it is answered.
+- `packages/coding-agent/test/suite/regressions/ide-endpoint-child-env.test.ts` —
+  `withoutSessionEnv` drops the editor endpoint and the session metadata out of
+  the child environment, a `bash` command sees no inherited copy (exposed session
+  env or not), and a subagent's child process runs with `NANOPI_IDE_ENDPOINT`
+  unset even when the parent has it.
 - `packages/coding-agent/test/change-preview.test.ts` — `fileChangeText` hands
   over both sides in full, a creation has an empty before side, and a no-op or a
   non-matching edit has none.

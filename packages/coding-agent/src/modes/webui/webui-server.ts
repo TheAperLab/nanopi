@@ -73,6 +73,7 @@ import { completeInline } from "../../inline-completion/index.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
 import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
 import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "../../utils/shell.ts";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "./model-list.ts";
 import {
@@ -775,7 +776,9 @@ export function startTerminal(cwd: string): TerminalSession {
 			return new Promise((resolve) => {
 				const child = spawn(shell, ["-c", command], {
 					cwd: session.cwd,
-					env: { ...process.env, TERM: "dumb" },
+					// The terminal is the user's own shell, not the editor's channel: it
+					// takes the inherited env minus this session's variables.
+					env: { ...withoutSessionEnv(), TERM: "dumb" },
 					// Own process group, so cancel reaches any process the command spawns.
 					// spawns (`sh -c "make"` leaves make in the shell's group, not ours).
 					detached: process.platform !== "win32",

@@ -72,9 +72,15 @@ listener before it spawns the `nanopi webui` child, puts its URL in that child's
 Nothing is cached and nothing is written to disk: the snapshot is computed per
 request from `tabGroups`, the token is created for that child and never outlives
 it, and a session the editor did not start (a `nanopi` typed by hand, print
-mode, a subagent) has no endpoint and therefore no editor state. The listener
-closes when the child stops. Live cursor and selection state is not in this
-version.
+mode) has no endpoint and therefore no editor state. The listener closes when
+the child stops. Live cursor and selection state is not in this version.
+
+The endpoint is a capability, so it stays with the child the shell started: the
+CLI drops `NANOPI_IDE_ENDPOINT` (and the session metadata next to it) from the
+environment of every process it spawns — shell commands, `bash_bg` jobs,
+subagents and other CLI children, MCP servers, LSP servers, the webui terminal.
+A subagent therefore has no editor state either, and the model's own commands
+never carry the token.
 
 ## Approval of file changes
 

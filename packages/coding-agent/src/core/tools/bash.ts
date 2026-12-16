@@ -251,12 +251,10 @@ function resolveSpawnContext(
 	exposeSessionEnvironment: boolean,
 	ctx: ModuleContext | undefined,
 ): BashSpawnContext {
+	// `getShellEnv()` already drops this session's own variables, so the ones
+	// re-added below are the only copies a command sees, and only when the tool
+	// exposes them.
 	const env = { ...getShellEnv() };
-	delete env.NANOPI_SESSION_ID;
-	delete env.NANOPI_SESSION_FILE;
-	delete env.NANOPI_PROVIDER;
-	delete env.NANOPI_MODEL;
-	delete env.NANOPI_REASONING_LEVEL;
 	if (exposeSessionEnvironment && ctx) {
 		const model = ctx.model;
 		env.NANOPI_SESSION_ID = ctx.sessionManager.getSessionId();

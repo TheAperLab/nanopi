@@ -5,6 +5,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { launchSpec } from "./executables.ts";
 
 const PROTOCOL_VERSION = "2025-03-26";
@@ -175,7 +176,9 @@ class StdioTransport extends McpTransport {
 
 	private ensureProcess(): ChildProcess {
 		if (this.proc) return this.proc;
-		const env = { ...process.env, ...this.config.env };
+		// An MCP server is a child process: the editor channel URL and the session
+		// metadata do not belong in its environment.
+		const env = { ...withoutSessionEnv(), ...this.config.env };
 		delete env.NODE_OPTIONS;
 		// Resolve the executable and route Windows `.cmd`/`.bat` shims through
 		// cmd.exe: `spawn("npx")` is ENOENT there, since the shim is `npx.cmd`.

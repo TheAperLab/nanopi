@@ -6,6 +6,7 @@ import type { ModuleApi, ModuleContext, ModuleUIContext, SessionStartEvent, Tool
 import { mergeWorktree, type Worktree } from "./worktree.ts";
 import { SUBAGENT_CHANNEL, SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../shared-channels.ts";
 import { buildCliArgs, collectCliOutput, parsePreferredCli, spawnCli, type PreferredCli } from "./cli-adapter.ts";
+import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { killProcessTree } from "../../../utils/shell.ts";
 import { observeSubagentProgress, type SubagentProgress } from "./progress.ts";
 
@@ -787,7 +788,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 
 		const proc = spawn(child.cmd, args, {
 			cwd,
-			env: process.env,
+			// A child is a session of its own: the parent's editor channel and
+			// session metadata are the parent's, not something to inherit.
+			env: withoutSessionEnv(),
 			stdio: ["ignore", "pipe", "pipe"],
 			// Own process group on POSIX so kill/timeout can take the child's
 			// grandchildren (dev servers it started) down with it.
