@@ -11,7 +11,7 @@
 import { type JudgeModel, type JudgeModelRegistry, judgeWithModel } from "./ai-judge.ts";
 import { AskBroker, type AskBrokerEvent } from "./ask-broker.ts";
 import { type ModeEngine, modeEngine } from "./mode-engine.ts";
-import { PermissionBroker, type PermissionBrokerEvent } from "./permissions.ts";
+import { type AcceptedText, PermissionBroker, type PermissionBrokerEvent } from "./permissions.ts";
 import {
 	type ExtraSettingsPatch,
 	loadExtraSettings,
@@ -142,21 +142,23 @@ export class ExtraBridge {
 		return this.prompts.get(sessionId);
 	}
 
-	answerPermission(sessionId: string, requestId: number, decision: unknown, acceptedContent?: unknown): boolean {
+	answerPermission(
+		sessionId: string,
+		requestId: number,
+		decision: unknown,
+		acceptedContent?: unknown,
+		shown?: unknown,
+	): boolean {
 		if (decision !== "explain" && !isPermissionDecision(decision)) return false;
-		return (
-			this.prompts
-				.get(sessionId)
-				?.permissions.answer(
-					requestId,
-					decision,
-					typeof acceptedContent === "string" ? acceptedContent : undefined,
-				) ?? false
-		);
+		const accepted =
+			typeof acceptedContent === "string"
+				? { content: acceptedContent, ...(typeof shown === "string" ? { shown } : {}) }
+				: undefined;
+		return this.prompts.get(sessionId)?.permissions.answer(requestId, decision, accepted) ?? false;
 	}
 
 	/** The text the user accepted in a diff view for one call, consumed by the reader. */
-	takeAcceptedContent(sessionId: string, callId: string): string | undefined {
+	takeAcceptedContent(sessionId: string, callId: string): AcceptedText | undefined {
 		return this.prompts.get(sessionId)?.permissions.takeAcceptedContent(callId);
 	}
 
@@ -167,10 +169,10 @@ export class ExtraBridge {
 	 * model judged its class) has no card to answer, but an editor's diff view can
 	 * still carry a correction for it. False when the session has no prompt state.
 	 */
-	acceptContent(sessionId: string, callId: string, content: string): boolean {
+	acceptContent(sessionId: string, callId: string, content: string, shown?: string): boolean {
 		const prompts = this.prompts.get(sessionId);
 		if (!prompts) return false;
-		prompts.permissions.acceptContent(callId, content);
+		prompts.permissions.acceptContent(callId, content, shown);
 		return true;
 	}
 

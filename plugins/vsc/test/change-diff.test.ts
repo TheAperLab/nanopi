@@ -188,6 +188,7 @@ test("an opened diff keeps the right-hand document's path and query", () => {
 		identity: { sessionId: "s1", requestId: 7 },
 		title: changeTitle(CHANGE.path),
 		proposed: CHANGE.after,
+		before: CHANGE.before,
 	};
 	diffs.add(diff);
 	assert.deepEqual(diffs.find(diff.rightKey)?.right, { path: "/src/note.txt", query: "after/7" });
@@ -203,6 +204,7 @@ test("either side of an opened diff finds the card it answers, and a removed one
 		identity: { sessionId: "s1", requestId: 7 },
 		title: "note.txt (NanoPi change)",
 		proposed: "alpha\ngamma\n",
+		before: "alpha\nbeta\n",
 	};
 	diffs.add(diff);
 	assert.equal(diffs.size, 1);
@@ -245,6 +247,48 @@ test("the change carries the call's id, and the text is filed against it", async
 		call_id: "call-7",
 		content: "alpha\ndelta\n",
 	});
+});
+
+// PR #1139 review: the left side of the diff travels with the text. The daemon
+// cannot otherwise tell that the file moved since the user looked at it, and
+// the accepted text would be laid over a version nobody saw.
+test("the answer carries the left side of the diff the user approved", async () => {
+	const bodies: unknown[] = [];
+	const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+		bodies.push(JSON.parse(String(init?.body)));
+		return Response.json({ success: true });
+	};
+	const stub = fetch as unknown as typeof globalThis.fetch;
+	await answerPendingChange(
+		SERVER,
+		{ sessionId: "s1", requestId: 7 },
+		{ decision: "allow_once", content: "alpha\ndelta\n", shown: "alpha\nbeta\n" },
+		{ fetch: stub },
+	);
+	assert.deepEqual(bodies[0], {
+		session_id: "s1",
+		request_id: 7,
+		decision: "allow_once",
+		content: "alpha\ndelta\n",
+		shown: "alpha\nbeta\n",
+	});
+	// A rejection carries it too, for the same reason.
+	await answerPendingChange(
+		SERVER,
+		{ sessionId: "s1", requestId: 7 },
+		{ decision: "deny", content: "alpha\ndelta\n", shown: "alpha\nbeta\n" },
+		{ fetch: stub },
+	);
+	assert.deepEqual(bodies[1], {
+		session_id: "s1",
+		request_id: 7,
+		decision: "deny",
+		content: "alpha\ndelta\n",
+		shown: "alpha\nbeta\n",
+	});
+	// No text means no left side either: nothing is being applied.
+	await answerPendingChange(SERVER, { sessionId: "s1", requestId: 7 }, { decision: "deny" }, { fetch: stub });
+	assert.deepEqual(bodies[2], { session_id: "s1", request_id: 7, decision: "deny" });
 });
 
 test("the content route answers false for a session that is gone, not a throw", async () => {

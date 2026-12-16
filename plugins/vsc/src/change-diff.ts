@@ -130,8 +130,17 @@ export interface ChangeAnswer {
 	/**
 	 * The right-hand text as the user left it, when they edited it. The tool runs
 	 * on this text instead of the model's; absent means "what the model wrote".
+	 *
+	 * A reject carries it too: the call is refused either way, but the text the
+	 * user fixed is filed under the call's id rather than discarded.
 	 */
 	content?: string;
+	/**
+	 * The left side of the diff the user approved: the file's text when the
+	 * change was shown. The daemon refuses the accepted text if the file has
+	 * changed since, instead of laying it over a version nobody saw.
+	 */
+	shown?: string;
 }
 
 /**
@@ -147,8 +156,11 @@ export function acceptedContent(proposed: string, edited: string): string | unde
  *
  * `allow_once` for accept: the change is approved for this call alone, because
  * the user approved the file in front of them, not the tool for the rest of the
- * session. `deny` for cancel. Never throws: a card that is no longer pending
- * means the webview already answered it, and the diff is stale either way.
+ * session. `deny` for cancel; a corrected text rides along with either answer
+ * and is filed under the call's id, which for a refusal means the call stays
+ * refused and only the text is kept. Never throws: a card that is no longer
+ * pending means the webview already answered it, and the diff is stale either
+ * way.
  */
 export async function answerPendingChange(
 	server: Pick<WebuiServer, "url">,
@@ -165,6 +177,7 @@ export async function answerPendingChange(
 		decision: answer.decision,
 	};
 	if (answer.content !== undefined) body.content = answer.content;
+	if (answer.shown !== undefined) body.shown = answer.shown;
 	try {
 		const response = await (options.fetch ?? globalThis.fetch)(`${launch.origin}/chat/permission`, {
 			method: "POST",
@@ -195,6 +208,12 @@ export interface OpenDiff {
 	title: string;
 	/** The text the daemon proposed for the right-hand side, before the user edited it. */
 	proposed: string;
+	/**
+	 * The left side of the diff: the file's text when the change was drawn. Sent
+	 * back with the accepted text so the daemon can refuse it if the file on disk
+	 * has moved since; absent means the daemon skips that check.
+	 */
+	before: string;
 	/** The call this change belongs to, from the daemon's answer: the key the accepted text is filed under. */
 	callId?: string;
 }
@@ -247,7 +266,7 @@ export async function sendAcceptedContent(
 	callId: string,
 	content: string,
 	sessionId: string,
-	options: { fetch?: typeof globalThis.fetch } = {},
+	options: { fetch?: typeof globalThis.fetch; shown?: string } = {},
 ): Promise<boolean> {
 	const launch = new URL(server.url);
 	const token = launch.searchParams.get("token") ?? "";
@@ -256,7 +275,12 @@ export async function sendAcceptedContent(
 		const response = await (options.fetch ?? globalThis.fetch)(`${launch.origin}/chat/permission/content`, {
 			method: "POST",
 			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-			body: JSON.stringify({ session_id: sessionId, call_id: callId, content }),
+			body: JSON.stringify({
+				session_id: sessionId,
+				call_id: callId,
+				content,
+				...(options.shown === undefined ? {} : { shown: options.shown }),
+			}),
 		});
 		if (!response.ok) return false;
 		const data = (await response.json()) as { success?: unknown };

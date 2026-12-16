@@ -150,7 +150,15 @@ takes `ctrl+s` away from the editors that save real files.
   body, `edit` becomes one replacement of the whole current file. The tool still
   writes the file, so its own write path stays in charge. A text the call cannot
   carry is a refusal, never a silent fallback to the model's version.
-- **Reject** sends `deny`.
+- **Reject** sends `deny`, and carries a corrected `content` too: the call stays
+  refused, but the text the user fixed is filed under its id rather than thrown
+  away.
+
+The same text carries the left side of the diff as `shown`. The accepted text is
+applied only if the file on disk still holds that text — the model writing the
+same file again in the same turn, or another process editing it, would otherwise
+be overwritten with nothing to show for it. When the file has moved, the call is
+refused with the reason, not written over.
 
 The accepted text is filed under the call's id, not on the prompt answer: a call
 the gate lets through on its own (`allow_session` for the tool already, or a

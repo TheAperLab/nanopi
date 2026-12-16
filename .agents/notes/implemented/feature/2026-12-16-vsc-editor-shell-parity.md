@@ -98,6 +98,18 @@ empty file, a non-file tool, past `MAX_ACCEPTED_CHARS`) is a block with the
 reason, never a silent fallback to the model's version: that would write
 something the user did not approve.
 
+Two things the same answer has to carry besides the text. The left side of the
+diff travels with it as `shown`: the whole-file `oldText` replaces the file
+whether or not it still looks like what the user saw, so the call is refused when
+the file on disk no longer holds `shown` — a write the model made again in the
+same turn, or another process, is no longer lost silently. And the file is read
+the way the edit tool reads it (`decodeFileForEdit`: UTF-8, fatal, BOM kept, line
+endings normalized), because decoding as `utf8` turned a UTF-16 file into U+FFFD
+and the whole-file `oldText` never matched, refusing a text where the tool would
+have refused the file itself. A rejection carries the corrected text too: the
+call stays refused, but the text the user fixed is filed under its id instead of
+being dropped.
+
 **The channel pushes, and the snapshot has the caret.** The listener now owns a
 per-folder lifetime rather than a per-child one, because its URL also goes into
 the folder's integrated terminals through
@@ -201,20 +213,26 @@ the model can open the same place with `read`.
   the channel closes.
 - `plugins/vsc/test/change-diff.test.ts` — accept answers `allow_once`, cancel
   answers `deny`, an edited right side travels as `content` while an unedited one
-  does not, a stale card comes back false, the change carries the call's id and
-  the text goes in against it with no prompt pending, and either side of an
-  opened diff finds its card.
+  does not, the left side of the diff travels as `shown` on either answer, a
+  stale card comes back false, the change carries the call's id and the text
+  goes in against it with no prompt pending, and either side of an opened diff
+  finds its card.
 - `plugins/vsc/test/panel-options.test.ts` — the serializer, the view provider,
   the log and diff commands, the `asExternalUri` check, the terminal environment
-  collection, and the push fan-out are all registered.
+  collection, and the push fan-out are all registered; a failed answer is
+  reported and the diff stays answerable, and `setContext` is only sent when the
+  diff focus actually changed.
 - `packages/extra/test/accepted-change.test.ts` — `write` takes the text, `edit`
-  becomes one whole-file replacement (BOM stripped, line endings normalized), and
-  a text that cannot be applied is a refusal; the broker hands the accepted text
-  over once and drops it on a session shutdown.
+  becomes one whole-file replacement (BOM stripped, line endings normalized), a
+  UTF-16 file is refused with the tool's reason, a file moved since the diff was
+  shown is refused, a text that cannot be applied is a refusal, and a reject
+  keeps the corrected text; the broker hands the accepted text over once and
+  drops it on a session shutdown.
 - `packages/extra/test/ide-context.test.ts` — the cursor and selection normalize
   and render, the SSE parser splits frames, and the watch keeps the latest
   snapshot and stops on demand.
 - `packages/coding-agent/test/webui-ide-context.test.ts` — a real webui server: a
   pushed snapshot reaches the next turn's prompt (files, caret, selection), a
-  closed tab drops the section, an accepted `edit` writes the accepted text, and
-  an accepted `write` writes the accepted body.
+  closed tab drops the section, an accepted `edit` writes the accepted text, an
+  accepted `write` writes the accepted body, a reject keeps the text and leaves
+  the file alone, and a text whose `shown` no longer matches the file is refused.

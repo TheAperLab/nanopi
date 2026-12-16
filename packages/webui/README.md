@@ -95,8 +95,16 @@ keeps going through the tool's own path. An empty string is a text, not an absen
 empty right-hand side writes an empty file. A tool other than `write` or
 `edit`, an `edit` whose file is empty on disk, or an accepted text over
 1,000,000 characters refuses the accepted text rather than running the model's
-version. `content` with any other decision is ignored. The text is read once
-and dropped, so a second read finds nothing.
+version.
+
+Both routes also take an optional `shown` string: the left side of the diff the
+user was looking at. The accepted text is applied only if the file on disk still
+holds that text — the model writing the same file again in the same turn, or
+another process editing it, would otherwise be overwritten with no sign. When the
+file has moved, the call is refused with the reason. A refusal decision carries
+`content` too: the call stays refused, but the text the user fixed is filed
+under its id instead of being dropped. The text is read once and dropped, so a
+second read finds nothing.
 
 The sidebar terminal is the one route outside that list: it upgrades to a
 WebSocket at `/terminal`, speaks one JSON frame per message, and the token

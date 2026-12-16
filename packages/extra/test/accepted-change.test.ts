@@ -57,6 +57,73 @@ describe("withAcceptedContent", () => {
 		});
 	});
 
+	// PR #1139 review: the whole-file `oldText` was read with `readFileSync(...,
+	// "utf8")`, while the edit tool itself decodes with `decodeFileForEdit`. A
+	// UTF-16 file came back as U+FFFD from the former and the matcher could never
+	// find it, so the accepted text was refused where the tool would have refused
+	// the file itself. Decoding the same way makes the refusal say why.
+	test("a file the edit tool cannot decode is refused with the tool's reason", () => {
+		const cwd = workdir();
+		writeFileSync(join(cwd, "utf16.txt"), Buffer.from("\uFEFFalpha\n", "utf16le"));
+		const result = withAcceptedContent("edit", { path: "utf16.txt", edits: [] }, "beta\n", cwd);
+		expect(result.ok).toBe(false);
+		if (result.ok) throw new Error("unreachable");
+		expect(result.reason).toContain("not valid UTF-8");
+	});
+
+	// PR #1139 review: a file whose last line has no terminator used to lose one
+	// on every accept — the whole-file replacement replaced up to the last
+	// character and the tool appended the new text's trailing newline as well.
+	test("a file without a trailing newline keeps the accepted text's own ending", () => {
+		const cwd = workdir();
+		writeFileSync(join(cwd, "note.txt"), "alpha\nbeta", "utf8");
+		const result = withAcceptedContent("edit", { path: "note.txt", edits: [] }, "alpha\ndelta", cwd);
+		expect(result).toEqual({
+			ok: true,
+			args: { path: "note.txt", edits: [{ oldText: "alpha\nbeta", newText: "alpha\ndelta" }] },
+		});
+	});
+
+	// PR #1139 review: the accepted text was applied over whatever the file held
+	// by then. The model writing the same file again in the same turn, or another
+	// process editing it, would be overwritten with no sign: the text was checked
+	// against nothing. `shown` is the left side of the diff the user approved, and
+	// the file has to still hold it.
+	test("the accepted text is refused when the file moved since the diff was shown", () => {
+		const cwd = workdir();
+		writeFileSync(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		// Same as shown: applied.
+		expect(
+			withAcceptedContent("edit", { path: "note.txt", edits: [] }, "alpha\ndelta\n", cwd, "alpha\nbeta\n"),
+		).toMatchObject({ ok: true });
+		// The file was written again after the diff was drawn.
+		writeFileSync(join(cwd, "note.txt"), "alpha\nbeta\ngamma\n", "utf8");
+		const stale = withAcceptedContent(
+			"edit",
+			{ path: "note.txt", edits: [] },
+			"alpha\ndelta\n",
+			cwd,
+			"alpha\nbeta\n",
+		);
+		expect(stale.ok).toBe(false);
+		if (stale.ok) throw new Error("unreachable");
+		expect(stale.reason).toContain("changed on disk");
+	});
+
+	// `write` overwrites the whole file, so a version nobody saw is even easier
+	// to lose: the same check applies.
+	test("a write is refused when the file moved since the diff was shown", () => {
+		const cwd = workdir();
+		writeFileSync(join(cwd, "note.txt"), "alpha\n", "utf8");
+		writeFileSync(join(cwd, "note.txt"), "someone else\n", "utf8");
+		const result = withAcceptedContent("write", { path: "note.txt", content: "model\n" }, "user\n", cwd, "alpha\n");
+		expect(result.ok).toBe(false);
+		// A creation the diff showed with an empty left side is still applied.
+		expect(withAcceptedContent("write", { path: "fresh.txt", content: "model\n" }, "user\n", cwd, "")).toMatchObject({
+			ok: true,
+		});
+	});
+
 	test("a text that cannot be applied is a refusal, not the model's version", () => {
 		const cwd = workdir();
 		expect(withAcceptedContent("edit", { path: "gone.txt", edits: [] }, "x", cwd)).toMatchObject({ ok: false });
@@ -78,7 +145,7 @@ describe("PermissionBroker accepted content", () => {
 		expect(pending?.requestId).toBeDefined();
 		expect(broker.answer(pending!.requestId, "allow_once", "alpha\ndelta\n")).toBe(true);
 		await expect(settled).resolves.toBe("allow_once");
-		expect(broker.takeAcceptedContent("call-1")).toBe("alpha\ndelta\n");
+		expect(broker.takeAcceptedContent("call-1")).toEqual({ content: "alpha\ndelta\n" });
 		// Consumed: a second read finds nothing, so a later call cannot reuse it.
 		expect(broker.takeAcceptedContent("call-1")).toBeUndefined();
 	});
@@ -91,7 +158,7 @@ describe("PermissionBroker accepted content", () => {
 		const empty = broker.prompter({ callId: "call-empty", toolName: "write", summary: "write", args: {} });
 		expect(broker.answer(broker.pending!.requestId, "allow_once", "")).toBe(true);
 		await expect(empty).resolves.toBe("allow_once");
-		expect(broker.takeAcceptedContent("call-empty")).toBe("");
+		expect(broker.takeAcceptedContent("call-empty")).toEqual({ content: "" });
 	});
 
 	// PR #1139 review: the text was only recorded when a prompt was answered, so
@@ -102,19 +169,32 @@ describe("PermissionBroker accepted content", () => {
 	test("a call that never prompts still takes the text the user accepted", async () => {
 		const broker = new PermissionBroker();
 		broker.acceptContent("call-5", "alpha\ncorrected\n");
-		expect(broker.takeAcceptedContent("call-5")).toBe("alpha\ncorrected\n");
+		expect(broker.takeAcceptedContent("call-5")).toEqual({ content: "alpha\ncorrected\n" });
 		expect(broker.takeAcceptedContent("call-5")).toBeUndefined();
 		// An empty text is a text here too: emptying a file is a change.
 		broker.acceptContent("call-6", "");
-		expect(broker.takeAcceptedContent("call-6")).toBe("");
+		expect(broker.takeAcceptedContent("call-6")).toEqual({ content: "" });
 	});
 
-	test("a deny answer carries no text, and cancelling drops what was not taken", async () => {
+	// PR #1139 review: a rejection carries the user's correction too. The call is
+	// refused either way, so the text is never applied to it — but a user who
+	// fixed the diff and then pointed at reject wrote the one thing they wrote,
+	// and dropping it because the call was refused loses work nothing repeats.
+	test("a reject keeps the corrected text the user wrote, and the call stays denied", async () => {
 		const broker = new PermissionBroker();
 		const denied = broker.prompter({ callId: "call-2", toolName: "edit", summary: "edit", args: {} });
 		broker.answer(broker.pending!.requestId, "deny", "alpha\n");
 		await expect(denied).resolves.toBe("deny");
-		expect(broker.takeAcceptedContent("call-2")).toBeUndefined();
+		expect(broker.takeAcceptedContent("call-2")).toEqual({ content: "alpha\n" });
+		// A reject with nothing written leaves nothing behind.
+		const bare = broker.prompter({ callId: "call-2b", toolName: "edit", summary: "edit", args: {} });
+		broker.answer(broker.pending!.requestId, "deny");
+		await expect(bare).resolves.toBe("deny");
+		expect(broker.takeAcceptedContent("call-2b")).toBeUndefined();
+	});
+
+	test("cancelling a session drops what was not taken", async () => {
+		const broker = new PermissionBroker();
 
 		// Answered and then abandoned by a session shutdown: the text it carried
 		// must not outlive the session that was waiting for it.

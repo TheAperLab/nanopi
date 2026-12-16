@@ -235,6 +235,13 @@ interface BrokerEntry {
 /** Answers a card can send: the decisions, or `"explain"` for a pause. */
 export type PermissionPromptAnswer = PermissionDecision | "explain";
 
+/** What a diff view sent back for one call: the corrected text and the left side it was drawn against. */
+export interface AcceptedText {
+	content: string;
+	/** The left side of the diff the user approved: the file's text when the change was shown. */
+	shown?: string;
+}
+
 /**
  * A session's permission prompts for the webui. Only one is outstanding at a time.
  */
@@ -254,8 +261,13 @@ export class PermissionBroker {
 	 * already, or a judged class) has no prompt to answer, and a diff view still
 	 * has to be able to hand over the text. `acceptContent()` is that path;
 	 * `answer()` writes the same map.
+	 *
+	 * Each entry also remembers the left side of the diff the user was looking
+	 * at, when the editor sent it: the text the accepted change was checked
+	 * against. The file on disk has to still hold that text when the call runs,
+	 * or the accepted text would be laid over a version nobody saw.
 	 */
-	private readonly acceptedContent = new Map<string, string>();
+	private readonly acceptedContent = new Map<string, AcceptedText>();
 	private nextRequestId = 1;
 	private readonly allocateRequestId: () => number;
 
@@ -331,14 +343,24 @@ export class PermissionBroker {
 	 * the card into its explained state. The entry stays active for the real
 	 * answer.
 	 */
-	answer(requestId: number, decision: PermissionPromptAnswer, acceptedContent?: string): boolean {
+	answer(requestId: number, decision: PermissionPromptAnswer, acceptedContent?: string | AcceptedText): boolean {
 		const active = this.active;
 		if (!active || active.requestId !== requestId) return false;
 		// An empty string is a text, not the absence of one: the user emptying the
 		// right-hand side of a diff accepts an empty file. The extension only sends
 		// the field when it differs from what the model proposed.
-		if (typeof acceptedContent === "string" && (decision === "allow" || decision === "allow_once")) {
-			this.acceptedContent.set(active.info.callId, acceptedContent);
+		//
+		// Not gated on the decision: a rejection carries corrections too. The user
+		// fixed the text in the diff and then declined the call, and the text is the
+		// one thing they wrote — dropping it because the call was refused loses work
+		// no later step repeats. The call is still refused, so the text is never
+		// applied to it; it is only handed back under the call's id like any other
+		// accepted text.
+		if (acceptedContent !== undefined) {
+			this.acceptedContent.set(
+				active.info.callId,
+				typeof acceptedContent === "string" ? { content: acceptedContent } : acceptedContent,
+			);
 		}
 		if (decision === "explain") {
 			// One explanation per prompt: asking twice would stack two turns on the
@@ -372,8 +394,8 @@ export class PermissionBroker {
 	 * user correct it, and the text has to reach the call it was written against
 	 * even though there is no prompt whose answer could carry it.
 	 */
-	acceptContent(callId: string, content: string): void {
-		this.acceptedContent.set(callId, content);
+	acceptContent(callId: string, content: string, shown?: string): void {
+		this.acceptedContent.set(callId, shown === undefined ? { content } : { content, shown });
 	}
 
 	/**
@@ -381,11 +403,11 @@ export class PermissionBroker {
 	 * call that asked for it is the only one it can apply to, and a second read
 	 * would find nothing.
 	 */
-	takeAcceptedContent(callId: string): string | undefined {
-		const content = this.acceptedContent.get(callId);
-		if (content === undefined) return undefined;
+	takeAcceptedContent(callId: string): AcceptedText | undefined {
+		const accepted = this.acceptedContent.get(callId);
+		if (accepted === undefined) return undefined;
 		this.acceptedContent.delete(callId);
-		return content;
+		return accepted;
 	}
 
 	/** Drop every pending prompt (session shutdown, abort); resolves them as dismissed. */

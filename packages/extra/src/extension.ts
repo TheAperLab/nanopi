@@ -1436,6 +1436,11 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// explanation, so this is one `check()` from the model's point of view.
 		const outcome = await gate.check(info, webuiSessionId ? ctx.signal : undefined);
 		if (outcome.action === "deny") {
+			// The call is refused. The text the user typed in the diff before pointing
+			// at reject came in with that answer and is filed under this call; the
+			// gate has already settled the call, so nothing else will read it. Take
+			// it out so the entry does not sit in the map for the rest of the session.
+			if (webuiSessionId) extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId);
 			// The model has to learn the rule from the refusal itself: prompt text
 			// alone is what let this happen in the first place.
 			return { block: true, reason: hazard ? `${outcome.reason}\n\n${hazard}` : outcome.reason };
@@ -1446,7 +1451,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// own write path stays the one that writes the file.
 		const accepted = webuiSessionId ? extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId) : undefined;
 		if (accepted !== undefined) {
-			const patched = withAcceptedContent(event.toolName, event.input, accepted, ctx.cwd);
+			const patched = withAcceptedContent(event.toolName, event.input, accepted.content, ctx.cwd, accepted.shown);
 			// A text this call cannot carry is a refusal: running the model's version
 			// after the user approved a different one would write what nobody approved.
 			if (!patched.ok) return { block: true, reason: `The approved change was not applied: ${patched.reason}.` };

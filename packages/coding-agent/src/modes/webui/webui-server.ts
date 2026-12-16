@@ -3096,8 +3096,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			}
 			// A diff view can approve a change with corrected text: the answer and the
 			// text it applies to arrive together, and the tool call handler substitutes
-			// it into the arguments before the tool runs.
-			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision, body.content);
+			// it into the arguments before the tool runs. `shown` is the left side of
+			// the diff the user was looking at: the text the accepted change has to
+			// still be applied against, or the file has moved since.
+			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision, body.content, body.shown);
 			const entry = sessionRuntimes.get(sessionId);
 			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
 				entry.keepAlive = true;
@@ -3126,7 +3128,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 400, { error: "session_id, call_id and content are required" });
 				return;
 			}
-			const stored = extraBridge.acceptContent(sessionId, callId, body.content);
+			const stored = extraBridge.acceptContent(
+				sessionId,
+				callId,
+				body.content,
+				typeof body.shown === "string" ? body.shown : undefined,
+			);
 			json(res, stored ? 200 : 404, stored ? { success: true } : { error: "no session has that id" });
 			return;
 		}

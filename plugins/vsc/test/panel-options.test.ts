@@ -141,3 +141,33 @@ test("the editor channel is closed when the child it served is released", () => 
 	assert.match(source, /await servers\.release\(key, session\.owner\)/);
 	assert.match(source, /if \(servers\.peek\(key\) === undefined\) await closeIdeChannel\(key\)/);
 });
+
+// PR #1139 review: the four `answerDiff` call sites (title-bar buttons and the
+// accept keybinding) all used `void answerDiff(...)`. A throw from the daemon
+// call landed in an unobserved promise, the diff stayed in `openDiffs`, and the
+// tab kept offering the same answer with no error shown. The commands now return
+// the promise, and `answerDiff` reports a failure itself.
+test("a failed answer is reported and the diff stays answerable", () => {
+	assert.doesNotMatch(source, /void answerDiff\(/);
+	assert.match(source, /async function answerDiff\(_?uri[\s\S]*?try \{[\s\S]*?catch \(error\)/);
+	assert.match(source, /showErrorMessage\(\s*`NanoPi: could not answer the change:/);
+	// Registration hands back the promise instead of swallowing it.
+	assert.match(source, /registerCommand\("nanopi\.diff\.accept", \(uri\?: vscode\.Uri\) => answerDiff\(/);
+	assert.match(source, /registerCommand\("nanopi\.diff\.cancel", \(uri\?: vscode\.Uri\) => answerDiff\(/);
+	// The diff is forgotten only after the daemon answered: a failed send leaves
+	// the tab in `openDiffs`, so the next click can try again.
+	const answerBody = source.slice(
+		source.indexOf("async function answerOneDiff("),
+		source.indexOf("/** The opened diff a tab shows"),
+	);
+	assert.ok(answerBody.indexOf("answerPendingChange(") < answerBody.indexOf("openDiffs.remove(diff)"));
+});
+
+// PR #1139 review: one click raised several tab events (the diff tab closing is
+// a tab event, an active-editor event and a group event), and each one sent its
+// own `setContext`. Only a change of value is sent now.
+test("setContext is sent only when the diff focus actually changed", () => {
+	assert.match(source, /let diffContext = false;/);
+	assert.match(source, /if \(focused === diffContext\) return;/);
+	assert.match(source, /diffContext = focused;/);
+});

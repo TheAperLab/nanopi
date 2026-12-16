@@ -263,6 +263,7 @@ async function openChangeDiff(key: string, identity: { sessionId: string; reques
 		identity,
 		title: changeTitle(change.path),
 		proposed: change.after,
+		before: change.before,
 		...(change.callId === undefined ? {} : { callId: change.callId }),
 	};
 	// Registered before the tab opens: the tab events the open raises resolve the
@@ -293,12 +294,28 @@ async function openChangeDiff(key: string, identity: { sessionId: string; reques
  *
  * An accept carries the text the user left in the right-hand side when they
  * edited it: the daemon substitutes it into the call's arguments, so what the
- * user approved is what the tool runs. A call the gate let through without a
- * prompt has no card to answer, and the text goes in by its call id instead —
- * otherwise an edited diff would be answered with a "no longer pending" notice
- * and the model's version would run.
+ * user approved is what the tool runs. A reject carries it too — the call is
+ * refused either way, but the correction is filed under the call's id rather
+ * than thrown away. A call the gate let through without a prompt has no card to
+ * answer, and the text goes in by its call id instead — otherwise an edited
+ * diff would be answered with a "no longer pending" notice and the model's
+ * version would run.
  */
 async function answerDiff(uri: vscode.Uri | undefined, decision: "allow_once" | "deny"): Promise<void> {
+	// Whoever answers — the title-bar buttons, ctrl+s and the palette all reach
+	// this — the user must see a failure instead of a tab that keeps offering the
+	// same answer. The diff is only forgotten after the daemon answered, so a
+	// failed send leaves it open and answerable again.
+	try {
+		await answerOneDiff(uri, decision);
+	} catch (error) {
+		void vscode.window.showErrorMessage(
+			`NanoPi: could not answer the change: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+}
+
+async function answerOneDiff(uri: vscode.Uri | undefined, decision: "allow_once" | "deny"): Promise<void> {
 	const documentKey =
 		uri !== undefined && uri.scheme === CHANGE_SCHEME
 			? changeDocumentKey(uri.path, uri.query)
@@ -307,11 +324,15 @@ async function answerDiff(uri: vscode.Uri | undefined, decision: "allow_once" | 
 	if (diff === undefined) return;
 	const server = servers.peek(diff.folder);
 	if (server === undefined) return;
-	const content = decision === "allow_once" ? await editedRightText(diff) : undefined;
+	// The text goes with either answer: a user who fixed the change and then
+	// pointed at reject wrote the one thing they wrote, and dropping it because
+	// the call was refused loses work nothing else repeats. The call is refused
+	// either way; the text is only filed under its id.
+	const content = await editedRightText(diff);
 	const answered = await answerPendingChange(
 		server,
 		diff.identity,
-		content === undefined ? { decision } : { decision, content },
+		content === undefined ? { decision } : { decision, content, shown: diff.before },
 	);
 	// No card is pending: the gate let the call through on its own (the tool was
 	// allowed for the session, or the model judged its class), so there is no
@@ -319,7 +340,7 @@ async function answerDiff(uri: vscode.Uri | undefined, decision: "allow_once" | 
 	// files the accepted text under it — dropping it here would run the model's
 	// version after the user approved a different one.
 	if (!answered && content !== undefined && diff.callId !== undefined) {
-		await sendAcceptedContent(server, diff.callId, content, diff.identity.sessionId);
+		await sendAcceptedContent(server, diff.callId, content, diff.identity.sessionId, { shown: diff.before });
 	} else if (!answered) {
 		void vscode.window.showInformationMessage("NanoPi: this change is no longer pending.");
 	}
@@ -351,8 +372,14 @@ function changeDiffOf(input: unknown): OpenDiff | undefined {
  * then the accept keybinding takes `ctrl+s` away from every editor in the
  * window while saving them does nothing.
  */
+let diffContext = false;
 function syncDiffContext(): void {
 	const focused = changeDiffOf(vscode.window.tabGroups.activeTabGroup.activeTab?.input) !== undefined;
+	// One click can raise several tab events at once (the diff tab closing is a
+	// tab event, an editor event and a group event), and each of them would send
+	// its own `setContext`. Only a change of value is worth sending.
+	if (focused === diffContext) return;
+	diffContext = focused;
 	void vscode.commands.executeCommand("setContext", "nanopi.diff.focused", focused);
 }
 
@@ -626,12 +653,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand("nanopi.showLogs", () => {
 			completionOutput?.show(true);
 		}),
-		vscode.commands.registerCommand("nanopi.diff.accept", (uri?: vscode.Uri) => {
-			void answerDiff(uri, "allow_once");
-		}),
-		vscode.commands.registerCommand("nanopi.diff.cancel", (uri?: vscode.Uri) => {
-			void answerDiff(uri, "deny");
-		}),
+		vscode.commands.registerCommand("nanopi.diff.accept", (uri?: vscode.Uri) => answerDiff(uri, "allow_once")),
+		vscode.commands.registerCommand("nanopi.diff.cancel", (uri?: vscode.Uri) => answerDiff(uri, "deny")),
 		vscode.window.registerWebviewViewProvider("nanopi.webui.sidebar", sidebarProvider),
 		// A panel restored after a window reload comes back as a bare panel: it
 		// gets the same startup a fresh `Open Web UI` does, instead of an empty tab.

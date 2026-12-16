@@ -634,6 +634,73 @@ describe("webui change preview in the permission card", () => {
 		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\ncorrected\n");
 	}, 40_000);
 
+	// PR #1139 review: a rejection carried the corrected text and threw it away.
+	// The user fixed the diff, then pointed at reject because they did not want
+	// the call: the call is refused either way, but the text is filed under the
+	// call's id rather than lost. Here the card answers `deny` with a correction,
+	// and the file stays as it was.
+	it("a reject keeps the corrected text filed under the call, and the file is not written", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "deny",
+				content: "alpha\ncorrected\n",
+				shown: "alpha\nbeta\n",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		// Refused: the accepted text never reaches the file.
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\n");
+	}, 40_000);
+
+	// PR #1139 review: the accepted text was applied over whatever the file held
+	// by then — the model writing it again in the same turn, or another process,
+	// would be overwritten with no sign. The left side of the diff travels back
+	// as `shown`, and the call is refused when the file no longer holds it.
+	it("refuses the accepted text when the file moved since the diff was shown", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		// Another writer lands after the diff was drawn.
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\ngamma\n", "utf8");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "alpha\ndelta\n",
+				shown: "alpha\nbeta\n",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		// Neither the model's text nor the accepted one was laid over the newer file.
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\ngamma\n");
+	}, 40_000);
+
 	it("a write is answered with the accepted text as the whole body", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([
