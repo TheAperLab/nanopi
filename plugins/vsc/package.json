@@ -1,7 +1,7 @@
 {
 	"name": "nanopi-vscode",
 	"displayName": "NanoPi",
-	"description": "Open the nanopi webui inside a VS Code webview panel.",
+	"description": "Open the nanopi webui inside a VS Code webview panel or the side bar, with inline completion and editor diffs for pending file changes.",
 	"version": "0.0.1",
 	"private": true,
 	"publisher": "nanopi",
@@ -20,14 +20,97 @@
 	],
 	"main": "./dist/extension.cjs",
 	"activationEvents": [
+		"onStartupFinished",
 		"onCommand:nanopi.openWebUi",
-		"onStartupFinished"
+		"onCommand:nanopi.openWebUiSidebar",
+		"onView:nanopi.webui.sidebar"
 	],
 	"contributes": {
+		"jsonValidation": [
+			{
+				"fileMatch": "**/.nanopi/settings.json",
+				"url": "./dist/schema/settings.schema.json"
+			}
+		],
+		"viewsContainers": {
+			"activitybar": [
+				{
+					"id": "nanopi-sidebar",
+					"title": "NanoPi",
+					"icon": "assets/sidebar-icon.svg"
+				}
+			]
+		},
+		"views": {
+			"nanopi-sidebar": [
+				{
+					"type": "webview",
+					"id": "nanopi.webui.sidebar",
+					"name": "NanoPi",
+					"icon": "assets/sidebar-icon.svg"
+				}
+			]
+		},
 		"commands": [
 			{
 				"command": "nanopi.openWebUi",
 				"title": "NanoPi: Open Web UI"
+			},
+			{
+				"command": "nanopi.openWebUiSidebar",
+				"title": "NanoPi: Open Web UI in Side Bar"
+			},
+			{
+				"command": "nanopi.showLogs",
+				"title": "NanoPi: Show Logs"
+			},
+			{
+				"command": "nanopi.diff.accept",
+				"title": "NanoPi: Accept Change",
+				"icon": "$(check)"
+			},
+			{
+				"command": "nanopi.diff.cancel",
+				"title": "NanoPi: Reject Change",
+				"icon": "$(close)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "nanopi.diff.accept",
+					"when": "nanopi.diff.focused"
+				},
+				{
+					"command": "nanopi.diff.cancel",
+					"when": "nanopi.diff.focused"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "nanopi.diff.accept",
+					"when": "nanopi.diff.focused",
+					"group": "navigation"
+				},
+				{
+					"command": "nanopi.diff.cancel",
+					"when": "nanopi.diff.focused",
+					"group": "navigation"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "nanopi.openWebUi",
+				"key": "ctrl+shift+l",
+				"mac": "cmd+shift+l",
+				"when": "!editorTextFocus"
+			},
+			{
+				"command": "nanopi.diff.accept",
+				"key": "ctrl+s",
+				"mac": "cmd+s",
+				"when": "nanopi.diff.focused && editorTextFocus"
 			}
 		],
 		"configuration": {

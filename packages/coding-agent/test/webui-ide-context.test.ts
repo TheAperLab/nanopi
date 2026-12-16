@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@nanopi/pi-ai/compat";
@@ -196,10 +196,25 @@ afterEach(async () => {
 	else process.env.NANOPI_OFFLINE = previousOffline;
 });
 
-/** Stands in for the shell's channel: one loopback listener answering `/ide/context`. */
-async function startIdeChannel(snapshot: () => unknown): Promise<{ url: string; stop: () => Promise<void> }> {
+/**
+ * Stands in for the shell's channel: one loopback listener answering
+ * `/ide/context` and, like the real one, `/ide/context/events` with a push
+ * stream. `push()` sends the current snapshot to every open subscriber, which
+ * is what the extension's editor listeners do.
+ */
+async function startIdeChannel(
+	snapshot: () => unknown,
+): Promise<{ url: string; push: () => void; stop: () => Promise<void> }> {
+	const subscribers = new Set<ServerResponse>();
 	const server: Server = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
+		if (url.pathname === "/ide/context/events") {
+			res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", connection: "keep-alive" });
+			res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+			subscribers.add(res);
+			req.on("close", () => subscribers.delete(res));
+			return;
+		}
 		if (url.pathname !== "/ide/context") {
 			res.writeHead(404).end();
 			return;
@@ -212,12 +227,21 @@ async function startIdeChannel(snapshot: () => unknown): Promise<{ url: string; 
 	const port = typeof address === "object" && address ? address.port : 0;
 	return {
 		url: `http://127.0.0.1:${port}/?token=test-token`,
-		stop: () => new Promise<void>((resolve) => server.close(() => resolve())),
+		push: () => {
+			for (const subscriber of subscribers) subscriber.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+		},
+		stop: () =>
+			new Promise<void>((resolve) => {
+				for (const subscriber of subscribers) subscriber.end();
+				subscribers.clear();
+				server.close(() => resolve());
+				server.closeIdleConnections();
+			}),
 	};
 }
 
 describe("ide context pulled from the editor channel", () => {
-	let ideChannel: { url: string; stop: () => Promise<void> } | undefined;
+	let ideChannel: { url: string; push: () => void; stop: () => Promise<void> } | undefined;
 	let previousEndpoint: string | undefined;
 
 	beforeEach(() => {
@@ -272,14 +296,70 @@ describe("ide context pulled from the editor channel", () => {
 		await (await startTurn("first")).done;
 		expect(JSON.stringify(requests[0].messages)).toContain("ide_context");
 
-		// The snapshot is computed when asked, so a closed tab needs no report: the
-		// next turn simply cannot see it. The transcript keeps the diff that drops it
-		// (`ide_context: null`) next to the first turn's copy.
+		// The editor reports the closed tab on the stream (an empty list is the
+		// snapshot's way of saying "nothing open"), so the next turn cannot see it.
+		// The transcript keeps the diff that drops it (`ide_context: null`) next to
+		// the first turn's copy.
 		files = [];
+		ideChannel.push();
+		await new Promise((resolve) => setTimeout(resolve, 100));
 		await (await startTurn("second")).done;
 		const sent = requests[1].messages as Array<{ role?: string; sections?: Record<string, unknown> }>;
 		const systemPatches = sent.filter((message) => message.role === "system").map((message) => message.sections);
 		expect(systemPatches.at(-1)?.ide_context).toBeNull();
+	}, 40_000);
+
+	// Issue #1132: the snapshot carries the caret and the selection, and a
+	// running session follows the channel's push stream rather than pulling once
+	// per run — the second turn sees a tab the session was never told to re-read.
+	it("follows the pushed stream, and renders the caret and selection in the prompt", async () => {
+		if (!faux) throw new Error("no faux provider");
+		let snapshot: unknown = {
+			files: ["src/a.ts"],
+			active: "src/a.ts",
+			cursor: {
+				position: { line: 2, character: 4 },
+				selection: {
+					start: { line: 2, character: 0 },
+					end: { line: 2, character: 4 },
+					text: "cons",
+					truncated: false,
+				},
+			},
+		};
+		ideChannel = await startIdeChannel(() => snapshot);
+		process.env.NANOPI_IDE_ENDPOINT = ideChannel.url;
+
+		const requests: any[] = [];
+		faux.setResponses([
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("first");
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("second");
+			},
+		]);
+		await (await startTurn("what am I looking at")).done;
+		const first = JSON.stringify(requests[0].messages);
+		expect(first).toContain("ide_context");
+		expect(first).toContain("Caret in src/a.ts: line 3, column 5.");
+		expect(first).toContain("> cons");
+
+		// The editor changed: the stream pushes a new snapshot, and the next run
+		// reads that one without pulling again.
+		snapshot = {
+			files: ["src/a.ts", "src/b.ts"],
+			active: "src/b.ts",
+			cursor: { position: { line: 0, character: 0 } },
+		};
+		ideChannel.push();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		await (await startTurn("and now")).done;
+		const second = JSON.stringify(requests[1].messages);
+		expect(second).toContain("- src/b.ts (active)");
+		expect(second).toContain("Caret in src/b.ts: line 1, column 1.");
 	}, 40_000);
 
 	it("a session with no editor channel gets no section", async () => {
@@ -412,6 +492,9 @@ describe("webui change preview in the permission card", () => {
 		expect(change.body).toMatchObject({ path: "note.txt", created: false });
 		expect(change.body.before).toBe("alpha\nbeta\n");
 		expect(change.body.after).toBe("alpha\ngamma\n");
+		// The call's id travels with the two sides: a correction is filed under it,
+		// so it reaches a call that has no prompt of its own to answer.
+		expect(change.body.call_id).toBe(prompt.call_id);
 
 		// An unknown card is a 404, and so is a call that changes no single file.
 		const missing = await api(`/chat/permission/change?session_id=${prompt.session_id}&request_id=999`);
@@ -443,5 +526,201 @@ describe("webui change preview in the permission card", () => {
 			body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "deny" }),
 		});
 		await turn.done;
+	}, 40_000);
+
+	// Issue #1132: an editor's diff view can approve a change the user corrected.
+	// The accepted text travels with the answer and is substituted into the call's
+	// arguments, so the tool writes what the user approved, not what the model wrote.
+	it("writes the text the user accepted instead of the model's arguments", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "alpha\nbeta\ndelta\n",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\ndelta\n");
+	}, 40_000);
+
+	// PR #1139 review: an empty `content` is the user emptying the right-hand side
+	// of the diff, so the accepted text is `""` and the write becomes an empty
+	// file. Dropping it by length would run the model's version instead.
+	it("an emptied diff accepts an empty write rather than the model's text", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "empty.txt"), "old\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("write", { path: "empty.txt", content: "model\n" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("clear it");
+		const prompt = await waitFor(turn, "permission_request");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		expect(await readFile(join(cwd, "empty.txt"), "utf8")).toBe("");
+	}, 40_000);
+
+	// PR #1139 review: the accepted text used to be recorded only when a prompt
+	// was answered. A call the gate lets through on its own (the tool was allowed
+	// for the session, or the model judged its class) has no prompt to answer, so
+	// the text was dropped and the model's version ran. `/chat/permission/content`
+	// files the text under the call's id instead, and a call that never prompted
+	// reads it the same way.
+	it("files the accepted text under the call's id, with no prompt involved", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		// The route answers a session it knows, and refuses one it does not.
+		const stored = await api("/chat/permission/content", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				call_id: prompt.call_id,
+				content: "alpha\ncorrected\n",
+			}),
+		});
+		expect(stored.status).toBe(200);
+		expect(stored.body.success).toBe(true);
+		const unknown = await api("/chat/permission/content", {
+			method: "POST",
+			body: JSON.stringify({ session_id: "no-such-session", call_id: prompt.call_id, content: "x\n" }),
+		});
+		expect(unknown.status).toBe(404);
+		const missing = await api("/chat/permission/content", { method: "POST", body: JSON.stringify({}) });
+		expect(missing.status).toBe(400);
+
+		// The stored text is what the tool writes: the card still has a prompt up,
+		// and answering it with an allow picks up the text filed under the call.
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "allow_once" }),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\ncorrected\n");
+	}, 40_000);
+
+	// PR #1139 review: a rejection carried the corrected text and threw it away.
+	// The user fixed the diff, then pointed at reject because they did not want
+	// the call: the call is refused either way, but the text is filed under the
+	// call's id rather than lost. Here the card answers `deny` with a correction,
+	// and the file stays as it was.
+	it("a reject keeps the corrected text filed under the call, and the file is not written", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "deny",
+				content: "alpha\ncorrected\n",
+				shown: "alpha\nbeta\n",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		// Refused: the accepted text never reaches the file.
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\n");
+	}, 40_000);
+
+	// PR #1139 review: the accepted text was applied over whatever the file held
+	// by then — the model writing it again in the same turn, or another process,
+	// would be overwritten with no sign. The left side of the diff travels back
+	// as `shown`, and the call is refused when the file no longer holds it.
+	it("refuses the accepted text when the file moved since the diff was shown", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		// Another writer lands after the diff was drawn.
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\ngamma\n", "utf8");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "alpha\ndelta\n",
+				shown: "alpha\nbeta\n",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		// Neither the model's text nor the accepted one was laid over the newer file.
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\ngamma\n");
+	}, 40_000);
+
+	it("a write is answered with the accepted text as the whole body", async () => {
+		if (!faux) throw new Error("no faux provider");
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("write", { path: "fresh.txt", content: "model\n" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("write fresh");
+		const prompt = await waitFor(turn, "permission_request");
+		await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "approved\n",
+			}),
+		});
+		await turn.done;
+		expect(await readFile(join(cwd, "fresh.txt"), "utf8")).toBe("approved\n");
 	}, 40_000);
 });

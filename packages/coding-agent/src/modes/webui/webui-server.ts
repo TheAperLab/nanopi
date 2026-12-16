@@ -3094,7 +3094,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 200, { success: false, error: "session_id and request_id are required" });
 				return;
 			}
-			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision);
+			// A diff view can approve a change with corrected text: the answer and the
+			// text it applies to arrive together, and the tool call handler substitutes
+			// it into the arguments before the tool runs. `shown` is the left side of
+			// the diff the user was looking at: the text the accepted change has to
+			// still be applied against, or the file has moved since.
+			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision, body.content, body.shown);
 			const entry = sessionRuntimes.get(sessionId);
 			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
 				entry.keepAlive = true;
@@ -3104,6 +3109,32 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				200,
 				answered ? { success: true } : { success: false, error: "no matching permission request is pending" },
 			);
+			return;
+		}
+		// The text the user accepted in an editor's diff view, for a call the gate
+		// let through without prompting: no card is pending, so there is no prompt
+		// answer to carry the correction. Keyed by `call_id`, which the card the
+		// diff was opened from named, and read by the tool call handler before the
+		// tool runs.
+		if (path === "/chat/permission/content" && req.method === "POST") {
+			if (!extraBridge.available) {
+				json(res, 404, { error: "permissions are not included in this build" });
+				return;
+			}
+			const body = await readBody(req);
+			const sessionId = typeof body.session_id === "string" ? body.session_id : undefined;
+			const callId = typeof body.call_id === "string" ? body.call_id : undefined;
+			if (!sessionId || !callId || typeof body.content !== "string") {
+				json(res, 400, { error: "session_id, call_id and content are required" });
+				return;
+			}
+			const stored = extraBridge.acceptContent(
+				sessionId,
+				callId,
+				body.content,
+				typeof body.shown === "string" ? body.shown : undefined,
+			);
+			json(res, stored ? 200 : 404, stored ? { success: true } : { error: "no session has that id" });
 			return;
 		}
 		// Both sides of a pending change card in full, for an editor shell that
@@ -3127,7 +3158,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 404, { error: "this call has no change to show" });
 				return;
 			}
-			json(res, 200, change);
+			// The call's id travels with the two sides: a diff the user corrected
+			// sends its text back against this call, whether or not a prompt is still
+			// pending to answer (see `/chat/permission/content`).
+			json(res, 200, { ...change, call_id: pending.info.callId });
 			return;
 		}
 		if (path === "/chat/user-input" && req.method === "POST") {

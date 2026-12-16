@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 
-// The channel an embedded shell gives the CLI child it started: the editor's
-// state is readable from the child at a loopback URL whose token is in that
-// child's environment. Nothing is written to disk and no other local process
-// has the token, so there is no lock directory to clean up after a crash and no
-// "which window does this port belong to" question.
+// The channel an embedded shell gives the CLI: the editor's state is readable
+// from a loopback URL whose token is in the environment. Nothing is written to
+// disk and no other local process has the token, so there is no lock directory
+// to clean up after a crash and no "which window does this port belong to"
+// question.
 //
-// The shell starts a listener before it spawns the child, passes the endpoint
-// in the child's env, and closes the listener when its last child exits.
+// Two ways to read it. `GET /ide/context` answers the snapshot at the moment of
+// the request, which is what a session started by hand can do. `GET
+// /ide/context/events` keeps the answer open and pushes a new snapshot whenever
+// the editor changes, coalesced: a session that holds the stream sees the
+// user's tab and caret without asking, and the snapshot is still computed by
+// the editor, never stored.
 
-/** The env variable a shell puts its channel URL in for the CLI child. */
+/** The env variable a shell puts its channel URL in for the CLI. */
 export const IDE_ENDPOINT_ENV = "NANOPI_IDE_ENDPOINT";
 
 /** What the shell serves for one editor window. */
@@ -18,6 +22,16 @@ export interface IdeChannelSnapshot {
 	/** Workspace-relative paths of the open text files, active file first. */
 	files: string[];
 	active?: string;
+	/** Caret and selection of the active editor, when it has one. */
+	cursor?: {
+		position: { line: number; character: number };
+		selection?: {
+			start: { line: number; character: number };
+			end: { line: number; character: number };
+			text: string;
+			truncated: boolean;
+		};
+	};
 }
 
 /** Produces the current snapshot on each request: the editor's state is not cached. */
@@ -26,6 +40,14 @@ export type IdeSnapshotProvider = () => Promise<IdeChannelSnapshot> | IdeChannel
 export interface IdeChannel {
 	/** `http://127.0.0.1:<port>/?token=<uuid>` — set as `NANOPI_IDE_ENDPOINT` on the child. */
 	readonly endpoint: string;
+	/** Port of the loopback listener, for a caller that needs the bare origin. */
+	readonly port: number;
+	/**
+	 * Tell the subscribers the editor changed: each open `GET
+	 * /ide/context/events` stream gets the snapshot their next read computes. The
+	 * snapshot is not cached here — the store would be the thing that goes stale.
+	 */
+	notify(): void;
 	close(): Promise<void>;
 }
 
@@ -41,13 +63,16 @@ export interface StartIdeChannelOptions {
 }
 
 /**
- * Start the loopback listener a CLI child reads its editor state from.
+ * Start the loopback listener a CLI client reads its editor state from.
  *
- * One listener per shell, one child: the token in the endpoint is created here
- * and never reused, so a stale URL from an earlier child opens nothing.
+ * One listener per workspace folder, one token: the token is created here and
+ * never reused, so a stale URL from an earlier window opens nothing.
  */
 export async function startIdeChannel(options: StartIdeChannelOptions): Promise<IdeChannel> {
 	const token = randomUUID();
+	const subscribers = new Set<ServerResponse>();
+	const read = async (): Promise<IdeChannelSnapshot> =>
+		typeof options.snapshot === "function" ? await options.snapshot() : options.snapshot;
 	const server = createServer(async (req, res) => {
 		try {
 			const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -60,9 +85,26 @@ export async function startIdeChannel(options: StartIdeChannelOptions): Promise<
 				return;
 			}
 			if (url.pathname === "/ide/context" && req.method === "GET") {
-				const snapshot = typeof options.snapshot === "function" ? await options.snapshot() : options.snapshot;
+				// Read before writing the status line: a snapshot that throws is the 500
+				// below, not a half-sent 200.
+				const snapshot = await read();
 				res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
 				res.end(JSON.stringify(snapshot));
+				return;
+			}
+			if (url.pathname === "/ide/context/events" && req.method === "GET") {
+				// The first event is the snapshot the subscription starts from, so a
+				// subscriber never has to pull first to have a state to show. Read first
+				// for the same reason as the pull above.
+				const snapshot = await read();
+				res.writeHead(200, {
+					"content-type": "text/event-stream; charset=utf-8",
+					"cache-control": "no-store",
+					connection: "keep-alive",
+				});
+				res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+				subscribers.add(res);
+				req.on("close", () => subscribers.delete(res));
 				return;
 			}
 			res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
@@ -83,12 +125,25 @@ export async function startIdeChannel(options: StartIdeChannelOptions): Promise<
 	const port = typeof address === "object" && address ? address.port : 0;
 	return {
 		endpoint: `http://127.0.0.1:${port}/?token=${token}`,
-		close: () => closeServer(server),
+		port,
+		notify: () => {
+			for (const subscriber of subscribers) {
+				void read().then(
+					(snapshot) => subscriber.write(`data: ${JSON.stringify(snapshot)}\n\n`),
+					// A snapshot that throws is the pull's 500; a stream has no status line
+					// left to send, so the subscribers simply hear nothing this time.
+					() => {},
+				);
+			}
+		},
+		close: () => closeServer(server, subscribers),
 	};
 }
 
 /** Stop accepting new requests and drop the connections that are idle. */
-function closeServer(server: Server): Promise<void> {
+function closeServer(server: Server, subscribers: Set<ServerResponse>): Promise<void> {
+	for (const subscriber of subscribers) subscriber.end();
+	subscribers.clear();
 	return new Promise<void>((resolve) => {
 		server.close(() => resolve());
 		server.closeIdleConnections();

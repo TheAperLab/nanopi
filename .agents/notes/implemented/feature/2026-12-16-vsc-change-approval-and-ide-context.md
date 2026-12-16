@@ -90,9 +90,8 @@ added `++i;`) or `--- note` (a removed `-- note`) is an ordinary addition or
 deletion and keeps its color.
 
 **The session pulls its editor's open files from the shell that started it.**
-The direction was settled in #1125: the shell starts a loopback listener before
-it spawns the CLI child and puts its URL in that child's `NANOPI_IDE_ENDPOINT`
-(`http://127.0.0.1:<port>/?token=<uuid>`, a fresh token per child,
+The direction was settled in #1125: the shell owns a loopback listener and puts
+its URL in `NANOPI_IDE_ENDPOINT` (`http://127.0.0.1:<port>/?token=<uuid>`,
 `plugins/vsc/src/ide-channel.ts`). The listener answers `GET /ide/context` from
 `tabGroups`, active file first (`plugins/vsc/src/ide-context.ts`), computed per
 request. The extra extension's `before_agent_start` handler pulls it once and
@@ -101,13 +100,20 @@ paragraph: the snapshot is the editor's state, not the session's, so it rides
 the same channel a mode paragraph does, and a pull that finds nothing drops the
 section.
 
-Nothing is stored between turns: no snapshot in `ExtraBridge`, no push on tab
-changes, no expiry, no heartbeat, and no "all tabs closed" report to keep in
-sync — the next pull simply sees the new state. The token exists only in that
-child's environment, so there is no lock directory to clean up after a crash.
-The listener closes when the child stops. A session the editor did not start (a
-`nanopi` typed by hand, print mode) has no endpoint and therefore no editor
-state; that is the cost of the one-way arrangement.
+Nothing is stored between turns: no snapshot in `ExtraBridge`, no expiry, no
+heartbeat, and no "all tabs closed" report to keep in sync — the next read
+simply sees the new state. There is no lock directory to clean up after a crash.
+A session the editor did not start (print mode, a subagent) has no endpoint and
+therefore no editor state.
+
+**What #1132 changed about this** (see
+[2026-12-16-vsc-editor-shell-parity.md](2026-12-16-vsc-editor-shell-parity.md)):
+the token is per folder and window rather than per child, and its URL also goes
+into the folder's integrated terminals, so a `nanopi` typed there has the same
+editor state; the listener gained `GET /ide/context/events`, an SSE stream that
+pushes the snapshot on tab, caret and selection changes, which the extra
+extension follows after the first run's pull; and the snapshot carries the caret
+and the selected text of the active editor.
 
 Because the URL carries the token, it is a capability and does not travel: the
 CLI drops `NANOPI_IDE_ENDPOINT` — and the `NANOPI_SESSION_*` / `NANOPI_MODEL`
@@ -161,7 +167,7 @@ the shell picking a layout the user already configured.
   to avoid re-posting. Pulling from a listener the shell owns has none of that:
   no store, no expiry, no discovery (the qwen-code `~/.qwen/ide/*.lock` approach
   was the alternative, and it needs a lock directory to clean up after a crash).
-  Live cursor and selection state is still not in this version.
+  Cursor and selection state arrived in #1132 as fields of the same snapshot.
 - **Override `diffEditor.renderSideBySide` to force two columns.** Rejected: the
   user's `diffEditor` settings already decide when a column is too narrow
   (`useInlineViewWhenSpaceIsLimited`), and `vscode.diff` has no per-call option
@@ -211,9 +217,9 @@ the shell picking a layout the user already configured.
   past 256 KiB) shows the raw arguments instead of a diff. Both bounds trade a diff
   nobody could read in full for a bounded pause on the event loop; the arguments
   are always still there.
-- Live cursor and selection state is still not covered: the channel answers one
-  endpoint (`GET /ide/context`) with the open file list and the active file, and
-  a per-turn pull is the only reason it exists.
+- Live cursor and selection state was not covered here; #1132 added it as fields
+  of the same snapshot, plus the push stream that makes a running session see it
+  without pulling.
 
 ## Verification
 

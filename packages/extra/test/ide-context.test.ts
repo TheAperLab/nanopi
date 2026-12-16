@@ -7,8 +7,11 @@ import {
 	IDE_ENDPOINT_ENV,
 	ideEndpointUrl,
 	MAX_IDE_CONTEXT_FILES,
+	MAX_IDE_SELECTION_CHARS,
 	normalizeIdeContext,
 	pullIdeContext,
+	readSseSnapshot,
+	watchIdeContext,
 } from "../src/ide-context.ts";
 
 // Issue #1125: the editor's open files are pulled, not pushed. The shell that
@@ -172,5 +175,158 @@ describe("ide context in the prompt", () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+});
+
+// Issue #1132: the snapshot carries the caret and the selection, and a running
+// session follows the channel's push stream instead of pulling once per run.
+describe("ide cursor and selection", () => {
+	test("a caret and selection survive normalization and render as one-based positions", () => {
+		const snapshot = normalizeIdeContext({
+			files: ["src/a.ts"],
+			active: "src/a.ts",
+			cursor: {
+				position: { line: 2, character: 4 },
+				selection: {
+					start: { line: 2, character: 0 },
+					end: { line: 3, character: 0 },
+					text: "const a = 1;\n",
+					truncated: false,
+				},
+			},
+		});
+		expect(snapshot?.cursor).toEqual({
+			position: { line: 2, character: 4 },
+			selection: {
+				start: { line: 2, character: 0 },
+				end: { line: 3, character: 0 },
+				text: "const a = 1;\n",
+				truncated: false,
+			},
+		});
+		const text = formatIdeContext(snapshot!);
+		expect(text).toContain("Caret in src/a.ts: line 3, column 5.");
+		expect(text).toContain("Selected text (line 3, column 1 to line 4, column 1):");
+		expect(text).toContain("> const a = 1;");
+	});
+
+	test("a caret with no active file, or a malformed one, is dropped", () => {
+		expect(normalizeIdeContext({ files: ["src/a.ts"], cursor: { position: { line: 0, character: 0 } } })).toEqual({
+			files: ["src/a.ts"],
+		});
+		expect(
+			normalizeIdeContext({
+				files: ["src/a.ts"],
+				active: "src/a.ts",
+				cursor: { position: { line: -1, character: 0 } },
+			}),
+		).toEqual({ files: ["src/a.ts"], active: "src/a.ts" });
+	});
+
+	test("a collapsed selection is no selection, and a long one is cut", () => {
+		const collapsed = normalizeIdeContext({
+			files: ["src/a.ts"],
+			active: "src/a.ts",
+			cursor: {
+				position: { line: 1, character: 1 },
+				selection: { start: { line: 1, character: 1 }, end: { line: 1, character: 1 }, text: "", truncated: false },
+			},
+		});
+		expect(collapsed?.cursor).toEqual({ position: { line: 1, character: 1 } });
+		const long = normalizeIdeContext({
+			files: ["src/a.ts"],
+			active: "src/a.ts",
+			cursor: {
+				position: { line: 1, character: 0 },
+				selection: {
+					start: { line: 1, character: 0 },
+					end: { line: 1, character: 1 },
+					text: "y".repeat(MAX_IDE_SELECTION_CHARS + 5),
+					truncated: false,
+				},
+			},
+		});
+		expect(long?.cursor?.selection?.text).toHaveLength(MAX_IDE_SELECTION_CHARS);
+		expect(long?.cursor?.selection?.truncated).toBe(true);
+	});
+});
+
+describe("ide snapshot stream", () => {
+	test("parses one SSE frame and leaves the rest of the buffer", () => {
+		const frame = readSseSnapshot('data: {"files":["a.ts"]}\n\ndata: {"files":');
+		expect(frame?.snapshot).toEqual({ files: ["a.ts"] });
+		expect(frame?.rest).toBe('data: {"files":');
+		// A frame with no data line, or a data line that is not JSON, is consumed
+		// without producing a snapshot: the next frame is still parsed.
+		expect(readSseSnapshot("data: not json\n\n")).toEqual({ snapshot: undefined, rest: "" });
+		expect(readSseSnapshot(": keep-alive\n\n")).toEqual({ snapshot: undefined, rest: "" });
+	});
+
+	test("leaves a chunk that ends mid-frame in the buffer", () => {
+		// A network chunk can split a frame anywhere. Nothing is consumed until
+		// the terminating blank line arrived, so the frame is not lost.
+		expect(readSseSnapshot('data: {"files":["a.')).toBeUndefined();
+		expect(readSseSnapshot('data: {"files":["a.ts"]}\n\ndata: {"files":["b')).toEqual({
+			snapshot: { files: ["a.ts"] },
+			rest: 'data: {"files":["b',
+		});
+	});
+
+	test("keeps the latest snapshot pushed by the stream, and stops on demand", async () => {
+		const encoder = new TextEncoder();
+		let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+		const body = new ReadableStream<Uint8Array>({
+			start(streamController) {
+				controller = streamController;
+			},
+		});
+		const fetch = async (): Promise<Response> => new Response(body, { status: 200 });
+		const watch = watchIdeContext({
+			env: { [IDE_ENDPOINT_ENV]: ENDPOINT },
+			fetch: fetch as unknown as typeof globalThis.fetch,
+		});
+		expect(watch.ready()).toBe(false);
+		expect(watch.current()).toBeUndefined();
+		// The first frame is the snapshot the subscription starts from.
+		controller?.enqueue(encoder.encode('data: {"files":["a.ts"],"active":"a.ts"}\n\n'));
+		await vi.waitFor(() => expect(watch.current()).toEqual({ files: ["a.ts"], active: "a.ts" }));
+		expect(watch.ready()).toBe(true);
+		// A newer snapshot replaces the last one; an empty one means "nothing open".
+		controller?.enqueue(encoder.encode('data: {"files":["b.ts"],"active":"b.ts"}\n\n'));
+		await vi.waitFor(() => expect(watch.current()).toEqual({ files: ["b.ts"], active: "b.ts" }));
+		controller?.enqueue(encoder.encode('data: {"files":[]}\n\n'));
+		await vi.waitFor(() => expect(watch.current()).toBeUndefined());
+		watch.stop();
+	});
+
+	test("a frame split across chunks still reaches the reader", async () => {
+		const encoder = new TextEncoder();
+		let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+		const body = new ReadableStream<Uint8Array>({
+			start(streamController) {
+				controller = streamController;
+			},
+		});
+		const fetch = async (): Promise<Response> => new Response(body, { status: 200 });
+		const watch = watchIdeContext({
+			env: { [IDE_ENDPOINT_ENV]: ENDPOINT },
+			fetch: fetch as unknown as typeof globalThis.fetch,
+		});
+		// The first chunk ends mid-frame: the snapshot must not be dropped.
+		controller?.enqueue(encoder.encode('data: {"files":["a.ts"],"act'));
+		controller?.enqueue(encoder.encode('ive":"a.ts"}\n\n'));
+		await vi.waitFor(() => expect(watch.current()).toEqual({ files: ["a.ts"], active: "a.ts" }));
+		expect(watch.ready()).toBe(true);
+		// A junk frame between two good ones does not swallow the frame after it.
+		controller?.enqueue(encoder.encode('data: not json\n\ndata: {"files":["b.ts"]}\n\n'));
+		await vi.waitFor(() => expect(watch.current()).toEqual({ files: ["b.ts"] }));
+		watch.stop();
+	});
+
+	test("a session with no endpoint follows nothing", () => {
+		const watch = watchIdeContext({ env: {} });
+		expect(watch.ready()).toBe(false);
+		expect(watch.current()).toBeUndefined();
+		watch.stop();
 	});
 });
