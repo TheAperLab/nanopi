@@ -119,7 +119,12 @@ function jitiAliases(): Record<string, string> {
 		["tui", "@nanopi/pi-tui"],
 	] as const) {
 		const entry = workspace(workspacePackage, specifier);
-		if (entry !== undefined) aliases[specifier] = entry;
+		if (entry === undefined) continue;
+		aliases[specifier] = entry;
+		// jiti matches aliases by package prefix: without the trailing-slash
+		// key, a subpath such as `@nanopi/pi-ai/utils/retry` is joined onto the
+		// entry file and becomes `.../src/index.ts/utils/retry`.
+		aliases[`${specifier}/`] = dirname(entry);
 	}
 	// A tool definition's schema has to come from the TypeBox instance the host
 	// validates with. `typebox` is a dependency of this package, so it resolves

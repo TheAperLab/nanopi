@@ -53,7 +53,7 @@ Renovate 对这个 depType 的提取/改写能力，从源头掐断 `rangeStrate
 等于 `>=24.0.0`，兜住 Renovate 之外的人误改。
 
 下限真要动的时候，按 [node 24 floor](./2026-10-27-node-24-floor.md) 那五处一起改：
-`engines.node`、workflow 的 `node-version`（现在是 `24.22.2`）、esbuild `target`、`@types/node`、
+`engines.node`、workflow 的 `node-version`（现在是 `24.24.0`）、esbuild `target`、`@types/node`、
 文档里的「Node.js N or newer」。不动 `engines` 单点。
 
 ## Alternatives considered

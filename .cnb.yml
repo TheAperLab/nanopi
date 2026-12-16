@@ -234,7 +234,7 @@ $:
         - name: setup pnpm
           script: |
             set -eu
-            npm install -g pnpm@12.15.0
+            npm install -g pnpm@12.29.0
         - name: install system dependencies
           script: |
             set -eu
