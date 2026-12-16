@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@nanopi/pi-ai/compat";
@@ -196,10 +196,25 @@ afterEach(async () => {
 	else process.env.NANOPI_OFFLINE = previousOffline;
 });
 
-/** Stands in for the shell's channel: one loopback listener answering `/ide/context`. */
-async function startIdeChannel(snapshot: () => unknown): Promise<{ url: string; stop: () => Promise<void> }> {
+/**
+ * Stands in for the shell's channel: one loopback listener answering
+ * `/ide/context` and, like the real one, `/ide/context/events` with a push
+ * stream. `push()` sends the current snapshot to every open subscriber, which
+ * is what the extension's editor listeners do.
+ */
+async function startIdeChannel(
+	snapshot: () => unknown,
+): Promise<{ url: string; push: () => void; stop: () => Promise<void> }> {
+	const subscribers = new Set<ServerResponse>();
 	const server: Server = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
+		if (url.pathname === "/ide/context/events") {
+			res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", connection: "keep-alive" });
+			res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+			subscribers.add(res);
+			req.on("close", () => subscribers.delete(res));
+			return;
+		}
 		if (url.pathname !== "/ide/context") {
 			res.writeHead(404).end();
 			return;
@@ -212,12 +227,21 @@ async function startIdeChannel(snapshot: () => unknown): Promise<{ url: string; 
 	const port = typeof address === "object" && address ? address.port : 0;
 	return {
 		url: `http://127.0.0.1:${port}/?token=test-token`,
-		stop: () => new Promise<void>((resolve) => server.close(() => resolve())),
+		push: () => {
+			for (const subscriber of subscribers) subscriber.write(`data: ${JSON.stringify(snapshot())}\n\n`);
+		},
+		stop: () =>
+			new Promise<void>((resolve) => {
+				for (const subscriber of subscribers) subscriber.end();
+				subscribers.clear();
+				server.close(() => resolve());
+				server.closeIdleConnections();
+			}),
 	};
 }
 
 describe("ide context pulled from the editor channel", () => {
-	let ideChannel: { url: string; stop: () => Promise<void> } | undefined;
+	let ideChannel: { url: string; push: () => void; stop: () => Promise<void> } | undefined;
 	let previousEndpoint: string | undefined;
 
 	beforeEach(() => {
@@ -272,14 +296,70 @@ describe("ide context pulled from the editor channel", () => {
 		await (await startTurn("first")).done;
 		expect(JSON.stringify(requests[0].messages)).toContain("ide_context");
 
-		// The snapshot is computed when asked, so a closed tab needs no report: the
-		// next turn simply cannot see it. The transcript keeps the diff that drops it
-		// (`ide_context: null`) next to the first turn's copy.
+		// The editor reports the closed tab on the stream (an empty list is the
+		// snapshot's way of saying "nothing open"), so the next turn cannot see it.
+		// The transcript keeps the diff that drops it (`ide_context: null`) next to
+		// the first turn's copy.
 		files = [];
+		ideChannel.push();
+		await new Promise((resolve) => setTimeout(resolve, 100));
 		await (await startTurn("second")).done;
 		const sent = requests[1].messages as Array<{ role?: string; sections?: Record<string, unknown> }>;
 		const systemPatches = sent.filter((message) => message.role === "system").map((message) => message.sections);
 		expect(systemPatches.at(-1)?.ide_context).toBeNull();
+	}, 40_000);
+
+	// Issue #1132: the snapshot carries the caret and the selection, and a
+	// running session follows the channel's push stream rather than pulling once
+	// per run — the second turn sees a tab the session was never told to re-read.
+	it("follows the pushed stream, and renders the caret and selection in the prompt", async () => {
+		if (!faux) throw new Error("no faux provider");
+		let snapshot: unknown = {
+			files: ["src/a.ts"],
+			active: "src/a.ts",
+			cursor: {
+				position: { line: 2, character: 4 },
+				selection: {
+					start: { line: 2, character: 0 },
+					end: { line: 2, character: 4 },
+					text: "cons",
+					truncated: false,
+				},
+			},
+		};
+		ideChannel = await startIdeChannel(() => snapshot);
+		process.env.NANOPI_IDE_ENDPOINT = ideChannel.url;
+
+		const requests: any[] = [];
+		faux.setResponses([
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("first");
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("second");
+			},
+		]);
+		await (await startTurn("what am I looking at")).done;
+		const first = JSON.stringify(requests[0].messages);
+		expect(first).toContain("ide_context");
+		expect(first).toContain("Caret in src/a.ts: line 3, column 5.");
+		expect(first).toContain("> cons");
+
+		// The editor changed: the stream pushes a new snapshot, and the next run
+		// reads that one without pulling again.
+		snapshot = {
+			files: ["src/a.ts", "src/b.ts"],
+			active: "src/b.ts",
+			cursor: { position: { line: 0, character: 0 } },
+		};
+		ideChannel.push();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		await (await startTurn("and now")).done;
+		const second = JSON.stringify(requests[1].messages);
+		expect(second).toContain("- src/b.ts (active)");
+		expect(second).toContain("Caret in src/b.ts: line 1, column 1.");
 	}, 40_000);
 
 	it("a session with no editor channel gets no section", async () => {
@@ -443,5 +523,58 @@ describe("webui change preview in the permission card", () => {
 			body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "deny" }),
 		});
 		await turn.done;
+	}, 40_000);
+
+	// Issue #1132: an editor's diff view can approve a change the user corrected.
+	// The accepted text travels with the answer and is substituted into the call's
+	// arguments, so the tool writes what the user approved, not what the model wrote.
+	it("writes the text the user accepted instead of the model's arguments", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "alpha\nbeta\ndelta\n",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\ndelta\n");
+	}, 40_000);
+
+	it("a write is answered with the accepted text as the whole body", async () => {
+		if (!faux) throw new Error("no faux provider");
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("write", { path: "fresh.txt", content: "model\n" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("write fresh");
+		const prompt = await waitFor(turn, "permission_request");
+		await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "approved\n",
+			}),
+		});
+		await turn.done;
+		expect(await readFile(join(cwd, "fresh.txt"), "utf8")).toBe("approved\n");
 	}, 40_000);
 });

@@ -243,6 +243,13 @@ export class PermissionBroker {
 	private active: BrokerEntry | undefined;
 	private readonly listeners = new Set<(event: PermissionBrokerEvent) => void>();
 	private readonly explanationAnswers = new WeakMap<PermissionCallInfo, Promise<PermissionDecision | undefined>>();
+	/**
+	 * Content the user accepted in an editor's diff view, keyed by the call it
+	 * answers. The approval and the corrected text travel together: the gate's
+	 * answer stays a plain decision, and the tool call handler applies this text
+	 * to the arguments before the tool runs.
+	 */
+	private readonly acceptedContent = new Map<string, string>();
 	private nextRequestId = 1;
 	private readonly allocateRequestId: () => number;
 
@@ -318,9 +325,16 @@ export class PermissionBroker {
 	 * the card into its explained state. The entry stays active for the real
 	 * answer.
 	 */
-	answer(requestId: number, decision: PermissionPromptAnswer): boolean {
+	answer(requestId: number, decision: PermissionPromptAnswer, acceptedContent?: string): boolean {
 		const active = this.active;
 		if (!active || active.requestId !== requestId) return false;
+		if (
+			typeof acceptedContent === "string" &&
+			(decision === "allow" || decision === "allow_once") &&
+			acceptedContent.length > 0
+		) {
+			this.acceptedContent.set(active.info.callId, acceptedContent);
+		}
 		if (decision === "explain") {
 			// One explanation per prompt: asking twice would stack two turns on the
 			// same blocked call.
@@ -344,11 +358,24 @@ export class PermissionBroker {
 		return true;
 	}
 
+	/**
+	 * The text the user accepted for one call, consumed by the first reader: the
+	 * call that asked for it is the only one it can apply to, and a second read
+	 * would find nothing.
+	 */
+	takeAcceptedContent(callId: string): string | undefined {
+		const content = this.acceptedContent.get(callId);
+		if (content === undefined) return undefined;
+		this.acceptedContent.delete(callId);
+		return content;
+	}
+
 	/** Drop every pending prompt (session shutdown, abort); resolves them as dismissed. */
 	cancelAll(): void {
 		const all = this.active ? [this.active, ...this.queue] : [...this.queue];
 		this.active = undefined;
 		this.queue = [];
+		this.acceptedContent.clear();
 		for (const entry of all) this.settle(entry, undefined);
 	}
 

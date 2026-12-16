@@ -45,8 +45,46 @@ test("the panel forwards the open-diff message and opens a diff view", () => {
 
 // Issue #1125: the IDE channel is built by the shell when it starts the CLI
 // child, and its URL is handed to that child in the environment.
-test("every CLI child is started with an IDE channel of its own", () => {
+test("every CLI child is started with the folder's IDE channel in its environment", () => {
 	assert.match(source, /IDE_ENDPOINT_ENV/);
 	assert.match(source, /startIdeChannel\(/);
-	assert.match(source, /channel\.close\(\)/);
+	// The channel outlives the child: the terminal endpoint it publishes has to
+	// keep answering after a panel is closed, so it is closed with the folder and
+	// with the extension, not with the child.
+	assert.match(source, /closeIdeChannel\(/);
+	assert.match(source, /channel\.endpoint/);
+});
+
+// Issue #1132: the manifest and the extension registration grew the pieces an
+// editor shell is expected to have — a side bar view, restored panels, a log
+// command, diff accept/cancel, and the terminal environment.
+test("the extension restores panels, offers a side bar view and accepts diffs", () => {
+	assert.match(source, /registerWebviewPanelSerializer\("nanopi\.webui"/);
+	assert.match(source, /registerWebviewViewProvider\("nanopi\.webui\.sidebar"/);
+	assert.match(source, /registerCommand\("nanopi\.showLogs"/);
+	assert.match(source, /registerCommand\("nanopi\.diff\.accept"/);
+	assert.match(source, /registerCommand\("nanopi\.diff\.cancel"/);
+});
+
+test("a remote window forwards the webui port before it loads it", () => {
+	assert.match(source, /asExternalUri\(/);
+	assert.match(source, /needsForwarding\(vscode\.env\.remoteName\)/);
+	assert.match(source, /externalWebuiUrl\(/);
+});
+
+test("the child's endpoint also lands in the integrated terminals", () => {
+	assert.match(source, /environmentVariableCollection/);
+	assert.match(source, /getScoped\(\{ workspaceFolder/);
+	assert.match(source, /applyAtProcessCreation: true/);
+});
+
+test("editor changes reach the running channels", () => {
+	assert.match(source, /channel\?\.notify\(\)/);
+	assert.match(source, /onDidChangeTextEditorSelection/);
+	assert.match(source, /onDidChangeActiveTextEditor/);
+});
+
+test("the active editor's caret and selection go into the snapshot", () => {
+	assert.match(source, /editor\.selection\.active/);
+	assert.match(source, /editor\.document\.getText\(editor\.selection\)/);
 });

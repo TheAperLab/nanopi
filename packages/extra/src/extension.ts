@@ -8,6 +8,7 @@
  * module, this factory never registers.
  */
 
+import { withAcceptedContent } from "./accepted-change.ts";
 import { judgeWithModel } from "./ai-judge.ts";
 import { modeBadgeText, shellLabel } from "./badges.ts";
 import { extraBridge } from "./bridge.ts";
@@ -22,7 +23,7 @@ import type {
 	ExtraToolCallResult,
 } from "./extension-api.ts";
 import { analyzeShellCommand, gitGuardNotice, listWorktrees } from "./git-guard.ts";
-import { formatIdeContext, IDE_CONTEXT_SECTION, pullIdeContext } from "./ide-context.ts";
+import { formatIdeContext, IDE_CONTEXT_SECTION, pullIdeContext, watchIdeContext } from "./ide-context.ts";
 import { isMcpToolName, MCP_MAIN_AGENT_BLOCK_REASON, MCP_SUBAGENT_ONLY_GUIDELINE } from "./mcp-policy.ts";
 import { modeEngine } from "./mode-engine.ts";
 import type {
@@ -545,6 +546,12 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	let webuiSessionId: string | undefined;
 	let unsubscribeModeChange: (() => void) | undefined;
 	let unbindBridge: (() => void) | undefined;
+	/**
+	 * The editor's snapshot stream for this process. Opened on the first run and
+	 * left open: the editor pushes a new snapshot on every tab and caret change,
+	 * so the next run has it without asking.
+	 */
+	let ideWatch: ReturnType<typeof watchIdeContext> | undefined;
 	let gate: PermissionGate | undefined;
 	/** /plan runs settle into the exit-confirmation flow. */
 	let planIntroActive = false;
@@ -1246,6 +1253,8 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	});
 
 	nanopi.on("session_shutdown", () => {
+		ideWatch?.stop();
+		ideWatch = undefined;
 		unsubscribeModeChange?.();
 		unsubscribeModeChange = undefined;
 		unbindBridge?.();
@@ -1322,6 +1331,21 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		})();
 	});
 
+	/**
+	 * The editor's snapshot for this run.
+	 *
+	 * A stream that has already delivered a snapshot answers from memory: it is
+	 * the editor's own report and it is newer than any pull could be. Until the
+	 * first event arrives (the stream connects in a moment, and a session whose
+	 * editor has nothing open sends an empty snapshot, which is not a snapshot at
+	 * all), the pull answers instead, exactly as before.
+	 */
+	async function currentIdeContext() {
+		ideWatch ??= watchIdeContext();
+		if (ideWatch.ready()) return ideWatch.current();
+		return pullIdeContext();
+	}
+
 	// --- System prompt injection (only while active) ---
 	nanopi.on("before_agent_start", async (event) => {
 		if (initMd !== undefined && event.systemPromptOptions.customPrompt === undefined) {
@@ -1341,7 +1365,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// editor's, not the session's, so it rides the prompt the way the mode
 		// paragraph does, and dropping it when the pull says "no editor" is how the
 		// section leaves again.
-		const ide = await pullIdeContext();
+		const ide = await currentIdeContext();
 		if (ide) {
 			event.systemPromptOptions.sections = {
 				...(event.systemPromptOptions.sections ?? {}),
@@ -1415,6 +1439,20 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			// The model has to learn the rule from the refusal itself: prompt text
 			// alone is what let this happen in the first place.
 			return { block: true, reason: hazard ? `${outcome.reason}\n\n${hazard}` : outcome.reason };
+		}
+		// The user approved the change in an editor's diff view and corrected the
+		// text before accepting it: the tool runs on what they approved, not on
+		// what the model wrote. The arguments are rewritten in place, so the tool's
+		// own write path stays the one that writes the file.
+		const accepted = webuiSessionId ? extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId) : undefined;
+		if (accepted !== undefined) {
+			const patched = withAcceptedContent(event.toolName, event.input, accepted, ctx.cwd);
+			// A text this call cannot carry is a refusal: running the model's version
+			// after the user approved a different one would write what nobody approved.
+			if (!patched.ok) return { block: true, reason: `The approved change was not applied: ${patched.reason}.` };
+			const target = event.input as Record<string, unknown>;
+			for (const key of Object.keys(target)) delete target[key];
+			Object.assign(target, patched.args as Record<string, unknown>);
 		}
 		return undefined;
 	});

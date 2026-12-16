@@ -142,9 +142,22 @@ export class ExtraBridge {
 		return this.prompts.get(sessionId);
 	}
 
-	answerPermission(sessionId: string, requestId: number, decision: unknown): boolean {
+	answerPermission(sessionId: string, requestId: number, decision: unknown, acceptedContent?: unknown): boolean {
 		if (decision !== "explain" && !isPermissionDecision(decision)) return false;
-		return this.prompts.get(sessionId)?.permissions.answer(requestId, decision) ?? false;
+		return (
+			this.prompts
+				.get(sessionId)
+				?.permissions.answer(
+					requestId,
+					decision,
+					typeof acceptedContent === "string" ? acceptedContent : undefined,
+				) ?? false
+		);
+	}
+
+	/** The text the user accepted in a diff view for one call, consumed by the reader. */
+	takeAcceptedContent(sessionId: string, callId: string): string | undefined {
+		return this.prompts.get(sessionId)?.permissions.takeAcceptedContent(callId);
 	}
 
 	clearSessionPrompts(sessionId: string): void {

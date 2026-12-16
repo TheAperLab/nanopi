@@ -86,3 +86,78 @@ test("closing the channel stops the listener", async () => {
 	await channel.close();
 	await assert.rejects(() => fetch(url));
 });
+
+// Issue #1132: the channel also pushes. A session that holds the event stream
+// sees the editor's tabs and caret without polling, and the snapshot it gets on
+// each event is the one the editor computes at that moment — nothing is cached
+// in the channel.
+test("the event stream opens with the snapshot and pushes a new one on notify", async () => {
+	let files = ["src/a.ts"];
+	const channel = await startIdeChannel({ snapshot: () => ({ files, active: files[0] }) });
+	try {
+		const url = new URL(channel.endpoint);
+		url.pathname = "/ide/context/events";
+		const stream = await fetch(url);
+		assert.equal(stream.status, 200);
+		assert.match(stream.headers.get("content-type") ?? "", /text\/event-stream/);
+		const reader = stream.body!.getReader();
+		const decoder = new TextDecoder();
+		const frames: unknown[] = [];
+		const readOne = async () => {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) return;
+				frames.push(...parseFrames(decoder.decode(value, { stream: true })));
+				if (frames.length > 0) return;
+			}
+		};
+		await readOne();
+		assert.deepEqual(frames.shift(), { files: ["src/a.ts"], active: "src/a.ts" });
+
+		files = ["src/b.ts"];
+		channel.notify();
+		while (frames.length === 0) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			frames.push(...parseFrames(decoder.decode(value, { stream: true })));
+		}
+		assert.deepEqual(frames.shift(), { files: ["src/b.ts"], active: "src/b.ts" });
+	} finally {
+		await channel.close();
+	}
+});
+
+test("the event stream is behind the same token as the pull", async () => {
+	const channel = await startIdeChannel({ snapshot: { files: ["src/a.ts"] } });
+	try {
+		const url = new URL(channel.endpoint);
+		url.pathname = "/ide/context/events";
+		url.searchParams.delete("token");
+		const response = await fetch(url);
+		assert.equal(response.status, 404);
+	} finally {
+		await channel.close();
+	}
+});
+
+test("closing the channel ends the open streams", async () => {
+	const channel = await startIdeChannel({ snapshot: { files: ["src/a.ts"] } });
+	const url = new URL(channel.endpoint);
+	url.pathname = "/ide/context/events";
+	const response = await fetch(url);
+	const reader = response.body!.getReader();
+	await reader.read();
+	const closed = channel.close();
+	const after = await reader.read();
+	assert.equal(after.done, true);
+	await closed;
+});
+
+/** The `data:` payloads of every complete SSE frame in one chunk. */
+function parseFrames(chunk: string): unknown[] {
+	return chunk
+		.split("\n\n")
+		.map((frame) => frame.trim())
+		.filter((frame) => frame.startsWith("data:"))
+		.map((frame) => JSON.parse(frame.slice("data:".length).trim()) as unknown);
+}

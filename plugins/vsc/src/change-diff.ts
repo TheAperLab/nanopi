@@ -7,14 +7,15 @@
 // `diffEditor.renderSideBySide` with `diffEditor.useInlineViewWhenSpaceIsLimited`
 // and its `renderSideBySideInlineBreakpoint` (both on by default, breakpoint
 // 900 px) pick two columns when the column is wide enough and the inline view
-// when it is not. The shell overrides neither setting, so a wide column gets
-// two columns and a narrow one gets one, following the user's own preference.
+// when it is not. The shell overrides neither setting.
 //
-// The right-hand side is the full new text, which the daemon hands over on
-// demand (`GET /chat/permission/change`) instead of on every card event: the
-// card's patch is cut at 60 000 characters, and a diff editor wants both texts.
-// Both sides are text documents served by a `TextDocumentContentProvider`, so
-// nothing is written to disk and the approval gate keeps holding the write.
+// Both sides are virtual documents, so nothing is written to disk and the
+// approval gate keeps holding the change. The right-hand side is made writable
+// for the session, so the user can correct the change before accepting it; the
+// text they leave in that buffer is what `nanopi.diff.accept` sends back, and
+// the daemon substitutes it into the call's arguments — the same answer the
+// card's own buttons send, with the approved text attached. `nanopi.diff.cancel`
+// sends the rejection.
 
 import type { WebuiServer } from "./supervisor.ts";
 
@@ -27,6 +28,12 @@ export interface FileChangeText {
 	before: string;
 	after: string;
 	created: boolean;
+}
+
+/** Who one opened diff belongs to: the card it was opened from. */
+export interface ChangeIdentity {
+	sessionId: string;
+	requestId: number;
 }
 
 /** The name the two sides are shown under: the file's own name, so the tab reads like the file. */
@@ -60,7 +67,7 @@ export function changeSides(
 
 /**
  * The key one provider stores a side's text under: the document URI's path and
- * query are the only things `provideTextDocumentContent` is handed.
+ * query are the only things a provider is handed.
  */
 export function changeDocumentKey(path: string, query: string): string {
 	return `${query}\u0000${path}`;
@@ -73,7 +80,7 @@ export function changeDocumentKey(path: string, query: string): string {
  */
 export async function fetchFileChange(
 	server: Pick<WebuiServer, "url">,
-	identity: { sessionId: string; requestId: number },
+	identity: ChangeIdentity,
 	options: { fetch?: typeof globalThis.fetch } = {},
 ): Promise<FileChangeText | undefined> {
 	const launch = new URL(server.url);
@@ -93,5 +100,108 @@ export async function fetchFileChange(
 		return { path: data.path, before: data.before, after: data.after, created: data.created === true };
 	} catch {
 		return undefined;
+	}
+}
+
+/** The answer the diff editor sends back for a pending card. */
+export type ChangeAnswerDecision = "allow_once" | "deny";
+
+/** The answer itself: accept or reject, plus the text the user accepted. */
+export interface ChangeAnswer {
+	decision: ChangeAnswerDecision;
+	/**
+	 * The right-hand text as the user left it, when they edited it. The tool runs
+	 * on this text instead of the model's; absent means "what the model wrote".
+	 */
+	content?: string;
+}
+
+/**
+ * The text to send back with an approval, or undefined when the user left the
+ * proposed text alone: an unchanged diff approves the model's own call.
+ */
+export function acceptedContent(proposed: string, edited: string): string | undefined {
+	return edited === proposed ? undefined : edited;
+}
+
+/**
+ * Answer the pending card a diff view belongs to.
+ *
+ * `allow_once` for accept: the change is approved for this call alone, because
+ * the user approved the file in front of them, not the tool for the rest of the
+ * session. `deny` for cancel. Never throws: a card that is no longer pending
+ * means the webview already answered it, and the diff is stale either way.
+ */
+export async function answerPendingChange(
+	server: Pick<WebuiServer, "url">,
+	identity: ChangeIdentity,
+	answer: ChangeAnswer,
+	options: { fetch?: typeof globalThis.fetch } = {},
+): Promise<boolean> {
+	const launch = new URL(server.url);
+	const token = launch.searchParams.get("token") ?? "";
+	if (!token) return false;
+	const body: Record<string, unknown> = {
+		session_id: identity.sessionId,
+		request_id: identity.requestId,
+		decision: answer.decision,
+	};
+	if (answer.content !== undefined) body.content = answer.content;
+	try {
+		const response = await (options.fetch ?? globalThis.fetch)(`${launch.origin}/chat/permission`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+			body: JSON.stringify(body),
+		});
+		if (!response.ok) return false;
+		const data = (await response.json()) as { success?: unknown };
+		return data.success === true;
+	} catch {
+		return false;
+	}
+}
+
+/** One opened diff: the document URIs the tab shows, and the card it answers. */
+export interface OpenDiff {
+	leftKey: string;
+	rightKey: string;
+	/** Workspace folder whose daemon serves the card, for the answer to go back to. */
+	folder: string;
+	identity: ChangeIdentity;
+	title: string;
+	/** The text the daemon proposed for the right-hand side, before the user edited it. */
+	proposed: string;
+}
+
+/**
+ * The opened diff views, keyed by the document keys of both sides so either
+ * side's URI finds the tab.
+ *
+ * Entries are dropped when the diff is answered or the URIs are forgotten;
+ * a tab the user closes by hand stays here until the next answer, which is
+ * harmless: answering a card that the webview already answered is a no-op the
+ * daemon reports as `success: false`.
+ */
+export class OpenDiffs {
+	readonly #byDocument = new Map<string, OpenDiff>();
+
+	add(diff: OpenDiff): void {
+		this.#byDocument.set(diff.leftKey, diff);
+		this.#byDocument.set(diff.rightKey, diff);
+	}
+
+	/** The diff one document URI belongs to, from either side. */
+	find(documentKey: string): OpenDiff | undefined {
+		return this.#byDocument.get(documentKey);
+	}
+
+	/** Forget one diff: both sides go, so its tab cannot answer a second time. */
+	remove(diff: OpenDiff): void {
+		this.#byDocument.delete(diff.leftKey);
+		this.#byDocument.delete(diff.rightKey);
+	}
+
+	get size(): number {
+		return this.#byDocument.size / 2;
 	}
 }

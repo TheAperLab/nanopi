@@ -3094,7 +3094,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 200, { success: false, error: "session_id and request_id are required" });
 				return;
 			}
-			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision);
+			// A diff view can approve a change with corrected text: the answer and the
+			// text it applies to arrive together, and the tool call handler substitutes
+			// it into the arguments before the tool runs.
+			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision, body.content);
 			const entry = sessionRuntimes.get(sessionId);
 			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
 				entry.keepAlive = true;

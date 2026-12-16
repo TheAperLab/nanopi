@@ -22,6 +22,7 @@
  * public loses its `export` at the declaration, not a line here.
  */
 
+export * from "./accepted-change.ts";
 export * from "./ai-judge.ts";
 export * from "./ask-broker.ts";
 export * from "./badges.ts";
