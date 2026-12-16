@@ -121,6 +121,19 @@ describe("previewFileChange", () => {
 		expect(previewFileChange("write", { path: "crlf.txt", content: "one\r\ntwo\r\n" }, cwd)).toBeUndefined();
 	});
 
+	it("diffs a write against the bytes on disk, including a byte order mark", async () => {
+		const cwd = await workdir();
+		// `write` writes the body as given, BOM included: a rewrite that keeps the
+		// BOM is a no-op, and one that drops it really does change the first line.
+		await writeFile(join(cwd, "bom.txt"), "\uFEFFhello\n", "utf8");
+		expect(previewFileChange("write", { path: "bom.txt", content: "\uFEFFhello\n" }, cwd)).toBeUndefined();
+		const dropped = previewFileChange("write", { path: "bom.txt", content: "hello\n" }, cwd);
+		expect(dropped?.deletions).toBe(1);
+		expect(dropped?.additions).toBe(1);
+		expect(dropped?.patch).toContain("-\uFEFFhello");
+		expect(dropped?.patch).toContain("+hello");
+	});
+
 	it("cuts a very long patch and says it was cut", async () => {
 		const cwd = await workdir();
 		const content = `${"x".repeat(MAX_PREVIEW_PATCH_CHARS)}\n`;

@@ -47,9 +47,11 @@ dropped when the card settles.
 
 Each path is diffed the way its tool writes. `write` stores the body verbatim
 (`write.ts` writes `content` as given), so its preview diffs the decoded file
-against `record.content` with no line-ending normalization: overwriting a CRLF
-file with the same lines in LF changes every line on disk, and a normalized
-patch would show one changed line while the real write rewrites the whole file.
+against `record.content` with neither line-ending nor BOM normalization:
+overwriting a CRLF file with the same lines in LF changes every line on disk, and
+a normalized patch would show one changed line while the real write rewrites the
+whole file. A BOM is a byte on disk like any other, so a rewrite that keeps it is
+a no-op and one that drops it changes the first line.
 `edit` keeps normalizing both sides, because `applyReplacementsToOriginal`
 rewrites only the matched lines and leaves the rest of the file's endings alone.
 
@@ -80,7 +82,6 @@ WebSocket:
   its preview at any size under the cap: an empty before-side costs nothing.
 
 A card whose diff is skipped this way falls back to the arguments, like one whose
-`oldText` no longer matches.
 `oldText` no longer matches.
 
 The card tells a file header from a content line by position, not by prefix: the

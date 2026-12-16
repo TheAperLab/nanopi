@@ -123,7 +123,7 @@ export function previewFileChange(toolName: string, args: unknown, cwd: string):
 			let existing = "";
 			let created = false;
 			try {
-				existing = splitBom(decodeFileForEdit(readFileSync(absolutePath), path)).text;
+				existing = decodeFileForEdit(readFileSync(absolutePath), path);
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
 				created = true;
