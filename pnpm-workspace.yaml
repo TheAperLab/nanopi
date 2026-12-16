@@ -57,6 +57,9 @@ minimumReleaseAgeExclude:
 
 allowBuilds:
   '@google/genai': true
+  # vsce 的签名二进制只在 vsce sign/publish 时用到，package 不依赖它；postinstall
+  # 从平台可选依赖复制预编译二进制。显式拒绝，避免 install 因未审批脚本失败。
+  '@vscode/vsce-sign': false
   autoevals: true
   canvas: true
   cpu-features: true

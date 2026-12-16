@@ -125,9 +125,9 @@ The shell overrides neither setting.
 
 ```bash
 pnpm install
-pnpm --filter @nanopi/vscode-extension run build
-pnpm --filter @nanopi/vscode-extension run typecheck
-pnpm --filter @nanopi/vscode-extension test
+pnpm --filter nanopi-vscode run build
+pnpm --filter nanopi-vscode run typecheck
+pnpm --filter nanopi-vscode test
 ```
 
 The extension host inside VS Code is older than the `node >= 24` floor the
@@ -135,9 +135,21 @@ coding agent needs, so the extension never imports the SDK; it only spawns the
 CLI. That is also why the bundle is emitted as `.cjs`: the package is ESM
 (`"type": "module"`), and the extension host loads `main` with `require`.
 
-## Not shipped yet
+## Package
 
-Packing a `.vsix` (publisher account, Marketplace / Open VSX listing) is left
-out on purpose; see [Visual Studio shell](../vs/README.md) for what a second
-shell would need and `.agents/notes/implemented/feature/2026-12-15-vscode-webui-shell.md`
-for the reasoning.
+Build first, then pack the extension into a `.vsix`:
+
+```bash
+pnpm --filter nanopi-vscode run build
+pnpm --filter nanopi-vscode run package
+```
+
+`.vscodeignore` keeps `src/`, `scripts/`, `test/` and `node_modules/` out of the
+archive, so the bundle in `dist/extension.cjs` and `LICENSE` are all the shell
+needs. The VSIX still needs `nanopi` on `PATH` at runtime — it ships no agent
+code. Packing needs no login; publishing to the Marketplace or Open VSX needs a
+`publisher` account and token.
+
+See [Visual Studio shell](../vs/README.md) for what a second shell would need
+and `.agents/notes/implemented/feature/2026-12-15-vscode-webui-shell.md` for the
+reasoning behind keeping the two shells separate.
