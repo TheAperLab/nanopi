@@ -32,13 +32,19 @@ page reads. The C# side is a client of it:
   that diff and writes only after the user clicks approve, because the daemon
   has not changed anything when it asks,
 - open a loopback listener for the editor state the CLI session reads, and pass
-  its URL in the child's `NANOPI_IDE_ENDPOINT` (`http://127.0.0.1:<port>/?token=<uuid>`):
-  a session pulls `GET /ide/context` from it once per run, so a session the
-  editor did not start has no editor state at all,
-- stop the child (and its listener) when the tool window closes.
+  its URL in `NANOPI_IDE_ENDPOINT` (`http://127.0.0.1:<port>/?token=<uuid>`):
+  in the child's environment, and — so a `nanopi` the user types in the tool
+  window's terminals sees the editor too — in the terminals' environment
+  (`environmentVariableCollection`). The listener answers `GET /ide/context`
+  (one snapshot) and `GET /ide/context/events` (an SSE stream that pushes a new
+  snapshot on every tab, caret or selection change); a session pulls the first
+  run and then reads the pushed snapshot. A session started outside the
+  editor's environment has no editor state,
+- stop the listener when the tool window closes.
 
-The listener is per shell and per child: the token is created for that child
-and never written to disk, so there is no lock directory to clean up.
+The listener outlives the CLI child and covers its terminals, so the token is
+per window rather than per child, never written to disk, and there is no lock
+directory to clean up.
 
 ## Build requirement
 
