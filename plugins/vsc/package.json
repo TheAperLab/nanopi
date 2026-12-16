@@ -23,6 +23,7 @@
 		"onStartupFinished",
 		"onCommand:nanopi.openWebUi",
 		"onCommand:nanopi.openWebUiSidebar",
+		"onWebviewPanel:nanopi.webui",
 		"onView:nanopi.webui.sidebar"
 	],
 	"contributes": {

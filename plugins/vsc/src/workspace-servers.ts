@@ -16,14 +16,17 @@ interface Entry {
 export class WorkspaceServers {
 	readonly #entries = new Map<string, Entry>();
 	readonly #start: (cwd: string) => Promise<WebuiServer>;
+	readonly #onExit: ((cwd: string, server: WebuiServer) => void) | undefined;
 
-	constructor(start: (cwd: string) => Promise<WebuiServer>) {
+	constructor(start: (cwd: string) => Promise<WebuiServer>, onExit?: (cwd: string, server: WebuiServer) => void) {
 		this.#start = start;
+		this.#onExit = onExit;
 	}
 
 	/** The server for `cwd`, started on first use. Undefined when the start failed. */
 	async acquire(cwd: string, owner: string): Promise<WebuiServer | undefined> {
 		let entry = this.#entries.get(cwd);
+		if (entry?.server?.running === false) entry = undefined;
 		if (!entry) {
 			entry = { owners: new Set() };
 			this.#entries.set(cwd, entry);
@@ -37,7 +40,13 @@ export class WorkspaceServers {
 						void server.stop();
 						return undefined;
 					}
+					if (!server.running) return undefined;
 					entry.server = server;
+					void server.exited.then(() => {
+						if (this.#entries.get(cwd) !== entry) return;
+						this.#entries.delete(cwd);
+						this.#onExit?.(cwd, server);
+					});
 					return server;
 				},
 				() => undefined,
@@ -57,14 +66,14 @@ export class WorkspaceServers {
 	 * existing card, not a reason to start a CLI child.
 	 */
 	peek(cwd: string): WebuiServer | undefined {
-		return this.#entries.get(cwd)?.server;
+		const server = this.#entries.get(cwd)?.server;
+		return server?.running ? server : undefined;
 	}
 
 	/** Drop one owner; stops the child once no owner is left. */
 	async release(cwd: string, owner: string): Promise<void> {
 		const entry = this.#entries.get(cwd);
-		if (!entry) return;
-		entry.owners.delete(owner);
+		if (!entry?.owners.delete(owner)) return;
 		if (entry.owners.size > 0) return;
 		this.#entries.delete(cwd);
 		const server = await entry.pending?.catch(() => undefined);

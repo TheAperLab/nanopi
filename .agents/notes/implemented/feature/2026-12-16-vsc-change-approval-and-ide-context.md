@@ -2,6 +2,9 @@
 
 Status: implemented
 
+The approval and context behavior described here is updated by
+[VS Code approval snapshots and workspace lifetimes](../bug-fix/2026-12-16-vsc-approval-and-lifecycle.md).
+
 Ref #1124
 
 ## Problem

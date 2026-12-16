@@ -44,6 +44,7 @@ let fichUrl = "";
 const completionRequests: Array<Record<string, unknown>> = [];
 let previousAgentDir: string | undefined;
 let previousOffline: string | undefined;
+let heldResponseClosed: (() => void) | undefined;
 
 async function startFimServer(): Promise<void> {
 	fichServer = createServer((req, res) => {
@@ -52,6 +53,10 @@ async function startFimServer(): Promise<void> {
 		req.on("end", () => {
 			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
 			completionRequests.push(body);
+			if (heldResponseClosed) {
+				res.once("close", heldResponseClosed);
+				return;
+			}
 			// The CodeWhisperer route answers JSON, the FIM route answers an SSE stream.
 			if (req.url?.endsWith("/generatecompletions")) {
 				res.writeHead(200, { "content-type": "application/json" });
@@ -128,7 +133,7 @@ async function waitForWebui(launch: () => Promise<void>): Promise<void> {
 	base = `http://127.0.0.1:${port}`;
 }
 
-async function startWebui(): Promise<void> {
+async function startWebui(offline = false): Promise<void> {
 	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
 	// `completion.model` lives in settings.json, so the test reads it from disk
 	// the way the CLI does.
@@ -148,6 +153,7 @@ async function startWebui(): Promise<void> {
 		sessionManager,
 	});
 	await waitForWebui(() => runWebuiMode(runtime, { port: 0, host: "127.0.0.1" }));
+	if (!offline) delete process.env.NANOPI_OFFLINE;
 }
 
 async function api(path: string, body: unknown): Promise<{ status: number; body: any }> {
@@ -178,6 +184,7 @@ beforeEach(async () => {
 	vi.stubEnv("NETRC", "/invalid-netrc-path-for-test");
 	resetCompletionCaches();
 	completionRequests.length = 0;
+	heldResponseClosed = undefined;
 	await startFimServer();
 });
 
@@ -193,6 +200,33 @@ afterEach(async () => {
 });
 
 describe("webui /completions", () => {
+	it("honors offline mode before contacting the provider", async () => {
+		await writeAgentConfig("fim/fim-model");
+		await startWebui(true);
+		const result = await api("/completions", { prefix: "const sample = ", suffix: "" });
+		expect(result.body.error).toMatch(/offline mode/);
+		expect(completionRequests).toHaveLength(0);
+	});
+
+	it("cancels the provider request when the editor disconnects", async () => {
+		await writeAgentConfig("fim/fim-model");
+		await startWebui();
+		let cancelled = false;
+		heldResponseClosed = () => {
+			cancelled = true;
+		};
+		const controller = new AbortController();
+		const request = fetch(`${base}/completions`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+			body: JSON.stringify({ prefix: "const sample = ", suffix: "" }),
+			signal: controller.signal,
+		});
+		await vi.waitFor(() => expect(completionRequests).toHaveLength(1));
+		controller.abort();
+		await expect(request).rejects.toMatchObject({ name: "AbortError" });
+		await vi.waitFor(() => expect(cancelled).toBe(true));
+	});
 	it("answers with the FIM model's text and forwards prefix and suffix", async () => {
 		await writeAgentConfig("fim/fim-model");
 		await startWebui();

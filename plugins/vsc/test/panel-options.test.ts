@@ -46,7 +46,8 @@ test("the panel forwards the open-diff message and opens a diff view", () => {
 	assert.match(source, /onDidReceiveMessage/);
 	assert.match(source, /OPEN_DIFF_MESSAGE/);
 	assert.match(source, /executeCommand\("vscode\.diff"/);
-	assert.match(source, /registerTextDocumentContentProvider\(CHANGE_SCHEME/);
+	assert.match(source, /registerFileSystemProvider\(CHANGE_SCHEME/);
+	assert.doesNotMatch(source, /setActiveEditorWriteableInSession/);
 });
 
 // Issue #1125: the IDE channel is built by the shell when it starts the CLI
@@ -135,11 +136,14 @@ test("the accept keybinding is gated on the active tab being a change diff", () 
 // read that entry and published the dead listener's endpoint, so its permission
 // endpoints (the diff view's two sides and its answer) went to a port nothing
 // answered on. The channel is dropped with the last child in the folder.
-test("the editor channel is closed when the child it served is released", () => {
-	// The release and the channel teardown are in the same function, and the
-	// channel only goes when no child is left in that folder.
-	assert.match(source, /await servers\.release\(key, session\.owner\)/);
-	assert.match(source, /if \(servers\.peek\(key\) === undefined\) await closeIdeChannel\(key\)/);
+test("releasing a Web UI child keeps the folder's terminal channel", () => {
+	const release = source.slice(
+		source.indexOf("async function closeSession("),
+		source.indexOf("const WEBVIEW_OPTIONS"),
+	);
+	assert.match(release, /await servers\.release\(key, session\.owner\)/);
+	assert.doesNotMatch(release, /closeIdeChannel\(/);
+	assert.match(source, /closeIdeChannel\(folder\.uri\.fsPath, folder\)/);
 });
 
 // PR #1139 review: the four `answerDiff` call sites (title-bar buttons and the
@@ -160,7 +164,7 @@ test("a failed answer is reported and the diff stays answerable", () => {
 		source.indexOf("async function answerOneDiff("),
 		source.indexOf("/** The opened diff a tab shows"),
 	);
-	assert.ok(answerBody.indexOf("answerPendingChange(") < answerBody.indexOf("openDiffs.remove(diff)"));
+	assert.ok(answerBody.indexOf("answerPendingChange(") < answerBody.indexOf("forgetDiff(diff)"));
 });
 
 // PR #1139 review: one click raised several tab events (the diff tab closing is

@@ -23,8 +23,11 @@ export function trimPrompt(prefix: string, suffix: string): { prefix: string; su
  * it.
  */
 export function trimSuggestion(text: string, suffix: string): string {
-	let value = text.trimEnd();
+	const value = text.trimEnd();
 	const line = (suffix.split(/\r?\n/u, 1)[0] ?? "").trimEnd();
-	if (line.length > 0 && value.endsWith(line)) value = value.slice(0, value.length - line.length).trimEnd();
-	return value;
+	// A same-line suffix may close the surrounding expression, so a matching
+	// character at the end of the suggestion may be needed by the inserted code.
+	return /[\p{L}\p{N}_]/u.test(line) && value.endsWith(`\n${line}`)
+		? value.slice(0, -(line.length + 1)).trimEnd()
+		: value;
 }

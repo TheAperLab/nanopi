@@ -8,6 +8,7 @@
  * an inert stub whose `available` is false.
  */
 
+import { type FileApproval, MAX_ACCEPTED_CHARS } from "./accepted-change.ts";
 import { type JudgeModel, type JudgeModelRegistry, judgeWithModel } from "./ai-judge.ts";
 import { AskBroker, type AskBrokerEvent } from "./ask-broker.ts";
 import { type ModeEngine, modeEngine } from "./mode-engine.ts";
@@ -51,9 +52,11 @@ type SessionPromptEvent = { sessionId: string } & (
 
 export class ExtraBridge {
 	readonly available = true as const;
+	readonly maxAcceptedChars = MAX_ACCEPTED_CHARS;
 	readonly engine: ModeEngine = modeEngine;
 	private nextPromptId = 1;
 	private readonly prompts = new Map<string, SessionPrompts & { unsubscribe(): void }>();
+	private readonly fileApprovals = new WeakMap<object, FileApproval>();
 	private readonly promptListeners = new Set<(event: SessionPromptEvent) => void>();
 
 	/** Whether a webui server is running and can answer asks/permission cards. */
@@ -147,14 +150,21 @@ export class ExtraBridge {
 		requestId: number,
 		decision: unknown,
 		acceptedContent?: unknown,
-		shown?: unknown,
+		file?: FileApproval,
 	): boolean {
 		if (decision !== "explain" && !isPermissionDecision(decision)) return false;
-		const accepted =
-			typeof acceptedContent === "string"
-				? { content: acceptedContent, ...(typeof shown === "string" ? { shown } : {}) }
-				: undefined;
-		return this.prompts.get(sessionId)?.permissions.answer(requestId, decision, accepted) ?? false;
+		const accepted = typeof acceptedContent === "string" ? { content: acceptedContent } : undefined;
+		return this.prompts.get(sessionId)?.permissions.answer(requestId, decision, accepted, file) ?? false;
+	}
+
+	stageFileApproval(input: object, approval: FileApproval): void {
+		this.fileApprovals.set(input, approval);
+	}
+
+	takeFileApproval(input: object): FileApproval | undefined {
+		const approval = this.fileApprovals.get(input);
+		this.fileApprovals.delete(input);
+		return approval;
 	}
 
 	/** The text the user accepted in a diff view for one call, consumed by the reader. */
@@ -162,17 +172,11 @@ export class ExtraBridge {
 		return this.prompts.get(sessionId)?.permissions.takeAcceptedContent(callId);
 	}
 
-	/**
-	 * Record the text the user accepted for one call without answering a prompt.
-	 *
-	 * A call that never prompted (the tool was allowed for the session, or the
-	 * model judged its class) has no card to answer, but an editor's diff view can
-	 * still carry a correction for it. False when the session has no prompt state.
-	 */
-	acceptContent(sessionId: string, callId: string, content: string, shown?: string): boolean {
+	/** Stage a text correction for a card that is still pending. */
+	acceptContent(sessionId: string, callId: string, content: string): boolean {
 		const prompts = this.prompts.get(sessionId);
-		if (!prompts) return false;
-		prompts.permissions.acceptContent(callId, content, shown);
+		if (prompts?.permissions.pending?.info.callId !== callId) return false;
+		prompts.permissions.acceptContent(callId, content);
 		return true;
 	}
 

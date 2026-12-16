@@ -62,7 +62,7 @@ import {
 	type SessionMetadata,
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
-import { fileChangeText, previewFileChange } from "../../core/tools/change-preview.ts";
+import { captureFileChange } from "../../core/tools/change-preview.ts";
 import {
 	hasTrustRequiringProjectResources,
 	isMcpModuleConfigured,
@@ -1732,12 +1732,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * while it is up - the gate holds the write and the arguments are fixed - so
 	 * it is computed when the prompt is emitted and dropped when the card settles.
 	 */
-	const cardChanges = new Map<string, ReturnType<typeof previewFileChange>>();
+	const cardChanges = new Map<string, ReturnType<typeof captureFileChange>>();
 
 	function cardChange(sessionId: string, requestId: number, info: PermissionCallInfo) {
 		const key = `${sessionId}\u0000${requestId}`;
 		if (cardChanges.has(key)) return cardChanges.get(key);
-		const change = previewFileChange(info.toolName, info.args, cwdForSession(sessionId));
+		const change = captureFileChange(info.toolName, info.args, cwdForSession(sessionId));
 		cardChanges.set(key, change);
 		return change;
 	}
@@ -1747,7 +1747,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// approves it: the raw arguments of a replacement list or a whole file body
 		// are not something anyone can approve with confidence. Absent when the call
 		// changes no single file, or its arguments no longer match the file.
-		const change = cardChange(sessionId, requestId, info);
+		const change = cardChange(sessionId, requestId, info)?.preview;
 		return {
 			type: "permission_request",
 			session_id: sessionId,
@@ -3094,12 +3094,28 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 200, { success: false, error: "session_id and request_id are required" });
 				return;
 			}
-			// A diff view can approve a change with corrected text: the answer and the
-			// text it applies to arrive together, and the tool call handler substitutes
-			// it into the arguments before the tool runs. `shown` is the left side of
-			// the diff the user was looking at: the text the accepted change has to
-			// still be applied against, or the file has moved since.
-			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision, body.content, body.shown);
+			const { decision, content } = body;
+			if (content !== undefined && (typeof content !== "string" || content.length > extraBridge.maxAcceptedChars)) {
+				json(res, 400, { success: false, error: "invalid permission decision or revised text" });
+				return;
+			}
+			const pending = extraBridge.findSessionPrompts(sessionId)?.permissions.pending;
+			const snapshot = pending?.requestId === requestId ? cardChange(sessionId, requestId, pending.info) : undefined;
+			const file =
+				snapshot && decision !== "explain" && decision !== "deny"
+					? { path: snapshot.absolutePath, version: snapshot.version }
+					: undefined;
+			if (pending?.requestId === requestId && decision !== "deny" && content !== undefined && !file) {
+				json(res, 409, { success: false, error: "there is no file snapshot for this correction" });
+				return;
+			}
+			const answered = extraBridge.answerPermission(
+				sessionId,
+				requestId,
+				decision,
+				decision === "deny" ? undefined : content,
+				file,
+			);
 			const entry = sessionRuntimes.get(sessionId);
 			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
 				entry.keepAlive = true;
@@ -3107,15 +3123,17 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			json(
 				res,
 				200,
-				answered ? { success: true } : { success: false, error: "no matching permission request is pending" },
+				answered
+					? { success: true, ...(decision === "deny" && content !== undefined ? { draft: content } : {}) }
+					: {
+							success: false,
+							code: pending?.requestId === requestId ? "REJECTED_ANSWER" : "STALE_PERMISSION",
+							error: "permission answer did not take effect",
+						},
 			);
 			return;
 		}
-		// The text the user accepted in an editor's diff view, for a call the gate
-		// let through without prompting: no card is pending, so there is no prompt
-		// answer to carry the correction. Keyed by `call_id`, which the card the
-		// diff was opened from named, and read by the tool call handler before the
-		// tool runs.
+		// A client can stage text by call id while the file's permission card is pending.
 		if (path === "/chat/permission/content" && req.method === "POST") {
 			if (!extraBridge.available) {
 				json(res, 404, { error: "permissions are not included in this build" });
@@ -3124,28 +3142,31 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const body = await readBody(req);
 			const sessionId = typeof body.session_id === "string" ? body.session_id : undefined;
 			const callId = typeof body.call_id === "string" ? body.call_id : undefined;
-			if (!sessionId || !callId || typeof body.content !== "string") {
+			if (
+				!sessionId ||
+				!callId ||
+				typeof body.content !== "string" ||
+				body.content.length > extraBridge.maxAcceptedChars
+			) {
 				json(res, 400, { error: "session_id, call_id and content are required" });
 				return;
 			}
-			const stored = extraBridge.acceptContent(
-				sessionId,
-				callId,
-				body.content,
-				typeof body.shown === "string" ? body.shown : undefined,
-			);
-			json(res, stored ? 200 : 404, stored ? { success: true } : { error: "no session has that id" });
+			const pending = extraBridge.findSessionPrompts(sessionId)?.permissions.pending;
+			const stored =
+				pending?.info.callId === callId &&
+				cardChange(sessionId, pending.requestId, pending.info) &&
+				extraBridge.acceptContent(sessionId, callId, body.content);
+			json(res, stored ? 200 : 404, stored ? { success: true } : { error: "no matching file approval is pending" });
 			return;
 		}
-		// Both sides of a pending change card in full, for an editor shell that
-		// opens the change in its native diff view. The card's `change.patch` is
-		// cut at `MAX_PREVIEW_PATCH_CHARS` and is a patch; a diff editor wants the
-		// two texts. Read on demand (a click), not carried on every card event.
-		if (path === "/chat/permission/change" && req.method === "GET") {
+		// Both surfaces use the snapshot captured when the card appeared. HEAD checks whether it can still be answered.
+		if (path === "/chat/permission/change" && (req.method === "GET" || req.method === "HEAD")) {
 			if (!extraBridge.available) {
 				json(res, 404, { error: "permissions are not included in this build" });
 				return;
 			}
+			// Advertise snapshot approvals on both live and settled card responses.
+			res.setHeader("X-NanoPi-Snapshot-Approval", "1");
 			const sessionId = url.searchParams.get("session_id");
 			const requestId = Number(url.searchParams.get("request_id"));
 			const pending = sessionId ? extraBridge.findSessionPrompts(sessionId)?.permissions.pending : undefined;
@@ -3153,14 +3174,15 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 404, { error: "no matching permission request is pending" });
 				return;
 			}
-			const change = fileChangeText(pending.info.toolName, pending.info.args, cwdForSession(sessionId));
+			const change = cardChange(sessionId, requestId, pending.info)?.sides;
 			if (!change) {
 				json(res, 404, { error: "this call has no change to show" });
 				return;
 			}
-			// The call's id travels with the two sides: a diff the user corrected
-			// sends its text back against this call, whether or not a prompt is still
-			// pending to answer (see `/chat/permission/content`).
+			if (req.method === "HEAD") {
+				res.writeHead(204).end();
+				return;
+			}
 			json(res, 200, { ...change, call_id: pending.info.callId });
 			return;
 		}
@@ -3689,6 +3711,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// Editor inline completion. A failure is an empty suggestion plus an
 			// `error` string: an editor asking on every keystroke cannot show a
 			// dialog for each one, and the extension logs the reason instead.
+			if (/^(1|true|yes)$/i.test(process.env.NANOPI_OFFLINE ?? "")) {
+				json(res, 200, { text: "", error: "Inline completion is disabled in offline mode." });
+				return;
+			}
 			const body = await readBody(req);
 			const prefix = str(body.prefix) ?? "";
 			const suffix = str(body.suffix) ?? "";
@@ -3697,18 +3723,24 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// FIM endpoints ignore both.
 			const filename = str(body.filename);
 			const language = str(body.language);
+			const controller = new AbortController();
+			const abort = () => controller.abort();
+			if (res.destroyed) return;
+			res.once("close", abort);
 			try {
 				const result = await completeInline(
-					{ prefix, suffix, filename, language, maxTokens, signal: AbortSignal.timeout(15_000) },
+					{ prefix, suffix, filename, language, maxTokens, signal: controller.signal },
 					{
 						modelRuntime: services.modelRuntime,
 						settings: services.settingsManager.getCompletionSettings(),
 						preferredProvider: session.model?.provider,
 					},
 				);
-				json(res, 200, { text: result.text, source: result.source });
+				if (!res.destroyed) json(res, 200, { text: result.text, source: result.source });
 			} catch (error) {
-				json(res, 200, { text: "", error: (error as Error).message });
+				if (!res.destroyed) json(res, 200, { text: "", error: (error as Error).message });
+			} finally {
+				res.off("close", abort);
 			}
 			return;
 		}

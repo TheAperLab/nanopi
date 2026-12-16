@@ -15,14 +15,12 @@ shows that page in an iframe, and asks the same server for completions.
   the same webui in the same window.
 - `NanoPi: Show Logs` opens the extension's output channel.
 
-The panel and the side bar view are both restorable: a window reload brings a
-webview back through `registerWebviewPanelSerializer`, and the side bar view is
-resolved again by VS Code. Either starts `nanopi webui -p 0` in the active
-workspace folder, so the OS assigns the port and several windows can each run
-their own server. Closing a webview releases its claim on that folder's child, so
-the child stops then unless the other webview or the inline completion provider
-still claims it; the completion provider keeps its claim until the extension
-deactivates or the folder is removed.
+An editor panel restores its original workspace folder after reload. Opening a
+new panel or the side bar starts `nanopi webui -p 0` in the active workspace
+folder. Moving from the editor panel to the side bar keeps the same child and
+its running turns. Closing a webview releases its claim on that child. Inline
+completion keeps its claim until the folder is removed or the extension
+deactivates. The panel offers **Retry** if startup fails or the child exits.
 
 `nanopi.executable` overrides the command (default `nanopi`); point it at a
 built `packages/coding-agent` bundle or a wrapper script when `nanopi` is not
@@ -36,9 +34,8 @@ client machine while the child listens on the remote loopback, so the raw
 port. The extension resolves it through `vscode.env.asExternalUri` before the
 iframe loads it. The launch URL carries the daemon's bearer token, so the
 forwarded URL is checked first: a relay origin (a non-loopback host), an IPv6
-literal the webview CSP cannot name, or a URL that lost the token is refused and
-the panel falls back to the loopback address with an error message
-(`src/remote-url.ts`).
+literal the webview CSP cannot name, or a URL that lost the token produces an
+error page with a **Retry** button. The iframe loads only after forwarding succeeds.
 
 ## Inline completion
 
@@ -74,7 +71,9 @@ server. The server owns the model and the credentials:
   `completion.baseUrl` when that endpoint lives elsewhere (DeepSeek:
   `https://api.deepseek.com/beta`).
 - `nanopi.inlineCompletion` (default true) turns the provider off in the
-  editor; `completion.model: ""` disables it on the server.
+  editor. `completion.model: ""` disables it on the server. Offline mode
+  (`NANOPI_OFFLINE=1`) also disables completion. Cancelling the editor request
+  closes the provider request.
 
 The panel and the completion provider share one `nanopi webui` child per
 workspace folder (`src/workspace-servers.ts`). The child starts on the first
@@ -105,8 +104,9 @@ caret and the selected text of the active editor (cut at 2 000 characters).
 
 `packages/extra/src/ide-context.ts` reads it: the first run pulls, and once the
 stream has delivered a snapshot the next run reads the latest one without
-asking. The snapshot becomes the `<ide_context>` prompt section, with the caret
-and the selection next to the file list.
+asking. After five seconds of disconnection, the last snapshot expires. The
+snapshot becomes the `<ide_context>` prompt section, with the caret and the
+selection next to the file list.
 
 The token is per folder and window, and the CLI never hands it to the model: it
 drops `NANOPI_IDE_ENDPOINT` (and the session metadata next to it) from the
@@ -127,10 +127,9 @@ When the panel is hosted in the editor, the card also offers to open that change
 in the editor's own diff view. The button posts one message out of the webui's
 iframe; the panel document's bridge forwards it to the extension host
 (`OPEN_DIFF_MESSAGE`), which fetches both sides of the still-pending change from
-the daemon (`GET /chat/permission/change`) and runs `vscode.diff` on two virtual
-documents (`src/change-diff.ts`). The left side is the text on disk, the right
-side is what the call would leave behind; nothing is written, and the approval
-gate keeps holding the change. Which columns the diff opens in is the editor's
+the daemon (`GET /chat/permission/change`) and runs `vscode.diff` on two in-memory
+documents. The left side is the read-only snapshot from the card. The right
+side is an editable draft. Which columns the diff opens in is the editor's
 own call: `diffEditor.renderSideBySide` with
 `useInlineViewWhenSpaceIsLimited` and its breakpoint (both on by default) pick
 two columns when the column is wide enough and the inline view when it is not.
@@ -138,38 +137,22 @@ The shell overrides neither setting.
 
 The diff tab answers the card from its title bar: `NanoPi: Accept Change`
 (`ctrl+s` / `cmd+s`) and `NanoPi: Reject Change`. Both buttons and the keybinding
-are gated by `nanopi.diff.focused`, raised from the active tab: it is true only
-while the tab in front is a change diff, so a closed or hidden diff tab never
-takes `ctrl+s` away from the editors that save real files.
+appear when the active diff is backed by a CLI that supports approval
+snapshots. Older CLIs can open editable previews and the Web UI can still
+answer their cards.
 
-- **Accept** sends `allow_once` — this call, not the tool for the rest of the
-  session. The right-hand side is made writable for the session, so the user can
-  correct the change first; when they edited it, the text they left travels with
-  the approval as `content` and the daemon substitutes it into the call's
-  arguments (`packages/extra/src/accepted-change.ts`): `write` takes it as the
-  body, `edit` becomes one replacement of the whole current file. The tool still
-  writes the file, so its own write path stays in charge. A text the call cannot
-  carry is a refusal, never a silent fallback to the model's version.
-- **Reject** sends `deny`, and carries a corrected `content` too: the call stays
-  refused, but the text the user fixed is filed under its id rather than thrown
-  away.
+- **Accept** sends `allow_once` for the pending call. The server receives draft
+  text only when it differs from the editor's initial buffer. The built-in
+  `edit` and `write` tools write the accepted draft as UTF-8 and preserve the
+  proposed file's BOM state. A custom tool without revision support refuses
+  an edited approval before it runs.
+- **Reject** sends `deny`. If the draft was edited, NanoPi opens a separate
+  untitled editor so it can be copied or saved.
 
-The same text carries the left side of the diff as `shown`. The accepted text is
-applied only if the file on disk still holds that text — the model writing the
-same file again in the same turn, or another process editing it, would otherwise
-be overwritten with nothing to show for it. When the file has moved, the call is
-refused with the reason, not written over.
-
-The accepted text is filed under the call's id, not on the prompt answer: a call
-the gate lets through on its own (`allow_session` for the tool already, or a
-class the model judged) has no card and no prompt answer, and the text would be
-dropped there. `GET /chat/permission/change` answers the call's `call_id` with
-the two sides, and `POST /chat/permission/content` takes the corrected text
-against it.
-
-Both commands drop the diff's documents afterwards, so the same tab cannot answer
-the card a second time; the context key falls at the same time, and the tab's
-buttons go with it.
+The daemon checks the exact file version from the card while holding the target
+file's mutation queue. A mismatched version stops even an unedited approval.
+A transport failure leaves the approval available to retry. A settled card
+loses its approval commands, and closing the diff releases its buffers.
 
 ## Layout
 
@@ -187,6 +170,8 @@ buttons go with it.
   forwarded URL on loopback and carrying the launch token.
 - `src/change-diff.ts` — the pending change's two sides, the daemon requests for
   them and for the answer, and the virtual-document keys the diff view reads.
+- `src/change-documents.ts` — the in-memory file provider for the read-only
+  snapshot and the editable draft.
 - `src/workspace-servers.ts` — one-child-per-folder registry shared by the
   panel, the side bar view and completion.
 - `src/extension.ts` — command, inline-completion and diff-view registration, one

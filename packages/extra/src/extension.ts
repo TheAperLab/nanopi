@@ -8,7 +8,6 @@
  * module, this factory never registers.
  */
 
-import { withAcceptedContent } from "./accepted-change.ts";
 import { judgeWithModel } from "./ai-judge.ts";
 import { modeBadgeText, shellLabel } from "./badges.ts";
 import { extraBridge } from "./bridge.ts";
@@ -1436,28 +1435,20 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// explanation, so this is one `check()` from the model's point of view.
 		const outcome = await gate.check(info, webuiSessionId ? ctx.signal : undefined);
 		if (outcome.action === "deny") {
-			// The call is refused. The text the user typed in the diff before pointing
-			// at reject came in with that answer and is filed under this call; the
-			// gate has already settled the call, so nothing else will read it. Take
-			// it out so the entry does not sit in the map for the rest of the session.
+			// Rejected edits stay in the editor's draft. Release any staged server text.
 			if (webuiSessionId) extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId);
 			// The model has to learn the rule from the refusal itself: prompt text
 			// alone is what let this happen in the first place.
 			return { block: true, reason: hazard ? `${outcome.reason}\n\n${hazard}` : outcome.reason };
 		}
-		// The user approved the change in an editor's diff view and corrected the
-		// text before accepting it: the tool runs on what they approved, not on
-		// what the model wrote. The arguments are rewritten in place, so the tool's
-		// own write path stays the one that writes the file.
+		// Carry the snapshot on the validated argument object so the file tool can
+		// check it after acquiring the mutation queue.
 		const accepted = webuiSessionId ? extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId) : undefined;
 		if (accepted !== undefined) {
-			const patched = withAcceptedContent(event.toolName, event.input, accepted.content, ctx.cwd, accepted.shown);
-			// A text this call cannot carry is a refusal: running the model's version
-			// after the user approved a different one would write what nobody approved.
-			if (!patched.ok) return { block: true, reason: `The approved change was not applied: ${patched.reason}.` };
-			const target = event.input as Record<string, unknown>;
-			for (const key of Object.keys(target)) delete target[key];
-			Object.assign(target, patched.args as Record<string, unknown>);
+			if (!accepted.file || !event.input || typeof event.input !== "object") {
+				return { block: true, reason: "The approved change was not applied: its file snapshot is missing." };
+			}
+			extraBridge.stageFileApproval(event.input, { ...accepted.file, content: accepted.content });
 		}
 		return undefined;
 	});

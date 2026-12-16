@@ -6,11 +6,13 @@ import {
 	CHANGE_SCHEME,
 	changeDocumentKey,
 	changeSides,
+	changeStillPending,
 	changeTitle,
 	fetchFileChange,
 	OpenDiffs,
 	sendAcceptedContent,
 } from "../src/change-diff.ts";
+import { encodeChangeDocument, normalizeChangeDocumentBytes, UTF8_BOM } from "../src/change-document-encoding.ts";
 import { OPEN_DIFF_MESSAGE } from "../src/panel-html.ts";
 
 // Issue #1125: the pending change is opened in the editor's own diff view with
@@ -19,17 +21,28 @@ import { OPEN_DIFF_MESSAGE } from "../src/panel-html.ts";
 // editor's own settings: two columns when the column is wide enough, inline
 // when it is not.
 
-const SERVER = { url: "http://127.0.0.1:41001/?token=abcdef0123" };
-const CHANGE = { path: "src/note.txt", before: "alpha\nbeta\n", after: "alpha\ngamma\n", created: false };
+const SERVER = {
+	url: "http://127.0.0.1:41001/?token=abcdef0123",
+	pid: 1,
+	running: true,
+	exited: new Promise<void>(() => {}),
+	stop: async () => {},
+};
+const CHANGE = {
+	path: "src/note.txt",
+	before: "alpha\nbeta\n",
+	after: "alpha\ngamma\n",
+	created: false,
+	snapshotApproval: true,
+};
+const APPROVAL = { sessionId: "s1", requestId: 7, snapshotApproval: true };
+const SNAPSHOT_HEADERS = { "X-NanoPi-Snapshot-Approval": "1" };
 
-test("the two sides share the file's path and are told apart by the request id", () => {
-	const sides = changeSides(CHANGE, 7);
-	assert.equal(sides.left.path, "/src/note.txt");
-	assert.equal(sides.right.path, "/src/note.txt");
-	assert.equal(sides.left.query, "before/7");
-	assert.equal(sides.right.query, "after/7");
-	// A second card for the same file must not overwrite the first one's documents.
-	const other = changeSides(CHANGE, 8);
+test("two previews of the same file get independent documents", () => {
+	const sides = changeSides(CHANGE, "first");
+	assert.equal(sides.left.path, "/first/before/note.txt");
+	assert.equal(sides.right.path, "/first/after/note.txt");
+	const other = changeSides(CHANGE, "second");
 	assert.notEqual(
 		changeDocumentKey(sides.right.path, sides.right.query),
 		changeDocumentKey(other.right.path, other.right.query),
@@ -47,7 +60,7 @@ test("fetches both sides of one card's change with the session token", async () 
 	const calls: Array<{ url: string; init: RequestInit }> = [];
 	const fetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		calls.push({ url: String(url), init: init ?? {} });
-		return Response.json(CHANGE);
+		return Response.json(CHANGE, { headers: SNAPSHOT_HEADERS });
 	};
 	const change = await fetchFileChange(
 		SERVER,
@@ -57,6 +70,47 @@ test("fetches both sides of one card's change with the session token", async () 
 	assert.deepEqual(change, CHANGE);
 	assert.equal(calls[0].url, "http://127.0.0.1:41001/chat/permission/change?session_id=s1&request_id=7");
 	assert.equal(new Headers(calls[0].init.headers).get("authorization"), "Bearer abcdef0123");
+});
+
+// PR #81: the old GET still previews the draft, but it cannot verify the file snapshot.
+test("a preview from an older server cannot send an approval", async () => {
+	const change = await fetchFileChange(SERVER, APPROVAL, { fetch: async () => Response.json(CHANGE) });
+	assert.equal(change?.snapshotApproval, false);
+	let sent = false;
+	await assert.rejects(
+		answerPendingChange(
+			SERVER,
+			{ ...APPROVAL, snapshotApproval: false },
+			{ decision: "allow_once", content: "draft" },
+			{
+				fetch: async () => {
+					sent = true;
+					return Response.json({ success: true });
+				},
+			},
+		),
+		/Update the NanoPi CLI/,
+	);
+	assert.equal(sent, false);
+});
+
+// PR #81: an unsupported HEAD and a completed approval both return 404.
+test("only a snapshot-aware 404 marks an approval as settled", async () => {
+	for (const [status, headers, pending] of [
+		[204, SNAPSHOT_HEADERS, true],
+		[404, {}, true],
+		[404, SNAPSHOT_HEADERS, false],
+	] as const) {
+		assert.equal(
+			await changeStillPending(SERVER, APPROVAL, {
+				fetch: async (_url, options) => {
+					assert.equal(options?.method, "HEAD");
+					return new Response(null, { status, headers });
+				},
+			}),
+			pending,
+		);
+	}
 });
 
 test("a card that is no longer pending comes back as undefined, not a throw", async () => {
@@ -72,13 +126,13 @@ test("a card that is no longer pending comes back as undefined, not a throw", as
 	const throwing = async (): Promise<Response> => {
 		throw new Error("daemon is gone");
 	};
-	assert.equal(
-		await fetchFileChange(
+	await assert.rejects(
+		fetchFileChange(
 			SERVER,
 			{ sessionId: "s1", requestId: 1 },
 			{ fetch: throwing as unknown as typeof globalThis.fetch },
 		),
-		undefined,
+		/could not load the preview/,
 	);
 });
 
@@ -108,14 +162,8 @@ test("accept answers allow_once and cancel answers deny, with the same bearer to
 		return Response.json({ success: true });
 	};
 	const stub = fetch as unknown as typeof globalThis.fetch;
-	assert.equal(
-		await answerPendingChange(SERVER, { sessionId: "s1", requestId: 7 }, { decision: "allow_once" }, { fetch: stub }),
-		true,
-	);
-	assert.equal(
-		await answerPendingChange(SERVER, { sessionId: "s1", requestId: 7 }, { decision: "deny" }, { fetch: stub }),
-		true,
-	);
+	assert.equal(await answerPendingChange(SERVER, APPROVAL, { decision: "allow_once" }, { fetch: stub }), "answered");
+	assert.equal(await answerPendingChange(SERVER, APPROVAL, { decision: "deny" }, { fetch: stub }), "answered");
 	assert.equal(calls[0].url, "http://127.0.0.1:41001/chat/permission");
 	assert.equal(calls[0].init.method, "POST");
 	assert.equal(new Headers(calls[0].init.headers).get("authorization"), "Bearer abcdef0123");
@@ -134,14 +182,9 @@ test("an edited right-hand side travels with the approval, an unedited one does 
 		return Response.json({ success: true });
 	};
 	const stub = fetch as unknown as typeof globalThis.fetch;
-	assert.equal(acceptedContent("alpha\n", "alpha\n"), undefined);
-	assert.equal(acceptedContent("alpha\n", "alpha\nbeta\n"), "alpha\nbeta\n");
-	await answerPendingChange(
-		SERVER,
-		{ sessionId: "s1", requestId: 7 },
-		{ decision: "allow_once", content: "alpha\nbeta\n" },
-		{ fetch: stub },
-	);
+	assert.equal(acceptedContent("alpha\n", "alpha\n", ""), undefined);
+	assert.equal(acceptedContent("alpha\n", "alpha\nbeta\n", ""), "alpha\nbeta\n");
+	await answerPendingChange(SERVER, APPROVAL, { decision: "allow_once", content: "alpha\nbeta\n" }, { fetch: stub });
 	assert.deepEqual(bodies[0], {
 		session_id: "s1",
 		request_id: 7,
@@ -150,28 +193,46 @@ test("an edited right-hand side travels with the approval, an unedited one does 
 	});
 });
 
-test("a card that is already answered comes back false, not a throw", async () => {
-	const stale = async (): Promise<Response> => Response.json({ success: false });
+// PR #81: VS Code recognizes the draft's BOM before consulting files.encoding.
+test("non-ASCII drafts use UTF-8 and preserve the proposed file's BOM on approval", () => {
+	const proposed = "café\n";
+	const edited = `${proposed}你好\n`;
+	const utf8 = new TextDecoder("utf-8", { fatal: true });
+	for (const bom of ["", UTF8_BOM]) {
+		const openedBytes = encodeChangeDocument(bom + proposed);
+		assert.equal(openedBytes.toString("hex").slice(0, 6), "efbbbf");
+		assert.equal(utf8.decode(openedBytes), proposed);
+
+		const savedBytes = Buffer.from(UTF8_BOM + edited, "utf8");
+		assert.deepEqual(normalizeChangeDocumentBytes(savedBytes), savedBytes);
+		assert.deepEqual(normalizeChangeDocumentBytes(Buffer.from(edited, "utf8")), savedBytes);
+		assert.equal(acceptedContent(utf8.decode(openedBytes), utf8.decode(savedBytes), bom), bom + edited);
+	}
+	assert.equal(normalizeChangeDocumentBytes(Buffer.from("café", "latin1")), undefined);
+});
+
+test("an expired card has a distinct result from a failed request", async () => {
+	const stale = async (): Promise<Response> => Response.json({ success: false, code: "STALE_PERMISSION" });
 	const throwing = async (): Promise<Response> => {
 		throw new Error("daemon is gone");
 	};
 	assert.equal(
 		await answerPendingChange(
 			SERVER,
-			{ sessionId: "s1", requestId: 7 },
+			APPROVAL,
 			{ decision: "allow_once" },
 			{ fetch: stale as unknown as typeof globalThis.fetch },
 		),
-		false,
+		"stale",
 	);
-	assert.equal(
-		await answerPendingChange(
+	await assert.rejects(
+		answerPendingChange(
 			SERVER,
-			{ sessionId: "s1", requestId: 7 },
+			APPROVAL,
 			{ decision: "deny" },
 			{ fetch: throwing as unknown as typeof globalThis.fetch },
 		),
-		false,
+		/daemon is gone/,
 	);
 });
 
@@ -179,19 +240,20 @@ test("a card that is already answered comes back false, not a throw", async () =
 // the diff was built with, not by splitting the document key back apart.
 test("an opened diff keeps the right-hand document's path and query", () => {
 	const diffs = new OpenDiffs();
-	const sides = changeSides(CHANGE, 7);
+	const sides = changeSides(CHANGE, "preview");
 	const diff = {
 		leftKey: changeDocumentKey(sides.left.path, sides.left.query),
 		rightKey: changeDocumentKey(sides.right.path, sides.right.query),
-		right: sides.right,
+		...sides,
+		server: SERVER,
 		folder: "/w",
-		identity: { sessionId: "s1", requestId: 7 },
+		identity: APPROVAL,
 		title: changeTitle(CHANGE.path),
-		proposed: CHANGE.after,
-		before: CHANGE.before,
+		initialText: CHANGE.after,
+		bom: "",
 	};
 	diffs.add(diff);
-	assert.deepEqual(diffs.find(diff.rightKey)?.right, { path: "/src/note.txt", query: "after/7" });
+	assert.deepEqual(diffs.find(diff.rightKey)?.right, { path: "/preview/after/note.txt", query: "" });
 });
 
 test("either side of an opened diff finds the card it answers, and a removed one is gone", () => {
@@ -200,11 +262,13 @@ test("either side of an opened diff finds the card it answers, and a removed one
 		leftKey: changeDocumentKey("/src/note.txt", "before/7"),
 		rightKey: changeDocumentKey("/src/note.txt", "after/7"),
 		right: { path: "/src/note.txt", query: "after/7" },
+		left: { path: "/src/note.txt", query: "before/7" },
+		server: SERVER,
 		folder: "/w",
-		identity: { sessionId: "s1", requestId: 7 },
+		identity: APPROVAL,
 		title: "note.txt (NanoPi change)",
-		proposed: "alpha\ngamma\n",
-		before: "alpha\nbeta\n",
+		initialText: "alpha\ngamma\n",
+		bom: "",
 	};
 	diffs.add(diff);
 	assert.equal(diffs.size, 1);
@@ -247,48 +311,6 @@ test("the change carries the call's id, and the text is filed against it", async
 		call_id: "call-7",
 		content: "alpha\ndelta\n",
 	});
-});
-
-// PR #1139 review: the left side of the diff travels with the text. The daemon
-// cannot otherwise tell that the file moved since the user looked at it, and
-// the accepted text would be laid over a version nobody saw.
-test("the answer carries the left side of the diff the user approved", async () => {
-	const bodies: unknown[] = [];
-	const fetch = async (_url: string | URL | Request, init?: RequestInit): Promise<Response> => {
-		bodies.push(JSON.parse(String(init?.body)));
-		return Response.json({ success: true });
-	};
-	const stub = fetch as unknown as typeof globalThis.fetch;
-	await answerPendingChange(
-		SERVER,
-		{ sessionId: "s1", requestId: 7 },
-		{ decision: "allow_once", content: "alpha\ndelta\n", shown: "alpha\nbeta\n" },
-		{ fetch: stub },
-	);
-	assert.deepEqual(bodies[0], {
-		session_id: "s1",
-		request_id: 7,
-		decision: "allow_once",
-		content: "alpha\ndelta\n",
-		shown: "alpha\nbeta\n",
-	});
-	// A rejection carries it too, for the same reason.
-	await answerPendingChange(
-		SERVER,
-		{ sessionId: "s1", requestId: 7 },
-		{ decision: "deny", content: "alpha\ndelta\n", shown: "alpha\nbeta\n" },
-		{ fetch: stub },
-	);
-	assert.deepEqual(bodies[1], {
-		session_id: "s1",
-		request_id: 7,
-		decision: "deny",
-		content: "alpha\ndelta\n",
-		shown: "alpha\nbeta\n",
-	});
-	// No text means no left side either: nothing is being applied.
-	await answerPendingChange(SERVER, { sessionId: "s1", requestId: 7 }, { decision: "deny" }, { fetch: stub });
-	assert.deepEqual(bodies[2], { session_id: "s1", request_id: 7, decision: "deny" });
 });
 
 test("the content route answers false for a session that is gone, not a throw", async () => {

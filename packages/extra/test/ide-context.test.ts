@@ -329,4 +329,30 @@ describe("ide snapshot stream", () => {
 		expect(watch.current()).toBeUndefined();
 		watch.stop();
 	});
+
+	test("invalidates the last snapshot when the editor stream stays disconnected", async () => {
+		const initial = Promise.withResolvers<void>();
+		let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+		const stream = new ReadableStream<Uint8Array>({
+			start: (source) => {
+				controller = source;
+			},
+		});
+		const watch = watchIdeContext({
+			env: { [IDE_ENDPOINT_ENV]: ENDPOINT },
+			fetch: async () => new Response(stream),
+			disconnectGraceMs: 20,
+			onSnapshot: () => initial.resolve(),
+		});
+		try {
+			controller?.enqueue(new TextEncoder().encode('data: {"files":["a.ts"]}\n\n'));
+			await initial.promise;
+			controller?.close();
+			expect(watch.current()).toEqual({ files: ["a.ts"] });
+			await vi.waitFor(() => expect(watch.ready()).toBe(false));
+			expect(watch.current()).toBeUndefined();
+		} finally {
+			watch.stop();
+		}
+	});
 });

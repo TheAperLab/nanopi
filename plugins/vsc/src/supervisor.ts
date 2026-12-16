@@ -4,7 +4,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 // This module owns that child process: start it with an OS-assigned port,
 // wait for the URL, and tear the whole group down on dispose.
 
-const READY_URL = /Open: (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)/;
+const READY_URL = /(?:^|\n)Open: (http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]+)\r?\n/;
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const OUTPUT_TAIL_CHARS = 4_000;
 const STOP_GRACE_MS = 3_000;
@@ -26,6 +26,8 @@ export interface WebuiOptions {
 export interface WebuiServer {
 	readonly url: string;
 	readonly pid: number | undefined;
+	readonly running: boolean;
+	readonly exited: Promise<void>;
 	stop(): Promise<void>;
 }
 
@@ -123,7 +125,10 @@ export async function startWebui(options: WebuiOptions): Promise<WebuiServer> {
 		windowsHide: true,
 	});
 
+	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
 	let output = "";
+	let stdout = "";
+	let stderr = "";
 	const url = await new Promise<string>((resolve, reject) => {
 		let settled = false;
 		let timer: NodeJS.Timeout | undefined;
@@ -142,13 +147,17 @@ export async function startWebui(options: WebuiOptions): Promise<WebuiServer> {
 
 		// The CLI rewrites its own stdout to stderr (takeOverStdout), so the banner
 		// can arrive on either stream. Read both.
-		const onData = (chunk: Buffer) => {
-			output = (output + chunk.toString("utf8")).slice(-OUTPUT_TAIL_CHARS);
-			const found = parseWebuiUrl(output);
+		const onData = (chunk: string, stream: "stdout" | "stderr") => {
+			if (settled) return;
+			output = (output + chunk).slice(-OUTPUT_TAIL_CHARS);
+			const buffer = ((stream === "stdout" ? stdout : stderr) + chunk).slice(-OUTPUT_TAIL_CHARS);
+			if (stream === "stdout") stdout = buffer;
+			else stderr = buffer;
+			const found = parseWebuiUrl(buffer);
 			if (found !== undefined) finish(() => resolve(found));
 		};
-		child.stdout?.on("data", onData);
-		child.stderr?.on("data", onData);
+		child.stdout?.setEncoding("utf8").on("data", (chunk: string) => onData(chunk, "stdout"));
+		child.stderr?.setEncoding("utf8").on("data", (chunk: string) => onData(chunk, "stderr"));
 		child.once("error", (error) => {
 			finish(() => reject(new Error(`Cannot start \`${options.command}\`: ${error.message}`)));
 		});
@@ -166,5 +175,13 @@ export async function startWebui(options: WebuiOptions): Promise<WebuiServer> {
 		});
 	});
 
-	return { url, pid: child.pid, stop: () => stopChild(child) };
+	return {
+		url,
+		pid: child.pid,
+		get running() {
+			return child.exitCode === null && child.signalCode === null;
+		},
+		exited,
+		stop: () => stopChild(child),
+	};
 }

@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@nanopi/pi-ai/compat";
 import { modeEngine } from "@nanopi/pi-extra";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import type { ToolDefinition } from "../src/core/modules/types.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { createEditToolDefinition } from "../src/core/tools/edit.ts";
+import { createWriteToolDefinition } from "../src/core/tools/write.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 import { enabledModules } from "../src/modules/index.ts";
 
@@ -30,7 +33,7 @@ let previousAgentDir: string | undefined;
 let previousOffline: string | undefined;
 let faux: ReturnType<typeof registerFauxProvider> | undefined;
 
-async function startWebui(): Promise<void> {
+async function startWebui(customTools?: ToolDefinition[]): Promise<void> {
 	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
 	const services = await createAgentSessionServices({
 		cwd,
@@ -48,7 +51,13 @@ async function startWebui(): Promise<void> {
 	});
 	const model = services.modelRuntime.getModel("faux", "alpha");
 	if (!model) throw new Error("faux/alpha is missing from the test catalog");
-	const created = await createAgentSessionFromServices({ services, sessionManager, model, thinkingLevel: "off" });
+	const created = await createAgentSessionFromServices({
+		services,
+		sessionManager,
+		model,
+		thinkingLevel: "off",
+		customTools,
+	});
 	runtime = await createAgentSessionRuntime(async () => ({ ...created, services, diagnostics: [] }), {
 		cwd,
 		agentDir,
@@ -85,7 +94,7 @@ async function startWebui(): Promise<void> {
 	base = `http://127.0.0.1:${port}`;
 }
 
-async function api(path: string, init?: RequestInit): Promise<{ status: number; body: any }> {
+async function api(path: string, init?: RequestInit): Promise<{ status: number; headers: Headers; body: any }> {
 	const response = await fetch(`${base}${path}`, {
 		...init,
 		headers: {
@@ -96,9 +105,9 @@ async function api(path: string, init?: RequestInit): Promise<{ status: number; 
 	});
 	const text = await response.text();
 	try {
-		return { status: response.status, body: JSON.parse(text) };
+		return { status: response.status, headers: response.headers, body: JSON.parse(text) };
 	} catch {
-		return { status: response.status, body: text };
+		return { status: response.status, headers: response.headers, body: text };
 	}
 }
 
@@ -179,7 +188,6 @@ beforeEach(async () => {
 	);
 	await writeFile(join(agentDir, "auth.json"), JSON.stringify({ faux: { type: "api_key", key: "test" } }), "utf8");
 	modeEngine.setMode("standard");
-	await startWebui();
 }, 40_000);
 
 afterEach(async () => {
@@ -244,9 +252,10 @@ describe("ide context pulled from the editor channel", () => {
 	let ideChannel: { url: string; push: () => void; stop: () => Promise<void> } | undefined;
 	let previousEndpoint: string | undefined;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		previousEndpoint = process.env.NANOPI_IDE_ENDPOINT;
-	});
+		await startWebui();
+	}, 40_000);
 	afterEach(async () => {
 		if (previousEndpoint === undefined) delete process.env.NANOPI_IDE_ENDPOINT;
 		else process.env.NANOPI_IDE_ENDPOINT = previousEndpoint;
@@ -378,6 +387,8 @@ describe("ide context pulled from the editor channel", () => {
 });
 
 describe("webui change preview in the permission card", () => {
+	beforeEach(() => startWebui(), 40_000);
+
 	it("streams the change an edit would make and writes only after approval", async () => {
 		if (!faux) throw new Error("no faux provider");
 		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
@@ -586,13 +597,8 @@ describe("webui change preview in the permission card", () => {
 		expect(await readFile(join(cwd, "empty.txt"), "utf8")).toBe("");
 	}, 40_000);
 
-	// PR #1139 review: the accepted text used to be recorded only when a prompt
-	// was answered. A call the gate lets through on its own (the tool was allowed
-	// for the session, or the model judged its class) has no prompt to answer, so
-	// the text was dropped and the model's version ran. `/chat/permission/content`
-	// files the text under the call's id instead, and a call that never prompted
-	// reads it the same way.
-	it("files the accepted text under the call's id, with no prompt involved", async () => {
+	// PR #1139 review: the editor may stage text by call id before it answers the card.
+	it("uses a correction staged before answering the pending card", async () => {
 		if (!faux) throw new Error("no faux provider");
 		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
 		faux.setResponses([
@@ -634,12 +640,8 @@ describe("webui change preview in the permission card", () => {
 		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\ncorrected\n");
 	}, 40_000);
 
-	// PR #1139 review: a rejection carried the corrected text and threw it away.
-	// The user fixed the diff, then pointed at reject because they did not want
-	// the call: the call is refused either way, but the text is filed under the
-	// call's id rather than lost. Here the card answers `deny` with a correction,
-	// and the file stays as it was.
-	it("a reject keeps the corrected text filed under the call, and the file is not written", async () => {
+	// PR #1139 review: the client can recover a rejected correction as a draft.
+	it("returns a rejected correction to the client and leaves the file alone", async () => {
 		if (!faux) throw new Error("no faux provider");
 		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
 		faux.setResponses([
@@ -658,19 +660,16 @@ describe("webui change preview in the permission card", () => {
 				request_id: prompt.request_id,
 				decision: "deny",
 				content: "alpha\ncorrected\n",
-				shown: "alpha\nbeta\n",
 			}),
 		});
 		expect(answered.body.success).toBe(true);
+		expect(answered.body.draft).toBe("alpha\ncorrected\n");
 		await turn.done;
 		// Refused: the accepted text never reaches the file.
 		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\n");
 	}, 40_000);
 
-	// PR #1139 review: the accepted text was applied over whatever the file held
-	// by then — the model writing it again in the same turn, or another process,
-	// would be overwritten with no sign. The left side of the diff travels back
-	// as `shown`, and the call is refused when the file no longer holds it.
+	// PR #1139 review: a correction must still apply to the snapshot from its card.
 	it("refuses the accepted text when the file moved since the diff was shown", async () => {
 		if (!faux) throw new Error("no faux provider");
 		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
@@ -692,7 +691,6 @@ describe("webui change preview in the permission card", () => {
 				request_id: prompt.request_id,
 				decision: "allow_once",
 				content: "alpha\ndelta\n",
-				shown: "alpha\nbeta\n",
 			}),
 		});
 		expect(answered.body.success).toBe(true);
@@ -704,7 +702,7 @@ describe("webui change preview in the permission card", () => {
 	it("a write is answered with the accepted text as the whole body", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([
-			fauxAssistantMessage([fauxToolCall("write", { path: "fresh.txt", content: "model\n" })], {
+			fauxAssistantMessage([fauxToolCall("write", { path: "@fresh.txt", content: "model\n" })], {
 				stopReason: "toolUse",
 			}),
 			fauxAssistantMessage("done"),
@@ -723,4 +721,143 @@ describe("webui change preview in the permission card", () => {
 		await turn.done;
 		expect(await readFile(join(cwd, "fresh.txt"), "utf8")).toBe("approved\n");
 	}, 40_000);
+
+	it("keeps an approved edit's exact final newline", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "@note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("change line and final newline");
+		const prompt = await waitFor(turn, "permission_request");
+		await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "alpha\ngamma",
+			}),
+		});
+		await turn.done;
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\ngamma");
+	}, 40_000);
+
+	it("checks both approvals for the same file in the mutation queue", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "original\n");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("write", { path: "note.txt", content: "first\n" }),
+					fauxToolCall("write", { path: "note.txt", content: "second\n" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("two writes");
+		for (const index of [0, 1]) {
+			const prompt = await vi.waitFor(() => {
+				const card = turn.events.filter((event) => event.type === "permission_request")[index];
+				expect(card?.change?.patch).toContain("-original");
+				return card;
+			});
+			const answer = await api("/chat/permission", {
+				method: "POST",
+				body: JSON.stringify({
+					session_id: prompt.session_id,
+					request_id: prompt.request_id,
+					decision: "allow_once",
+				}),
+			});
+			expect(answer.body.success).toBe(true);
+		}
+		await turn.done;
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("first\n");
+		expect(JSON.stringify(turn.events)).toContain("changed on disk since the diff was shown");
+	}, 40_000);
+
+	it("serves the original preview and rejects an approval over changed file bytes", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "original\n");
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("write", { path: "note.txt", content: "replacement\n" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("replace text");
+		const prompt = await waitFor(turn, "permission_request");
+		await writeFile(join(cwd, "note.txt"), "\uFEFForiginal\r\n");
+		const path = `/chat/permission/change?session_id=${prompt.session_id}&request_id=${prompt.request_id}`;
+		// PR #81: advertise support on both the preview and the pending check.
+		const preview = await api(path);
+		expect(preview.body.before).toBe("original\n");
+		expect(preview.headers.get("X-NanoPi-Snapshot-Approval")).toBe("1");
+		const pending = await api(path, { method: "HEAD" });
+		expect(pending.status).toBe(204);
+		expect(pending.headers.get("X-NanoPi-Snapshot-Approval")).toBe("1");
+		await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "allow_once" }),
+		});
+		await turn.done;
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("\uFEFForiginal\r\n");
+		const settled = await api(path, { method: "HEAD" });
+		expect(settled.status).toBe(404);
+		expect(settled.headers.get("X-NanoPi-Snapshot-Approval")).toBe("1");
+		const stale = await api("/chat/permission/content", {
+			method: "POST",
+			body: JSON.stringify({ session_id: prompt.session_id, call_id: prompt.call_id, content: "late revision" }),
+		});
+		expect(stale.status).toBe(404);
+	}, 40_000);
 });
+
+// PR #81: a module or SDK override can replace execute while reusing a built-in's schema.
+it.each(["edit", "write"] as const)(
+	"refuses a revised draft before executing a custom %s",
+	async (name) => {
+		if (!faux) throw new Error("no faux provider");
+		const file = join(cwd, "note.txt");
+		await writeFile(file, "original\n");
+		const input: Parameters<typeof fauxToolCall>[1] =
+			name === "edit"
+				? { path: "note.txt", edits: [{ oldText: "original", newText: "model" }] }
+				: { path: "note.txt", content: "model\n" };
+		const builtin = name === "edit" ? createEditToolDefinition(cwd) : createWriteToolDefinition(cwd);
+		const execute = vi.fn(async () => {
+			await writeFile(file, "model\n");
+			return { content: [], details: undefined };
+		});
+		await startWebui([{ ...builtin, execute, renderCall: undefined, renderResult: undefined }]);
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall(name, input)], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		const turn = await startTurn("change note.txt");
+		const prompt = await waitFor(turn, "permission_request");
+		const answer = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "approved\n",
+			}),
+		});
+		expect(answer.body.success).toBe(true);
+		await turn.done;
+
+		expect(execute).not.toHaveBeenCalled();
+		expect(await readFile(file, "utf8")).toBe("original\n");
+		expect(JSON.stringify(turn.events)).toContain(`this ${name} tool cannot apply a revised draft`);
+	},
+	40_000,
+);

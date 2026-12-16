@@ -25,6 +25,21 @@ test("parses the launch URL from the webui banner", () => {
 	assert.equal(parseWebuiUrl(""), undefined);
 });
 
+test("waits for a split token at the end of the launch line", async () => {
+	const script = await fakeNanopi(`
+		process.stdout.write("Open: http://127.0.0.1:41001/?token=abc");
+		setTimeout(() => process.stderr.write("starting\\n"), 20);
+		setTimeout(() => process.stdout.write("def0123\\n"), 40);
+		setInterval(() => {}, 1000);
+	`);
+	const server = await startWebui({ command: script, cwd: tmpdir() });
+	try {
+		assert.equal(server.url, "http://127.0.0.1:41001/?token=abcdef0123");
+	} finally {
+		await server.stop();
+	}
+});
+
 test("starts the child on an OS-assigned port and stops it on request", async () => {
 	const script = await fakeNanopi(`console.log(${JSON.stringify(BANNER)}); setInterval(() => {}, 1000);`);
 	const server = await startWebui({ command: script, cwd: tmpdir() });

@@ -62,6 +62,19 @@ export interface StartIdeChannelOptions {
 	port?: number;
 }
 
+interface Subscriber {
+	blocked: boolean;
+	pending?: string;
+}
+
+function sendSnapshot(response: ServerResponse, subscriber: Subscriber, frame: string): void {
+	if (subscriber.blocked) {
+		subscriber.pending = frame;
+		return;
+	}
+	subscriber.blocked = !response.write(frame);
+}
+
 /**
  * Start the loopback listener a CLI client reads its editor state from.
  *
@@ -70,7 +83,7 @@ export interface StartIdeChannelOptions {
  */
 export async function startIdeChannel(options: StartIdeChannelOptions): Promise<IdeChannel> {
 	const token = randomUUID();
-	const subscribers = new Set<ServerResponse>();
+	const subscribers = new Map<ServerResponse, Subscriber>();
 	const read = async (): Promise<IdeChannelSnapshot> =>
 		typeof options.snapshot === "function" ? await options.snapshot() : options.snapshot;
 	const server = createServer(async (req, res) => {
@@ -102,9 +115,17 @@ export async function startIdeChannel(options: StartIdeChannelOptions): Promise<
 					"cache-control": "no-store",
 					connection: "keep-alive",
 				});
-				res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
-				subscribers.add(res);
-				req.on("close", () => subscribers.delete(res));
+				const subscriber: Subscriber = { blocked: false };
+				subscribers.set(res, subscriber);
+				res.on("close", () => subscribers.delete(res));
+				res.on("drain", () => {
+					subscriber.blocked = false;
+					const pending = subscriber.pending;
+					if (pending === undefined) return;
+					subscriber.pending = undefined;
+					sendSnapshot(res, subscriber, pending);
+				});
+				sendSnapshot(res, subscriber, `data: ${JSON.stringify(snapshot)}\n\n`);
 				return;
 			}
 			res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
@@ -123,26 +144,39 @@ export async function startIdeChannel(options: StartIdeChannelOptions): Promise<
 	});
 	const address = server.address();
 	const port = typeof address === "object" && address ? address.port : 0;
+	let notifying = false;
+	let dirty = false;
+	async function notifySubscribers(): Promise<void> {
+		notifying = true;
+		try {
+			while (dirty && subscribers.size > 0) {
+				dirty = false;
+				const snapshot = await read().catch(() => undefined);
+				if (!snapshot) continue;
+				const frame = `data: ${JSON.stringify(snapshot)}\n\n`;
+				for (const [response, subscriber] of subscribers) sendSnapshot(response, subscriber, frame);
+			}
+		} finally {
+			notifying = false;
+		}
+	}
 	return {
 		endpoint: `http://127.0.0.1:${port}/?token=${token}`,
 		port,
 		notify: () => {
-			for (const subscriber of subscribers) {
-				void read().then(
-					(snapshot) => subscriber.write(`data: ${JSON.stringify(snapshot)}\n\n`),
-					// A snapshot that throws is the pull's 500; a stream has no status line
-					// left to send, so the subscribers simply hear nothing this time.
-					() => {},
-				);
-			}
+			dirty = true;
+			if (!notifying) void notifySubscribers();
 		},
 		close: () => closeServer(server, subscribers),
 	};
 }
 
 /** Stop accepting new requests and drop the connections that are idle. */
-function closeServer(server: Server, subscribers: Set<ServerResponse>): Promise<void> {
-	for (const subscriber of subscribers) subscriber.end();
+function closeServer(server: Server, subscribers: Map<ServerResponse, Subscriber>): Promise<void> {
+	for (const [response, subscriber] of subscribers) {
+		if (subscriber.blocked) response.destroy();
+		else response.end();
+	}
 	subscribers.clear();
 	return new Promise<void>((resolve) => {
 		server.close(() => resolve());
