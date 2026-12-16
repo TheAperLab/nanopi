@@ -47,7 +47,6 @@ import {
 	createAgentSessionServices,
 } from "../../core/agent-session-services.ts";
 import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
-import { completeInline } from "../../core/inline-completion.ts";
 import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
 import { createCustomMessage } from "../../core/messages.ts";
 import type { ModelRuntime } from "../../core/model-runtime.ts";
@@ -70,6 +69,7 @@ import {
 	ProjectTrustStore,
 } from "../../core/trust-manager.ts";
 import { addUsageToTotals, createUsageTotals, getSessionEntryUsage } from "../../core/usage-totals.ts";
+import { completeInline } from "../../inline-completion/index.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
 import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";

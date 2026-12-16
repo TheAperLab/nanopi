@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
-import { resetCompletionCaches } from "../src/core/inline-completion.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { resetCompletionCaches } from "../src/inline-completion/index.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 
 // The `auto` cases below must not pick up a GitHub login from the machine they

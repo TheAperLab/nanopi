@@ -50,10 +50,12 @@ const COMPONENT_MODULES = {
 	// The editor completion source is imported statically by the webui server's
 	// `/completions` route, and it reaches the GitHub credential readers through
 	// `cloud/github-auth.ts`; the stub keeps both the code and the readers out
-	// of a flavor that has neither.
+	// of a flavor that has neither. It is a folder: the source, the per-provider
+	// adapters and the prompt trimming sit beside each other under
+	// `src/inline-completion/`, and the barrel is the component module.
 	"inline-completion": {
-		module: "src/core/inline-completion.ts",
-		stub: "src/core/inline-completion-disabled.ts",
+		module: "src/inline-completion/index.ts",
+		stub: "src/inline-completion/index-disabled.ts",
 	},
 };
 
@@ -127,6 +129,10 @@ function resolveCandidate(specifier, resolveDir) {
  * Both files are parsed with a name scan rather than the TypeScript compiler:
  * every export in these two modules is a `export function name(`,
  * `export const name`, `export type name` or `export interface name` line.
+ * A component module that is a barrel (`src/inline-completion/index.ts`) names
+ * its surface in `export { ... } from` rather than declaring it, so the names
+ * inside those blocks count too: the list is the export surface either way, and
+ * a stub that lost one of them fails to link the same as a missing declaration.
  */
 function exportedNames(source) {
 	const names = new Set();
@@ -134,6 +140,17 @@ function exportedNames(source) {
 		/^export (?:async )?(?:function|const|type|interface|class)\s+([A-Za-z0-9_$]+)/gm,
 	)) {
 		names.add(match[1]);
+	}
+	for (const match of source.matchAll(/^export (?:type )?\{([\s\S]*?)\}(?:\s+from\s+"[^"]*")?;/gm)) {
+		for (const entry of match[1].split(",")) {
+			const name = entry
+				.trim()
+				.replace(/^type\s+/u, "")
+				.split(/\s+as\s+/u)
+				.pop()
+				?.trim();
+			if (name) names.add(name);
+		}
 	}
 	return names;
 }

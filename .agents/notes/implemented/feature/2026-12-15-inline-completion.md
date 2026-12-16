@@ -26,7 +26,9 @@ in `cloud/` and was not reusable.
 
 Inline completion is one endpoint on the existing webui server,
 `POST /completions` (`packages/coding-agent/src/modes/webui/webui-server.ts`),
-backed by `completeInline` in `packages/coding-agent/src/core/inline-completion.ts`.
+backed by `completeInline` in `packages/coding-agent/src/inline-completion/index.ts`
+(issue #1128: the module is a directory, `src/inline-completion/`, with its own
+README; `index.ts` is the barrel the component stub mirrors).
 The extension does not talk to any provider: it already spawns `nanopi webui`,
 so the child is the natural place for credentials, model choice and prompt
 policy.
@@ -46,7 +48,7 @@ The source is `completion.model` in settings:
   credential is `type: "oauth"` is tried in turn (Anthropic, DeepSeek account,
   Kimi Code, Kiro, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter), the
   session's own provider first. Each provider is asked the way it actually
-  answers — `PROVIDER_COMPLETIONS` in `inline-completion.ts` holds the two that
+  answers — `PROVIDER_COMPLETIONS` in `src/inline-completion/providers.ts` holds the two that
   serve a completion endpoint of their own:
 
   - `deepseek` (account sign-in): `POST

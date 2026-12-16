@@ -6,7 +6,7 @@ import {
 	resetCompletionCaches,
 	trimPrompt,
 	trimSuggestion,
-} from "../src/core/inline-completion.ts";
+} from "../src/inline-completion/index.ts";
 
 // Issue #1105: the VS Code extension asks the webui for editor inline
 // completion. `completeInline` is the backend behind `POST /completions`: it
