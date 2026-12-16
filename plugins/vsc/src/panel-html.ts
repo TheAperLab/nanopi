@@ -2,9 +2,14 @@ import { randomBytes } from "node:crypto";
 
 // The panel is a single iframe of the local webui. CSP is what makes that
 // work: `frame-src` allows only the loopback origin the supervisor started.
-// This document itself evaluates no script, so `default-src 'none'` keeps the
-// launch URL's `?token=` out of a script context here; the iframe's own script
-// is the webui's document and is subject to its own policy.
+//
+// The document carries one small script of its own, and only for one job: the
+// webui's permission card can ask the editor to open a change in its diff view,
+// and a webview's iframe cannot reach the extension host except through a
+// `postMessage` bridge in this document. The script reads a request id from a
+// message whose origin is the webui's own, and forwards it; it never reads the
+// iframe's URL, so the launch token stays out of a script context here. The
+// iframe's own script is the webui's document and is subject to its own policy.
 
 /** Origin of a webui launch URL, e.g. `http://127.0.0.1:5335`. */
 export function webuiOrigin(url: string): string {
@@ -39,11 +44,52 @@ ${body}
 `;
 }
 
+/**
+ * The message type the webui posts to its parent to ask for a change to be
+ * shown in the editor's diff view. The panel forwards it to the extension host.
+ */
+export const OPEN_DIFF_MESSAGE = "nanopi:open-diff";
+
+/**
+ * The bridge script: forwards one message shape from the webui's origin to the
+ * extension host.
+ *
+ * Origin is checked against the exact webui origin, and so is the message
+ * shape, because the panel is a webview that can end up with other frames in
+ * it. Nothing else is forwarded, and a message from any other origin is dropped
+ * without a reply.
+ */
+function bridgeScript(webui: string, nonce: string): string {
+	// `webui` is an origin built from a loopback URL and never carries a quote;
+	// it still goes through `JSON.stringify` so no value can end the token.
+	return `<script nonce="${nonce}">
+(() => {
+	const API = acquireVsCodeApi();
+	const ORIGIN = ${JSON.stringify(webui)};
+	const TYPE = ${JSON.stringify(OPEN_DIFF_MESSAGE)};
+	window.addEventListener("message", (event) => {
+		if (event.origin !== ORIGIN) return;
+		const data = event.data;
+		if (!data || typeof data !== "object" || data.type !== TYPE) return;
+		if (typeof data.sessionId !== "string" || typeof data.requestId !== "number") return;
+		API.postMessage({ type: TYPE, sessionId: data.sessionId, requestId: data.requestId });
+	});
+})();
+</script>`;
+}
+
 /** The webview document that hosts the webui in an iframe. */
 export function buildPanelDocument(url: string, options?: { nonce?: string }): PanelDocument {
 	const nonce = options?.nonce ?? randomBytes(16).toString("base64url");
-	const csp = ["default-src 'none'", `frame-src ${webuiOrigin(url)}`, `style-src 'nonce-${nonce}'`].join("; ");
-	const body = `<iframe id="frame" src="${escapeAttribute(url)}" allow="clipboard-read; clipboard-write"></iframe>`;
+	const origin = webuiOrigin(url);
+	const csp = [
+		"default-src 'none'",
+		`frame-src ${origin}`,
+		`style-src 'nonce-${nonce}'`,
+		`script-src 'nonce-${nonce}'`,
+	].join("; ");
+	const body = `<iframe id="frame" src="${escapeAttribute(url)}" allow="clipboard-read; clipboard-write"></iframe>
+${bridgeScript(origin, nonce)}`;
 	return { html: documentShell(nonce, csp, body), nonce };
 }
 

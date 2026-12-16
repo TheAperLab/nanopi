@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	fileChangeText,
 	MAX_PREVIEW_FILE_BYTES,
 	MAX_PREVIEW_PATCH_CHARS,
 	previewFileChange,
@@ -132,6 +133,37 @@ describe("previewFileChange", () => {
 		expect(dropped?.additions).toBe(1);
 		expect(dropped?.patch).toContain("-\uFEFFhello");
 		expect(dropped?.patch).toContain("+hello");
+	});
+
+	// Issue #1125: the editor's diff view wants both sides in full, not the
+	// card's cut patch, so the daemon hands them over for a pending card.
+	it("hands over both sides of a change in full for the editor's diff view", async () => {
+		const cwd = await workdir();
+		const change = fileChangeText("edit", { path: "a.txt", edits: [{ oldText: "two", newText: "TWO" }] }, cwd);
+		expect(change).toEqual({
+			path: "a.txt",
+			before: "one\ntwo\nthree\n",
+			after: "one\nTWO\nthree\n",
+			created: false,
+		});
+	});
+
+	it("gives the editor a creation an empty before side, and no sides for a no-op", async () => {
+		const cwd = await workdir();
+		expect(fileChangeText("write", { path: "nested/new.txt", content: "hi\n" }, cwd)).toEqual({
+			path: "nested/new.txt",
+			before: "",
+			after: "hi\n",
+			created: true,
+		});
+		// A write that leaves the file as it is would be an empty diff view.
+		expect(previewFileChange("write", { path: "a.txt", content: "one\ntwo\nthree\n" }, cwd)).toBeUndefined();
+		expect(fileChangeText("write", { path: "a.txt", content: "one\ntwo\nthree\n" }, cwd)).toBeUndefined();
+		// Same cases as the preview: another tool, or an edit that does not match.
+		expect(fileChangeText("bash", { command: "echo hi" }, cwd)).toBeUndefined();
+		expect(
+			fileChangeText("edit", { path: "a.txt", edits: [{ oldText: "missing", newText: "x" }] }, cwd),
+		).toBeUndefined();
 	});
 
 	it("cuts a very long patch and says it was cut", async () => {

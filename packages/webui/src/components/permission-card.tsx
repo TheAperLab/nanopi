@@ -27,7 +27,32 @@ function PatchLine({ line, header }: { line: string; header: boolean }) {
 	return <div className="text-muted-foreground">{line}</div>;
 }
 
-function ChangeBlock({ change }: { change: ChangePreview }) {
+/**
+ * Ask the embedding shell to open this change in the editor's own diff view.
+ *
+ * Only a webview shell can do that: the panel document carries a bridge that
+ * forwards this one message to the extension host. A browser tab has no parent
+ * window of its own to answer, and the button is not shown there, so the post
+ * is a no-op when a message lands nowhere.
+ */
+function openInEditor(sessionId: string, requestId: number): void {
+	try {
+		window.parent?.postMessage({ type: "nanopi:open-diff", sessionId, requestId }, "*");
+	} catch {
+		// No parent frame reachable: the panel is not embedded.
+	}
+}
+
+/** Whether the panel is inside an iframe that can open an editor diff for us. */
+function canOpenInEditor(): boolean {
+	try {
+		return typeof window !== "undefined" && window.parent !== window;
+	} catch {
+		return false;
+	}
+}
+
+function ChangeBlock({ change, onOpenInEditor }: { change: ChangePreview; onOpenInEditor?: () => void }) {
 	const lines = change.patch.split("\n");
 	// The patch ends with a newline; one empty trailing row reads as a real line.
 	if (lines.at(-1) === "") lines.pop();
@@ -42,6 +67,15 @@ function ChangeBlock({ change }: { change: ChangePreview }) {
 				) : null}
 				<span className="shrink-0 tabular-nums text-caption text-success">+{change.additions}</span>
 				<span className="shrink-0 tabular-nums text-caption text-destructive">-{change.deletions}</span>
+				{onOpenInEditor ? (
+					<button
+						type="button"
+						onClick={onOpenInEditor}
+						className="shrink-0 rounded px-1.5 text-caption text-muted-foreground transition-colors hover:bg-overlay-hover hover:text-foreground"
+					>
+						{t("在编辑器中查看")}
+					</button>
+				) : null}
 			</div>
 			<div className="max-h-72 overflow-auto bg-surface-editor px-2.5 py-2 font-mono text-caption leading-[1.5] whitespace-pre">
 				{lines.map((line, index) => (
@@ -87,7 +121,12 @@ export function PermissionCard({
 						</div>
 						<p className="mt-0.5 text-caption leading-5 text-muted-foreground">{pending.reason}</p>
 						{change ? (
-							<ChangeBlock change={change} />
+							<ChangeBlock
+								change={change}
+								onOpenInEditor={
+									canOpenInEditor() ? () => openInEditor(pending.sessionId, pending.requestId) : undefined
+								}
+							/>
 						) : args && args !== "{}" ? (
 							<pre className="mt-2 max-h-32 overflow-auto rounded-lg bg-muted px-2.5 py-2 font-mono text-caption leading-[1.5] text-muted-foreground whitespace-pre-wrap break-words">
 								{args.slice(0, 2000)}

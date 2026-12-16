@@ -33,14 +33,7 @@ import { stripTrailingRun } from "../utils/text.ts";
 import { copilotSource } from "./copilot.ts";
 import { trimPrompt, trimSuggestion } from "./prompt.ts";
 import { PROVIDER_COMPLETIONS, type ProviderCompletion } from "./providers.ts";
-import {
-	authHeaders,
-	combineSignals,
-	completeViaSource,
-	completionsEndpoint,
-	errorMessage,
-	openAiFimSource,
-} from "./source.ts";
+import { authHeaders, completeViaSource, completionsEndpoint, errorMessage, openAiFimSource } from "./source.ts";
 import type {
 	CompletionContext,
 	CompletionDeps,
@@ -57,6 +50,9 @@ export type { CompletionDeps, CompletionRequest, CompletionResult, CompletionSou
 /** Fallback for `completion.maxTokens`; a default, not a ceiling: the setting wins. */
 const DEFAULT_MAX_TOKENS = 256;
 
+/** One completion request may take this long: an endpoint that never answers must not hold a keystroke. */
+const REQUEST_TIMEOUT_MS = 15_000;
+
 /**
  * `<provider>/<modelId>`: a model the runtime knows. The provider's own
  * completion adapter wins when it has one (DeepSeek's model goes to the FIM
@@ -67,7 +63,6 @@ const DEFAULT_MAX_TOKENS = 256;
 async function modelSource(
 	modelRef: string,
 	deps: CompletionDeps,
-	request: CompletionRequest,
 	signal: AbortSignal,
 ): Promise<CompletionSource | undefined> {
 	const slash = modelRef.indexOf("/");
@@ -80,7 +75,7 @@ async function modelSource(
 	const override = deps.settings.baseUrl;
 	const adapter = PROVIDER_COMPLETIONS[providerId];
 	if (adapter) {
-		return adapter({ model, auth: auth.auth, context: completionContext(request, deps), baseUrlOverride: override });
+		return adapter({ model, auth: auth.auth, baseUrlOverride: override });
 	}
 	const baseUrl = stripTrailingRun(override ?? auth.auth.baseUrl ?? model.baseUrl, "/");
 	return openAiFimSource({
@@ -166,14 +161,12 @@ async function completeFromProvider(
 	if (!model) throw new Error("no model in the catalog to resolve the sign-in against");
 	const auth = await deps.modelRuntime.getAuth(model, { signal });
 	if (!auth) throw new Error("the stored sign-in did not resolve to a credential");
-	const context = completionContext(request, deps);
 	const source = adapter({
 		model,
 		auth: auth.auth,
-		context,
 		baseUrlOverride: deps.settings.baseUrl,
 	});
-	return askSource(source, context, request, requestFetch, signal);
+	return askSource(source, completionContext(request, deps), request, requestFetch, signal);
 }
 
 /**
@@ -185,13 +178,16 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	const setting = deps.settings.model;
 	if (setting === "") throw new Error("Inline completion is disabled (completion.model is empty)");
 	const requestFetch = deps.fetch ?? globalThis.fetch;
-	const signal = combineSignals(request.signal ?? deps.signal);
+	// The request's own abort (an editor that moved on) and a hard timeout, so a
+	// hung endpoint cannot hold a keystroke open.
+	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+	const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
 	const context = completionContext(request, deps);
 
 	if (setting !== undefined && setting !== "auto" && setting !== "github-copilot") {
 		// `<provider>/<modelId>`: one named model, through its adapter or the
 		// generic FIM endpoint.
-		const source = await modelSource(setting, deps, request, signal).catch((error) => {
+		const source = await modelSource(setting, deps, signal).catch((error) => {
 			throw new Error(errorMessage(error));
 		});
 		if (!source) throw new Error(`Completion model "${setting}" is not available`);

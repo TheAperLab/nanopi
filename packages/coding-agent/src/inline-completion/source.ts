@@ -13,14 +13,6 @@
 import { parseOpenAiCompletion } from "./parse.ts";
 import type { CompletionContext, CompletionSource } from "./types.ts";
 
-const REQUEST_TIMEOUT_MS = 15_000;
-
-/** Cancels the request on either the caller's abort or the fixed timeout. */
-export function combineSignals(signal: AbortSignal | undefined, timeoutMs = REQUEST_TIMEOUT_MS): AbortSignal {
-	const timeout = AbortSignal.timeout(timeoutMs);
-	return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
 export function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }

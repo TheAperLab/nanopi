@@ -31,13 +31,14 @@ page reads. The C# side is a client of it:
   the unified patch for an `edit`/`write` call: in non-yolo mode the C# UI shows
   that diff and writes only after the user clicks approve, because the daemon
   has not changed anything when it asks,
-- post the editor's open files to `/ide/context` so the model sees what the user
-  is working in,
-- stop the child when the tool window closes.
+- open a loopback listener for the editor state the CLI session reads, and pass
+  its URL in the child's `NANOPI_IDE_ENDPOINT` (`http://127.0.0.1:<port>/?token=<uuid>`):
+  a session pulls `GET /ide/context` from it once per run, so a session the
+  editor did not start has no editor state at all,
+- stop the child (and its listener) when the tool window closes.
 
-Pushing live IDE state (cursor, selection) back to a CLI session is a separate
-discussion; the open-file list is a snapshot the daemon reads when it builds a
-turn's prompt.
+The listener is per shell and per child: the token is created for that child
+and never written to disk, so there is no lock directory to clean up.
 
 ## Build requirement
 

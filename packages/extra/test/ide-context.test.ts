@@ -1,16 +1,23 @@
-import { describe, expect, test } from "vitest";
-import { ExtraBridge, extraBridge } from "../src/bridge.ts";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createExtraExtension } from "../src/extension.ts";
 import type { ExtraExtensionAPI, ExtraExtensionContext } from "../src/extension-api.ts";
 import {
 	formatIdeContext,
 	IDE_CONTEXT_SECTION,
+	IDE_ENDPOINT_ENV,
+	ideEndpointUrl,
 	MAX_IDE_CONTEXT_FILES,
 	normalizeIdeContext,
+	pullIdeContext,
 } from "../src/ide-context.ts";
 
-// The editor's open-file snapshot arrives over `/ide/context` as arbitrary JSON
-// and is rendered into the prompt as its own section.
+// Issue #1125: the editor's open files are pulled, not pushed. The shell that
+// starts the CLI child answers `GET /ide/context` on a loopback listener and
+// puts the URL in that child's `NANOPI_IDE_ENDPOINT`; a session reads it once
+// per run and renders it as its own prompt section. A session the editor did
+// not start has no endpoint and therefore no section.
+
+const ENDPOINT = "http://127.0.0.1:41001/?token=abcdef01-2345-6789-abcd-ef0123456789";
 
 describe("ide context snapshot", () => {
 	test("keeps the posted order, drops blanks and duplicates, caps the list", () => {
@@ -27,7 +34,7 @@ describe("ide context snapshot", () => {
 		expect(normalizeIdeContext({ files: ["src/a.ts"], active: "src/gone.ts" })).toEqual({ files: ["src/a.ts"] });
 	});
 
-	test("a body with no usable file clears the snapshot", () => {
+	test("an answer with no usable file is no snapshot at all", () => {
 		expect(normalizeIdeContext(undefined)).toBeUndefined();
 		expect(normalizeIdeContext({ files: [] })).toBeUndefined();
 		expect(normalizeIdeContext({ files: "src/a.ts" })).toBeUndefined();
@@ -42,22 +49,69 @@ describe("ide context snapshot", () => {
 			"- src/b.ts (active)",
 		]);
 	});
+});
 
-	test("the bridge holds one snapshot and a clearing post empties it", () => {
-		const bridge = new ExtraBridge();
-		expect(bridge.ideContext()).toBeUndefined();
-		expect(bridge.setIdeContext({ files: ["src/a.ts"] })).toEqual({ files: ["src/a.ts"] });
-		expect(bridge.ideContext()).toEqual({ files: ["src/a.ts"] });
-		expect(bridge.setIdeContext({ files: [] })).toBeUndefined();
-		expect(bridge.ideContext()).toBeUndefined();
-		expect(IDE_CONTEXT_SECTION).toBe("ide_context");
+describe("ide endpoint", () => {
+	const original = process.env[IDE_ENDPOINT_ENV];
+
+	afterEach(() => {
+		if (original === undefined) delete process.env[IDE_ENDPOINT_ENV];
+		else process.env[IDE_ENDPOINT_ENV] = original;
+	});
+
+	test("only a loopback url with a token is accepted", () => {
+		expect(ideEndpointUrl({ [IDE_ENDPOINT_ENV]: ENDPOINT })).toBe(ENDPOINT);
+		// Anything that would send the editor's files off the machine is refused.
+		expect(ideEndpointUrl({ [IDE_ENDPOINT_ENV]: "http://example.com/?token=x" })).toBeUndefined();
+		expect(ideEndpointUrl({ [IDE_ENDPOINT_ENV]: "http://127.0.0.1:41001/" })).toBeUndefined();
+		expect(ideEndpointUrl({ [IDE_ENDPOINT_ENV]: "not a url" })).toBeUndefined();
+		expect(ideEndpointUrl({})).toBeUndefined();
+	});
+
+	test("a session the editor did not start pulls nothing and sends nothing", async () => {
+		const fetch = vi.fn();
+		expect(await pullIdeContext({ env: {}, fetch: fetch as unknown as typeof globalThis.fetch })).toBeUndefined();
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	test("pulls the snapshot from the endpoint with the token in the query", async () => {
+		const calls: Array<{ url: string; init: RequestInit }> = [];
+		const fetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+			calls.push({ url: String(url), init: init ?? {} });
+			return Response.json({ files: ["src/a.ts"], active: "src/a.ts" });
+		};
+		const snapshot = await pullIdeContext({
+			env: { [IDE_ENDPOINT_ENV]: ENDPOINT },
+			fetch: fetch as unknown as typeof globalThis.fetch,
+		});
+		expect(snapshot).toEqual({ files: ["src/a.ts"], active: "src/a.ts" });
+		expect(calls[0].url).toBe("http://127.0.0.1:41001/ide/context?token=abcdef01-2345-6789-abcd-ef0123456789");
+	});
+
+	test("an unreachable or failing channel is no editor state, not an error", async () => {
+		const failing = async (): Promise<Response> => new Response("no", { status: 500 });
+		expect(
+			await pullIdeContext({
+				env: { [IDE_ENDPOINT_ENV]: ENDPOINT },
+				fetch: failing as unknown as typeof globalThis.fetch,
+			}),
+		).toBeUndefined();
+		const throwing = async (): Promise<Response> => {
+			throw new Error("ECONNREFUSED");
+		};
+		expect(
+			await pullIdeContext({
+				env: { [IDE_ENDPOINT_ENV]: ENDPOINT },
+				fetch: throwing as unknown as typeof globalThis.fetch,
+			}),
+		).toBeUndefined();
 	});
 });
 
 describe("ide context in the prompt", () => {
 	/** The handler map the factory registers into, plus a before_agent_start call. */
 	function mount(): {
-		run: () => { sections?: Record<string, string> };
+		run: () => Promise<{ sections?: Record<string, string> }>;
 	} {
 		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 		const api = {
@@ -74,23 +128,49 @@ describe("ide context in the prompt", () => {
 		} as unknown as ExtraExtensionAPI;
 		createExtraExtension(api);
 		return {
-			run: () => {
+			run: async () => {
 				const options: { sections?: Record<string, string> } = {};
 				const ctx = { mode: "webui", hasUI: false, cwd: "/w" } as unknown as ExtraExtensionContext;
-				handlers.get("before_agent_start")?.({ type: "before_agent_start", systemPromptOptions: options }, ctx);
+				await handlers.get("before_agent_start")?.(
+					{ type: "before_agent_start", systemPromptOptions: options },
+					ctx,
+				);
 				return options;
 			},
 		};
 	}
 
-	test("a posted snapshot becomes its own prompt section, and clearing it removes the section", () => {
-		const mount1 = mount();
-		extraBridge.setIdeContext({ files: ["src/a.ts", "src/b.ts"], active: "src/b.ts" });
-		const withContext = mount1.run();
-		expect(withContext.sections?.[IDE_CONTEXT_SECTION]).toContain("- src/b.ts (active)");
-		expect(withContext.sections?.[IDE_CONTEXT_SECTION]).toContain("- src/a.ts");
+	test("a snapshot from the channel becomes its own prompt section", async () => {
+		process.env[IDE_ENDPOINT_ENV] = ENDPOINT;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ files: ["src/a.ts", "src/b.ts"], active: "src/b.ts" })),
+		);
+		try {
+			const mounted = mount();
+			const withContext = await mounted.run();
+			expect(withContext.sections?.[IDE_CONTEXT_SECTION]).toContain("- src/b.ts (active)");
+			expect(withContext.sections?.[IDE_CONTEXT_SECTION]).toContain("- src/a.ts");
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 
-		extraBridge.setIdeContext({ files: [] });
-		expect(mount1.run().sections?.[IDE_CONTEXT_SECTION]).toBeUndefined();
+	test("a session with no editor, or an empty snapshot, gets no section", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ files: [] })),
+		);
+		try {
+			process.env[IDE_ENDPOINT_ENV] = ENDPOINT;
+			const mounted = mount();
+			expect((await mounted.run()).sections?.[IDE_CONTEXT_SECTION]).toBeUndefined();
+
+			// No endpoint at all: the CLI was started by hand.
+			delete process.env[IDE_ENDPOINT_ENV];
+			expect((await mounted.run()).sections?.[IDE_CONTEXT_SECTION]).toBeUndefined();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

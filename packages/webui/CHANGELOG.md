@@ -5,6 +5,7 @@
 ### Added
 
 - The permission card for an `edit`/`write` call shows the unified patch the call would make, with additions/deletions and a created-file marker, so the change is approved as a diff ([#1124](https://cnb.cool/shinytale/agent/nanopi/-/issues/1124))
+- The change block offers `在编辑器中查看` when the page is hosted in an editor's webview, so the pending change opens in that editor's own diff view ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
 
 ## [20261212]
 

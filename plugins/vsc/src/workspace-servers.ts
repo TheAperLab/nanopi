@@ -51,7 +51,11 @@ export class WorkspaceServers {
 		return server;
 	}
 
-	/** The running server for `cwd`, without claiming it or starting one. */
+	/**
+	 * The running server for `cwd`, without claiming it or starting one. The
+	 * panel's diff view reads the URL off it: opening a diff is a click on an
+	 * existing card, not a reason to start a CLI child.
+	 */
 	peek(cwd: string): WebuiServer | undefined {
 		return this.#entries.get(cwd)?.server;
 	}

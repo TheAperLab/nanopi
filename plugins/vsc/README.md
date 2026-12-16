@@ -61,16 +61,20 @@ the panel and completion both release the folder.
 
 ## Editor context
 
-The shell reports the files the editor has open, active file first, so the model
-sees what the user is working in. Tab and active-editor changes post
-`{ files, active }` to `POST /ide/context` on the folder's daemon, debounced, and
-only when that daemon is already running: a window whose user never opened the
-panel or completed has no child, and reporting context does not start one. The
-daemon keeps the last snapshot and renders it into the next turn's prompt as an
-`<ide_context>` section (`packages/extra/src/ide-context.ts`), so closing the
-last editor posts `{ files: [] }` to clear it. Live cursor and
-selection state pushed to a CLI session is a separate transport and is not in
-this version.
+The editor's state is pulled by the CLI, not pushed: the shell starts a loopback
+listener before it spawns the `nanopi webui` child, puts its URL in that child's
+`NANOPI_IDE_ENDPOINT` (`http://127.0.0.1:<port>/?token=<uuid>`), and answers
+`GET /ide/context` with the files the editor has open, active file first
+(`src/ide-channel.ts`). A session reads it once per run, in
+`before_agent_start`, and renders it as its own `<ide_context>` prompt section
+(`packages/extra/src/ide-context.ts`).
+
+Nothing is cached and nothing is written to disk: the snapshot is computed per
+request from `tabGroups`, the token is created for that child and never outlives
+it, and a session the editor did not start (a `nanopi` typed by hand, print
+mode, a subagent) has no endpoint and therefore no editor state. The listener
+closes when the child stops. Live cursor and selection state is not in this
+version.
 
 ## Approval of file changes
 
@@ -79,18 +83,35 @@ unified patch the call would make, which the daemon computes without writing
 (`previewFileChange`). The file stays untouched until the user clicks approve:
 the model's change is reviewed as a diff, not as a replacement argument.
 
+When the panel is hosted in the editor, the card also offers to open that change
+in the editor's own diff view. The button posts one message out of the webui's
+iframe; the panel document's bridge forwards it to the extension host
+(`OPEN_DIFF_MESSAGE`), which fetches both sides of the still-pending change from
+the daemon (`GET /chat/permission/change`) and runs `vscode.diff` on two virtual
+documents (`src/change-diff.ts`). The left side is the text on disk, the right
+side is what the call would leave behind; nothing is written, and the approval
+gate keeps holding the change. Which columns the diff opens in is the editor's
+own call: `diffEditor.renderSideBySide` with
+`useInlineViewWhenSpaceIsLimited` and its breakpoint (both on by default) pick
+two columns when the column is wide enough and the inline view when it is not.
+The shell overrides neither setting.
+
 ## Layout
 
 - `src/supervisor.ts` — spawns `nanopi webui -p 0`, reads the
   `Open: http://127.0.0.1:<port>/?token=<hex>` line, kills the process group on
   stop. Pure Node, no `vscode` import, so it is testable outside the editor.
-- `src/panel-html.ts` — the webview document and its CSP.
+- `src/panel-html.ts` — the webview document, its CSP and its diff bridge.
 - `src/completion.ts` — prefix/suffix trimming and the `POST /completions` call.
-- `src/ide-context.ts` — the open-file snapshot and the `POST /ide/context` call.
+- `src/ide-channel.ts` — the loopback listener a CLI child reads its editor state
+  from, and the endpoint it is given in `NANOPI_IDE_ENDPOINT`.
+- `src/ide-context.ts` — the open-file snapshot the channel serves.
+- `src/change-diff.ts` — the pending change's two sides, the daemon request for
+  them, and the virtual-document keys the diff view reads.
 - `src/workspace-servers.ts` — one-child-per-folder registry shared by the
   panel and completion.
-- `src/extension.ts` — command and inline-completion registration, one webview
-  panel per workspace folder.
+- `src/extension.ts` — command, inline-completion and diff-view registration, one
+  webview panel per workspace folder.
 - `scripts/build.mjs` — esbuild bundle to `dist/extension.cjs`.
 
 ## Develop
