@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { promptAround, requestCompletion } from "./completion.ts";
+import { buildIdeContext, type IdeContextSnapshot, ideContextKey, postIdeContext } from "./ide-context.ts";
 import { buildPanelDocument, loadingDocument } from "./panel-html.ts";
 import { startWebui } from "./supervisor.ts";
 import { WorkspaceServers } from "./workspace-servers.ts";
@@ -98,7 +99,66 @@ async function openWebUi(): Promise<void> {
 	}
 
 	panel.webview.html = buildPanelDocument(server.url).html;
+	// A daemon just started for this folder: give it the editor's open files so
+	// the first turn already sees them.
+	scheduleIdePush();
 }
+
+/**
+ * Tells the workspace's daemon which files the editor has open and which one is
+ * active, so the model sees what the user is working in. A folder with no
+ * running daemon is skipped, not started: reporting context must not spawn a
+ * CLI child for a window whose user never opened the panel or completed in it.
+ */
+async function pushIdeContext(folder: vscode.WorkspaceFolder): Promise<void> {
+	const key = folder.uri.fsPath;
+	const server = servers.peek(key);
+	if (server === undefined) {
+		// No child right now: a later one starts empty and needs the snapshot again.
+		idePosted.delete(key);
+		return;
+	}
+	// An empty list is a report too: it is what clears the daemon's copy once the
+	// last editor of the folder is closed.
+	const snapshot = editorSnapshot(folder);
+	const posted = ideContextKey(server, snapshot);
+	if (idePosted.get(key) === posted) return;
+	if (await postIdeContext(server, snapshot)) idePosted.set(key, posted);
+}
+
+/** Open editors of one folder, active file first, as workspace-relative paths. */
+function editorSnapshot(folder: vscode.WorkspaceFolder): IdeContextSnapshot {
+	const paths: string[] = [];
+	let active: string | undefined;
+	const activeUri = vscode.window.activeTextEditor?.document.uri;
+	for (const group of vscode.window.tabGroups.all) {
+		for (const tab of group.tabs) {
+			// Only text editors: a settings page or an image tab has no path to report.
+			if (!(tab.input instanceof vscode.TabInputText)) continue;
+			const uri = tab.input.uri;
+			if (uri.scheme !== "file" || vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath !== folder.uri.fsPath)
+				continue;
+			const relative = vscode.workspace.asRelativePath(uri, false);
+			if (!paths.includes(relative)) paths.push(relative);
+			if (activeUri !== undefined && uri.toString() === activeUri.toString()) active = relative;
+		}
+	}
+	return buildIdeContext(paths, active);
+}
+
+/** The `ideContextKey` each folder's daemon last accepted, so an unchanged one is not re-posted. */
+const idePosted = new Map<string, string>();
+
+/** Push after the last change settles, so one tab switch is not three posts. */
+let idePushTimer: NodeJS.Timeout | undefined;
+function scheduleIdePush(): void {
+	if (idePushTimer !== undefined) clearTimeout(idePushTimer);
+	idePushTimer = setTimeout(() => {
+		idePushTimer = undefined;
+		for (const folder of vscode.workspace.workspaceFolders ?? []) void pushIdeContext(folder);
+	}, IDE_PUSH_DEBOUNCE_MS);
+}
+const IDE_PUSH_DEBOUNCE_MS = 500;
 
 /**
  * Inline completion: builds (prefix, suffix) around the cursor and asks the
@@ -114,6 +174,10 @@ function inlineCompletionProvider(): vscode.InlineCompletionItemProvider {
 			const offset = document.offsetAt(position);
 			const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER);
 			if (server === undefined) return undefined;
+			// The completion provider can be what brought the daemon up for a window
+			// that never opened the panel, so the first request pushes the editor's
+			// open files. Later ones post nothing: the snapshot is unchanged.
+			scheduleIdePush();
 			const prompt = {
 				...promptAround(document.getText(), offset),
 				// Relative to the folder the server runs in: the provider that wants a
@@ -148,10 +212,13 @@ export function activate(context: vscode.ExtensionContext): void {
 			void openWebUi();
 		}),
 		vscode.languages.registerInlineCompletionItemProvider({ pattern: "**" }, inlineCompletionProvider()),
+		vscode.window.tabGroups.onDidChangeTabs(() => scheduleIdePush()),
+		vscode.window.onDidChangeActiveTextEditor(() => scheduleIdePush()),
 		vscode.workspace.onDidChangeWorkspaceFolders((event) => {
 			for (const folder of event.removed) {
 				void closeSession(folder.uri.fsPath);
 				void servers.release(folder.uri.fsPath, COMPLETION_OWNER);
+				idePosted.delete(folder.uri.fsPath);
 			}
 		}),
 	);

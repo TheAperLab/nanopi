@@ -97,6 +97,8 @@ export interface ExtraBeforeAgentStartEvent {
 		promptGuidelines?: string[];
 		/** Mode paragraphs rendered as the `guidelines` section (see BuildSystemPromptOptions). */
 		guidelineSections?: string[];
+		/** Prompt sections keyed by tag name; each is wrapped in `<name>`. */
+		sections?: Record<string, string>;
 	};
 }
 

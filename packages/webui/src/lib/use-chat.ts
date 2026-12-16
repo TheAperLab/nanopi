@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	type ApprovalMode,
+	type ChangePreview,
 	type ChatActiveEntry,
 	type ImageData,
 	type PermissionRequestEvent,
@@ -129,6 +130,8 @@ export interface PendingPermission {
 	reason: string;
 	/** Raw arguments of the call the card is about, shown verbatim. */
 	arguments: unknown;
+	/** The change an `edit`/`write` call would make; the card shows this instead of the arguments. */
+	change?: ChangePreview;
 	allowAllBash?: boolean;
 	/** The prompt can be paused for an explanation of the call before it is answered. */
 	explainable?: boolean;
@@ -143,6 +146,7 @@ function permissionCard(event: PermissionRequestEvent): PendingPermission {
 		toolName: event.tool_name,
 		reason: event.reason,
 		arguments: event.arguments,
+		change: event.change,
 		allowAllBash: event.allow_all_bash,
 		explainable: event.explainable,
 		explaining: event.explaining === true,

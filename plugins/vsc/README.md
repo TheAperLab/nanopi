@@ -59,6 +59,26 @@ workspace folder (`src/workspace-servers.ts`). The child starts on the first
 completion request or panel open, and stops when the extension deactivates or
 the panel and completion both release the folder.
 
+## Editor context
+
+The shell reports the files the editor has open, active file first, so the model
+sees what the user is working in. Tab and active-editor changes post
+`{ files, active }` to `POST /ide/context` on the folder's daemon, debounced, and
+only when that daemon is already running: a window whose user never opened the
+panel or completed has no child, and reporting context does not start one. The
+daemon keeps the last snapshot and renders it into the next turn's prompt as an
+`<ide_context>` section (`packages/extra/src/ide-context.ts`), so closing the
+last editor posts `{ files: [] }` to clear it. Live cursor and
+selection state pushed to a CLI session is a separate transport and is not in
+this version.
+
+## Approval of file changes
+
+In the webui panel the permission card for an `edit`/`write` call shows the
+unified patch the call would make, which the daemon computes without writing
+(`previewFileChange`). The file stays untouched until the user clicks approve:
+the model's change is reviewed as a diff, not as a replacement argument.
+
 ## Layout
 
 - `src/supervisor.ts` — spawns `nanopi webui -p 0`, reads the
@@ -66,6 +86,7 @@ the panel and completion both release the folder.
   stop. Pure Node, no `vscode` import, so it is testable outside the editor.
 - `src/panel-html.ts` — the webview document and its CSP.
 - `src/completion.ts` — prefix/suffix trimming and the `POST /completions` call.
+- `src/ide-context.ts` — the open-file snapshot and the `POST /ide/context` call.
 - `src/workspace-servers.ts` — one-child-per-folder registry shared by the
   panel and completion.
 - `src/extension.ts` — command and inline-completion registration, one webview
