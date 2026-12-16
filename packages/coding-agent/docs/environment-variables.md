@@ -72,7 +72,7 @@ const powershellTool = createPowerShellTool(cwd, {
 
 When disabled, nanopi removes inherited values for these variables so nested nanopi processes do not expose stale parent-session metadata.
 
-The processes a session spawns for the model — shell commands, `bash_bg` jobs, the `grep` and `find` tools' ripgrep and fd children, subagents and the other CLIs they start, the subagent worktree's `pnpm run check`, config `!command` values, MCP and LSP servers, the RPC client and the webui terminal — start from the inherited environment minus this session's own variables: the five in the table above, plus `NANOPI_IDE_ENDPOINT`, the loopback URL an editor shell hands its CLI child, whose query token is the whole check that shell makes on `GET /ide/context`. `NANOPI_IDE_ENDPOINT` is never re-added, so a session the editor did not start has no editor state.
+The processes a session spawns for the model — shell commands, `bash_bg` jobs, the `grep` and `find` tools' ripgrep and fd children, subagents and the other CLIs they start, the subagent worktree's `pnpm run check`, config `!command` values, MCP and LSP servers, the RPC client and the webui terminal — start from the inherited environment minus this session's own variables: the five in the table above, plus `NANOPI_IDE_ENDPOINT`, the loopback URL an editor publishes its state at, whose query token is the whole check the listener makes on both `GET /ide/context` and the `GET /ide/context/events` push stream. `NANOPI_IDE_ENDPOINT` is never re-added, so a session started outside the editor's environment has no editor state.
 
 ## nanopi Process Configuration
 
