@@ -5,7 +5,8 @@ them. Fill-in-the-middle, one HTTP request per suggestion; no chat turn.
 
 The webui server owns the HTTP side (`POST /completions` in
 `src/modes/webui/webui-server.ts`) and the VS Code extension owns the editor
-side (`plugins/vsc/src/completion.ts` registers the provider). This directory is
+side: `plugins/vsc/src/extension.ts` registers the provider, and
+`plugins/vsc/src/completion.ts` assembles the request. This directory is
 the policy layer in between: which sign-in answers, with which credential,
 against which endpoint, and what of the answer is insertable.
 

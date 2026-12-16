@@ -7,12 +7,15 @@
  * it, so a flavor that ships neither the completion endpoint nor the cloud
  * chat swaps this file in at resolve time (scripts/build-components.mjs).
  *
- * The export names match `inline-completion/index.ts` via
- * validateComponentStubExports, and the signatures match via the
- * `Same<typeof stub, typeof module>` assertions in
- * packages/coding-agent/test/component-stub-types.test.ts (both run under
- * `pnpm run check`). Only `trimPrompt` keeps its real body; `completeInline`
- * reports the build flavor instead of answering.
+ * Two checks keep this file in step with `inline-completion/index.ts`:
+ * validateComponentStubExports (scripts/build-components.mjs) compares the
+ * export names at build time, and
+ * packages/coding-agent/test/component-stub-types.test.ts compares the
+ * signatures under `pnpm run check`. The test compares the value exports one
+ * by one, so a new export in the barrel needs its own `Same<...>` line there —
+ * its key set assertion only catches the name, not the signature. Only
+ * `trimPrompt` keeps its real body; `completeInline` reports the build flavor
+ * instead of answering.
  */
 
 import type { ModelRuntime } from "../core/model-runtime.ts";
