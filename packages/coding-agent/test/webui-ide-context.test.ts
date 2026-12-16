@@ -555,6 +555,34 @@ describe("webui change preview in the permission card", () => {
 		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\ndelta\n");
 	}, 40_000);
 
+	// PR #1139 review: an empty `content` is the user emptying the right-hand side
+	// of the diff, so the accepted text is `""` and the write becomes an empty
+	// file. Dropping it by length would run the model's version instead.
+	it("an emptied diff accepts an empty write rather than the model's text", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "empty.txt"), "old\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage([fauxToolCall("write", { path: "empty.txt", content: "model\n" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("clear it");
+		const prompt = await waitFor(turn, "permission_request");
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				request_id: prompt.request_id,
+				decision: "allow_once",
+				content: "",
+			}),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		expect(await readFile(join(cwd, "empty.txt"), "utf8")).toBe("");
+	}, 40_000);
+
 	it("a write is answered with the accepted text as the whole body", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([

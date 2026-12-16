@@ -103,7 +103,8 @@
 			{
 				"command": "nanopi.openWebUi",
 				"key": "ctrl+shift+l",
-				"mac": "cmd+shift+l"
+				"mac": "cmd+shift+l",
+				"when": "!editorTextFocus"
 			},
 			{
 				"command": "nanopi.diff.accept",

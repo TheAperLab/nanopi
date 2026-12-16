@@ -328,11 +328,10 @@ export class PermissionBroker {
 	answer(requestId: number, decision: PermissionPromptAnswer, acceptedContent?: string): boolean {
 		const active = this.active;
 		if (!active || active.requestId !== requestId) return false;
-		if (
-			typeof acceptedContent === "string" &&
-			(decision === "allow" || decision === "allow_once") &&
-			acceptedContent.length > 0
-		) {
+		// An empty string is a text, not the absence of one: the user emptying the
+		// right-hand side of a diff accepts an empty file. The extension only sends
+		// the field when it differs from what the model proposed.
+		if (typeof acceptedContent === "string" && (decision === "allow" || decision === "allow_once")) {
 			this.acceptedContent.set(active.info.callId, acceptedContent);
 		}
 		if (decision === "explain") {

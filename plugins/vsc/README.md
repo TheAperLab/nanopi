@@ -8,8 +8,9 @@ shows that page in an iframe, and asks the same server for completions.
 
 ## Usage
 
-- `NanoPi: Open Web UI` (or `ctrl+shift+l` / `cmd+shift+l`) opens the webui in an
-  editor tab.
+- `NanoPi: Open Web UI` (or `ctrl+shift+l` / `cmd+shift+l` when no editor has
+  the text focus, so the default `editor.action.selectHighlights` keeps working)
+  opens the webui in an editor tab.
 - `NanoPi: Open Web UI in Side Bar` reveals the Activity Bar view, which serves
   the same webui in the same window.
 - `NanoPi: Show Logs` opens the extension's output channel.
@@ -92,7 +93,9 @@ The extension owns one loopback listener per workspace folder
   `applyAtProcessCreation` and `applyAtShellIntegration`. A `nanopi` the user
   types in a terminal is not a child of this shell, so the terminal environment
   is the only way it can know the editor exists. The listener therefore outlives
-  a closed panel and dies with the folder or the window.
+  a closed panel and dies with the folder or the window; every folder open at
+  activation gets one, and the collection is not persistent, because the
+  endpoint names a port of this window and must not be cached across a reload.
 
 The listener answers two routes: `GET /ide/context` (one snapshot) and
 `GET /ide/context/events` (an SSE stream that pushes a new snapshot whenever the

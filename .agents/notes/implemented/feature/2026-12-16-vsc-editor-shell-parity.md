@@ -51,7 +51,9 @@ revealed and torn down, so `Surface` wraps both and `showPanel` runs one startup
 path for either. The manifest gains a view container and view
 (`nanopi.webui.sidebar`), `nanopi.openWebUiSidebar`, `nanopi.showLogs`,
 `nanopi.diff.accept` / `nanopi.diff.cancel` in `editor/title` and the palette,
-a `ctrl+shift+l` / `cmd+shift+l` keybinding, and a `jsonValidation` entry that
+a `ctrl+shift+l` / `cmd+shift+l` keybinding (gated by `!editorTextFocus`, so it
+does not take the default `editor.action.selectHighlights` away), and a
+`jsonValidation` entry that
 points at `dist/schema/settings.schema.json`. That schema is not a second copy:
 `scripts/build.mjs` copies the generated
 `packages/coding-agent/schemas/settings.schema.json`. A window reload restores
@@ -95,7 +97,11 @@ the folder's integrated terminals through
 `context.environmentVariableCollection.getScoped({ workspaceFolder })`
 (`applyAtProcessCreation` and `applyAtShellIntegration`). A `nanopi` typed in a
 terminal is not this shell's child, so the terminal environment is the only way
-it can know the editor exists; a closed panel must not take that away. The
+it can know the editor exists; a closed panel must not take that away. Every
+folder open at activation starts its channel at that point — the consumer can be
+a CLI typed in a terminal alone, which opens nothing that would start one — and
+the collection is `persistent = false`: it names a port of this window, and a
+cached value would hand the next window's terminals a dead endpoint. The
 listener answers two routes: the old `GET /ide/context` pull, and
 `GET /ide/context/events`, an SSE stream that pushes a fresh snapshot on tab, and
 on caret and selection changes, coalesced by the extension's own listeners. The

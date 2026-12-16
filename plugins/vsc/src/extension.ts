@@ -120,8 +120,16 @@ function executable(): string {
  */
 function terminalCollection(folderPath: string): vscode.EnvironmentVariableCollection | undefined {
 	const folder = vscode.workspace.workspaceFolders?.find((entry) => entry.uri.fsPath === folderPath);
-	if (folder === undefined) return extensionContext?.environmentVariableCollection;
-	return extensionContext?.environmentVariableCollection.getScoped({ workspaceFolder: folder });
+	const collection =
+		folder === undefined
+			? extensionContext?.environmentVariableCollection
+			: extensionContext?.environmentVariableCollection.getScoped({ workspaceFolder: folder });
+	// The endpoint names a port of this window: it dies with the listener, so the
+	// value must not be cached against the workspace across a reload. With the
+	// collection persistent (the default) the next window's terminals would
+	// start with the previous window's dead port and token.
+	if (collection !== undefined) collection.persistent = false;
+	return collection;
 }
 
 /**
@@ -618,6 +626,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		...watchEditor(),
 	);
+	// A folder that is already open at activation needs its channel too: the only
+	// consumer may be a `nanopi` typed in the integrated terminal, which starts
+	// nothing that would open one.
+	for (const folder of vscode.workspace.workspaceFolders ?? []) void ideChannel(folder.uri.fsPath);
 }
 
 export async function deactivate(): Promise<void> {

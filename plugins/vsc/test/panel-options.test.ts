@@ -84,6 +84,23 @@ test("the child's endpoint also lands in the integrated terminals", () => {
 	assert.match(source, /applyAtProcessCreation: true/);
 });
 
+// PR #1139 review: the endpoint names a port of this window, and a persistent
+// collection hands the next window's terminals the previous window's dead port
+// and token after a reload. Folders open at activation also need a channel, or
+// a `nanopi` typed in the terminal after a reload never gets a live one.
+test("the terminal endpoint is not cached across reloads and every open folder gets a channel", () => {
+	assert.match(source, /persistent = false/);
+	assert.match(source, /workspaceFolders \?\? \[\]/);
+});
+
+// PR #1139 review: `ctrl+shift+l` is VS Code's `editor.action.selectHighlights`,
+// so the open command must not be a window-wide binding that swallows it.
+test("the open-webui keybinding does not fire while an editor has the text focus", () => {
+	const binding = manifest.contributes.keybindings.find((entry) => entry.command === "nanopi.openWebUi");
+	assert.ok(binding, "the open-webui keybinding is declared");
+	assert.match(binding.when ?? "", /!editorTextFocus/);
+});
+
 test("editor changes reach the running channels", () => {
 	assert.match(source, /channel\?\.notify\(\)/);
 	assert.match(source, /onDidChangeTextEditorSelection/);

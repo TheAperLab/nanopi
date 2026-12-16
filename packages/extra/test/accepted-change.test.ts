@@ -83,6 +83,17 @@ describe("PermissionBroker accepted content", () => {
 		expect(broker.takeAcceptedContent("call-1")).toBeUndefined();
 	});
 
+	// PR #1139 review: an empty string is a text the user can accept — emptying a
+	// file in the right-hand side of the diff — not the absence of one. Dropping
+	// it by length ran the model's version instead of the text the user approved.
+	test("an empty accepted text is kept, so emptying a file is not read as no text", async () => {
+		const broker = new PermissionBroker();
+		const empty = broker.prompter({ callId: "call-empty", toolName: "write", summary: "write", args: {} });
+		expect(broker.answer(broker.pending!.requestId, "allow_once", "")).toBe(true);
+		await expect(empty).resolves.toBe("allow_once");
+		expect(broker.takeAcceptedContent("call-empty")).toBe("");
+	});
+
 	test("a deny answer carries no text, and cancelling drops what was not taken", async () => {
 		const broker = new PermissionBroker();
 		const denied = broker.prompter({ callId: "call-2", toolName: "edit", summary: "edit", args: {} });
