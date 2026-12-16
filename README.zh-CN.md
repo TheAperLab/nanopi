@@ -37,7 +37,7 @@ curl -fsSL https://atomgit.com/NanoPi/NanoPi/raw/main/install.js | node - --mirr
 curl -fsSLO https://atomgit.com/nanopi/releases-assets/raw/main/nightly/nanopi.js
 ```
 
-AtomGit 上的源码仓是镜像，发布说明、源码包和 npm 包仍以 GitHub 为准。
+AtomGit 上的源码仓是镜像。发布说明和源码包以 GitHub 为准。
 
 这会把 `full` 包安装为 `~/.local/bin/nanopi.js`，并在旁边放一个 `nanopi` 垫片；只要 `~/.local/bin` 在 `PATH` 里，`nanopi` 就能直接运行（不在 `PATH` 里时 `install.js` 会提示）。两种用法下 `install.js` 的参数一致：
 
@@ -66,6 +66,20 @@ node install.js --out=./nanopi.js
 - `--mirror=<url>` 从镜像而不是 GitHub Releases 取包。URL 用镜像 README 里给的那一个，它自带 tag——镜像不帮你解析「最新版」，此时 `--version` 不起作用。
 
 下载内容会对照 Release 的 `SHA256SUMS` 校验，不一致就失败。运行 `node install.js --help` 可以看到同样的说明。
+
+Debian / Ubuntu 用户（需 `nodejs >= 24`）也可以直接安装 GitHub Release 与 AtomGit 镜像（含 `nightly`）中的 `nanopi_<version>_all.deb`：
+
+```bash
+sudo apt install ./nanopi_*.deb
+```
+
+## 浏览器界面
+
+运行 `nanopi webui` 会把浏览器界面开在 `127.0.0.1:5335`（`-p 0` 交给系统分配端口）。启动输出里带一个含随机 token 的 URL；界面把 token 存进 session storage，所有 API 调用和终端连接都需要它。加 `--token-ttl 1h` 可让这个 URL 过期。
+
+[VS Code 扩展](plugins/vsc/README.md)会替你启动这个 daemon，并把页面显示在 webview 面板里。
+
+要从另一台机器访问，请保持 loopback 绑定，把服务放到 HTTPS 隧道或反向代理后面。nanopi 不内置 relay、配对或证书管理。参见[远程访问 WebUI](packages/coding-agent/docs/webui-remote.md)。
 
 ## 会话导出
 

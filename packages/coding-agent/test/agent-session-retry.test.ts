@@ -60,14 +60,16 @@ describe("AgentSession retry", () => {
 		maxRetries?: number;
 		maxAgentDelayMs?: number;
 		delayAssistantMessageEndMs?: number;
+		retryAfterMs?: number;
 	}) {
 		const failCount = options?.failCount ?? 1;
 		const maxRetries = options?.maxRetries ?? 3;
 		const maxAgentDelayMs = options?.maxAgentDelayMs ?? 60000;
 		const delayAssistantMessageEndMs = options?.delayAssistantMessageEndMs ?? 0;
+		const retryAfterMs = options?.retryAfterMs;
 		let callCount = 0;
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },
@@ -79,6 +81,7 @@ describe("AgentSession retry", () => {
 						const msg = createAssistantMessage("", {
 							stopReason: "error",
 							errorMessage: "overloaded_error",
+							retryAfterMs,
 						});
 						stream.push({ type: "start", partial: msg });
 						stream.push({ type: "error", reason: "error", error: msg });
@@ -154,6 +157,22 @@ describe("AgentSession retry", () => {
 		expect(created.session.isRetrying).toBe(false);
 	});
 
+	// #763 (tier 2): once the last auto-retry attempt ran out of budget, `/retry` answered "No failed
+	// response to retry in this session" right after a visible failure, because every attempt had been
+	// omitted from the model projection. It replays the last attempt's turn with a fresh budget.
+	it("retries the turn when auto-retry already spent its budget", async () => {
+		const created = await createSession({ failCount: 99, maxRetries: 1 });
+		await created.session.prompt("Test");
+
+		// One initial call plus the single retry the budget allowed.
+		expect(created.getCallCount()).toBe(2);
+		await expect(created.session.retryLastRun()).resolves.toBeUndefined();
+
+		// The manual retry asked the provider again instead of reporting nothing to retry, and its
+		// own auto-retry ran once more: the exhausted budget belonged to the run that gave up.
+		expect(created.getCallCount()).toBe(4);
+	});
+
 	it("caps agent retry delay", async () => {
 		// Regression for #8826.
 		const created = await createSession({ failCount: 4, maxRetries: 5, maxAgentDelayMs: 5 });
@@ -165,6 +184,20 @@ describe("AgentSession retry", () => {
 		await created.session.prompt("Test");
 
 		expect(delays).toEqual([1, 2, 4, 5]);
+	});
+
+	it("waits for a server retry hint instead of the shorter backoff", async () => {
+		// Issue #1080: a 30s server hint must win over the 1ms test backoff and the cap.
+		const created = await createSession({ failCount: 1, maxRetries: 1, retryAfterMs: 30 });
+		const delays: number[] = [];
+		created.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") delays.push(event.delayMs);
+		});
+
+		await created.session.prompt("Test");
+
+		expect(delays).toEqual([30]);
+		expect(created.getCallCount()).toBe(2);
 	});
 
 	it("prompt waits for retry completion even when assistant message_end handling is delayed", async () => {
@@ -201,7 +234,7 @@ describe("AgentSession retry", () => {
 		};
 		created.session.dispose();
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },
@@ -253,7 +286,7 @@ describe("AgentSession retry", () => {
 			},
 		};
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },

@@ -14,7 +14,7 @@ import {
 	IN_CONTEXT_COMPACTION_INSTRUCTIONS,
 	IN_CONTEXT_COMPACTION_PROMPT,
 } from "../../src/core/compaction/index.ts";
-import { SUMMARIZATION_SYSTEM_PROMPT } from "../../src/core/compaction/utils.ts";
+import { SUMMARIZATION_SYSTEM_PROMPT } from "../../src/core/compaction/utils-core.ts";
 import { createHarness, type Harness, type HarnessOptions } from "./harness.ts";
 
 const SESSION_ID = "in-context-compaction-session";
@@ -106,10 +106,98 @@ describe("AgentSession in-context compaction", () => {
 		expect(result.usage?.cacheRead).toBeGreaterThanOrEqual(fauxPromptTokens(lastResponse.usage));
 
 		expect(result.summary).toContain("## Goal\nAnswer three questions.");
-		expect(getInContextCompactionOutcome(result.details)).toEqual({ status: "used" });
+		expect(getInContextCompactionOutcome(result.details)).toEqual({ status: "used", prefixMatch: true });
+		expect(result.usage?.cache?.prefixHash).toBe(lastResponse.usage.cache?.prefixHash);
 		const userTexts = harness.session.messages.filter((message) => message.role === "user").map(text);
 		expect(userTexts.at(-1)).toBe("Third question.");
 		expect(userTexts.some((value) => value.startsWith("First question."))).toBe(false);
+	});
+
+	// PR #75: the host's initial transcript does not prove cache scope after a payload hook.
+	it("does not give a rewritten compaction request a comparable scope", async () => {
+		const harness = await createInContextHarness();
+		harnesses.push(harness);
+		await runConversation(harness);
+		harness.session.agent.onPayload = () => ({ system: "rewritten system" });
+		const stream = harness.session.agent.streamFunction;
+		let payload: unknown;
+		harness.session.agent.streamFunction = async (model, context, options) => {
+			// Faux doesn't serialize a wire payload; simulate the adapter calling the replayed hook.
+			payload = await options?.onPayload?.({ system: "original system" }, model);
+			return stream(model, context, options);
+		};
+		harness.appendResponses([fauxAssistantMessage("Summary.")]);
+
+		const result = await harness.session.compact();
+
+		expect(payload).toEqual({ system: "rewritten system" });
+		expect(result.usage?.cache?.prefixHash).toEqual(expect.any(String));
+		expect(result.usage?.cache?.scopeHash).toBeUndefined();
+	});
+
+	it.each([
+		{
+			reported: true,
+			unknown: 0,
+			writeOnly: false,
+			label: "a reported zero read",
+			mismatch: true,
+			reason: "context_reset",
+		},
+		{
+			reported: true,
+			unknown: 120,
+			writeOnly: true,
+			label: "only a cache write with explicit unknown",
+			mismatch: false,
+			reason: "unknown_split",
+		},
+		{
+			reported: true,
+			unknown: undefined,
+			writeOnly: true,
+			label: "only a cache write with no read count",
+			mismatch: false,
+			reason: "context_reset",
+		},
+		{
+			reported: false,
+			unknown: 120,
+			writeOnly: false,
+			label: "an unreported split",
+			mismatch: false,
+			reason: "unknown_split",
+		},
+	])("records prefix_mismatch only for $label", async ({ reported, unknown, writeOnly, mismatch, reason }) => {
+		const harness = await createInContextHarness();
+		harnesses.push(harness);
+		await runConversation(harness);
+		const inner = harness.session.agent.streamFunction;
+		harness.session.agent.streamFunction = async (model, context, options) => {
+			const stream = await inner(model, context, options);
+			if (options?.toolChoice === "none") {
+				const response = await stream.result();
+				const usage = response.usage;
+				const input = usage.input + usage.cacheRead + usage.cacheWrite;
+				usage.input = writeOnly ? 0 : input;
+				usage.cacheRead = 0;
+				usage.cacheWrite = writeOnly ? usage.input : 0;
+				usage.cacheReported = reported;
+				if (unknown !== undefined) usage.cacheUnknown = unknown === 0 ? 0 : input;
+				else delete usage.cacheUnknown;
+			}
+			return stream;
+		};
+		harness.appendResponses([fauxAssistantMessage("usable summary")]);
+		const result = await harness.session.compact();
+		expect(result.summary).toContain("usable summary");
+		expect(getInContextCompactionOutcome(result.details)).toEqual({
+			status: "used",
+			prefixMatch: true,
+			...(mismatch ? { cache: "prefix_mismatch" } : {}),
+		});
+		const entry = harness.sessionManager.getEntries().findLast((item) => item.type === "compaction");
+		expect(entry?.usage?.cache?.primaryReason).toBe(reason);
 	});
 
 	it("repeats the forced system prompt of the last run after the run ends", async () => {
@@ -137,6 +225,43 @@ describe("AgentSession in-context compaction", () => {
 
 		expect(text(compactionRequest!.messages[0])).toBe(forced);
 		expect(result.usage?.cacheRead).toBeGreaterThanOrEqual(fauxPromptTokens(lastResponse.usage));
+	});
+
+	// #830: the in-context request must replay the loop's options, not a hand-built subset.
+	it("replays the captured metadata, API key, and tool declarations", async () => {
+		const readTool: AgentTool = {
+			name: "read",
+			label: "Read",
+			description: "Read a file",
+			parameters: Type.Object({ path: Type.String() }),
+			execute: async () => ({ content: [{ type: "text", text: "file" }], details: {} }),
+		};
+		const harness = await createInContextHarness(true, undefined, [readTool]);
+		harnesses.push(harness);
+		const turns = await runConversation(harness);
+		const lastTurn = turns.at(-1)!;
+		expect(lastTurn.options?.apiKey).toBe("faux-key");
+		expect(lastTurn.options?.metadata).toBeDefined();
+		const toolDeclaration = lastTurn.messages[0];
+		expect(JSON.stringify(toolDeclaration)).toContain("read");
+
+		let compactionRequest: CapturedRequest | undefined;
+		harness.appendResponses([
+			(context, options) => {
+				compactionRequest = { messages: context.messages, options };
+				return fauxAssistantMessage("Summary.");
+			},
+		]);
+		await harness.session.compact();
+
+		expect(compactionRequest).toBeDefined();
+		expect(compactionRequest!.options?.apiKey).toBe(lastTurn.options?.apiKey);
+		expect(compactionRequest!.options?.metadata).toBe(lastTurn.options?.metadata);
+		expect(compactionRequest!.options?.sessionId).toBe(SESSION_ID);
+		expect(compactionRequest!.options?.toolChoice).toBe("none");
+		expect(JSON.stringify(compactionRequest!.messages.slice(0, lastTurn.messages.length))).toBe(
+			JSON.stringify(lastTurn.messages),
+		);
 	});
 
 	it("never executes a tool call from the in-context response and falls back", async () => {
@@ -180,6 +305,13 @@ describe("AgentSession in-context compaction", () => {
 		});
 		// The standalone request disables caching; cache reads come from the rejected attempt it also bills.
 		expect(result.usage?.cacheRead).toBeGreaterThan(0);
+		expect(result.usage?.cache).toBeUndefined();
+		expect(result.details).toMatchObject({
+			cacheAttempts: [
+				expect.objectContaining({ prefixHash: expect.any(String) }),
+				expect.objectContaining({ cacheRetention: "none" }),
+			],
+		});
 		// The rejected response never reaches the agent loop or the session.
 		expect(executions).toBe(0);
 		expect(harness.session.messages.some((message) => message.role === "toolResult")).toBe(false);

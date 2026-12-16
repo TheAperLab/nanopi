@@ -64,6 +64,7 @@ import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
+import { CacheProbe, getCacheComparison, getObservedCacheUsage } from "./cache-probe.ts";
 import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
 import {
 	type CompactionDetails,
@@ -134,8 +135,10 @@ import type { ResourceLoader } from "./resource-loader.ts";
 import {
 	findLastRunRecord,
 	findRecoverableRun,
+	findReplayableFailure,
 	getRunRecordData,
 	type RecoverableRun,
+	type ReplayableFailure,
 	RUN_RECORD_CUSTOM_TYPE,
 	type RunRecordData,
 	type RunRecordTarget,
@@ -170,7 +173,7 @@ import { createToolNameMatcher } from "./tool-patterns.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
-import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
+import { addUsageToTotals, combineUsage, createUsageTotals, getSessionEntryUsage } from "./usage-totals.ts";
 import {
 	findLatestResponse,
 	getBranchSelection,
@@ -476,6 +479,34 @@ function estimateMessagesTokens(messages: AgentMessage[]): number {
 	return tokens;
 }
 
+/** Count only what the request hook added or removed, not the shared transcript. */
+function estimateRequestGrowth(projected: AgentMessage[], prepared: AgentMessage[]): number {
+	if (projected === prepared) return 0;
+	let start = 0;
+	while (start < Math.min(projected.length, prepared.length) && projected[start] === prepared[start]) start++;
+	let oldEnd = projected.length;
+	let newEnd = prepared.length;
+	while (oldEnd > start && newEnd > start && projected[oldEnd - 1] === prepared[newEnd - 1]) {
+		oldEnd--;
+		newEnd--;
+	}
+	// Identity, not position, defines reuse: a hook can insert/remove at several places.
+	const changes = new Map<AgentMessage, number>();
+	for (let i = start; i < oldEnd; i++) {
+		const message = projected[i];
+		changes.set(message, (changes.get(message) ?? 0) - 1);
+	}
+	for (let i = start; i < newEnd; i++) {
+		const message = prepared[i];
+		changes.set(message, (changes.get(message) ?? 0) + 1);
+	}
+	let tokens = 0;
+	for (const [message, count] of changes) {
+		if (count !== 0) tokens += count * estimateTokens(message);
+	}
+	return Math.max(0, tokens);
+}
+
 /** Message content without the bookkeeping fields persistence rewrites. */
 /** Replace every system message with one leading forced prompt that keeps the current tool declarations. */
 function withForcedSystemPrompt(messages: AgentMessage[], forced: string): AgentMessage[] {
@@ -487,6 +518,30 @@ function withForcedSystemPrompt(messages: AgentMessage[], forced: string): Agent
 		timestamp: current?.timestamp ?? Date.now(),
 	};
 	return [head, ...messages.filter((message) => message.role !== "system")];
+}
+
+// ============================================================================
+
+/** Where the leaf moves when the tree is navigated to an entry. */
+export interface TreeNavigationTarget {
+	/** New leaf, or null for the root */
+	newLeafId: string | null;
+	/** Text of a selected user or custom message, put back in the editor */
+	editorText?: string;
+}
+
+/**
+ * Resolve where the leaf moves when navigating the tree to an entry. A user or custom message
+ * moves the leaf to its parent and returns its text for the editor; any other entry becomes the leaf.
+ */
+export function resolveTreeNavigationTarget(entry: SessionEntry): TreeNavigationTarget {
+	if (entry.type === "message" && entry.message.role === "user") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.message.content, "") };
+	}
+	if (entry.type === "custom_message") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.content, "") };
+	}
+	return { newLeafId: entry.id };
 }
 
 // ============================================================================
@@ -537,6 +592,14 @@ export class AgentSession {
 	 * retry is routed with it as `failed`, since the context no longer contains it.
 	 */
 	private _failedResponse: AssistantMessage | undefined;
+	/**
+	 * Entry ID of the newest assistant response the branch holds, whatever its outcome.
+	 *
+	 * The run record of a failed run names its response, but auto-retry omits every attempt from the
+	 * model projection, and the last one ends up without a source entry. This survives that, so a
+	 * `/retry` that arrives after the budget ran out can still say which response failed.
+	 */
+	private _lastAssistantEntryId: string | undefined;
 	/** Run record of the active run, rewritten as the run learns its outcome. Undefined while idle. */
 	private _runRecord: RunRecordTarget | undefined;
 	private _runRecordFirstEntryId: string | undefined;
@@ -598,6 +661,8 @@ export class AgentSession {
 	private _runtimeReloadError?: RuntimeReloadError;
 
 	private _modelRuntime: ModelRuntime;
+	private readonly _cacheProbe = new CacheProbe();
+	private _cacheRewound = false;
 	private _cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 
 	// Tool registry for extension getTools/setTools
@@ -654,6 +719,20 @@ export class AgentSession {
 		this._excludedTools = config.excludedToolNames ? createToolNameMatcher(config.excludedToolNames) : undefined;
 		this._baseToolsOverride = config.baseToolsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
+		this._cacheRewound = this._sessionStartEvent.reason === "fork";
+		const previousObserver = this.agent.observeRequest;
+		this.agent.observeRequest = (model, context, options, requestStartedAt) => {
+			const previousResponse = previousObserver?.(model, context, options, requestStartedAt);
+			const probe = this._cacheProbe.observe(model, context, options, {
+				...getCacheComparison(this.sessionManager.getBranch(), this._cacheRewound),
+				unverifiedPayload: this._moduleRegistry.hasHandlers("before_provider_request"),
+				requestStartedAt,
+			});
+			return (message) => {
+				previousResponse?.(message);
+				message.usage = getObservedCacheUsage(message, probe, model);
+			};
+		};
 
 		// Always subscribe to agent events for internal handling
 		// (session persistence, extensions, auto-compaction, retry logic)
@@ -940,8 +1019,23 @@ export class AgentSession {
 			estimateProjectedContextTokens(projection, this.sessionManager.getBranch(), this.messageTypes).tokens +
 				additionalTokens,
 			model.contextWindow,
-			this.settingsManager.getCompactionSettings(this.model),
+			this.settingsManager.getCompactionSettings(model),
+			this._tokensSinceLastCompaction(),
 		);
+	}
+
+	/** Context added after the most recent compaction on this branch. */
+	private _tokensSinceLastCompaction(): number | undefined {
+		const settings = this.settingsManager.getCompactionSettings(this.model);
+		if (settings.growthGateTokens <= 0) return undefined;
+		const branch = this.sessionManager.getBranch();
+		const compactionIndex = branch.findLastIndex((entry) => entry.type === "compaction");
+		if (compactionIndex < 0) return undefined;
+		let tokens = 0;
+		for (const entry of branch.slice(compactionIndex + 1)) {
+			if (entry.type === "message") tokens += estimateTokens(entry.message, this.messageTypes);
+		}
+		return tokens;
 	}
 
 	private async _compactBeforeNextAssistantResponse(turn: PrepareNextTurnContext): Promise<AgentContext> {
@@ -1049,10 +1143,7 @@ export class AgentSession {
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			const model = previous?.model ?? this.agent.state.model;
 			if (!isVirtualModel(model)) {
-				const growth = Math.max(
-					0,
-					estimateMessagesTokens(context.messages) - estimateMessagesTokens(projection.messages),
-				);
+				const growth = estimateRequestGrowth(projection.messages, context.messages);
 				if (this._exceedsCompactionThreshold(model, projection, growth)) {
 					await this._runAutoCompaction("threshold", false);
 					({ previous, context } = await prepare());
@@ -1573,6 +1664,17 @@ export class AgentSession {
 			}
 			if (entryId) {
 				this._entryIdsByMessage.set(event.message, entryId);
+				if (event.message.role === "assistant") {
+					this._lastAssistantEntryId = entryId;
+					if (
+						event.message.usage.cache &&
+						event.message.stopReason !== "error" &&
+						event.message.stopReason !== "aborted" &&
+						event.message.stopReason !== "deferred"
+					) {
+						this._cacheRewound = false;
+					}
+				}
 				if (event.message.role === "toolResult" && this._runRecordFirstEntryId === undefined) {
 					this._runRecordFirstEntryId = entryId;
 				}
@@ -1690,9 +1792,12 @@ export class AgentSession {
 
 	/** Record how the run ended, so a failure that outlives this process can be replayed. */
 	private _recordRunEnd(message: AssistantMessage): void {
+		const messageEntryId = this._findPersistedMessageEntryId(message);
 		this._appendRunRecord({
 			firstEntryId: this._runRecordFirstEntryId,
-			lastEntryId: this._findPersistedMessageEntryId(message),
+			// A response the run has already omitted from the model projection still has an entry;
+			// when the lookup fails anyway, the newest assistant entry is the response in question.
+			lastEntryId: messageEntryId ?? this._lastAssistantEntryId,
 			stopReason: message.stopReason,
 			errorMessage: message.errorMessage,
 			turns: this._runRecordTurns,
@@ -1999,6 +2104,7 @@ export class AgentSession {
 			name: definition.name,
 			description: definition.description,
 			parameters: definition.parameters,
+			outputSchema: definition.outputSchema,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: this._getToolExposure(definition.name),
 			...(definition.namespace ? { namespace: definition.namespace } : {}),
@@ -2052,10 +2158,7 @@ export class AgentSession {
 		return this._toolDefinitions.get(name)?.definition.exposure ?? "direct";
 	}
 
-	/**
-	 * Tools callable through `ctx.executeTool()`: the active `direct` tools and every registered
-	 * `codemode` or `deferred` tool.
-	 */
+	/** Tools callable through `ctx.executeTool()`: the active direct tools. */
 	private _getCallableTools(active: ReadonlySet<string> = new Set(this.getActiveToolNames())): AgentTool[] {
 		return [...this._toolRegistry.values()].filter(
 			(tool) => this._getToolExposure(tool.name) === "direct" && active.has(tool.name),
@@ -2193,6 +2296,12 @@ export class AgentSession {
 		return Array.from(unique);
 	}
 
+	/** Skill catalog budget: 2% of the context window, capped at 5k characters. */
+	private _skillsBudgetChars(): number {
+		const window = this.model?.contextWindow ?? 0;
+		return window > 0 ? Math.min(5000, Math.floor(window * 0.02)) : 5000;
+	}
+
 	private _rebuildSystemPrompt(toolNames: string[]): void {
 		const validToolNames = toolNames.filter((name) => this._toolRegistry.has(name));
 		const toolSnippets: Record<string, string> = {};
@@ -2218,6 +2327,7 @@ export class AgentSession {
 			hiddenTools: [...this._hiddenDeclarations],
 			toolSnippets,
 			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
+			skillsBudgetChars: this._skillsBudgetChars(),
 		});
 	}
 
@@ -2408,32 +2518,70 @@ export class AgentSession {
 	}
 
 	/**
-	 * Replay the newest failed run.
+	 * The response `/retry` would replay: the newest failed one, or the failure auto-retry gave up
+	 * on. See {@link findReplayableFailure}.
+	 */
+	private _replayableFailure(): ReplayableFailure | undefined {
+		return findReplayableFailure(this.sessionManager.getBranch(), this._lastAssistantEntryId);
+	}
+
+	/**
+	 * Bring a response back into the model projection by dropping the omission that removed it.
+	 *
+	 * Auto-retry and `/retry` both omit a failed attempt to keep it out of the next request. Undoing
+	 * that is how a failure stopped being a dead end: the response is history again, so the
+	 * conversation continues from what the model actually said, and the next `/retry` still has a
+	 * failure to replay.
+	 */
+	private _clearFailureOmission(entryId: string): void {
+		this.sessionManager.appendContextEdit(entryId, null);
+		this._refreshFinalizedContext();
+	}
+
+	/**
+	 * Replay the newest failed response.
 	 *
 	 * The failed response is routed as `failed`, which the request projection uses to pick the
 	 * virtual-model route, and the context projection decides what the model sees. Retry attempts the
 	 * failed run already spent are charged to this one, so replaying does not reset the budget.
 	 *
-	 * @throws when the branch holds no replayable failure, for instance because auto-retry already
-	 * omitted the response or a later message superseded it.
+	 * Auto-retry that ran out of budget leaves a response the branch can no longer replay directly:
+	 * every attempt is omitted from the model projection on purpose, so the failure ended up applied
+	 * instead of retried. `/retry` there repeats the turn rather than the response, with a fresh
+	 * budget, because the user asking again is not the automatic loop that just gave up.
+	 *
+	 * @throws when the branch holds no failure to replay, for instance because a later message
+	 * superseded it.
 	 */
 	async retryLastRun(): Promise<void> {
 		this.assertRuntimeAvailable();
 		if (this.isStreaming || this.isCompacting) {
 			throw new Error("Cannot retry while the agent or compaction is running.");
 		}
-		const recoverable = this.recoverableRun;
-		if (!recoverable) {
+		const failure = this._replayableFailure();
+		if (!failure) {
 			throw new Error("No failed response to retry in this session.");
 		}
-		const failed = this.sessionManager.getEntry(recoverable.lastEntryId);
-		if (failed?.type !== "message" || failed.message.role !== "assistant") {
-			throw new Error("No failed response to retry in this session.");
+		if (failure.replay === "response") {
+			const failed = this.sessionManager.getEntry(failure.lastEntryId);
+			if (failed?.type !== "message" || failed.message.role !== "assistant") {
+				throw new Error("No failed response to retry in this session.");
+			}
+			// The run replays the same turn, so it starts from the failed response instead of a message.
+			this._failedResponse = failed.message as AssistantMessage;
+			if (failure.attempts > 0) this._retryAttempt = failure.attempts;
+			await this._startRun({ messageType: "continue" });
+			return;
 		}
-		// The run replays the same turn, so it starts from the failed response instead of a message.
-		this._failedResponse = failed.message as AssistantMessage;
-		if (recoverable.attempts > 0) this._retryAttempt = recoverable.attempts;
-		await this._startRun({ messageType: "continue" });
+		// The budget of the run that gave up is spent, and the user asking again is a new run, not a
+		// continuation of the loop that exhausted it.
+		this._retryAttempt = 0;
+		// Every auto-retry attempt was omitted from the model projection, so the continuation that
+		// follows would start from the failure it is supposed to replace. Clearing the omission for
+		// the request keeps the replay honest: this run repeats the turn against the provider, it does
+		// not append a reply on top of the failed one.
+		this._clearFailureOmission(failure.lastEntryId);
+		await this._startRun({ messageType: "retry" });
 	}
 
 	/**
@@ -2468,8 +2616,10 @@ export class AgentSession {
 		}
 
 		const messages: AgentMessage[] = [];
-		if (trigger.messageType === "continue") {
+		if (trigger.messageType === "continue" || trigger.messageType === "retry") {
 			// A replay adds no message of its own; the request repeats the failed turn.
+			// `retry` is the same request one run later: every auto-retry attempt was omitted from the
+			// model projection, so the conversation already ends with the input that failed.
 		} else if (trigger.messageType === "custom") {
 			messages.push(trigger.message);
 		} else {
@@ -2709,19 +2859,9 @@ export class AgentSession {
 			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 		}
 
-		// If streaming, queue via steer() or followUp() based on option
+		// A prompt sent while a run streams is queued into it, without requiring a model and auth.
 		if (this.isStreaming) {
-			if (!options?.streamingBehavior) {
-				throw new Error(
-					"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
-				);
-			}
-			if (options.streamingBehavior === "followUp") {
-				await this._queueFollowUp(expandedText, currentImages);
-			} else {
-				await this._queueSteer(expandedText, currentImages, options.steerInterrupt ?? false);
-			}
-			preflightResult?.("queued");
+			await this._queuePrompt(expandedText, currentImages, options);
 			return;
 		}
 
@@ -2745,9 +2885,36 @@ export class AgentSession {
 			throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
 		}
 
+		// Check again: validating auth yields, so a prompt sent in the same tick may have started a run
+		// meanwhile. Starting a second run would fail in agent.prompt() after before_agent_start ran and
+		// pending messages were consumed. No await separates this check from _startRun marking the run
+		// active, so only one prompt can start.
+		if (this.isStreaming) {
+			await this._queuePrompt(expandedText, currentImages, options);
+			return;
+		}
 		await this._startRun({ messageType: "user", prompt: expandedText, images: currentImages }, () =>
 			preflightResult?.("started"),
 		);
+	}
+
+	/** Queue an expanded prompt into the active run by its streamingBehavior; throws without one. */
+	private async _queuePrompt(
+		text: string,
+		images: ImageContent[] | undefined,
+		options: PromptOptions | undefined,
+	): Promise<void> {
+		if (!options?.streamingBehavior) {
+			throw new Error(
+				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+			);
+		}
+		if (options.streamingBehavior === "followUp") {
+			await this._queueFollowUp(text, images);
+		} else {
+			await this._queueSteer(text, images, options.steerInterrupt ?? false);
+		}
+		options.preflightResult?.("queued");
 	}
 
 	/**
@@ -3433,6 +3600,12 @@ export class AgentSession {
 		// Keep the attempt visible in the entry, and bill a rejected in-context response with the summary.
 		const usage = attempt.usage && result.usage ? combineUsage(attempt.usage, result.usage) : result.usage;
 		const details: CompactionDetails = { ...(result.details as CompactionDetails), inContext: attempt.outcome };
+		if (attempt.usage && result.usage) {
+			const cacheAttempts = [attempt.usage.cache, ...(details.cacheAttempts ?? [result.usage.cache])].filter(
+				(cache) => cache !== undefined,
+			);
+			if (cacheAttempts.length > 0) details.cacheAttempts = cacheAttempts;
+		}
 		return { ...result, usage, details };
 	}
 
@@ -3456,11 +3629,12 @@ export class AgentSession {
 		// A virtual model routes each request, so the next turn may not use the cached model.
 		if (isVirtualModel(model)) return skip("virtual model");
 		const projection = this.sessionManager.buildSessionProjection();
+		const branchEntries = this.sessionManager.getBranch();
 		const thinkingLevel = this.agent.state.thinkingLevel;
 		const decision = evaluateInContextCompaction({
 			model,
 			projection,
-			branchEntries: this.sessionManager.getBranch(),
+			branchEntries,
 			preparation,
 			thinkingLevel,
 		});
@@ -3475,20 +3649,22 @@ export class AgentSession {
 			};
 		};
 
-		// Rebuild the request the next turn would send (see _installAgentRequestProjection and the
-		// agent loop), including payload hooks: they can rewrite the cached prefix.
+		// Replay the request the next turn would send (see _installAgentRequestProjection and the
+		// agent loop). The captured context/config pair carries tools, metadata, options, and the
+		// resolved API key, so the provider sees the same cache prefix; hand-building these fields
+		// used to miss payload entries a provider can key its cache on.
 		let messages: Message[];
-		let apiKey: string | undefined;
+		let captured: Awaited<ReturnType<Agent["captureNextRequestConfig"]>>;
 		try {
-			const transformed = this.agent.transformContext
-				? await this.agent.transformContext(projection.messages, signal)
+			captured = await this.agent.captureNextRequestConfig();
+			const transformed = captured.config.transformContext
+				? await captured.config.transformContext(projection.messages, signal)
 				: projection.messages;
 			// Between runs the forced prompt projection is off, but the cached requests used it.
 			const forced = this._runSystemPromptOptions ? undefined : this._lastRunForcedSystemPrompt;
-			messages = await this.agent.convertToLlm(
+			messages = await captured.config.convertToLlm(
 				forced === undefined ? transformed : withForcedSystemPrompt(transformed, forced),
 			);
-			apiKey = await this.agent.getApiKey?.(model.provider);
 		} catch (error) {
 			return fail("rebuild", error);
 		}
@@ -3498,24 +3674,14 @@ export class AgentSession {
 				preparation,
 				model,
 				messages,
-				{
-					apiKey,
-					sessionId: this.agent.sessionId,
-					reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
-					thinkingBudgets: this.agent.thinkingBudgets,
-					transport: this.agent.transport,
-					maxRetryDelayMs: this.agent.maxRetryDelayMs,
-					onPayload: this.agent.onPayload,
-					onResponse: this.agent.onResponse,
-					onProviderStreamEvent: this.agent.onProviderStreamEvent,
-					signal,
-				},
+				{ ...captured.config, signal },
 				this.agent.streamFunction,
 				customInstructions,
 				this.settingsManager.getRetrySettings(),
 				this._summarizationRetryCallbacks({ source: "compaction", reason }),
+				getCacheComparison(branchEntries, false).previous?.usage.cache?.prefixHash,
 			);
-			return { result, outcome: { status: "used" } };
+			return { result, outcome: (result.details as CompactionDetails).inContext ?? { status: "used" } };
 		} catch (error) {
 			return fail("request", error);
 		}
@@ -3558,7 +3724,7 @@ export class AgentSession {
 			const settings = this.settingsManager.getCompactionSettings(model);
 			const pathEntries = this.sessionManager.getBranch();
 
-			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes);
+			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes, model.contextWindow);
 			if (!preparation) {
 				// Check why we can't compact
 				if (getEntriesAfterLatestCompaction(pathEntries)?.length === 0) {
@@ -3569,27 +3735,40 @@ export class AgentSession {
 
 			let extensionCompaction: CompactionResult | undefined;
 
-			if (this._moduleRegistry.hasHandlers("session_before_compact")) {
+			let rewrittenCompaction: Partial<CompactionResult> | undefined;
+			const compactionAbortController = this._compactionAbortController;
+
+			const runHandlers = async (replaced?: CompactionResult): Promise<void> => {
 				const result = (await this._moduleRegistry.emit({
 					type: "session_before_compact",
 					preparation,
 					branchEntries: pathEntries,
+					replacedSummary: replaced?.summary,
+					replacedCompaction: replaced,
 					customInstructions,
 					reason: "manual",
 					willRetry: false,
-					signal: this._compactionAbortController.signal,
+					signal: compactionAbortController.signal,
 				})) as SessionBeforeCompactResult | undefined;
 
 				if (result?.cancel) {
 					cancelledByExtension = true;
 					throw new Error("Compaction cancelled");
 				}
-
-				if (result?.compaction) {
-					extensionCompaction = result.compaction;
+				if (!result?.compaction) return;
+				if (replaced) {
+					rewrittenCompaction = { ...replaced, ...result.compaction };
 					fromExtension = true;
+					return;
 				}
-			}
+				extensionCompaction = result.compaction as CompactionResult;
+				fromExtension = true;
+			};
+
+			// A handler that builds a summary of its own answers here. Handlers that rewrite
+			// whatever summary exists (a footer of recallable regions, a warning) get a second
+			// pass once the default generator has run, carrying its text in `replacedSummary`.
+			await runHandlers();
 
 			let summary: string;
 			let firstKeptEntryId: string;
@@ -3613,11 +3792,12 @@ export class AgentSession {
 					this._compactionAbortController.signal,
 					"manual",
 				);
-				summary = result.summary;
-				firstKeptEntryId = result.firstKeptEntryId;
-				tokensBefore = result.tokensBefore;
-				usage = result.usage;
-				details = result.details;
+				await runHandlers(result);
+				summary = rewrittenCompaction?.summary ?? result.summary;
+				firstKeptEntryId = rewrittenCompaction?.firstKeptEntryId ?? result.firstKeptEntryId;
+				tokensBefore = rewrittenCompaction?.tokensBefore ?? result.tokensBefore;
+				usage = rewrittenCompaction?.usage ?? result.usage;
+				details = rewrittenCompaction?.details ?? result.details;
 			}
 
 			if (this._compactionAbortController.signal.aborted) {
@@ -3858,7 +4038,7 @@ export class AgentSession {
 		} else {
 			contextTokens = directContextTokens;
 		}
-		if (shouldCompact(contextTokens, contextWindow, settings)) {
+		if (shouldCompact(contextTokens, contextWindow, settings, this._tokensSinceLastCompaction())) {
 			return await this._runAutoCompaction("threshold", false);
 		}
 		return false;
@@ -3888,7 +4068,7 @@ export class AgentSession {
 			}
 
 			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes);
+			const preparation = prepareCompaction(pathEntries, settings, this.messageTypes, model.contextWindow);
 			if (!preparation) {
 				return false;
 			}
@@ -3901,15 +4081,23 @@ export class AgentSession {
 
 			let extensionCompaction: CompactionResult | undefined;
 
-			if (this._moduleRegistry.hasHandlers("session_before_compact")) {
+			let rewrittenCompaction: Partial<CompactionResult> | undefined;
+			// Captured once: the field is cleared while the run unwinds, and the second pass
+			// still has to see the same signal.
+			const compactionAbortController = abortController;
+
+			const runHandlers = async (replaced?: CompactionResult): Promise<void> => {
+				if (!this._moduleRegistry.hasHandlers("session_before_compact")) return;
 				const extensionResult = (await this._moduleRegistry.emit({
 					type: "session_before_compact",
 					preparation,
 					branchEntries: pathEntries,
+					replacedSummary: replaced?.summary,
+					replacedCompaction: replaced,
 					customInstructions: undefined,
 					reason,
 					willRetry,
-					signal: abortController.signal,
+					signal: compactionAbortController.signal,
 				})) as SessionBeforeCompactResult | undefined;
 
 				if (extensionResult?.cancel) {
@@ -3917,11 +4105,19 @@ export class AgentSession {
 					throw new Error("Compaction cancelled");
 				}
 
-				if (extensionResult?.compaction) {
-					extensionCompaction = extensionResult.compaction;
+				if (!extensionResult?.compaction) return;
+				if (replaced) {
+					rewrittenCompaction = { ...replaced, ...extensionResult.compaction };
 					fromExtension = true;
+					return;
 				}
-			}
+				extensionCompaction = extensionResult.compaction as CompactionResult;
+				fromExtension = true;
+			};
+
+			// A handler that builds a summary of its own answers here. Handlers that rewrite
+			// whatever summary exists are called again with the default generator's text.
+			await runHandlers();
 			abortController.signal.throwIfAborted();
 
 			let summary: string;
@@ -3946,11 +4142,12 @@ export class AgentSession {
 					abortController.signal,
 					reason,
 				);
-				summary = compactResult.summary;
-				firstKeptEntryId = compactResult.firstKeptEntryId;
-				tokensBefore = compactResult.tokensBefore;
-				usage = compactResult.usage;
-				details = compactResult.details;
+				await runHandlers(compactResult);
+				summary = rewrittenCompaction?.summary ?? compactResult.summary;
+				firstKeptEntryId = rewrittenCompaction?.firstKeptEntryId ?? compactResult.firstKeptEntryId;
+				tokensBefore = rewrittenCompaction?.tokensBefore ?? compactResult.tokensBefore;
+				usage = rewrittenCompaction?.usage ?? compactResult.usage;
+				details = rewrittenCompaction?.details ?? compactResult.details;
 			}
 			abortController.signal.throwIfAborted();
 
@@ -4218,8 +4415,8 @@ export class AgentSession {
 						});
 					});
 				},
-				appendEntry: (customType, data) => {
-					const entryId = this.sessionManager.appendCustomEntry(customType, data);
+				appendEntry: (customType, data, options) => {
+					const entryId = this.sessionManager.appendCustomEntry(customType, data, options);
 					const entry = this.sessionManager.getEntry(entryId);
 					if (entry) {
 						this._emit({ type: "entry_appended", entry });
@@ -4444,6 +4641,7 @@ export class AgentSession {
 		const autoResizeImages = this.settingsManager.getImageAutoResize();
 		const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
+		const outputLimits = this.settingsManager.getToolOutputLimits();
 		const baseToolDefinitions = this._baseToolsOverride
 			? Object.fromEntries(
 					Object.entries(this._baseToolsOverride).map(([name, tool]) => [
@@ -4454,13 +4652,18 @@ export class AgentSession {
 			: createAllToolDefinitions(
 					this._cwd,
 					{
-						read: { autoResizeImages },
+						read: { autoResizeImages, limits: outputLimits },
 						bash: {
 							commandPrefix: shellCommandPrefix,
 							shellPath,
+							limits: outputLimits,
 							operationsProviders: () => Object.fromEntries(this._bashOperationsBackends),
 							operationsProvider: () => this._activeBashOperations,
 						},
+						powershell: { limits: outputLimits },
+						grep: { limits: outputLimits },
+						find: { limits: outputLimits },
+						ls: { limits: outputLimits },
 					},
 					// A bash-only build (the buildconfig.json `toolset: "bash"` component)
 					// registers the shell tools alone, so the rest cannot be activated by
@@ -4634,7 +4837,7 @@ export class AgentSession {
 			return false;
 		}
 
-		const delayMs = retryDelayMs(settings, this._retryAttempt);
+		const delayMs = retryDelayMs(settings, this._retryAttempt, message.retryAfterMs);
 
 		this._emit({
 			type: "auto_retry_start",
@@ -4725,6 +4928,7 @@ export class AgentSession {
 						this._emit({ type: "bash_execution_update", id: options?.id, delta });
 					},
 					signal: abortController.signal,
+					limits: this.settingsManager.getToolOutputLimits(),
 				},
 			);
 
@@ -4836,9 +5040,15 @@ export class AgentSession {
 		}
 
 		const oldLeafId = this.sessionManager.getLeafId();
+		const targetEntry = this.sessionManager.getEntry(targetId);
+		if (!targetEntry) {
+			throw new Error(`Entry ${targetId} not found`);
+		}
+		const { newLeafId, editorText } = resolveTreeNavigationTarget(targetEntry);
 
-		// No-op if already at target
-		if (targetId === oldLeafId) {
+		// No-op only when the selected entry is the leaf and stays the leaf. A user or custom message at
+		// the leaf moves it to its parent; one whose parent is the leaf still returns its text for the editor.
+		if (targetId === oldLeafId && newLeafId === targetId) {
 			return { cancelled: false };
 		}
 
@@ -4847,16 +5057,12 @@ export class AgentSession {
 			throw new Error("No model available for summarization");
 		}
 
-		const targetEntry = this.sessionManager.getEntry(targetId);
-		if (!targetEntry) {
-			throw new Error(`Entry ${targetId} not found`);
-		}
-
-		// Collect entries to summarize (from old leaf to common ancestor)
+		// Collect entries to summarize (from old leaf to the common ancestor with the new leaf). A selected
+		// user or custom message leaves the context too, so it is summarized with the rest of the branch.
 		const { entries: entriesToSummarize, commonAncestorId } = collectEntriesForBranchSummary(
 			this.sessionManager,
 			oldLeafId,
-			targetId,
+			newLeafId,
 		);
 
 		// Prepare event data - mutable so extensions can override
@@ -4947,23 +5153,6 @@ export class AgentSession {
 				summaryUsage = extensionSummary.usage;
 			}
 
-			// Determine the new leaf position based on target type
-			let newLeafId: string | null;
-			let editorText: string | undefined;
-
-			if (targetEntry.type === "message" && targetEntry.message.role === "user") {
-				// User message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.message.content, "");
-			} else if (targetEntry.type === "custom_message") {
-				// Custom message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.content, "");
-			} else {
-				// Non-user message: leaf = selected node
-				newLeafId = targetId;
-			}
-
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
 			let summaryEntry: BranchSummaryEntry | undefined;
@@ -4996,6 +5185,7 @@ export class AgentSession {
 			}
 
 			// Update finalized context from the canonical session projection.
+			if (newLeafId !== oldLeafId) this._cacheRewound = !summaryText;
 			this._refreshFinalizedContext();
 			this._restoreToolsFromTranscript();
 
@@ -5056,11 +5246,8 @@ export class AgentSession {
 		const usageTotals = createUsageTotals();
 
 		for (const entry of this.sessionManager.getEntries()) {
-			if (entry.type === "usage") {
-				addUsageToTotals(usageTotals, entry.usage);
-			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-				addUsageToTotals(usageTotals, entry.usage);
-			}
+			const usage = getSessionEntryUsage(entry);
+			if (usage) addUsageToTotals(usageTotals, usage);
 			if (entry.type !== "message") continue;
 			totalMessages++;
 			const message = entry.message;
@@ -5068,16 +5255,12 @@ export class AgentSession {
 				userMessages++;
 			} else if (message.role === "toolResult") {
 				toolResults++;
-				if (message.usage) {
-					addUsageToTotals(usageTotals, message.usage);
-				}
 			} else if (message.role === "assistant") {
 				assistantMessages++;
 				const assistantMsg = message as AssistantMessage;
 				if (Array.isArray(assistantMsg.content)) {
 					toolCalls += assistantMsg.content.filter((c) => c.type === "toolCall").length;
 				}
-				addUsageToTotals(usageTotals, assistantMsg.usage);
 			}
 		}
 

@@ -62,8 +62,8 @@ describe("OpenAI ChatGPT account catalog", () => {
 	});
 
 	it("hides bundled models that the signed-in plan cannot use", async () => {
-		const ids = await availableOpenAIIds(oauthCredential({ modelIds: ["gpt-5.5", "gpt-5-mini"] }));
-		expect(ids).toEqual(["gpt-5-mini", "gpt-5.5"]);
+		const ids = await availableOpenAIIds(oauthCredential({ modelIds: ["gpt-5.5", "gpt-5.6-luna"] }));
+		expect(ids).toEqual(["gpt-5.5", "gpt-5.6-luna"]);
 	});
 
 	it("keeps every chat model when the account has no catalog yet", async () => {

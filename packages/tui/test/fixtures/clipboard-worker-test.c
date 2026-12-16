@@ -5,10 +5,15 @@
 
 static atomic_int allocations, reads;
 static atomic_bool released;
+static void* tracked_allocate(size_t count, size_t size);
+static void tracked_free(void* pointer);
 
 // Reuse the production headers and the production executor without pulling in
 // X11: only the private-thread plumbing is under test, so the unit's X11 read
 // is replaced with the stub below.
+// Track allocations and releases on both the async completion and timeout paths.
+#define NANOPI_CLIPBOARD_ALLOC(size) tracked_allocate(1, (size))
+#define NANOPI_CLIPBOARD_FREE(data) tracked_free(data)
 #include "../../native/src/napi-loader.h"
 #include "../../native/src/clipboard.h"
 
@@ -19,11 +24,7 @@ static bool clipboard_modifier_pressed(const char* name) {
     return false;
 }
 
-// Count only what the executor allocates. The overrides below are textual, so
-// the real libc calls are reached through differently named wrappers, and the
-// prototypes have to exist before the executor block calls them.
-static void* tracked_allocate(size_t count, size_t size);
-static void tracked_free(void* pointer);
+// The executor frees expired data directly, so count that release too.
 static void read_clipboard(clipboard_job* job);
 
 static void* real_calloc(size_t count, size_t size) {

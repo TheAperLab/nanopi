@@ -37,7 +37,7 @@ curl -fsSL https://atomgit.com/NanoPi/NanoPi/raw/main/install.js | node - --mirr
 curl -fsSLO https://atomgit.com/nanopi/releases-assets/raw/main/nightly/nanopi.js
 ```
 
-The AtomGit source repository is a mirror, and the release notes, source archive and npm packages stay on GitHub.
+The AtomGit source repository mirrors GitHub, which hosts the release notes and source archives.
 
 That installs the `full` bundle as `~/.local/bin/nanopi.js` and puts a `nanopi` shim beside it, so `nanopi` runs once `~/.local/bin` is on `PATH` (`install.js` says so when it is not).
 `install.js` takes the same arguments either way:
@@ -67,6 +67,20 @@ node install.js --out=./nanopi.js
 - `--mirror=<url>` takes the bundles from a mirror instead of GitHub Releases. The URL is the one printed in that mirror's README and it carries the tag, because a mirror resolves nothing for `latest`; `--version` is then ignored.
 
 The download is checked against the release's `SHA256SUMS` and fails on a mismatch. Run `node install.js --help` for the same summary.
+
+On Debian and Ubuntu (`nodejs >= 24`), you can also install the `nanopi_<version>_all.deb` package attached to each GitHub Release and AtomGit mirror (including `nightly`):
+
+```bash
+sudo apt install ./nanopi_*.deb
+```
+
+## Browser UI
+
+Run `nanopi webui` to serve the browser UI on `127.0.0.1:5335` (or `-p 0` for an OS-assigned port). The launch output carries a URL with a one-time random token; the UI keeps it in session storage and every API call and terminal connection requires it. Use `--token-ttl 1h` to make that URL expire.
+
+The [VS Code extension](plugins/vsc/README.md) starts that daemon for you and shows the page in a webview panel.
+
+For access from another machine, keep the loopback bind and put the server behind an HTTPS tunnel or reverse proxy. nanopi has no built-in relay, pairing, or certificate management. See [Reach the Web UI Remotely](packages/coding-agent/docs/webui-remote.md).
 
 ## Session export
 

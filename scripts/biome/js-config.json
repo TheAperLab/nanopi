@@ -1,0 +1,16 @@
+{
+	"$schema": "../../node_modules/@biomejs/biome/configuration_schema.json",
+	"linter": {
+		"enabled": true,
+		"rules": { "preset": "recommended" }
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab",
+		"indentWidth": 3,
+		"lineWidth": 120
+	},
+	"files": {
+		"includes": ["**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs", "!**/node_modules/**/*"]
+	}
+}

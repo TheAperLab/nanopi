@@ -391,11 +391,12 @@ describe("AgentSession compaction characterization", () => {
 		const result = await harness.session.compact();
 
 		const compactionEntries = harness.sessionManager.getEntries().filter((entry) => entry.type === "compaction");
-		expect(result.usage).toEqual(createUsage(10));
+		expect(result.usage).toMatchObject({
+			...createUsage(10),
+			cache: { expected: true, cacheRetention: "none", reasons: ["unknown_split", "context_reset"] },
+		});
 		expect(compactionEntries).toHaveLength(1);
-		expect(compactionEntries[0]?.type === "compaction" ? compactionEntries[0].usage : undefined).toEqual(
-			createUsage(10),
-		);
+		expect(compactionEntries[0]?.usage).toEqual(result.usage);
 	});
 
 	it("auto-compacts with a custom streamFn when registry auth is absent", async () => {
@@ -456,7 +457,7 @@ describe("AgentSession compaction characterization", () => {
 	it.each([false, true])(
 		"compacts after an oversized tool result in the same run (model override: %s)",
 		async (modelOverride) => {
-			const toolResult = `large-tool-result:${"x".repeat(8000)}`;
+			const toolResult = `large-tool-result:${"x".repeat(16000)}`;
 			const largeTool: AgentTool = {
 				name: "large_result",
 				label: "Large result",
@@ -518,7 +519,12 @@ describe("AgentSession compaction characterization", () => {
 			await harness.session.prompt("run the large tool");
 
 			expect(order.slice(0, 2)).toEqual(["compaction", "provider"]);
-			expect(observedSettings[0]).toEqual({ enabled: true, reserveTokens: 400, keepRecentTokens: 1750 });
+			expect(observedSettings[0]).toEqual({
+				enabled: true,
+				reserveTokens: 400,
+				keepRecentTokens: 1750,
+				growthGateTokens: 22500,
+			});
 			expect(harness.eventsOfType("agent_start")).toHaveLength(agentStartsBefore + 1);
 			expect(harness.eventsOfType("compaction_start").at(-1)).toEqual({
 				type: "compaction_start",
@@ -537,7 +543,7 @@ describe("AgentSession compaction characterization", () => {
 			description: "Returns enough content to cross the compaction threshold",
 			parameters: Type.Object({}),
 			execute: async () => ({
-				content: [{ type: "text", text: `large-tool-result:${"x".repeat(6800)}` }],
+				content: [{ type: "text", text: `large-tool-result:${"x".repeat(13600)}` }],
 				details: {},
 			}),
 		};
@@ -605,7 +611,7 @@ describe("AgentSession compaction characterization", () => {
 			description: "Returns enough content to cross the compaction threshold, then terminates",
 			parameters: Type.Object({}),
 			execute: async () => ({
-				content: [{ type: "text", text: `large-tool-result:${"x".repeat(6800)}` }],
+				content: [{ type: "text", text: `large-tool-result:${"x".repeat(13600)}` }],
 				details: {},
 				terminate: true,
 			}),

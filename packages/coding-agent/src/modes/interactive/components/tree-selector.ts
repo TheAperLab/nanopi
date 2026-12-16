@@ -1,6 +1,7 @@
 import {
 	type Component,
 	Container,
+	decodePrintableKey,
 	type Focusable,
 	getKeybindings,
 	Input,
@@ -672,7 +673,14 @@ class TreeList implements Component {
 		const lines: string[] = [];
 
 		if (this.filteredNodes.length === 0) {
-			lines.push(truncateToWidth(theme.fg("muted", "  No entries found"), width));
+			// A search that matched nothing and a filter that hides everything are different
+			// problems: name the query so it is obvious what to clear, and offer the key that does.
+			if (this.searchQuery) {
+				lines.push(truncateToWidth(theme.fg("muted", `  No entries match "${this.searchQuery}"`), width));
+				lines.push(truncateToWidth(keyHint("tui.select.cancel", "clear search"), width));
+			} else {
+				lines.push(truncateToWidth(theme.fg("muted", "  No entries found"), width));
+			}
 			lines.push(truncateToWidth(theme.fg("muted", `  (0/0)${this.getStatusLabels()}`), width));
 			return lines;
 		}
@@ -1099,6 +1107,13 @@ class TreeList implements Component {
 		} else if (kb.matches(keyData, "app.tree.toggleLabelTimestamp")) {
 			this.showLabelTimestamps = !this.showLabelTimestamps;
 		} else {
+			const printable = decodePrintableKey(keyData);
+			if (printable !== undefined) {
+				this.searchQuery += printable;
+				this.foldedNodes.clear();
+				this.applyFilter();
+				return;
+			}
 			const hasControlChars = [...keyData].some((ch) => {
 				const code = ch.charCodeAt(0);
 				return code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f);

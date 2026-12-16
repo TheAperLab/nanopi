@@ -36,4 +36,4 @@ For platform-specific help, see [Terminal Setup](terminal-setup.md), [Windows](w
 
 ## Work safely
 
-nanopi's tools and modules run with the permissions of the nanopi process. Project trust controls which project resources nanopi loads, but it does not sandbox tool calls. Review [Security](security.md) before using untrusted files, repositories, or unattended automation.
+nanopi's tools and modules run with the permissions of the nanopi process. Project trust controls which project resources nanopi loads, but it does not sandbox tool calls. Review [Security](security.md) before using untrusted files, repositories, or unattended automation, and [reach the webui remotely](webui-remote.md) through a tunnel rather than a public bind.

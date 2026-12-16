@@ -99,6 +99,10 @@ export interface ModelInfo {
 	supports_image: boolean;
 	/** False for a catalog model whose provider has no credential, so it cannot run. */
 	available: boolean;
+	/** The model comes from a models.json provider, not from a subscription login or the packaged catalog. */
+	is_custom: boolean;
+	/** Prompt budget for the context meter, when the catalog knows it. */
+	context_window?: number;
 }
 
 export async function getModels(): Promise<ModelInfo[]> {
@@ -249,6 +253,14 @@ export interface TurnUsage {
 	context: number;
 }
 
+/** One segment of the context meter; colors and labels come from the daemon. */
+export interface ContextSegment {
+	key: string;
+	label: string;
+	tokens: number;
+	color: string;
+}
+
 /** Session usage summed over the transcript the same way the live session does. */
 export interface SessionStats {
 	input: number;
@@ -256,10 +268,39 @@ export interface SessionStats {
 	cache_read: number;
 	cache_write: number;
 	cost: number;
+	/** Live model context estimate; absent when restored from a compacted transcript. */
+	context_usage?: {
+		tokens: number | null;
+		context_window: number;
+		percent: number | null;
+		breakdown?: ContextSegment[];
+		message_count?: number;
+		compact_threshold?: number;
+		provider_input?: number;
+	};
+}
+
+/** One subagent job, as forwarded from the daemon's widget channel. */
+export interface SubagentJob {
+	id: string;
+	status: string;
+	elapsed: string;
+	scope: string;
+	detail: string;
+	report: string;
+	prompt?: string;
+	model?: string;
+	toolUses?: number;
+	tokens?: number;
+	recentActivities?: readonly string[];
+}
+
+export function isActiveSubagent(job: SubagentJob): boolean {
+	return job.status === "running" || job.status === "queued";
 }
 
 export interface SessionMessage {
-	role: "system" | "user" | "assistant" | "tool";
+	role: "system" | "user" | "assistant" | "tool" | "subagent";
 	content: string;
 	/** `provider/model` that produced an assistant reply. */
 	provider?: string;
@@ -268,10 +309,14 @@ export interface SessionMessage {
 	internalOrigin?: string;
 	tool_calls?: ToolCallInfo[];
 	tool_result?: ToolResultInfo;
+	/** Thinking blocks of a restored assistant reply, in emission order. */
+	reasoning?: string[];
 	artifacts?: unknown;
 	images?: ImageData[];
 	/** Usage of an assistant reply; absent for every other role. */
 	usage?: TurnUsage;
+	/** Job snapshot attached to a `subagent` row. */
+	subagent?: SubagentJob;
 	created_at?: number;
 }
 
@@ -282,6 +327,8 @@ export interface SessionDetail {
 	created_at: number;
 	updated_at: number;
 	message_count: number;
+	/** Latest settled turn when the server began reading the transcript. */
+	settled_turn_revision?: number;
 	/** Thinking level recorded in the transcript; resumes with the session. */
 	thinking_level?: string;
 	messages: SessionMessage[];
@@ -505,10 +552,13 @@ export interface UserInputResponseBody {
 	text: string | null;
 }
 
-export interface UserInputRequestEvent {
-	type: "user_input_request";
+interface CardIdentity {
+	session_id: string;
 	request_id: number;
-	session_id?: string;
+}
+
+export interface UserInputRequestEvent extends CardIdentity {
+	type: "user_input_request";
 	header: string;
 	question: string;
 	mode: "single" | "multiple" | "text";
@@ -543,13 +593,46 @@ export interface PlanItem {
 	isVerification?: boolean;
 }
 
+/**
+ * The change an `edit`/`write` call would make, computed by the daemon without
+ * writing. The card renders the patch so the user approves a change, not a
+ * replacement argument.
+ */
+export interface ChangePreview {
+	path: string;
+	patch: string;
+	additions: number;
+	deletions: number;
+	/** The call creates the file. */
+	created: boolean;
+	/** The patch was cut at the daemon's cap; the rest is not shown. */
+	truncated: boolean;
+}
+
+export interface PermissionRequestEvent extends CardIdentity {
+	type: "permission_request";
+	tool_name: string;
+	reason: string;
+	call_id: string;
+	arguments: unknown;
+	allow_all_bash?: boolean;
+	explainable?: boolean;
+	explaining?: boolean;
+	/** Present for `edit`/`write` calls the daemon could preview. */
+	change?: ChangePreview;
+}
+
 export type SSEEvent =
 	| { type: "runtime_info"; provider: string; model: string }
 	| { type: "session_assigned"; session_id: string }
 	| { type: "text"; content: string }
 	| { type: "reasoning"; content: string }
+	/** Live snapshot of every subagent job in this session. */
+	| { type: "subagents"; jobs: SubagentJob[] }
+	/** A job's final report, carried as a transcript row. */
+	| { type: "subagent_report"; message: SessionMessage }
 	| { type: "tool_start"; id: string; name: string; arguments: unknown }
-	| { type: "tool_output"; chunk: string }
+	| { type: "tool_output"; id: string; output: string }
 	| { type: "tool_progress"; id: string; progress: string }
 	| {
 			type: "tool_result";
@@ -562,31 +645,23 @@ export type SSEEvent =
 			plan?: PlanItem[];
 	  }
 	| { type: "tokens"; prompt: number; completion: number; total: number }
-	| {
-			type: "permission_request";
-			session_id: string;
-			tool_name: string;
-			reason: string;
-			call_id: string;
-			arguments: unknown;
-			allow_all_bash?: boolean;
-			/** The card may ask the model for an explanation before it is answered. */
-			explainable?: boolean;
-	  }
-	/** The card's explanation request was accepted; the answer is on its way. */
-	| { type: "permission_explained"; tool_name: string; call_id: string }
+	| PermissionRequestEvent
+	| (CardIdentity & { type: "permission_explained" | "permission_resolved" | "user_input_resolved" })
 	| UserInputRequestEvent
 	| {
 			type: "done";
 			tokens: unknown;
 			tool_calls: unknown;
 			session_id: string;
+			settled_turn_revision?: number;
 			stats?: TurnStats;
 			stop_reason?: string;
 			message?: string;
 			code?: number;
 	  }
-	| { type: "stopped" }
+	| { type: "stopped"; settled_turn_revision?: number }
+	/** Live session totals once the turn has settled, separate from per-turn cost. */
+	| { type: "session_usage"; stats?: SessionStats }
 	| { type: "error"; message: string; code?: number; retrying?: boolean }
 	| { type: "retry"; attempt: number; max_attempts: number; delay_ms: number; message: string }
 	| { type: "warning"; message: string }
@@ -614,55 +689,64 @@ export interface ActiveTurn {
 	started_at: number;
 }
 
-/**
- * A structured-input question nobody is streaming.
- *
- * The daemon lists it beside the turns on `/chat/active`: a question raised with
- * no turn streaming (a background turn, a job reporting in) has no SSE response
- * behind it, so the card is read from here and answered at `/chat/user-input`.
- */
-export interface PendingUserInput {
-	user_input: UserInputRequestEvent;
-}
+/** Running turns and the requested session's settlement revision, cards, and subagent jobs. */
+export type ChatActiveEntry =
+	| ActiveTurn
+	| { user_input: UserInputRequestEvent }
+	| { permission: PermissionRequestEvent }
+	| { session_id: string; settled_turn_revision: number }
+	| { session_id: string; subagents: SubagentJob[] };
 
-/** One entry of `/chat/active`: a running turn, or the open question. */
-export type ChatActiveEntry = ActiveTurn | PendingUserInput;
-
-/** Whether an entry is the open question rather than a turn. */
-function hasPendingUserInput(entry: ChatActiveEntry): entry is PendingUserInput {
-	return "user_input" in entry;
-}
-
-/** Only the running turns of a `/chat/active` answer, without the question entry. */
 export function activeTurns(entries: ChatActiveEntry[]): ActiveTurn[] {
-	return entries.filter((entry): entry is ActiveTurn => !hasPendingUserInput(entry));
+	return entries.filter((entry): entry is ActiveTurn => "turn_id" in entry);
 }
 
-/** The open structured-input question in a `/chat/active` answer, if any. */
-export function pendingUserInput(entries: ChatActiveEntry[]): UserInputRequestEvent | undefined {
-	const found = entries.find(hasPendingUserInput);
-	return found === undefined ? undefined : found.user_input;
+export function pendingUserInput(entries: ChatActiveEntry[], sessionId: string | null): UserInputRequestEvent | undefined {
+	for (const entry of entries) {
+		if ("user_input" in entry && entry.user_input.session_id === sessionId) return entry.user_input;
+	}
 }
 
-/**
- * Turns running in the daemon, across every session. Empty when it is idle.
- *
- * With `waitSeconds`, this becomes a long poll: the daemon holds the request
- * until a turn starts or settles, or the timeout passes, and answers with a
- * fresh snapshot. A tab that did not start the turn has no stream of its own, so
- * this is how it learns the turn finished without asking every second.
- */
-export async function getChatActive(waitSeconds = 0, signal?: AbortSignal): Promise<ChatActiveEntry[]> {
-	const query = waitSeconds > 0 ? `?wait_s=${Math.round(waitSeconds)}` : "";
-	const response = await fetch(`/chat/active${query}`, { headers: authHeaders(), signal });
+export function pendingPermission(entries: ChatActiveEntry[], sessionId: string | null): PermissionRequestEvent | undefined {
+	for (const entry of entries) {
+		if ("permission" in entry && entry.permission.session_id === sessionId) return entry.permission;
+	}
+}
+
+export function sessionSubagents(entries: ChatActiveEntry[], sessionId: string | null): SubagentJob[] | undefined {
+	for (const entry of entries) {
+		if ("subagents" in entry && entry.session_id === sessionId) return entry.subagents;
+	}
+}
+
+/** Read a snapshot, or wait for a turn or card to change. Omit the session to read only turns. */
+export async function getChatActive({
+	waitSeconds = 0,
+	signal,
+	sessionId,
+}: { waitSeconds?: number; signal?: AbortSignal; sessionId?: string } = {}): Promise<ChatActiveEntry[]> {
+	const query = new URLSearchParams();
+	if (waitSeconds > 0) query.set("wait_s", String(Math.round(waitSeconds)));
+	if (sessionId) query.set("session_id", sessionId);
+	const search = query.toString();
+	const response = await fetch(`/chat/active${search ? `?${search}` : ""}`, { headers: authHeaders(), signal });
 	if (!response.ok) throw await failure(response);
 	const body = (await response.json()) as unknown;
 	if (!Array.isArray(body)) return [];
 	return body.filter((item): item is ChatActiveEntry => {
 		if (typeof item !== "object" || item === null) return false;
-		if ("user_input" in item) {
-			const request = (item as PendingUserInput).user_input;
-			return typeof request === "object" && request !== null && typeof request.request_id === "number";
+		if ("subagents" in item || "settled_turn_revision" in item) {
+			if (sessionId === undefined || !("session_id" in item) || item.session_id !== sessionId) return false;
+			return "subagents" in item
+				? Array.isArray(item.subagents)
+				: typeof item.settled_turn_revision === "number" && Number.isSafeInteger(item.settled_turn_revision) && item.settled_turn_revision > 0;
+		}
+		if ("user_input" in item || "permission" in item) {
+			const request = ("user_input" in item ? item.user_input : item.permission) as CardIdentity | null;
+			return (
+				typeof request === "object" && request !== null && typeof request.request_id === "number" &&
+				typeof request.session_id === "string" && request.session_id === sessionId
+			);
 		}
 		return typeof (item as ActiveTurn).session_id === "string" && typeof (item as ActiveTurn).turn_id === "string";
 	});
@@ -694,6 +778,56 @@ export async function stopAllChat(): Promise<{ stopped: boolean; turns: string[]
 	return (await response.json()) as { stopped: boolean; turns: string[] };
 }
 
+/**
+ * Read a nanopi SSE stream: split on blank lines, decode each `data:` payload.
+ * Both `/chat` and `/chat/attach` use it, so a tab following a run another tab
+ * started sees exactly the events the owner sees.
+ */
+async function readSse(
+	response: Response,
+	onEvent: (event: SSEEvent) => void,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const reader = response.body?.getReader();
+	if (!reader) throw new Error("chat response has no body");
+	const decoder = new TextDecoder();
+	let buffer = "";
+	let terminal = false;
+
+	const emit = (event: SSEEvent) => {
+		if (event.type === "done" || event.type === "stopped" || event.type === "error") terminal = true;
+		onEvent(event);
+	};
+	const flush = (part: string) => {
+		const dataLine = part.split("\n").find((line) => line.startsWith("data:"));
+		if (!dataLine) return;
+		const json = dataLine.slice("data:".length).trim();
+		if (!json) return;
+		try {
+			emit(JSON.parse(json) as SSEEvent);
+		} catch {
+			/* keepalive or partial line */
+		}
+	};
+
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		buffer += decoder.decode(value, { stream: true });
+		const parts = buffer.split("\n\n");
+		buffer = parts.pop() ?? "";
+		for (const part of parts) flush(part);
+	}
+	if (buffer.trim()) flush(buffer);
+
+	if (signal?.aborted) {
+		const error = new Error("chat stream aborted");
+		error.name = "AbortError";
+		throw error;
+	}
+	return terminal;
+}
+
 export async function streamChat(
 	body: StreamChatBody,
 	onEvent: (event: SSEEvent) => void,
@@ -706,69 +840,43 @@ export async function streamChat(
 		signal,
 	});
 	if (!response.ok) throw await failure(response);
+	if (!(await readSse(response, onEvent, signal))) throw new Error("chat stream ended before a terminal event");
+}
 
-	const reader = response.body?.getReader();
-	if (!reader) throw new Error("chat response has no body");
-	const decoder = new TextDecoder();
-	let buffer = "";
-	let terminal = false;
-
-	const emit = (event: SSEEvent) => {
-		if (event.type === "done" || event.type === "stopped" || event.type === "error") terminal = true;
-		onEvent(event);
-	};
-
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		buffer += decoder.decode(value, { stream: true });
-		const parts = buffer.split("\n\n");
-		buffer = parts.pop() ?? "";
-		for (const part of parts) {
-			const dataLine = part.split("\n").find((line) => line.startsWith("data:"));
-			if (!dataLine) continue;
-			const json = dataLine.slice("data:".length).trim();
-			if (!json) continue;
-			try {
-				emit(JSON.parse(json) as SSEEvent);
-			} catch {
-				/* keepalive or partial line */
-			}
-		}
-	}
-
-	if (buffer.trim()) {
-		const dataLine = buffer.split("\n").find((line) => line.startsWith("data:"));
-		const json = dataLine?.slice("data:".length).trim();
-		if (json) {
-			try {
-				emit(JSON.parse(json) as SSEEvent);
-			} catch {
-				/* ignore */
-			}
-		}
-	}
-
-	if (signal?.aborted) {
-		const error = new Error("chat stream aborted");
-		error.name = "AbortError";
-		throw error;
-	}
-	if (!terminal) throw new Error("chat stream ended before a terminal event");
+/**
+ * Follow the turn already running in a session, as a tab reopened mid-turn does.
+ * The event shape is the same as `/chat`, but this stream never owns the turn:
+ * closing it leaves the run going. A 404 means the turn settled between the
+ * caller listing it and opening the stream, so the caller just reloads.
+ */
+export async function attachChat(
+	sessionId: string,
+	onEvent: (event: SSEEvent) => void,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const query = new URLSearchParams({ session_id: sessionId });
+	const response = await fetch(`/chat/attach?${query}`, {
+		headers: authHeaders(),
+		signal,
+	});
+	if (response.status === 404) return false;
+	if (!response.ok) throw await failure(response);
+	await readSse(response, onEvent, signal);
+	return true;
 }
 
 export async function respondPermission(
 	sessionId: string,
+	requestId: number,
 	decision: "allow" | "deny" | "allow_session" | "allow_once" | "ai_decide" | "explain",
-	toolName?: string,
-	callId?: string,
-): Promise<{ success: boolean }> {
+): Promise<void> {
 	const response = await fetch("/chat/permission", {
 		method: "POST",
 		headers: { "Content-Type": "application/json", ...authHeaders() },
-		body: JSON.stringify({ session_id: sessionId, decision, tool_name: toolName, call_id: callId }),
+		body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision }),
 	});
-	return readJson<{ success: boolean }>(response);
+	const body = await readJson<{ success: boolean; error?: string }>(response);
+	if (!body.success) throw new Error(body.error ?? "chat runtime did not accept the permission answer");
 }
 
 export type UserInputResponse =
@@ -804,15 +912,17 @@ export interface McpServerInfo {
 }
 
 export interface McpStatusInfo {
-	/** False when the build excludes the mcp-lite module; the server list is then meaningless. */
+	/** True when the workspace loaded or is configured to load mcp-lite. */
 	available: boolean;
+	unavailable_reason?: "not_built" | "not_loaded";
 	servers: McpServerInfo[];
 	trusted?: boolean;
 	blocked?: string[];
 }
 
-export async function getMcpStatus(): Promise<McpStatusInfo> {
-	const response = await fetch("/mcp/status", { headers: authHeaders() });
+export async function getMcpStatus(projectHash?: string): Promise<McpStatusInfo> {
+	const query = projectHash ? `?${new URLSearchParams({ project_hash: projectHash })}` : "";
+	const response = await fetch(`/mcp/status${query}`, { headers: authHeaders() });
 	return readJson<McpStatusInfo>(response);
 }
 

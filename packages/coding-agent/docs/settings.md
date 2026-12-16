@@ -57,6 +57,49 @@ A runtime reload enables tools newly added to `defaultTools`. It does not disabl
 
 CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `nanopi --tools +grep`. On a runtime reload, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
 
+### Tool output
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `toolOutput.maxBytes` | number | `51200` | Bytes a tool result keeps; whichever of `maxBytes` and `maxLines` is hit first cuts it. |
+| `toolOutput.maxLines` | number | `2000` | Lines a tool result keeps. Applies to `read`, `bash`, and `powershell`; `grep`, `find`, and `ls` cap matches and entries with their own limits. |
+
+Both limits are read when the built-in tools are built, so a change takes effect on the next session or
+runtime reload. `read`, `grep`, `find`, and `ls` keep the head of the result; `bash` and `powershell`
+keep the tail. Truncation never touches history: results already in the session stay as they were sent.
+
+The full output is not lost at a smaller limit. `read`, `grep`, `find`, and `ls` save it to the
+tool-result store and name a ref `recall_tool_result` can page through, `bash` writes it to a temp file
+named in the result, and `ctx.executeTool()` callers still get up to 1MB in `structuredContent.output`.
+Set both values lower to spend fewer tokens per tool call at the cost of extra recall round trips:
+
+```json
+{
+  "toolOutput": { "maxBytes": 8192, "maxLines": 200 }
+}
+```
+
+Values below 1 or non-integers fall back to the default instead of emptying every result.
+
+### Modules
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `modules.hotReload` | boolean | `false` | Watch disk-module directories and reload changed files at idle. Global setting only. |
+| `modules.disabled` | `string[]` | None | Module names skipped at startup. A named built-in or disk module never runs its factory. |
+
+For example, this keeps LSP and subagents out of every session without changing the binary:
+
+```json
+{
+  "modules": {
+    "disabled": ["pi-lsp-mini", "pi-subagent-mini", "todo-lite"]
+  }
+}
+```
+
+`--modules` narrows the build's set for one run and cannot enable a module named here. A project-local list survives project trust; disabling a module removes its tools and commands for that session. See [Modules](modules.md) for the built-in names.
+
 ## Sessions and context
 
 | Setting | Type | Default | Description |
@@ -70,6 +113,7 @@ CLI tool options override this setting for one invocation. `--tools` with only `
 | `compaction.enabled` | boolean | `true` | Enable automatic compaction. |
 | `compaction.reserveTokens` | number | `16384` | Free context tokens below which auto-compaction starts. |
 | `compaction.keepRecentTokens` | number | `20000` | Recent tokens retained without summarization. |
+| `compaction.growthGateTokens` | number | `22500` | Additional context tokens required since the last compaction before auto-compaction runs again. Set to `0` to disable the gate and keep threshold-only behavior. |
 | `compaction.inContext` | boolean | `false` | Generate summaries inside the cached conversation on verified models when that is cheaper. See [In-context compaction](compaction.md#in-context-compaction). |
 | `compaction.modelOverrides` | object | None | Per-model token settings keyed by exact `provider/modelId`. |
 
@@ -152,11 +196,10 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 
 Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. nanopi loads resources listed in both user-level and project settings.
 
-## Updates, telemetry, and warnings
+## Updates, attribution, and warnings
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `collapseChangelog` | boolean | `false` | Show only the new version number after an update instead of the changelog entries. |
-| `enableInstallTelemetry` | boolean | `true` | Send provider attribution headers (`HTTP-Referer` and similar) with requests to OpenRouter and other gateways. `NANOPI_TELEMETRY` overrides it. |
-| `enableAnalytics` | boolean | `false` | Opt in to analytics data sharing. |
+| `enableProviderAttribution` | boolean | `true` | Send provider attribution headers (`HTTP-Referer` and similar) with requests to OpenRouter and other gateways. `NANOPI_PROVIDER_ATTRIBUTION` overrides it. |
 | `warnings.anthropicExtraUsage` | boolean | `true` | Warn when Anthropic subscription authentication may use paid extra usage. |

@@ -219,6 +219,10 @@
                           "type": "number",
                           "description": "Cache-write cost in USD per million tokens."
                         },
+                        "imageOutput": {
+                          "type": "number",
+                          "description": "Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`."
+                        },
                         "tiers": {
                           "type": "array",
                           "items": {
@@ -368,6 +372,10 @@
         "cacheWrite": {
           "type": "number",
           "description": "Cache-write cost in USD per million tokens."
+        },
+        "imageOutput": {
+          "type": "number",
+          "description": "Image output cost in USD per million tokens, for models that generate images. Image output tokens use this rate and the rest of output (text and reasoning) uses `output`. Unset means image tokens cost `output`."
         },
         "tiers": {
           "type": "array",
@@ -993,6 +1001,11 @@
           "type": "number",
           "description": "vLLM scheduler priority sent as the top-level priority request field. Lower values are handled earlier and the server default is 0. Only meaningful with --scheduling-policy priority. Off by default and not set on the generated catalog."
         },
+        "supportsMidConvoEffort": {
+          "type": "boolean",
+          "description": "Whether the model keeps its prompt cache across effort changes via configuration_update items instead of changing reasoning.effort.",
+          "default": false
+        },
         "supportsAdditionalTools": {
           "type": "boolean",
           "description": "Whether the model supports message-anchored additional_tools input items.",
@@ -1041,11 +1054,6 @@
         "supportsStrictTools": {
           "type": "boolean",
           "description": "Whether the provider supports Anthropic strict tool schemas. Generated Anthropic models enable it explicitly.",
-          "default": false
-        },
-        "supportsMidConvoEffort": {
-          "type": "boolean",
-          "description": "Whether the exact model transport supports effort-only system messages and thinking binding controls.",
           "default": false
         },
         "supportsMidConvoToolChanges": {

@@ -264,6 +264,8 @@ export interface EditorOptions {
 	style?: "bordered" | "composer";
 	/** Prompt drawn before the first visible line in composer style. */
 	prompt?: string;
+	/** Color of the initial composer prompt. Defaults to the editor border color. */
+	promptColor?: (text: string) => string;
 	/** Dim placeholder text rendered while the editor is empty. */
 	placeholder?: string;
 }
@@ -336,6 +338,7 @@ export class Editor implements Component, Focusable {
 	protected readonly autocompleteAbove: boolean;
 	/** Prompt prefix drawn before the first visible line (composer style only). */
 	protected promptPrefix: string;
+	private promptColor?: (text: string) => string;
 	/** When true, a leading shell "!" in the text is not drawn in composer style. */
 	private shellMode = false;
 
@@ -422,6 +425,7 @@ export class Editor implements Component, Focusable {
 		this.composerStyle = options.style === "composer";
 		this.autocompleteAbove = options.autocompleteDirection === "above";
 		this.promptPrefix = options.prompt ?? "› ";
+		this.promptColor = options.promptColor;
 		this.placeholderText = options.placeholder ?? "";
 		this.placeholderStyle = theme.placeholderStyle ?? ((text) => `\x1b[2m${text}\x1b[22m`);
 	}
@@ -431,10 +435,11 @@ export class Editor implements Component, Focusable {
 		return this.composerStyle ? visibleWidth(this.promptPrefix) : 0;
 	}
 
-	/** Update the composer prompt prefix (e.g. mode-dependent glyph). */
-	setPrompt(prompt: string): void {
-		if (this.promptPrefix === prompt) return;
+	/** Update the composer prompt. It uses the border color unless a prompt color is supplied. */
+	setPrompt(prompt: string, color?: (text: string) => string): void {
+		if (this.promptPrefix === prompt && this.promptColor === color) return;
 		this.promptPrefix = prompt;
+		this.promptColor = color;
 		this.tui.requestRender();
 	}
 
@@ -491,13 +496,15 @@ export class Editor implements Component, Focusable {
 
 	/**
 	 * Add a prompt to history for up/down arrow navigation.
-	 * Called after successful submission.
+	 * A prompt already in history moves to the most recent position instead of being added twice.
 	 */
 	addToHistory(text: string): void {
 		const trimmed = text.trim();
 		if (!trimmed) return;
-		// Don't add consecutive duplicates
-		if (this.history.length > 0 && this.history[0] === trimmed) return;
+		// Callers re-add prompts when re-rendering a session (tree navigation, fork, resume).
+		// #12279: keep each prompt once, at its most recent position.
+		const existing = this.history.indexOf(trimmed);
+		if (existing !== -1) this.history.splice(existing, 1);
 		this.history.unshift(trimmed);
 		// Limit history size
 		if (this.history.length > 100) {
@@ -769,7 +776,9 @@ export class Editor implements Component, Focusable {
 
 			// Prompt prefix on the first visible line; continuation lines align under it.
 			const linePrefix =
-				this.composerStyle && visibleIndex === 0 ? this.borderColor(this.promptPrefix) : continuationIndent;
+				this.composerStyle && visibleIndex === 0
+					? (this.promptColor?.(this.promptPrefix) ?? this.borderColor(this.promptPrefix))
+					: continuationIndent;
 
 			// Calculate padding based on actual visible width
 			const padding = " ".repeat(Math.max(0, contentWidth - lineVisibleWidth));
@@ -880,13 +889,17 @@ export class Editor implements Component, Focusable {
 			this.jumpMode = null;
 		}
 
-		// Ghost suggestion: the cursor-right action accepts it when the cursor
-		// sits at the end of the text; any other input dismisses it permanently.
-		if (this.ghostSuggestion !== null) {
-			if (kb.matches(data, "tui.editor.cursorRight") && this.isCursorAtEndOfText()) {
+		// Ghost suggestion: cursor-right accepts it into the text, submit sends it
+		// as-is, any other input dismisses it permanently.
+		if (this.ghostSuggestion !== null && this.isEditorEmpty() && this.isCursorAtEndOfText()) {
+			if (kb.matches(data, "tui.editor.cursorRight")) {
+				this.acceptGhostSuggestion();
+				return;
+			}
+			if (kb.matches(data, "tui.input.submit") && !this.disableSubmit) {
 				const suggestion = this.ghostSuggestion;
 				this.ghostSuggestion = null;
-				this.insertTextAtCursor(suggestion);
+				this.submitValue(suggestion);
 				return;
 			}
 			this.setGhostSuggestion(null);
@@ -942,51 +955,15 @@ export class Editor implements Component, Focusable {
 			}
 
 			if (kb.matches(data, "tui.input.tab")) {
-				const selected = this.autocompleteList.getSelectedItem();
-				if (selected && this.autocompleteProvider) {
-					this.pushUndoSnapshot();
-					this.lastAction = null;
-					const result = this.autocompleteProvider.applyCompletion(
-						this.state.lines,
-						this.state.cursorLine,
-						this.state.cursorCol,
-						selected,
-						this.autocompletePrefix,
-					);
-					this.state.lines = result.lines;
-					this.state.cursorLine = result.cursorLine;
-					this.setCursorCol(result.cursorCol);
-					this.cancelAutocomplete();
-					if (this.onChange) this.onChange(this.getText());
-				}
+				if (this.applySelectedCompletion() && this.onChange) this.onChange(this.getText());
 				return;
 			}
 
 			if (kb.matches(data, "tui.select.confirm")) {
-				const selected = this.autocompleteList.getSelectedItem();
-				if (selected && this.autocompleteProvider) {
-					this.pushUndoSnapshot();
-					this.lastAction = null;
-					const result = this.autocompleteProvider.applyCompletion(
-						this.state.lines,
-						this.state.cursorLine,
-						this.state.cursorCol,
-						selected,
-						this.autocompletePrefix,
-					);
-					this.state.lines = result.lines;
-					this.state.cursorLine = result.cursorLine;
-					this.setCursorCol(result.cursorCol);
-
-					if (this.autocompletePrefix.startsWith("/")) {
-						this.cancelAutocomplete();
-						// Fall through to submit
-					} else {
-						this.cancelAutocomplete();
-						if (this.onChange) this.onChange(this.getText());
-						return;
-					}
+				if (this.confirmAutocomplete() === "applied") {
+					return;
 				}
+				// "submit" or "none": fall through to submit
 			}
 		}
 
@@ -1013,11 +990,11 @@ export class Editor implements Component, Focusable {
 			this.deleteWordForward();
 			return;
 		}
-		if (kb.matches(data, "tui.editor.deleteCharBackward") || matchesKey(data, "shift+backspace")) {
+		if (kb.matches(data, "tui.editor.deleteCharBackward")) {
 			this.handleBackspace();
 			return;
 		}
-		if (kb.matches(data, "tui.editor.deleteCharForward") || matchesKey(data, "shift+delete")) {
+		if (kb.matches(data, "tui.editor.deleteCharForward")) {
 			this.handleForwardDelete();
 			return;
 		}
@@ -1557,10 +1534,19 @@ export class Editor implements Component, Focusable {
 		return this.state.cursorCol > 0 && currentLine[this.state.cursorCol - 1] === "\\";
 	}
 
-	private submitValue(): void {
+	/** Accept the current ghost suggestion as editor text. */
+	protected acceptGhostSuggestion(): string | null {
+		const suggestion = this.ghostSuggestion;
+		if (suggestion === null) return null;
+		this.ghostSuggestion = null;
+		this.insertTextAtCursor(suggestion);
+		return suggestion;
+	}
+
+	private submitValue(ghostText?: string): void {
 		this.cancelAutocomplete();
 		this.ghostSuggestion = null;
-		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
+		const result = ghostText ?? this.expandPasteMarkers(this.state.lines.join("\n")).trim();
 
 		this.state = { lines: [""], cursorLine: 0, cursorCol: 0 };
 		this.pastes.clear();
@@ -2402,6 +2388,11 @@ export class Editor implements Component, Focusable {
 		return this.isSlashMenuAllowed() && textBeforeCursor.trimStart().startsWith("/");
 	}
 
+	// A slash command name is being typed: "/mo", not "/model cla" or "/open /tm".
+	private isInSlashCommandNameContext(textBeforeCursor: string): boolean {
+		return this.isInSlashCommandContext(textBeforeCursor) && !textBeforeCursor.trimStart().includes(" ");
+	}
+
 	// Autocomplete methods
 	/**
 	 * Find the best autocomplete item index for the given prefix.
@@ -2468,7 +2459,7 @@ export class Editor implements Component, Focusable {
 		const currentLine = this.state.lines[this.state.cursorLine] || "";
 		const beforeCursor = currentLine.slice(0, this.state.cursorCol);
 
-		if (this.isInSlashCommandContext(beforeCursor) && !beforeCursor.trimStart().includes(" ")) {
+		if (this.isInSlashCommandNameContext(beforeCursor)) {
 			this.handleSlashCommandCompletion();
 		} else {
 			this.forceFileAutocomplete(true);
@@ -2659,6 +2650,54 @@ export class Editor implements Component, Focusable {
 	private cancelAutocomplete(): void {
 		this.cancelAutocompleteRequest();
 		this.clearAutocompleteUi();
+	}
+
+	/**
+	 * Apply the currently selected autocomplete suggestion.
+	 * Returns "none" if no completion was applied, "applied" if inserted without submitting,
+	 * or "submit" if a slash command name was completed and should be submitted.
+	 */
+	protected confirmAutocomplete(): "none" | "applied" | "submit" {
+		// Enter runs a slash command only from a command-name menu. Path and argument menus can also have a
+		// "/" prefix ("look at /tmp/fi", "/open /tm"), so the prefix alone does not identify the menu. Read the
+		// context before applying the completion: the completed "/model " already contains a space.
+		const beforeCursor = (this.state.lines[this.state.cursorLine] || "").slice(0, this.state.cursorCol);
+		const submitsCommand = this.autocompletePrefix.startsWith("/") && this.isInSlashCommandNameContext(beforeCursor);
+		if (!this.applySelectedCompletion()) {
+			return "none";
+		}
+
+		if (submitsCommand) {
+			return "submit";
+		}
+		if (this.onChange) this.onChange(this.getText());
+		return "applied";
+	}
+
+	/** Insert the selected autocomplete suggestion and close the menu. Returns false if nothing was selected. */
+	private applySelectedCompletion(): boolean {
+		if (!this.autocompleteState || !this.autocompleteList || !this.autocompleteProvider) {
+			return false;
+		}
+		const selected = this.autocompleteList.getSelectedItem();
+		if (!selected) {
+			return false;
+		}
+
+		this.pushUndoSnapshot();
+		this.lastAction = null;
+		const result = this.autocompleteProvider.applyCompletion(
+			this.state.lines,
+			this.state.cursorLine,
+			this.state.cursorCol,
+			selected,
+			this.autocompletePrefix,
+		);
+		this.state.lines = result.lines;
+		this.state.cursorLine = result.cursorLine;
+		this.setCursorCol(result.cursorCol);
+		this.cancelAutocomplete();
+		return true;
 	}
 
 	public isShowingAutocomplete(): boolean {

@@ -19,7 +19,7 @@
 - Inline single-line helpers that have only one call site.
 - Check node_modules for external API types; don't guess.
 - **No inline imports** (`await import()`, `import("pkg").Type`, dynamic type imports). Top-level imports only.
-  The exception is a lazily loaded dependency, where the deferral is the point: `jiti` (`core/modules/jiti-loader.ts`), `@silvia-odwyer/photon-node` (`utils/photon.ts`), the `extras/` tree, and the non-eager highlight.js grammars (`utils/syntax-highlight.ts`: a static import per grammar costs ~160 ms of require work and, once one grammar is deferred, they all have to be). Write the reason in a comment next to the import.
+  The exception is a lazily loaded dependency, where the deferral is the point: `jiti` (`core/modules/jiti-loader.ts`), `@silvia-odwyer/photon-node` (`utils/photon.ts`), the vendored modules under `packages/coding-agent/src/modules/<name>/`, and the non-eager highlight.js grammars (`utils/syntax-highlight.ts`: a static import per grammar costs ~160 ms of require work and, once one grammar is deferred, they all have to be). Write the reason in a comment next to the import.
 - In `packages/coding-agent`, resolve package assets through helpers in `src/config.ts`. Do not use `__dirname` directly; the helpers account for source checkouts, npm installations, and standalone binaries.
 - Never remove or downgrade code to fix type errors from outdated deps; upgrade the dep instead.
 - Use only erasable TypeScript syntax (Node strip-only mode) in code checked by the root config (`packages/*/src`, `packages/*/test`, `packages/coding-agent/examples`): no parameter properties, `enum`, `namespace`/`module`, `import =`, `export =`, or other constructs needing JS emit. Use explicit fields with constructor assignments.
@@ -31,6 +31,7 @@
   - Past-tense fact: the `bash-bg-complete` and `bash-bg-running` custom types are states the background job reached, not things anyone asked for.
   - Exception, do not "unify": `bash_bg`'s `action=status` is a noun, and it stays one. It is a read-only snapshot, not the counterpart of `kill`; renaming it `getStatus` would make it look refusable.
 - `packages/ai/src/models.generated.ts` and the `*.models.ts` shards next to it are generated on every build and gitignored. Never edit them; change `packages/ai/scripts/generate-models.ts` instead and run `pnpm run generate:models`.
+- Never run subagents. Do the work in the current session.
 
 ## Commands
 
@@ -80,8 +81,6 @@ If rebase conflicts occur:
 - Never force push.
 
 ## Issues and PRs
-
-See `CONTRIBUTING.md` for the contributor gate (auto-close workflows, `lgtm`/`lgtmi`, quality bar).
 
 When reviewing PRs:
 

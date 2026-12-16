@@ -58,6 +58,8 @@ describe("builtin providers", () => {
 		const providers = models.getProviders();
 		expect(providers.length).toBe(builtinProviders().length);
 		expect(providers.map((p) => p.id)).toContain("anthropic");
+		expect(providers.map((p) => p.id)).not.toContain("github-copilot");
+		expect(getBuiltinProviders()).not.toContain("github-copilot");
 
 		const anthropic = models.getModel("anthropic", "claude-haiku-4-5");
 		expect(anthropic?.api).toBe("anthropic-messages");
@@ -176,10 +178,6 @@ describe("builtin providers", () => {
 			["opencode", "claude-opus-5"],
 			["opencode", "kimi-k3"],
 			["opencode-go", "kimi-k3"],
-			["github-copilot", "gpt-5.6-terra"],
-			["github-copilot", "claude-opus-5"],
-			["github-copilot", "claude-opus-4.8"],
-			["github-copilot", "kimi-k3"],
 			["deepseek", "deepseek-v4-pro"],
 			["openrouter", "openai/gpt-5.6-terra"],
 		] as const;
@@ -187,11 +185,10 @@ describe("builtin providers", () => {
 			["fireworks", "accounts/fireworks/models/minimax-m3"],
 			["openai", "gpt-4.1"],
 			["openai", "gpt-5.2"],
-			["anthropic", "claude-sonnet-4-5"],
+			["anthropic", "claude-sonnet-4-6"],
 			["google", "gemini-2.5-pro"],
 			["opencode", "gpt-5.2"],
-			["opencode", "claude-sonnet-4-5"],
-			["github-copilot", "claude-sonnet-4.6"],
+			["opencode", "claude-sonnet-4-6"],
 			["deepseek", "deepseek-flash"],
 			["openrouter", "anthropic/claude-opus-5"],
 			["openrouter", "moonshotai/kimi-k3"],
@@ -204,9 +201,9 @@ describe("builtin providers", () => {
 			);
 		}
 		for (const [provider, modelId] of unsupported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
-				"compat.supportsMidConvoSystemMessages",
-			);
+			const model = models.getModel(provider, modelId);
+			expect(model, `Missing built-in model ${provider}/${modelId}`).toBeDefined();
+			expect(model, `${provider}/${modelId}`).not.toHaveProperty("compat.supportsMidConvoSystemMessages");
 		}
 	});
 
@@ -232,8 +229,7 @@ describe("builtin providers", () => {
 			["deepseek", "deepseek-v4-pro"],
 			["opencode-go", "kimi-k3"],
 			["anthropic", "claude-opus-5"],
-			["github-copilot", "claude-opus-5"],
-			["anthropic", "claude-sonnet-4-5"],
+			["anthropic", "claude-sonnet-4-6"],
 		] as const) {
 			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
 				"compat.supportsInContextCompaction",
@@ -243,10 +239,7 @@ describe("builtin providers", () => {
 
 	it("routes proxied tool changes through verified transports only", () => {
 		const models = builtinModels();
-		for (const [provider, modelId] of [
-			["opencode", "gpt-5.6-terra"],
-			["github-copilot", "gpt-5.6-terra"],
-		] as const) {
+		for (const [provider, modelId] of [["opencode", "gpt-5.6-terra"]] as const) {
 			// Proxies pass `additional_tools` through to OpenAI but are not verified for tool search.
 			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).toMatchObject({
 				supportsAdditionalTools: true,
@@ -255,16 +248,14 @@ describe("builtin providers", () => {
 				"supportsToolSearch",
 			);
 		}
-		// Proxied Anthropic endpoints reject `tool_addition`/`tool_removal` blocks.
-		for (const provider of ["opencode", "github-copilot"] as const) {
-			expect(models.getModel(provider, "claude-opus-5")?.compat, provider).not.toHaveProperty(
-				"supportsMidConvoToolChanges",
-			);
-		}
+		// OpenCode rejects tool-change blocks.
+		expect(models.getModel("opencode", "claude-opus-5")?.compat, "opencode").not.toHaveProperty(
+			"supportsMidConvoToolChanges",
+		);
 		expect(models.getModel("anthropic", "claude-opus-5")?.compat).toMatchObject({
 			supportsMidConvoToolChanges: true,
 		});
-		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode but not Copilot.
+		// Moonshot and OpenCode support Kimi-style tool-bearing system messages.
 		for (const provider of ["moonshotai", "opencode", "opencode-go"] as const) {
 			expect(models.getModel(provider, "kimi-k3")?.compat, provider).toMatchObject({
 				supportsMidConvoToolAdditions: true,
@@ -277,7 +268,6 @@ describe("builtin providers", () => {
 				);
 			}
 		}
-		expect(models.getModel("github-copilot", "kimi-k3")?.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
 		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
 			"supportsMidConvoToolAdditions",
 		);
@@ -290,7 +280,7 @@ describe("builtin providers", () => {
 				input: 3,
 				output: 15,
 				cacheRead: 0.3,
-				cacheWrite: 0,
+				cacheWrite: 3,
 			});
 		}
 	});
@@ -298,7 +288,7 @@ describe("builtin providers", () => {
 	it("uses API-equivalent implied pricing for Kimi Coding subscription models", () => {
 		const models = builtinModels();
 		const expectedCosts = {
-			k3: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
+			k3: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3 },
 			"kimi-for-coding-highspeed": { input: 1.9, output: 8, cacheRead: 0.38, cacheWrite: 0 },
 		};
 

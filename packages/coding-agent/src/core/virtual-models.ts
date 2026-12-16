@@ -75,9 +75,8 @@ export interface ModelRoute<TState = unknown> {
 	model: Model<Api>;
 	thinkingLevel: ModelThinkingLevel;
 	/**
-	 * Request headers merged into the one request this route produced, e.g. credentials the
-	 * router obtained itself such as GitHub Copilot Auto's `Copilot-Session-Token`. They apply
-	 * to that request only; later requests follow their own routes.
+	 * Headers that apply to this request only, including credentials obtained by the router.
+	 * Later requests use headers from their own routes.
 	 */
 	headers?: ProviderHeaders;
 	/**

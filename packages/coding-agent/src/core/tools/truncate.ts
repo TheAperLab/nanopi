@@ -12,6 +12,22 @@ export const DEFAULT_MAX_LINES = 2000;
 export const DEFAULT_MAX_BYTES = 50 * 1024; // 50KB
 export const GREP_MAX_LINE_LENGTH = 500; // Max chars per grep match line
 
+/** The two limits a tool result is cut to; whichever is hit first wins. */
+export interface TruncationLimits {
+	/** Maximum number of lines kept. */
+	maxLines: number;
+	/** Maximum number of bytes kept. */
+	maxBytes: number;
+}
+
+/** Fill in the built-in limits for whatever the caller left out. */
+export function resolveTruncationLimits(limits?: Partial<TruncationLimits>): TruncationLimits {
+	return {
+		maxLines: limits?.maxLines ?? DEFAULT_MAX_LINES,
+		maxBytes: limits?.maxBytes ?? DEFAULT_MAX_BYTES,
+	};
+}
+
 export interface TruncationResult {
 	/** The truncated content */
 	content: string;
@@ -306,42 +322,4 @@ export function sliceTail(text: string, maxUnits: number): string {
 	return isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))
 		? text.slice(start + 1)
 		: text.slice(start);
-}
-
-export interface MiddleTruncationResult {
-	/** The start and end of the content with a `…N chars truncated…` marker between them. */
-	content: string;
-	truncated: boolean;
-	/** Characters left out. */
-	removedChars: number;
-	totalBytes: number;
-	totalLines: number;
-}
-
-/**
- * Keep the start and the end of `content`, half of `maxBytes` each, and replace the middle with a
- * `…N chars truncated…` marker, like Codex does for tool output. Cuts only at character boundaries.
- */
-export function truncateMiddle(content: string, maxBytes: number): MiddleTruncationResult {
-	const buf = Buffer.from(content, "utf-8");
-	const totalLines = splitLinesForCounting(content).length;
-	if (buf.length <= maxBytes) {
-		return { content, truncated: false, removedChars: 0, totalBytes: buf.length, totalLines };
-	}
-	// Continuation bytes (10xxxxxx) are not character starts.
-	const isBoundary = (index: number) => index >= buf.length || (buf[index] & 0xc0) !== 0x80;
-	let headEnd = Math.floor(maxBytes / 2);
-	while (headEnd > 0 && !isBoundary(headEnd)) headEnd--;
-	let tailStart = buf.length - (maxBytes - Math.floor(maxBytes / 2));
-	while (tailStart < buf.length && !isBoundary(tailStart)) tailStart++;
-	const head = buf.subarray(0, headEnd).toString("utf-8");
-	const tail = buf.subarray(tailStart).toString("utf-8");
-	const removedChars = Array.from(buf.subarray(headEnd, tailStart).toString("utf-8")).length;
-	return {
-		content: `${head}…${removedChars} chars truncated…${tail}`,
-		truncated: true,
-		removedChars,
-		totalBytes: buf.length,
-		totalLines,
-	};
 }

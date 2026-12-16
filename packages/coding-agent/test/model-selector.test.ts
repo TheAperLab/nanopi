@@ -60,6 +60,31 @@ describe("model selector", () => {
 		selector.dispose();
 	});
 
+	// #12676
+	it("continues the search term from /model <term> when typing", async () => {
+		harness = await createHarness({
+			models: [{ id: "alpha-1" }, { id: "alpha-2" }, { id: "beta-1" }],
+		});
+		const onSelect = vi.fn();
+		const selector = new ModelSelectorComponent(
+			createFakeTui(),
+			undefined,
+			harness.session.modelRuntime,
+			[],
+			onSelect,
+			() => {},
+			"alpha",
+		);
+
+		selector.handleInput("-");
+		selector.handleInput("2");
+		expect(selector.getSearchInput().getValue()).toBe("alpha-2");
+
+		selector.handleInput("\r");
+		expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "alpha-2" }));
+		selector.dispose();
+	});
+
 	it("uses the configured save binding", async () => {
 		setKeybindings(new KeybindingsManager({ "app.models.save": "ctrl+r" }));
 		harness = await createHarness();
@@ -138,6 +163,33 @@ describe("model selector", () => {
 			const rendered = stripAnsi(selector.render(120).join("\n"));
 			expect(rendered).toContain("Could not refresh 2 model catalogs (openai, anthropic); showing cached models.");
 		});
+	});
+
+	it("keeps the selected row while arrowing inside an unchanged search query", async () => {
+		harness = await createHarness({
+			models: [
+				{ id: "model-openai", name: "OpenAI", reasoning: true },
+				{ id: "model-anthropic", name: "Anthropic", reasoning: true },
+				{ id: "model-google", name: "Google", reasoning: true },
+			],
+		});
+		const selected = vi.fn();
+		const selector = new ModelSelectorComponent(
+			createFakeTui(),
+			harness.getModel("model-openai")!,
+			harness.session.modelRuntime,
+			[],
+			selected,
+			() => {},
+		);
+
+		for (const character of "o") selector.handleInput(character);
+		selector.handleInput("\x1b[B");
+		selector.handleInput("\x1b[D");
+		selector.handleInput("\r");
+
+		expect(selected).toHaveBeenCalledWith(harness.getModel("model-anthropic"));
+		selector.dispose();
 	});
 
 	it("moves the selection by a window on PageUp/PageDown", async () => {

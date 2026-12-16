@@ -1,6 +1,6 @@
 /**
  * Codecs for the message kinds this app writes itself: `bashExecution`,
- * `branchSummary`, and `compactionSummary`.
+ * `branchSummary`, `compactionSummary`, and `recalledContext`.
  *
  * They are built in because the app produces them: bash executions come from the shell
  * tool, the summaries from compaction and branch navigation. A module that adds its own
@@ -9,6 +9,7 @@
  */
 
 import type { AgentMessage } from "@nanopi/pi-agent-core";
+import { countTextTokens, countTokenFragments } from "@nanopi/pi-ai/utils/text";
 import {
 	type BashExecutionMessage,
 	BRANCH_SUMMARY_PREFIX,
@@ -18,11 +19,14 @@ import {
 	COMPACTION_SUMMARY_PREFIX,
 	COMPACTION_SUMMARY_SUFFIX,
 	type CompactionSummaryMessage,
+	RECALLED_CONTEXT_PREFIX,
+	RECALLED_CONTEXT_SUFFIX,
+	type RecalledContextMessage,
 } from "../messages.ts";
 import { renderBranchSummary, renderCompactionSummary } from "./builtin-renderers.ts";
 import type { MessageTypeCodec, MessageTypeCodecMap } from "./codec.ts";
 
-/** Chars-per-token convention shared by every estimate in this app. */
+/** Legacy chars/4 fallback for callers that already hold only a character count. */
 export function charsToTokens(chars: number): number {
 	return Math.ceil(chars / 4);
 }
@@ -40,7 +44,7 @@ const bashExecution: MessageTypeCodec<BashExecutionMessage> = {
 			},
 		];
 	},
-	estimateTokens: (message) => charsToTokens(message.command.length + message.output.length),
+	estimateTokens: (message) => countTokenFragments([message.command, message.output]),
 };
 
 const branchSummary: MessageTypeCodec<BranchSummaryMessage> = {
@@ -52,7 +56,7 @@ const branchSummary: MessageTypeCodec<BranchSummaryMessage> = {
 			timestamp: message.timestamp,
 		},
 	],
-	estimateTokens: (message) => charsToTokens(message.summary.length),
+	estimateTokens: (message) => countTextTokens(message.summary),
 	renderRun: renderBranchSummary,
 };
 
@@ -65,12 +69,24 @@ const compactionSummary: MessageTypeCodec<CompactionSummaryMessage> = {
 			timestamp: message.timestamp,
 		},
 	],
-	estimateTokens: (message) => charsToTokens(message.summary.length),
+	estimateTokens: (message) => countTextTokens(message.summary),
 	renderRun: renderCompactionSummary,
 };
 
+const recalledContext: MessageTypeCodec<RecalledContextMessage> = {
+	kind: "recalledContext",
+	toLlm: (message) => [
+		{
+			role: "user",
+			content: [{ type: "text", text: RECALLED_CONTEXT_PREFIX + message.content + RECALLED_CONTEXT_SUFFIX }],
+			timestamp: message.timestamp,
+		},
+	],
+	estimateTokens: (message) => countTextTokens(message.content),
+};
+
 export function createBuiltinMessageCodecs(): MessageTypeCodecMap {
-	const codecs = [bashExecution, branchSummary, compactionSummary] as MessageTypeCodec[];
+	const codecs = [bashExecution, branchSummary, compactionSummary, recalledContext] as MessageTypeCodec[];
 	return new Map(codecs.map((codec) => [codec.kind, codec]));
 }
 

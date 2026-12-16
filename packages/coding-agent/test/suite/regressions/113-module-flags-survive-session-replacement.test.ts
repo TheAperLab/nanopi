@@ -60,7 +60,7 @@ describe("regression #113: module flag values survive session replacement", () =
 		const { session } = await createAgentSessionFromServices({
 			services,
 			sessionManager: SessionManager.inMemory(tempDir),
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 		});
 
 		// A replaced session gets a fresh module runtime: drop the startup values.
@@ -76,7 +76,7 @@ describe("regression #113: module flag values survive session replacement", () =
 		const { session } = await createAgentSessionFromServices({
 			services,
 			sessionManager: SessionManager.inMemory(tempDir),
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 		});
 
 		await session.bindModules({});

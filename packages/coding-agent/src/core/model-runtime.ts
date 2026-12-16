@@ -1,4 +1,5 @@
 import { dirname, join } from "node:path";
+import type { PreparedRequestObserver } from "@nanopi/pi-agent-core";
 import {
 	type AnyModel,
 	type Api,
@@ -9,7 +10,6 @@ import {
 	type AuthCheck,
 	type AuthInteraction,
 	type AuthOperationOptions,
-	type AuthorizationUpdate,
 	type AuthResult,
 	type AuthType,
 	type ClassifierApi,
@@ -68,12 +68,12 @@ import {
 	classifierErrorResult,
 	imageErrorResult,
 } from "@nanopi/pi-ai/utils/model-operations";
+import { getProviderEnvValue } from "@nanopi/pi-ai/utils/provider-env";
 import { isProviderIncluded } from "../build-components.ts";
 import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
-import { type CopilotAutoState, copilotAutoVirtualModel } from "./copilot-auto.ts";
-import { withLiveCatalog, withProviderCatalog } from "./live-catalog-provider.ts";
+import { withLiveCatalog } from "./live-catalog-provider.ts";
 import { ModelConfig } from "./model-config.ts";
 import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.ts";
 import { mergeProviderAttributionHeaders } from "./provider-attribution.ts";
@@ -97,7 +97,6 @@ import {
 	isVirtualModel,
 	type ModelRoute,
 	type ModelRouteReason,
-	type ModelRouteRequest,
 	type VirtualModelDefinition,
 	withVirtualModels,
 } from "./virtual-models.ts";
@@ -114,6 +113,8 @@ interface ModelRuntimeSnapshot {
 	auth: ReadonlyMap<string, AuthCheck>;
 	/** Provider ids with a stored or runtime credential, including providers that are not registered. */
 	storedProviders: ReadonlySet<string>;
+	/** Stored credentials the availability pass tried but could not resolve (for example a failing `!command`). */
+	unresolvedStoredProviders: ReadonlySet<string>;
 }
 
 /** Availability check that a later request can still widen because it has not started. */
@@ -201,6 +202,7 @@ export class ModelRuntime implements Models {
 	private readonly extensionProviders = new Map<string, ProviderConfigInput>();
 	/** Virtual models by provider id, then model id. */
 	private readonly virtualModels = new Map<string, Map<string, RegisteredVirtualModel>>();
+	/** Physical models discovered at runtime from a virtual-model router's live pool. */
 	private readonly compositionErrors = new Map<string, string>();
 	/** models.json models this build cannot serve, reported as warnings instead of errors. */
 	private readonly skippedModels = createSkippedApiModels();
@@ -211,6 +213,7 @@ export class ModelRuntime implements Models {
 		available: [],
 		auth: new Map(),
 		storedProviders: new Set(),
+		unresolvedStoredProviders: new Set(),
 	};
 	/** Settles when the last requested availability pass finishes. Passes run one at a time. */
 	private availabilityTail: Promise<unknown> = Promise.resolve();
@@ -237,23 +240,7 @@ export class ModelRuntime implements Models {
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
 		this.models = createModels({ credentials, modelsStore });
-		this.registerBuiltinVirtualModels();
 		this.rebuildProviders();
-	}
-
-	/**
-	 * Seed virtual models nanopi ships itself. Runs before the first provider composition so
-	 * they are part of every catalog snapshot. Extension registrations with the same provider
-	 * and id replace them.
-	 */
-	private registerBuiltinVirtualModels(): void {
-		const definition = copilotAutoVirtualModel(this);
-		const models = this.virtualModels.get(definition.provider) ?? new Map<string, RegisteredVirtualModel>();
-		models.set(definition.id, {
-			model: createVirtualModel(definition),
-			route: (request) => definition.route(request as ModelRouteRequest<CopilotAutoState>),
-		});
-		this.virtualModels.set(definition.provider, models);
 	}
 
 	static async create(options: CreateModelRuntimeOptions = {}): Promise<ModelRuntime> {
@@ -274,11 +261,6 @@ export class ModelRuntime implements Models {
 			.builtinProviders()
 			.filter((provider) => isProviderIncluded(provider.id))
 			.map((provider) => {
-				// Qoder has no packaged catalog: the account's signed model list is the
-				// only source, so the provider's own refresh fills the overlay.
-				if (provider.id === "qoder" || provider.id === "qoder-cn") {
-					return withProviderCatalog(provider);
-				}
 				// OpenRouter narrows the catalog to the models, limits and prices of the user's key.
 				if (provider.id === "openrouter") {
 					return withPersonalizedCatalog(
@@ -436,6 +418,7 @@ export class ModelRuntime implements Models {
 			const auth = new Map(this.snapshot.auth);
 			const checkedAvailable = new Map<string, readonly Model<Api>[]>();
 			const errors = new Map<string, Error>();
+			const unresolvedStored = new Set(this.snapshot.unresolvedStoredProviders);
 			for (const result of results) {
 				if (result.error) {
 					errors.set(result.id, result.error);
@@ -448,6 +431,16 @@ export class ModelRuntime implements Models {
 			for (const id of auth.keys()) {
 				if (!this.models.getProvider(id)) auth.delete(id);
 			}
+			const storedIds = new Set(credentials.map((entry) => entry.providerId));
+			for (const result of results) {
+				if (result.error) continue;
+				if (!storedIds.has(result.id)) continue;
+				if (result.check && auth.has(result.id)) unresolvedStored.delete(result.id);
+				else if (!result.check) unresolvedStored.add(result.id);
+			}
+			for (const id of unresolvedStored) {
+				if (!storedIds.has(id) || auth.has(id)) unresolvedStored.delete(id);
+			}
 			const previousAvailable = Map.groupBy(this.snapshot.available, (model) => model.provider);
 			this.snapshot = {
 				available: this.models
@@ -456,7 +449,8 @@ export class ModelRuntime implements Models {
 						auth.has(id) ? (checkedAvailable.get(id) ?? previousAvailable.get(id) ?? []) : [],
 					),
 				auth,
-				storedProviders: new Set(credentials.map((entry) => entry.providerId)),
+				storedProviders: storedIds,
+				unresolvedStoredProviders: unresolvedStored,
 			};
 			this.availabilityError =
 				errors.size > 0 ? [...errors.values()].map((error) => error.message).join("\n") : undefined;
@@ -475,6 +469,11 @@ export class ModelRuntime implements Models {
 
 	getProvider(providerId: string): Provider | undefined {
 		return this.models.getProvider(providerId);
+	}
+
+	/** Provider ids declared in models.json, i.e. user-defined endpoints and models. */
+	getConfigProviderIds(): readonly string[] {
+		return this.config.getProviderIds();
 	}
 
 	getModels(providerId?: string): readonly Model<Api>[] {
@@ -608,14 +607,6 @@ export class ModelRuntime implements Models {
 		return this.snapshot.auth.has(providerId);
 	}
 
-	storeAuthorizationUpdate(
-		providerId: string,
-		update: AuthorizationUpdate,
-		options?: AuthOperationOptions,
-	): Promise<void> {
-		return this.models.storeAuthorizationUpdate(providerId, update, options);
-	}
-
 	getAuth(providerId: string, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	getAuth(model: AnyModel, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	async getAuth(
@@ -708,25 +699,22 @@ export class ModelRuntime implements Models {
 		return this.credentials.list(options);
 	}
 
-	/**
-	 * The stored credential as-is, without resolving or refreshing it. `getAuth`
-	 * rotates an expired OAuth token, which retires the stored refresh token; a
-	 * path that only reads an account fact (the Qoder check-in) must not pay
-	 * that, and must still work while the token is due for renewal.
-	 */
-	readCredential(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
-		return this.credentials.read(providerId, options);
-	}
-
 	getProviderAuthStatus(providerId: string): AuthStatus {
 		if (this.credentials.hasRuntimeApiKey(providerId)) return { configured: true, source: "runtime" };
+
+		const check = this.snapshot.auth.get(providerId);
+		// A stored `!command` can resolve to nothing. The availability pass records that as a
+		// stored credential with no auth check; report it separately from a credential that worked
+		// so /login can tell the user to re-enter it instead of claiming it is configured.
+		if (this.snapshot.unresolvedStoredProviders.has(providerId)) {
+			return { configured: false, source: "stored", unresolved: true };
+		}
 		if (this.snapshot.storedProviders.has(providerId)) return { configured: true, source: "stored" };
 		const configured = configuredRequestAuthStatus(
 			this.config.getProvider(providerId),
 			this.extensionProviders.get(providerId),
 		);
 		if (configured) return configured;
-		const check = this.snapshot.auth.get(providerId);
 		return check ? { configured: true, source: "environment", label: check.source } : { configured: false };
 	}
 
@@ -741,7 +729,6 @@ export class ModelRuntime implements Models {
 		model: TModel;
 		options: Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
 	}> {
-		const runtime = this;
 		const provider = this.models.getProvider(model.provider);
 		if (!provider) throw new ModelsError("provider", `Unknown provider: ${model.provider}`);
 		const resolution = await this.getAuth(model, {
@@ -770,7 +757,6 @@ export class ModelRuntime implements Models {
 				? { ...(resolution.env ?? {}), ...(providerOptions.env ?? {}) }
 				: undefined;
 		const requestModel: TModel = resolution.auth.baseUrl ? { ...model, baseUrl: resolution.auth.baseUrl } : model;
-		const onAuthorizationUpdate = providerOptions.onAuthorizationUpdate;
 		return {
 			provider,
 			model: requestModel,
@@ -779,15 +765,6 @@ export class ModelRuntime implements Models {
 				apiKey: providerOptions.apiKey ?? resolution.auth.apiKey,
 				headers,
 				env,
-				// A provider may renew its own credential mid-response (Qoder's device token
-				// expires under a signed request). Persist the rotation so the next request
-				// starts from it, then let the caller's hook see it too.
-				async onAuthorizationUpdate(update) {
-					await runtime.models.storeAuthorizationUpdate(model.provider, update, {
-						signal: providerOptions.signal,
-					});
-					await onAuthorizationUpdate?.(update);
-				},
 			} as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>,
 		};
 	}
@@ -816,7 +793,12 @@ export class ModelRuntime implements Models {
 		return this.stream(model, context, options).result();
 	}
 
-	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): AssistantMessageEventStream {
+	streamSimple(
+		model: Model<Api>,
+		context: Context,
+		options?: ModelsSimpleStreamOptions,
+		onRequestPrepared?: PreparedRequestObserver,
+	): AssistantMessageEventStream {
 		const transcript = normalizeContext(context);
 		if (isVirtualModel(model)) {
 			// Requests outside the agent loop are routed here. Callers sized them before routing, so
@@ -834,12 +816,29 @@ export class ModelRuntime implements Models {
 				// resolves its own, so they are not sent to the wrong vendor.
 				const { apiKey, headers, env, ...rest } = options ?? {};
 				const auth = route.model.provider === model.provider ? { apiKey, headers, env } : {};
-				return this.streamSimple(route.model, context, { ...rest, ...auth, maxTokens, reasoning });
+				return this.streamSimple(
+					route.model,
+					context,
+					{ ...rest, ...auth, maxTokens, reasoning },
+					onRequestPrepared,
+				);
 			});
 		}
 		return lazyStream(model, async () => {
 			assertChatModel(model);
 			const prepared = await this.prepareRequest(model, options);
+			if (onRequestPrepared) {
+				const { env, cacheRetention, sessionId, reasoning, thinkingBudgets, toolChoice } = prepared.options;
+				// Only the effective cache policy crosses the observation boundary, not credential env or headers.
+				onRequestPrepared(prepared.model, transcript, {
+					cacheRetention:
+						cacheRetention ?? (getProviderEnvValue("NANOPI_CACHE_RETENTION", env) === "long" ? "long" : "short"),
+					sessionId,
+					reasoning,
+					thinkingBudgets,
+					toolChoice,
+				});
+			}
 			return prepared.provider.streamSimple(prepared.model, transcript, prepared.options as SimpleStreamOptions);
 		});
 	}
@@ -1038,8 +1037,7 @@ export class ModelRuntime implements Models {
 	unregisterProvider(providerId: string): void {
 		// A built-in provider leaves the catalog for this process. Recomposing it from
 		// `builtins` alone was not enough: `refresh()` rebuilds every registered provider,
-		// and the build's own selection decided which of those survive. That is how a
-		// logged-out Qoder provider came back able to answer `hasProvider`.
+		// and the build's own selection decides which of those survive.
 		this.builtins.delete(providerId);
 		this.extensionProviders.delete(providerId);
 		this.nativeExtensionProviders.delete(providerId);
@@ -1149,7 +1147,7 @@ export class ModelRuntime implements Models {
 
 	/** A catalog chat model that is not virtual. */
 	getPhysicalModel(providerId: string, modelId: string): Model<Api> | undefined {
-		const model = this.models.getModel(providerId, modelId);
+		const model = this.getModel(providerId, modelId);
 		return model && !isVirtualModel(model) ? model : undefined;
 	}
 }

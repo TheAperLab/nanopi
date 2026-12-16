@@ -70,6 +70,7 @@ import type { CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type {
+	AppendCustomEntryOptions,
 	BranchSummaryEntry,
 	CompactionEntry,
 	ContextEditEntry,
@@ -140,8 +141,17 @@ export interface ModuleWidgetDraw {
 	options: ModuleWidgetOptions | undefined;
 }
 
-/** Raw terminal input listener for extensions. */
-export type TerminalInputHandler = (data: string) => { consume?: boolean; data?: string } | undefined;
+/**
+ * Raw terminal input listener for extensions.
+ *
+ * `isEditorFocused` is false while a dialog or overlay owns the keyboard. A
+ * raw listener that claims a navigation key must check it before acting: the
+ * editor can be empty behind a dialog whose selection needs the same key.
+ */
+export type TerminalInputHandler = (
+	data: string,
+	context: { isEditorFocused(): boolean },
+) => { consume?: boolean; data?: string } | undefined;
 
 /** Working indicator configuration for the interactive streaming loader. */
 export interface WorkingIndicatorOptions {
@@ -172,7 +182,11 @@ export interface ModuleUIContext {
 	/** Show a notification to the user. */
 	notify(message: string, type?: "info" | "warning" | "error"): void;
 
-	/** Listen to raw terminal input (interactive mode only). Returns an unsubscribe function. */
+	/**
+	 * Listen to raw terminal input (interactive mode only). Returns an unsubscribe function.
+	 * The handler receives a context with `isEditorFocused()` so navigation shortcuts
+	 * do not fire while a dialog or overlay owns the keyboard.
+	 */
 	onTerminalInput(handler: TerminalInputHandler): () => void;
 
 	/** Set status text in the footer/status bar. Pass undefined to clear. */
@@ -393,6 +407,8 @@ export interface ModuleWidgetChannelContext<T extends ModuleWidgetChannelContent
 	update(content: T | undefined, options?: ModuleWidgetChannelUpdateOptions): void;
 	/** Register a transform for this ui context. Returns an unsubscribe function. */
 	transform(transform: ModuleWidgetChannelTransform<T>): () => void;
+	/** Watch the latest content without drawing it. Replays the current value on subscribe. */
+	subscribe(listener: (content: T | undefined) => void): () => void;
 }
 
 // ============================================================================
@@ -730,7 +746,7 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 
 	/**
 	 * JSON Schema of `structuredContent` in successful results. Tools that declare it should always
-	 * set `structuredContent`; codemode scripts then receive it instead of the text content.
+	 * set `structuredContent`; programmatic callers then receive it instead of the text content.
 	 */
 	outputSchema?: TSchema;
 
@@ -884,6 +900,18 @@ export interface SessionBeforeCompactEvent {
 	type: "session_before_compact";
 	preparation: CompactionPreparation;
 	branchEntries: SessionEntry[];
+	/**
+	 * The summary the earlier handlers of this event left behind, so the last handler can
+	 * rewrite what actually gets written. Handlers run in module load order and the first
+	 * one that returns a `compaction` replaces everything after it, which used to leave the
+	 * final handler unable to see the summary it was post-processing.
+	 *
+	 * Undefined means no handler produced one yet: the default summary generator runs after
+	 * the event, and its text is not available here.
+	 */
+	replacedSummary?: string;
+	/** Result from the default summarizer on the rewrite pass, including its actual cut point. */
+	replacedCompaction?: Readonly<CompactionResult>;
 	customInstructions?: string;
 	/** What triggered the compaction: manual /compact, the context threshold, or context overflow recovery */
 	reason: "manual" | "threshold" | "overflow";
@@ -1006,11 +1034,20 @@ export interface BeforeAgentStartContinueEvent extends BeforeAgentStartEventBase
 	messageType: "continue";
 }
 
+/**
+ * A run that asks the provider again without replaying a response: `/retry` after auto-retry
+ * exhausted its budget, where the failed response stays out of the model projection.
+ */
+export interface BeforeAgentStartRetryEvent extends BeforeAgentStartEventBase {
+	messageType: "retry";
+}
+
 /** Fired before a run starts from a user message, an idle custom message with `triggerTurn`, or a replay. */
 export type BeforeAgentStartEvent =
 	| BeforeAgentStartUserEvent
 	| BeforeAgentStartCustomEvent
-	| BeforeAgentStartContinueEvent;
+	| BeforeAgentStartContinueEvent
+	| BeforeAgentStartRetryEvent;
 
 /** Fired when an agent loop starts */
 export interface AgentStartEvent {
@@ -1135,7 +1172,7 @@ export interface ToolExecutionStartEvent {
 	toolCallId: string;
 	toolName: string;
 	args: any;
-	/** Set when another tool (for example a codemode script) made this call. */
+	/** Set when another tool made this call. */
 	parentToolCallId?: string;
 }
 
@@ -1146,7 +1183,7 @@ export interface ToolExecutionUpdateEvent {
 	toolName: string;
 	args: any;
 	partialResult: any;
-	/** Set when another tool (for example a codemode script) made this call. */
+	/** Set when another tool made this call. */
 	parentToolCallId?: string;
 }
 
@@ -1159,7 +1196,7 @@ export interface ToolExecutionEndEvent {
 	isError: boolean;
 	/** Milliseconds `execute()` took, measured with a monotonic clock; absent when the tool did not run. */
 	durationMs?: number;
-	/** Set when another tool (for example a codemode script) made this call. */
+	/** Set when another tool made this call. */
 	parentToolCallId?: string;
 }
 
@@ -1219,7 +1256,7 @@ interface ToolCallEventBase {
 	 * in the parent result's `nestedCalls` record.
 	 */
 	toolCallId: string;
-	/** Set when another tool (for example a codemode script) issued this call. */
+	/** Set when another tool issued this call. */
 	parentToolCallId?: string;
 }
 
@@ -1289,7 +1326,7 @@ interface ToolResultEventBase {
 	type: "tool_result";
 	/** The call's id; `<parent id>/<n>` for nested calls, see `ToolCallEvent`. */
 	toolCallId: string;
-	/** Set when another tool (for example a codemode script) issued this call. */
+	/** Set when another tool issued this call. */
 	parentToolCallId?: string;
 	input: Record<string, unknown>;
 	content: (TextContent | ImageContent)[];
@@ -1495,7 +1532,12 @@ export interface SessionBeforeForkResult {
 
 export interface SessionBeforeCompactResult {
 	cancel?: boolean;
-	compaction?: CompactionResult;
+	/**
+	 * The summary to write. Fields the handler leaves out inherit the summary it replaced
+	 * (`replacedSummary` on the event), so a handler that only rewrites the text does not
+	 * have to restate the cut point, the token count, or the usage.
+	 */
+	compaction?: Partial<CompactionResult>;
 }
 
 export interface SessionBeforeTreeResult {
@@ -1715,6 +1757,8 @@ export type AssistantMessageRenderer = (message: AssistantMessage, context: Assi
 /** Where the working indicator draws its one line. */
 export type WorkingIndicatorPlacement = "editorFrame" | "statusRow" | "none";
 
+export type WorkingIndicatorKind = "working" | "retry" | "compaction" | "branchSummary";
+
 export interface WorkingIndicatorState {
 	/** Milliseconds since the turn started. */
 	readonly elapsedMs: number;
@@ -1726,6 +1770,8 @@ export interface WorkingIndicatorState {
 	readonly placement: WorkingIndicatorPlacement;
 	/** Renderable columns, or 0 when unknown. */
 	readonly columns: number;
+	/** Which status row is drawing; extensions can serve several with one renderer. */
+	readonly kind: WorkingIndicatorKind;
 }
 
 /**
@@ -1996,11 +2042,13 @@ export interface ModuleRenderingSurface extends ModuleEvents {
 	registerAssistantMessageRenderer(renderer: AssistantMessageRenderer): void;
 
 	/**
-	 * Draw the working indicator line — the animated row shown while a turn
-	 * streams. The last registered renderer wins; returning undefined for a frame
-	 * keeps the host text, and `{ hidden: true }` suppresses the row.
+	 * Draw a status-indicator row — the working line while a turn streams, or
+	 * the retry/compaction row while those settle. A renderer receives `kind`
+	 * in its state and can serve several rows with one registration. The last
+	 * renderer that accepts a kind wins; returning undefined for a frame keeps
+	 * the host text, and `{ hidden: true }` suppresses the row.
 	 */
-	registerWorkingIndicator(renderer: WorkingIndicatorRenderer): void;
+	registerWorkingIndicator(renderer: WorkingIndicatorRenderer, kinds?: readonly WorkingIndicatorKind[]): void;
 
 	/**
 	 * Draw one message kind in the interactive transcript. This is `registerMessageType`
@@ -2062,7 +2110,7 @@ export interface ModuleActionsSurface extends ModuleEvents {
 	): void;
 
 	/** Append a custom entry to the session for state persistence (not sent to LLM). */
-	appendEntry<T = unknown>(customType: string, data?: T): void;
+	appendEntry: AppendEntryHandler;
 }
 
 /** Session reads: name, current tools, settings, commands, and the module list. */
@@ -2093,8 +2141,7 @@ export interface ModuleSessionSurface extends ModuleEvents {
 	getSettings(): Settings;
 
 	/**
-	 * Set the active tools by name. Unknown and `hidden` tools are ignored. Tools with `codemode` or
-	 * `deferred` exposure stay callable from codemode scripts whether active or not.
+	 * Set the active tools by name. Unknown and `hidden` tools are ignored.
 	 */
 	setActiveTools(toolNames: string[]): void;
 
@@ -2438,7 +2485,11 @@ export type SendUserMessageHandler = (
 	options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 ) => void;
 
-export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
+export type AppendEntryHandler = <T = unknown>(
+	customType: string,
+	data?: T,
+	options?: AppendCustomEntryOptions,
+) => void;
 
 export type SetSessionNameHandler = (name: string) => void;
 
@@ -2452,8 +2503,11 @@ export type SetActiveBashOperationsHandler = (id: string | undefined) => void;
 
 export type GetActiveBashOperationsHandler = () => string | undefined;
 
-/** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
-export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters" | "promptGuidelines"> & {
+/** Tool info with name, description, parameter and output schemas, prompt guidelines, and source metadata. */
+export type ToolInfo = Pick<
+	ToolDefinition,
+	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines"
+> & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;
 	annotations?: ToolAnnotations;
@@ -2623,7 +2677,7 @@ export interface RegisteredModule {
 	removedSettingsItems?: Set<string>;
 	/** Widget keys the module recorded with `redrawWidget()`, dropped when it unloads. */
 	widgetKeys?: Set<string>;
-	workingIndicatorRenderer?: WorkingIndicatorRenderer;
+	workingIndicatorRenderers?: Map<WorkingIndicatorKind, WorkingIndicatorRenderer>;
 	/**
 	 * The file this module was loaded from, when it came from disk. A hot reload
 	 * matches records by path, so an in-memory module has no record and is never

@@ -84,7 +84,10 @@ function tokenizeInlineLatex(source: string): LatexToken | undefined {
 
 	if (closingIndex < 0) {
 		const pendingSource = source.slice(opening.length);
-		if (opening.startsWith("\\") || looksLikePendingDollarMath(pendingSource)) {
+		// A closed dollar formula cannot span lines, and "$" before a digit is usually currency:
+		// neither can be a formula still streaming, so leave the rest of the paragraph to Markdown (#12389).
+		const validPendingDollar = opening !== "$" || (!/^\d/.test(pendingSource) && !pendingSource.includes("\n"));
+		if (validPendingDollar && (opening.startsWith("\\") || looksLikePendingDollarMath(pendingSource))) {
 			return { type: "latex", raw: source, text: pendingSource, pending: true };
 		}
 		return undefined;
@@ -99,15 +102,27 @@ function tokenizeInlineLatex(source: string): LatexToken | undefined {
 	return { type: "latex", raw, text };
 }
 
-const HTML_COMMENT_REGEX = /<!--[\s\S]*?-->/g;
-
 /**
  * Drop HTML comments from a raw `html` token. An unterminated `<!--` keeps its
  * text: a streamed comment loses its tail first, and hiding the half that did
  * arrive would blank a line that has real content after the marker.
+ *
+ * Index-based rather than `/<!--[\s\S]*?-->/g`: for each `<!--` start the lazy
+ * body scans to the end of the token looking for `-->`, so a token full of
+ * unclosed openers is quadratic in its length (32k openers took ~1.5 s).
  */
-function stripHtmlComments(raw: string): string {
-	return raw.replace(HTML_COMMENT_REGEX, "");
+export function stripHtmlComments(raw: string): string {
+	let out = "";
+	let cursor = 0;
+	for (;;) {
+		const open = raw.indexOf("<!--", cursor);
+		if (open < 0) break;
+		const close = raw.indexOf("-->", open + 4);
+		if (close < 0) break;
+		out += raw.slice(cursor, open);
+		cursor = close + 3;
+	}
+	return cursor === 0 ? raw : out + raw.slice(cursor);
 }
 
 const TABLE_DELIMITER_ROW_REGEX = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
@@ -704,6 +719,11 @@ export class Markdown implements Component {
 		return this.defaultStylePrefix;
 	}
 
+	/** Style plain block text with the enclosing context (e.g. a blockquote's), else the default text style. */
+	private applyBlockTextStyle(text: string, styleContext?: InlineStyleContext): string {
+		return styleContext ? styleContext.applyText(text) : this.applyDefaultStyle(text);
+	}
+
 	private getStylePrefix(styleFn: (text: string) => string): string {
 		const sentinel = "\u0000";
 		const styled = styleFn(sentinel);
@@ -776,7 +796,7 @@ export class Markdown implements Component {
 						? (renderLatex(latexToken.text, { display: true }) ?? latexToken.raw.trim())
 						: latexToken.raw.trim();
 				for (const line of rendered.split("\n")) {
-					lines.push(this.applyDefaultStyle(line));
+					lines.push(this.applyBlockTextStyle(line, styleContext));
 				}
 				if (nextTokenType && nextTokenType !== "space") {
 					lines.push("");
@@ -882,7 +902,7 @@ export class Markdown implements Component {
 				// notice that hides install instructions in one should not show them.
 				if ("raw" in token && typeof token.raw === "string") {
 					const visible = stripHtmlComments(token.raw).trim();
-					if (visible) lines.push(this.applyDefaultStyle(visible));
+					if (visible) lines.push(this.applyBlockTextStyle(visible, styleContext));
 				}
 				break;
 			}
@@ -1044,7 +1064,7 @@ export class Markdown implements Component {
 					: "- ";
 			const taskMarker = item.task ? `[${item.checked ? "x" : " "}] ` : "";
 			const marker = bullet + taskMarker;
-			const firstPrefix = indent + this.theme.listBullet(marker);
+			const firstPrefix = indent + this.theme.listBullet(marker) + (styleContext?.stylePrefix ?? "");
 			const continuationPrefix = indent + " ".repeat(visibleWidth(marker));
 			const itemWidth = Math.max(1, width - visibleWidth(firstPrefix));
 			let renderedAnyLine = false;

@@ -29,6 +29,7 @@ import {
 	validateAuthCommandArgs,
 } from "./cli/auth-command.ts";
 import { runAuthLogin } from "./cli/auth-login.ts";
+import { runCloudCommand } from "./cli/cloud-command.ts";
 import { resolveCredentialForPrint } from "./cli/credential-print.ts";
 import { processFileArguments } from "./cli/file-processor.ts";
 import { buildInitialMessage } from "./cli/initial-message.ts";
@@ -40,9 +41,10 @@ import {
 	printMcpCommandHelp,
 	runMcpCommand,
 } from "./cli/mcp-command.ts";
+import { MCP_ONLY_SYSTEM_PROMPT } from "./cli/mcp-only-prompt.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { selectSession } from "./cli/session-picker.ts";
-import { shouldRunFirstTimeSetup, showFirstTimeSetup, showStartupSelector } from "./cli/startup-ui.ts";
+import { showStartupSelector } from "./cli/startup-ui.ts";
 import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir } from "./config.ts";
 import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
 import {
@@ -82,9 +84,17 @@ import { assertValidSessionId, SessionManager } from "./core/session-manager.ts"
 import { collectSettingsDiagnostics, deduplicateDiagnostics } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
+import { hasTrustRequiringProjectResources, isMcpModuleConfigured, ProjectTrustStore } from "./core/trust-manager.ts";
 import { runMigrations, showDeprecationWarnings } from "./migrations.ts";
-import { DEFAULT_WEBUI_PORT, InteractiveMode, runPrintMode, runRpcMode, runWebuiMode } from "./modes/index.ts";
+import {
+	DEFAULT_WEBUI_PORT,
+	InteractiveMode,
+	parseTokenTtl,
+	parseWebuiPort,
+	runPrintMode,
+	runRpcMode,
+	runWebuiMode,
+} from "./modes/index.ts";
 import { initTheme } from "./modes/interactive/theme/theme.ts";
 import { enabledModules } from "./modules/index.ts";
 import { isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
@@ -230,6 +240,18 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 			throw new AuthCommandError(parsed.diagnostics.map((diagnostic) => diagnostic.message).join("\n"));
 		}
 		if (command.kind === "login") {
+			if (command.cloud) {
+				if (!isBuildComponentEnabled("cloud")) {
+					throw new AuthCommandError(
+						'Cloud sign-in is not included in this build (buildconfig.json component "cloud" is disabled).',
+					);
+				}
+				const { provider } = validateAuthCommandArgs(parsed, command.kind);
+				if (provider !== "openai") throw new AuthCommandError("Cloud sign-in requires --provider openai.");
+				if (parsed.offline || isTruthyEnvFlag(process.env.NANOPI_OFFLINE))
+					throw new AuthCommandError("Cloud sign-in requires network access.");
+				parsed.provider = "openai-codex";
+			}
 			// Sign-in waits for a human: no timeout, and the credential store is the one
 			// the TUI writes, so the session started afterwards already sees the login.
 			const signal = new AbortController().signal;
@@ -287,12 +309,7 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 		process.stdout.write(`${output}\n`);
 		process.exitCode = result.status === "ready" ? 0 : result.status === "not_ready" ? 1 : 2;
 	} catch (error) {
-		const message =
-			error instanceof AuthCommandError
-				? error instanceof Error
-					? error.message
-					: String(error)
-				: "Failed to resolve credential";
+		const message = error instanceof AuthCommandError ? error.message : "Failed to resolve credential";
 		console.error(chalk.red(`Error: ${message}`));
 		process.exitCode = command.kind === "check" ? 2 : 1;
 	}
@@ -729,6 +746,18 @@ function parseModulesFlag(args: readonly string[]): Set<string> | undefined {
 }
 
 export async function main(args: string[], options?: MainOptions) {
+	if (args[0] === "cloud") {
+		if (!isBuildComponentEnabled("cloud")) {
+			console.error(
+				chalk.red(
+					'Error: the cloud chat is not included in this build (buildconfig.json component "cloud" is disabled)',
+				),
+			);
+			process.exit(1);
+		}
+		await runCloudCommand(args.slice(1), isTruthyEnvFlag(process.env.NANOPI_OFFLINE));
+		return;
+	}
 	resetTimings();
 	const requestedModules = parseModulesFlag(args);
 	// A flavor can leave out built-in modules; `--modules` narrows that set, it
@@ -759,6 +788,7 @@ export async function main(args: string[], options?: MainOptions) {
 	// WebUI subcommand: `nanopi webui [-p <port>]` serves the browser UI.
 	let webuiRequested = false;
 	let webuiPort = DEFAULT_WEBUI_PORT;
+	let webuiTokenTtlMs: number | undefined;
 	if (args[0] === "webui") {
 		if (!isBuildComponentEnabled("webui")) {
 			console.error(
@@ -775,9 +805,12 @@ export async function main(args: string[], options?: MainOptions) {
 			if (arg === "--help" || arg === "-h") {
 				console.log(`Start the nanopi browser UI on a loopback port.`);
 				console.log(``);
-				console.log(`Usage: ${APP_NAME} webui [-p <port>]`);
+				console.log(`Usage: ${APP_NAME} webui [-p <port>] [--token-ttl <duration>]`);
 				console.log(``);
-				console.log(`  -p, --port <port>   Port to listen on (default ${DEFAULT_WEBUI_PORT})`);
+				console.log(
+					`  -p, --port <port>   Port to listen on, 0 for an OS-assigned port (default ${DEFAULT_WEBUI_PORT})`,
+				);
+				console.log(`  --token-ttl <dur>   Expire the launch URL token after 30s/5m/2h/1d (default: never)`);
 				process.exit(0);
 			}
 			let portValue: string | undefined;
@@ -787,12 +820,26 @@ export async function main(args: string[], options?: MainOptions) {
 				portValue = arg.slice("--port=".length);
 			} else if (arg.startsWith("-p=")) {
 				portValue = arg.slice("-p=".length);
+			} else if (arg === "--token-ttl") {
+				const ttlValue = args[++i];
+				webuiTokenTtlMs = parseTokenTtl(ttlValue);
+				if (webuiTokenTtlMs === undefined) {
+					console.error(chalk.red(`Invalid webui token TTL: ${ttlValue}`));
+					process.exit(1);
+				}
+			} else if (arg.startsWith("--token-ttl=")) {
+				const ttlValue = arg.slice("--token-ttl=".length);
+				webuiTokenTtlMs = parseTokenTtl(ttlValue);
+				if (webuiTokenTtlMs === undefined) {
+					console.error(chalk.red(`Invalid webui token TTL: ${ttlValue}`));
+					process.exit(1);
+				}
 			} else {
 				rest.push(arg);
 			}
 			if (portValue !== undefined) {
-				const port = Number.parseInt(portValue, 10);
-				if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+				const port = parseWebuiPort(portValue);
+				if (port === undefined) {
 					console.error(chalk.red(`Invalid webui port: ${portValue}`));
 					process.exit(1);
 				}
@@ -866,13 +913,6 @@ export async function main(args: string[], options?: MainOptions) {
 	const startupSettingsManager = SettingsManager.create(cwd, agentDir);
 	const startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager);
 
-	// Experimental first-time setup: analytics opt-in.
-	// Runs before any runtime services are created so the chosen settings apply everywhere.
-	if (appMode === "interactive" && !parsed.help && parsed.listModels === undefined && shouldRunFirstTimeSetup()) {
-		await showFirstTimeSetup(startupSettingsManager);
-		time("firstTimeSetup");
-	}
-
 	// Decide the final runtime cwd before creating cwd-bound runtime services.
 	// --session and --resume may select a session from another project, so project-local
 	// settings, resources, provider registrations, and models must be resolved only after
@@ -913,12 +953,13 @@ export async function main(args: string[], options?: MainOptions) {
 
 	const trustStore = new ProjectTrustStore(agentDir);
 	const sessionCwd = sessionManager.getCwd();
+	const mcpEnabledAtStartup = isMcpModuleConfigured({ modules }, startupSettingsManager.getGlobalSettings());
 	// Only an explicit saved rejection can suppress implicit trust on reload; an auto-trusted
 	// session looks exactly like a never-decided one to the trust store.
 	const savedReloadTrustDecision = trustStore.get(sessionCwd);
 	const autoTrustOnReloadCwd =
 		parsed.projectTrustOverride === undefined &&
-		!hasTrustRequiringProjectResources(sessionCwd) &&
+		!hasTrustRequiringProjectResources(sessionCwd, agentDir, mcpEnabledAtStartup) &&
 		savedReloadTrustDecision !== false
 			? sessionCwd
 			: undefined;
@@ -937,7 +978,9 @@ export async function main(args: string[], options?: MainOptions) {
 		const isInitialRuntime = sessionStartEvent === undefined;
 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
 		const cachedProjectTrust = projectTrustByCwd.get(cwd);
-		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
+		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+		const mcpEnabled = isMcpModuleConfigured({ modules }, runtimeSettingsManager.getGlobalSettings());
+		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd, agentDir, mcpEnabled);
 		const shouldResolveProjectTrust =
 			parsed.projectTrustOverride === undefined && cachedProjectTrust === undefined && hasTrustRequiringResources;
 		const projectTrusted = shouldResolveProjectTrust
@@ -945,7 +988,7 @@ export async function main(args: string[], options?: MainOptions) {
 			: (cachedProjectTrust ??
 				parsed.projectTrustOverride ??
 				(!hasTrustRequiringResources || trustStore.get(cwd) === true));
-		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+		runtimeSettingsManager.setProjectTrusted(projectTrusted);
 		// The flags are an override on top of settings.json, so `--hot` turns the
 		// watcher on for this run only and `--no-hot` turns it off the same way.
 		if (parsed.hot !== undefined || parsed.noHot !== undefined) {
@@ -962,7 +1005,9 @@ export async function main(args: string[], options?: MainOptions) {
 						resolveProjectTrust: async ({ modulesResult }) => {
 							const trusted = await resolveProjectTrusted({
 								cwd,
+								agentDir,
 								trustStore,
+								mcpEnabled,
 								trustOverride: parsed.projectTrustOverride,
 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
 								modulesResult,
@@ -988,7 +1033,7 @@ export async function main(args: string[], options?: MainOptions) {
 				noSkills: parsed.noSkills,
 				noPromptTemplates: parsed.noPromptTemplates,
 				noContextFiles: parsed.noContextFiles,
-				systemPrompt: parsed.systemPrompt,
+				systemPrompt: parsed.mcpOnlyPrompt ? MCP_ONLY_SYSTEM_PROMPT : parsed.systemPrompt,
 				appendSystemPrompt: parsed.appendSystemPrompt,
 				preset: parsed.preset,
 			},
@@ -1081,7 +1126,7 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 
 	if (parsed.listModels !== undefined) {
-		reportDiagnostics(startupSettingsDiagnostics);
+		reportDiagnostics([...startupSettingsDiagnostics, ...runtime.diagnostics]);
 		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
 		await listModels(modelRuntime, searchPattern, {
 			refresh: parsed.listModelsRefresh,
@@ -1150,7 +1195,11 @@ export async function main(args: string[], options?: MainOptions) {
 		await runRpcMode(runtime);
 	} else if (appMode === "webui") {
 		printTimings();
-		await runWebuiMode(runtime, { port: webuiPort });
+		await runWebuiMode(runtime, {
+			port: webuiPort,
+			projectTrustOverride: parsed.projectTrustOverride,
+			...(webuiTokenTtlMs !== undefined ? { tokenTtlMs: webuiTokenTtlMs } : {}),
+		});
 	} else if (appMode === "interactive") {
 		const interactiveMode = new InteractiveMode(runtime, {
 			migratedProviders,

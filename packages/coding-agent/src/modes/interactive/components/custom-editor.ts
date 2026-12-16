@@ -1,5 +1,6 @@
 import {
 	Editor,
+	type EditorComponent,
 	type EditorOptions,
 	type EditorTheme,
 	type TUI,
@@ -8,12 +9,42 @@ import {
 	visibleWidth,
 } from "@nanopi/pi-tui";
 import type { AppKeybinding, KeybindingsManager } from "../../../core/keybindings.ts";
+import type { SettingsManager } from "../../../core/settings-manager.ts";
+import { getEditorTheme, theme } from "../theme/theme.ts";
 import type { StatusIndicator } from "./status-indicator.ts";
 
 export type CustomEditorOptions = EditorOptions & {
 	/** Render working, compaction, summarization, and retry status in the editor's top border. */
 	embedWorkingStatus?: boolean;
 };
+
+const colorPrompt = {
+	standard: (text: string) => theme.fg("modeMinimal", text),
+	shell: (text: string) => theme.fg("modeYolo", text),
+	plan: (text: string) => theme.fg("bashMode", text),
+};
+
+export function updateComposerPrompt(editor: EditorComponent, shell: boolean, plan: boolean): void {
+	editor.setPrompt?.("> ", colorPrompt[shell ? "shell" : plan ? "plan" : "standard"]);
+	editor.setShellMode?.(shell);
+}
+
+export function createInteractiveComposer(
+	tui: TUI,
+	keybindings: KeybindingsManager,
+	settings: Pick<SettingsManager, "getEditorPaddingX" | "getAutocompleteMaxVisible">,
+): CustomEditor {
+	return new CustomEditor(tui, getEditorTheme(), keybindings, {
+		paddingX: settings.getEditorPaddingX(),
+		autocompleteMaxVisible: settings.getAutocompleteMaxVisible(),
+		autocompleteDirection: "above",
+		embedWorkingStatus: true,
+		style: "composer",
+		prompt: "> ",
+		promptColor: colorPrompt.standard,
+		placeholder: "Type anything...",
+	});
+}
 
 /**
  * Custom editor that handles app-level keybindings for coding-agent.
@@ -63,17 +94,20 @@ export class CustomEditor extends Editor {
 		const overflowLabel = hiddenAbove + hiddenBelow > 0 ? `↑ ${hiddenAbove} · ↓ ${hiddenBelow}` : undefined;
 
 		if (this.composerStyle) {
+			// A registered row draws its own leading dot at column 0, the same
+			// column the tool rows use. The default Loader row keeps its margin.
+			const ownedColumn = this.workingStatusIndicator.hasRowRenderer() ? "" : " ";
 			const overflowWidth = overflowLabel ? visibleWidth(overflowLabel) : 0;
 			if (overflowLabel && overflowWidth + statusWidth + 3 <= width) {
 				return (
-					" " +
+					ownedColumn +
 					status +
-					" ".repeat(width - 2 - statusWidth - overflowWidth) +
+					" ".repeat(width - ownedColumn.length - statusWidth - overflowWidth - 1) +
 					this.borderColor(overflowLabel) +
 					" "
 				);
 			}
-			return ` ${status} `.padEnd(width);
+			return `${ownedColumn}${status} `.padEnd(width);
 		}
 
 		const borderedOverflowLabel = overflowLabel ? ` ${overflowLabel} ` : undefined;
@@ -202,9 +236,27 @@ export class CustomEditor extends Editor {
 			return;
 		}
 
+		// Follow-up submit (Alt+Enter) applies the selected autocomplete suggestion just like Enter does.
+		const followUpHandler = this.actionHandlers.get("app.message.followUp");
+		if (followUpHandler && this.keybindings.matches(data, "app.message.followUp")) {
+			if (this.confirmAutocomplete() === "applied") {
+				return;
+			}
+			if (this.acceptGhostSuggestion() !== null) {
+				this.onChange?.(this.getText());
+			}
+			followUpHandler();
+			return;
+		}
+
 		// Check all other app actions
 		for (const [action, handler] of this.actionHandlers) {
-			if (action !== "app.interrupt" && action !== "app.exit" && this.keybindings.matches(data, action)) {
+			if (
+				action !== "app.interrupt" &&
+				action !== "app.exit" &&
+				action !== "app.message.followUp" &&
+				this.keybindings.matches(data, action)
+			) {
 				handler();
 				return;
 			}

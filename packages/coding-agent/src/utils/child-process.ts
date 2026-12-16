@@ -11,7 +11,7 @@ import {
 	type StdioPipe,
 } from "node:child_process";
 import type { Readable } from "node:stream";
-import crossSpawn from "cross-spawn";
+import { spawn as crossSpawn, spawnSync as crossSpawnSync } from "cross-spawn";
 
 const EXIT_STDIO_GRACE_MS = 100;
 
@@ -25,14 +25,41 @@ export function spawnProcess(command: string, args: string[], options: SpawnOpti
 	return process.platform === "win32" ? crossSpawn(command, args, options) : nodeSpawn(command, args, options);
 }
 
+/**
+ * Session-scoped environment variables that must not reach a child process.
+ *
+ * `NANOPI_IDE_ENDPOINT` is a capability: the loopback URL's token is what the
+ * editor shell answers `GET /ide/context` for, so any process that inherits it
+ * can read the user's open files — and only the child the shell started was
+ * meant to have it. The `NANOPI_SESSION_*` / `NANOPI_MODEL` family is the same
+ * leak at a smaller scale: an inherited value makes a nested nanopi (a subagent,
+ * a `bash` command that starts one) look like a continuation of its parent.
+ *
+ * The list lives here, not in each spawn site, so a new session variable is
+ * dropped everywhere at once instead of only where someone remembered.
+ */
+const SESSION_ENV_VARS = [
+	"NANOPI_IDE_ENDPOINT",
+	"NANOPI_SESSION_ID",
+	"NANOPI_SESSION_FILE",
+	"NANOPI_PROVIDER",
+	"NANOPI_MODEL",
+	"NANOPI_REASONING_LEVEL",
+];
+
+/** The inherited environment with this session's own variables removed. */
+export function withoutSessionEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	const env = { ...source };
+	for (const name of SESSION_ENV_VARS) delete env[name];
+	return env;
+}
+
 export function spawnProcessSync(
 	command: string,
 	args: string[],
 	options: SpawnSyncOptionsWithStringEncoding,
 ): SpawnSyncReturns<string> {
-	return process.platform === "win32"
-		? crossSpawn.sync(command, args, options)
-		: nodeSpawnSync(command, args, options);
+	return process.platform === "win32" ? crossSpawnSync(command, args, options) : nodeSpawnSync(command, args, options);
 }
 
 /**

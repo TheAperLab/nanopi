@@ -108,7 +108,9 @@ async function* createEarlyEofEvents(): AsyncIterable<ResponseStreamEvent> {
 	} as ResponseStreamEvent;
 }
 
-async function* createCompletedEvents(): AsyncIterable<ResponseStreamEvent> {
+async function* createCompletedEvents(
+	inputDetails: { cached_tokens?: number | null; cache_write_tokens?: number | null } | undefined,
+): AsyncIterable<ResponseStreamEvent> {
 	yield {
 		type: "response.completed",
 		sequence_number: 0,
@@ -119,7 +121,7 @@ async function* createCompletedEvents(): AsyncIterable<ResponseStreamEvent> {
 				input_tokens: 20,
 				output_tokens: 7,
 				total_tokens: 27,
-				input_tokens_details: { cached_tokens: 2, cache_write_tokens: 3 },
+				input_tokens_details: inputDetails,
 			},
 		},
 	} as unknown as ResponseStreamEvent;
@@ -329,6 +331,8 @@ describe("OpenAI Responses terminal event handling", () => {
 		expect(lastEvent?.type).toBe("error");
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toBe("OpenAI Responses stream ended before a terminal response event");
+		expect(result.usage.cacheReported).toBeUndefined();
+		expect(result.usage.cacheUnknown).toBeUndefined();
 	});
 
 	it.each([
@@ -374,24 +378,38 @@ describe("OpenAI Responses terminal event handling", () => {
 		expect(output.stopReason).toBe("length");
 	});
 
-	it("finalizes completed terminal events as stop", async () => {
-		const model = createModel();
-		const output = createOutput(model);
-		const stream = new AssistantMessageEventStream();
+	it.each([
+		["reads and writes", { cached_tokens: 2, cache_write_tokens: 3 }, 15, 2, 3, true, 0],
+		["no input details", undefined, 20, 0, 0, false, 20],
+		["null counters", { cached_tokens: null, cache_write_tokens: null }, 20, 0, 0, false, 20],
+		["explicit zero reads", { cached_tokens: 0 }, 20, 0, 0, true, 0],
+		["only writes", { cache_write_tokens: 3 }, 17, 0, 3, true, 17],
+		["only explicit zero writes", { cached_tokens: null, cache_write_tokens: 0 }, 20, 0, 0, true, 20],
+		["counts exceeding the input", { cached_tokens: 19, cache_write_tokens: 3 }, 0, 19, 3, true, 0],
+	] as const)(
+		"finalizes completed usage with %s",
+		async (_case, details, input, cacheRead, cacheWrite, cacheReported, cacheUnknown) => {
+			const model = { ...createModel(), cost: { input: 3, output: 6, cacheRead: 1, cacheWrite: 4 } };
+			const output = createOutput(model);
+			const stream = new AssistantMessageEventStream();
 
-		await processResponsesStream(createCompletedEvents(), output, stream, model);
+			await processResponsesStream(createCompletedEvents(details), output, stream, model);
 
-		expect(output.responseId).toBe("resp_completed");
-		expect(output.stopReason).toBe("stop");
-		expect(output.rawStopReason).toBe("completed");
-		expect(output.usage).toMatchObject({
-			input: 15,
-			output: 7,
-			cacheRead: 2,
-			cacheWrite: 3,
-			totalTokens: 27,
-		});
-	});
+			expect(output.responseId).toBe("resp_completed");
+			expect(output.stopReason).toBe("stop");
+			expect(output.rawStopReason).toBe("completed");
+			expect(output.usage).toMatchObject({
+				input,
+				output: 7,
+				cacheRead,
+				cacheWrite,
+				cacheReported,
+				cacheUnknown,
+				totalTokens: 27,
+			});
+			expect(output.usage.cost.total).toBeCloseTo((3 * input + 6 * 7 + cacheRead + 4 * cacheWrite) / 1_000_000, 12);
+		},
+	);
 
 	it("finalizes incomplete terminal events as length stops", async () => {
 		const model = createModel();
@@ -408,6 +426,8 @@ describe("OpenAI Responses terminal event handling", () => {
 			output: 12,
 			cacheRead: 5,
 			cacheWrite: 0,
+			cacheReported: true,
+			cacheUnknown: 0,
 			totalTokens: 42,
 		});
 	});

@@ -1,0 +1,96 @@
+import type { DevinModelQuota, Model, Provider } from "@nanopi/pi-ai";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { listModels } from "../src/cli/list-models.ts";
+import { AuthStorage } from "../src/core/auth-storage.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
+
+function devinModel(quota?: DevinModelQuota): Model<"devin-connect"> & { quota?: DevinModelQuota } {
+	return {
+		id: "swe-2",
+		name: "SWE-2",
+		api: "devin-connect",
+		provider: "devin",
+		baseUrl: "https://server.codeium.com/exa.api_server_pb.ApiServerService/GetChatMessage",
+		reasoning: true,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200000,
+		maxTokens: 64000,
+		...(quota ? { quota } : {}),
+	};
+}
+
+function devinProvider(model: Model<"devin-connect"> & { quota?: DevinModelQuota }): Provider {
+	const unused = () => {
+		throw new Error("unused");
+	};
+	return {
+		id: "devin",
+		name: "Devin",
+		auth: {
+			oauth: {
+				name: "Devin",
+				login: async () => {
+					throw new Error("not used");
+				},
+				refresh: async () => {
+					throw new Error("not used");
+				},
+				toAuth: async () => ({ apiKey: "devin-session-token$x.y.z" }),
+			},
+		},
+		getModels: () => [model],
+		stream: unused,
+		streamSimple: unused,
+	};
+}
+
+afterEach(() => {
+	vi.restoreAllMocks();
+});
+
+// Regression for shinytale/agent/nanopi#996: --list-models shows account-entitled models with quota.
+describe("list-models quota column", () => {
+	it("prints plan and per-model credit rate for a Devin model", async () => {
+		const credential = {
+			type: "oauth" as const,
+			access: "devin-session-token$x.y.z",
+			refresh: "",
+			expires: Number.MAX_SAFE_INTEGER,
+		};
+		const credentials = AuthStorage.inMemory({ devin: credential });
+		const runtime = await ModelRuntime.create({ credentials, refreshOnCreate: false });
+		runtime.registerNativeProvider(devinProvider(devinModel({ plan: "pro", creditRate: 6 })));
+		await runtime.refreshAvailability();
+		const lines: string[] = [];
+		vi.spyOn(console, "log").mockImplementation((...args) => lines.push(args.join(" ")));
+
+		await listModels(runtime, undefined, { signal: new AbortController().signal });
+
+		const header = lines.find((line) => line.startsWith("provider"));
+		const row = lines.find((line) => line.includes("swe-2") && !line.startsWith("provider"));
+		expect(header).toContain("quota");
+		expect(row).toContain("pro");
+		expect(row).toContain("6 credits");
+	});
+
+	it("shows a dash when the provider reports no quota", async () => {
+		const credential = {
+			type: "oauth" as const,
+			access: "devin-session-token$x.y.z",
+			refresh: "",
+			expires: Number.MAX_SAFE_INTEGER,
+		};
+		const credentials = AuthStorage.inMemory({ devin: credential });
+		const runtime = await ModelRuntime.create({ credentials, refreshOnCreate: false });
+		runtime.registerNativeProvider(devinProvider(devinModel()));
+		await runtime.refreshAvailability();
+		const lines: string[] = [];
+		vi.spyOn(console, "log").mockImplementation((...args) => lines.push(args.join(" ")));
+
+		await listModels(runtime, undefined, { signal: new AbortController().signal });
+
+		const row = lines.find((line) => line.includes("swe-2") && !line.startsWith("provider"));
+		expect(row?.trim().endsWith("-")).toBe(true);
+	});
+});

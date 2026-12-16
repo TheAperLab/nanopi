@@ -7,6 +7,12 @@
 		"export-html": {
 			"description": "HTML export templates and vendored assets (dist/core/export-html). Also the print source of a PDF: the README tells users to open the exported HTML in a browser and print it"
 		},
+		"cloud": {
+			"description": "The `nanopi cloud` subcommand: GitHub Copilot and OpenAI cloud chat sessions, their relay and gRPC clients, and the GitHub credential readers they share with editor inline completion. Dropping it leaves no `nanopi cloud` command and takes the cloud chat code out of the bundle"
+		},
+		"inline-completion": {
+			"description": "Editor inline completion behind the webui's `POST /completions` route (`src/inline-completion/`): GitHub Copilot fill-in-the-middle, the DeepSeek FIM and Kiro/CodeWhisperer adapters, and the prompt and suggestion trimming. Dropping it answers the route with a not-included-in-this-build error instead of an empty suggestion and takes its code out of the bundle"
+		},
 		"export-markdown": {
 			"description": "Session export to Markdown (the /export command, --export-format md, and the RPC export_session command). Dropping it leaves the HTML export, which renders in the browser from the template's own data payload"
 		},
@@ -70,14 +76,20 @@
 		"module/extra": {
 			"description": "Run-mode, permission, and webui bridge module (packages/extra, @nanopi/pi-extra); a flavor that drops it aliases the module to an inert stub"
 		},
+		"module/batch": {
+			"description": "Hidden execute_many tool: batches callable tools into one model round trip"
+		},
+		"module/tool-search": {
+			"description": "Harness-level tool_search: find and activate deferred tools"
+		},
 		"module/builtin-commands": {
 			"description": "Built-in slash commands (/compact, /context, /status, /init)"
 		},
-		"module/codex-compaction": {
-			"description": "Codex-style compaction and its post-compaction warning"
+		"module/compaction": {
+			"description": "Codex-style compaction, its post-compaction warning, and the single recall_context tool for [rN], Key Facts cNrN, and replaced-region E<n> refs"
 		},
-		"module/qoder-checkin": {
-			"description": "Qoder daily check-in on session start (claims the campaign credits for every logged-in Qoder account)"
+		"module/context-ledger": {
+			"description": "Durable session instruction ledger and recall_context observability"
 		},
 		"module/ask-lite": {
 			"description": "ask_user_question tool and its dialog"
@@ -94,11 +106,17 @@
 		"module/pi-fake-opencode": {
 			"description": "opencode-compatible provider fingerprint"
 		},
+		"module/pi-image": {
+			"description": "Image generation tool (generate_image) backed by the session's image model"
+		},
 		"module/pi-lsp-mini": {
 			"description": "LSP tools"
 		},
 		"module/pi-memory": {
 			"description": "Memory distillation: /remember, extracted in the background"
+		},
+		"module/quota-guard": {
+			"description": "Footer quota hint and low-quota run gate"
 		},
 		"module/pi-rewind": {
 			"description": "Session rewind command"
@@ -112,20 +130,26 @@
 		"module/pi-subagent-mini": {
 			"description": "subagent tool and child sessions"
 		},
+		"module/pi-git-tools": {
+			"description": "read-only git tools without a GitHub dependency"
+		},
 		"module/pi-ui": {
 			"description": "UI enhancements module"
 		},
 		"module/todo-lite": {
 			"description": "todo tool and its rendering"
 		},
+		"module/tool-result-store": {
+			"description": "recall_tool_result: paged recall of truncated tool output"
+		},
 		"module/websearch": {
-			"description": "web_search and read_page tools with the keyless engine chain"
+			"description": "web tool with search and page fetch"
 		},
 		"sidecar/tui-native": {
-			"description": "TUI native prebuilds builtin in single-file builds (all platforms embedded; the matching one installs to the agent bin directory, otherwise downloaded on demand). `full` leaves this off: the four prebuilds are the worst-compressing payload in the bundle (4.19 MiB raw, 0.90 MiB packed) and the download path is the same one an embedded-but-missing platform already takes"
+			"description": "TUI native prebuilds embedded in single-file builds (all platforms embedded; the matching one installs to the agent bin directory at startup, no network needed)"
 		},
 		"sidecar/photon-wasm": {
-			"description": "photon wasm builtin in single-file builds (installed to the agent bin directory, otherwise downloaded on demand). `full` leaves this off for the same reason as `sidecar/tui-native`: the download fallback is the original design, and the wasm is only needed once an image or the clipboard is touched"
+			"description": "photon wasm embedded in single-file builds (installed to the agent bin directory at startup, no network needed)"
 		},
 		"oauth/anthropic": {
 			"description": "Anthropic OAuth login flow"
@@ -133,8 +157,11 @@
 		"oauth/antigravity": {
 			"description": "Google Antigravity OAuth login flow"
 		},
-		"oauth/github-copilot": {
-			"description": "GitHub Copilot OAuth login flow"
+		"oauth/deepseek": {
+			"description": "DeepSeek account browser OAuth login with a loopback callback"
+		},
+		"oauth/devin": {
+			"description": "Devin browser OAuth login with a loopback callback"
 		},
 		"oauth/kimi-coding": {
 			"description": "Kimi Coding OAuth login flow"
@@ -154,9 +181,6 @@
 		"oauth/openrouter": {
 			"description": "OpenRouter OAuth login flow"
 		},
-		"oauth/qoder-oauth": {
-			"description": "Qoder OAuth login flow (qoder.com and qoder.com.cn)"
-		},
 		"oauth/xai": {
 			"description": "xAI OAuth login flow"
 		}
@@ -170,67 +194,83 @@
 				"extraInlineExtension"
 			]
 		},
+		"batch": {
+			"source": "packages/coding-agent/src/modules/batch/index.ts"
+		},
+		"tool-search": {
+			"source": "packages/coding-agent/src/modules/tool-search/index.ts"
+		},
 		"builtin-commands": {
 			"source": "packages/coding-agent/src/modules/builtin-commands/index.ts"
 		},
-		"codex-compaction": {
-			"source": "packages/coding-agent/src/modules/codex-compaction/index.ts"
+		"compaction": {
+			"source": "packages/coding-agent/src/core/compaction/index.ts"
 		},
-		"qoder-checkin": {
-			"source": "packages/coding-agent/src/modules/qoder/index.ts"
+		"context-ledger": {
+			"source": "packages/coding-agent/src/modules/context-ledger/index.ts"
 		},
 		"ask-lite": {
-			"source": "packages/coding-agent/src/extras/ask-lite/index.ts"
+			"source": "packages/coding-agent/src/modules/ask-lite/index.ts"
 		},
 		"mcp-lite": {
-			"source": "packages/coding-agent/src/extras/mcp-lite/src/index.ts"
+			"source": "packages/coding-agent/src/modules/mcp-lite/src/index.ts"
 		},
 		"pi-btw": {
-			"source": "packages/coding-agent/src/extras/pi-btw/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-btw/src/index.ts"
 		},
 		"pi-fake-codex": {
-			"source": "packages/coding-agent/src/extras/pi-fake-codex/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-fake-codex/src/index.ts"
 		},
 		"pi-fake-opencode": {
-			"source": "packages/coding-agent/src/extras/pi-fake-opencode/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-fake-opencode/src/index.ts"
+		},
+		"pi-image": {
+			"source": "packages/coding-agent/src/modules/pi-image/src/index.ts"
 		},
 		"pi-lsp-mini": {
-			"source": "packages/coding-agent/src/extras/pi-lsp-mini/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-lsp-mini/src/index.ts"
 		},
 		"pi-memory": {
-			"source": "packages/coding-agent/src/extras/pi-memory/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-memory/src/index.ts"
+		},
+		"quota-guard": {
+			"source": "packages/coding-agent/src/modules/quota-guard/index.ts"
 		},
 		"pi-rewind": {
-			"source": "packages/coding-agent/src/extras/pi-rewind/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-rewind/src/index.ts"
 		},
 		"pi-simplify": {
-			"source": "packages/coding-agent/src/extras/pi-simplify/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-simplify/src/index.ts"
 		},
 		"pi-smart-flow": {
-			"source": "packages/coding-agent/src/extras/pi-smart-flow/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-smart-flow/src/index.ts"
 		},
 		"pi-subagent-mini": {
-			"source": "packages/coding-agent/src/extras/pi-subagent-mini/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-subagent-mini/src/index.ts"
+		},
+		"pi-git-tools": {
+			"source": "packages/coding-agent/src/modules/pi-git-tools/src/index.ts"
 		},
 		"pi-ui": {
-			"source": "packages/coding-agent/src/extras/pi-ui/src/index.ts"
+			"source": "packages/coding-agent/src/modules/pi-ui/src/index.ts"
 		},
 		"todo-lite": {
-			"source": "packages/coding-agent/src/extras/todo-lite/index.ts"
+			"source": "packages/coding-agent/src/modules/todo-lite/index.ts"
+		},
+		"tool-result-store": {
+			"source": "packages/coding-agent/src/modules/tool-result-store/index.ts"
 		},
 		"websearch": {
-			"source": "packages/coding-agent/src/extras/websearch/src/index.ts"
+			"source": "packages/coding-agent/src/modules/websearch/src/index.ts"
 		}
 	},
 	"flavors": {
 		"full": {
-			"description": "Everything included except the embedded native sidecars, which download on demand; the only flavor the npm packages are published from",
+			"description": "Everything included, with the TUI native prebuilds and photon wasm embedded in the single-file bundle; the only flavor the npm packages are published from",
 			"components": {
 				"*": true,
 				"providers": "presets",
 				"apis": "all",
-				"sidecar/tui-native": false,
-				"sidecar/photon-wasm": false,
 				"grammars": "curated"
 			}
 		},
@@ -244,21 +284,27 @@
 				"module/pi-btw": false,
 				"module/pi-fake-codex": false,
 				"module/pi-fake-opencode": false,
+				"module/pi-image": false,
 				"module/pi-lsp-mini": false,
 				"module/pi-memory": false,
+				"module/quota-guard": false,
 				"module/pi-rewind": false,
 				"module/pi-simplify": false,
 				"module/pi-smart-flow": false,
 				"module/pi-subagent-mini": false,
+				"module/pi-git-tools": false,
 				"module/pi-ui": false,
 				"module/todo-lite": false,
+				"module/tool-result-store": false,
 				"module/websearch": false,
 				"syntax-highlight": true,
 				"providers": "core",
 				"apis": "endpoint",
 				"jiti-modules": true,
 				"export-html": true,
-				"export-markdown": true
+				"export-markdown": true,
+				"cloud": false,
+				"inline-completion": false
 			}
 		},
 		"minimal": {
@@ -271,14 +317,18 @@
 				"module/pi-btw": false,
 				"module/pi-fake-codex": false,
 				"module/pi-fake-opencode": false,
+				"module/pi-image": false,
 				"module/pi-lsp-mini": false,
 				"module/pi-memory": false,
+				"module/quota-guard": false,
 				"module/pi-rewind": false,
 				"module/pi-simplify": false,
 				"module/pi-smart-flow": false,
 				"module/pi-subagent-mini": false,
+				"module/pi-git-tools": false,
 				"module/pi-ui": false,
 				"module/todo-lite": false,
+				"module/tool-result-store": false,
 				"module/websearch": false,
 				"toolset": "bash",
 				"providers": "none",
@@ -289,7 +339,9 @@
 				"embedded-code": false,
 				"jiti-modules": false,
 				"export-html": false,
-				"export-markdown": false
+				"export-markdown": false,
+				"cloud": false,
+				"inline-completion": false
 			}
 		}
 	},
@@ -316,17 +368,17 @@
 			]
 		},
 		"endpoint": {
-			"description": "Every endpoint implementation except the cloud-vendor ones: the AWS Bedrock APIs (bedrock-converse-stream, bedrock-mantle-*) and the two shapes nothing in a trimmed build registers (cloudflare-workers-ai-system-one, openai-decisions) are dropped. A build on this set carries no AWS SDK and no `@aws/bedrock-token-generator` client, so `models.json` cannot name a bedrock api: an entry that does is skipped at load time (packages/coding-agent/src/core/provider-composer.ts). Measured on the base artifact: 870 KiB, 428 KiB of it the Bedrock implementations and the rest a second copy of @smithy that only the AWS variant of the openai client pulls",
+			"description": "General endpoint implementations: the AWS Bedrock APIs (bedrock-converse-stream, bedrock-mantle-*) and API shapes a trimmed build doesn't register (devin-connect, cloudflare-workers-ai-system-one, openai-decisions) are dropped. A build on this set carries no AWS SDK and no `@aws/bedrock-token-generator` client, so `models.json` cannot name a bedrock api: an entry that does is skipped at load time (packages/coding-agent/src/core/provider-composer.ts). Measured on the base artifact: 870 KiB, 428 KiB of it the Bedrock implementations and the rest a second copy of @smithy that only the AWS variant of the openai client pulls",
 			"apis": [
 				"anthropic-messages",
 				"azure-openai-responses",
 				"google-generative-ai",
 				"google-vertex",
 				"nanopi-messages",
+				"openai-codex-images",
 				"openai-codex-responses",
 				"openai-completions",
 				"openrouter-images",
-				"qoder",
 				"typesafe-system-one",
 				"antigravity"
 			]
@@ -347,29 +399,29 @@
 	},
 	"providerSets": {
 		"all": {
-			"description": "Every built-in provider catalog in packages/ai. A curated list, not everything models.dev lists: a catalog is kept when someone can plausibly type its key on purpose — the assistants people reach for first (openai, anthropic, google, glm/z.ai, kimi, qwen, xai, meta, deepseek, moonshot), the subscription plans (github-copilot, openrouter, vercel-ai-gateway, the token plans), and the hosts a large account brings (amazon-bedrock, azure, google-vertex). A host that resizes someone else's catalog into its own list does not qualify: `ollama-cloud` is `ollama-cloud-token-plan`'s models (same 25 ids, same `https://ollama.com/v1` endpoint) under a per-token key, so the shipped catalog is the subscription entry point and the pay-as-you-go one is a `models.json` entry. A regional mirror of a catalog the generator emits under one key does not qualify either: `moonshotai-cn` is `moonshotai` behind a China base URL (same 6 ids, `https://api.moonshot.cn/v1`), so a second shard would ship the same entries twice and its users override that one base URL in `models.json`. The rest of models.dev — the aggregators nobody has heard of, the hosts that resize a catalog of someone else's models, and the vendors with one or two models — is a `models.json` entry away and ships no data. `full` and `presets` ship this set; the model generator writes the concrete list back here, so a build never ships a provider the catalog does not have",
+			"description": "Every built-in provider catalog in packages/ai. A curated list, not everything models.dev lists: a catalog is kept when someone can plausibly type its key on purpose — the assistants people reach for first (openai, anthropic, google, glm/z.ai, kimi, qwen, xai, meta, deepseek, moonshot), the subscription plans (openrouter, vercel-ai-gateway, the token plans), and the hosts a large account brings (amazon-bedrock, azure, google-vertex). A host that resizes someone else's catalog into its own list does not qualify: `ollama-cloud` is `ollama-cloud-token-plan`'s models (same 25 ids, same `https://ollama.com/v1` endpoint) under a per-token key, so the shipped catalog is the subscription entry point and the pay-as-you-go one is a `models.json` entry. A regional mirror of a catalog the generator emits under one key does not qualify either: `moonshotai-cn` is `moonshotai` behind a China base URL (same 6 ids, `https://api.moonshot.cn/v1`), so a second shard would ship the same entries twice and its users override that one base URL in `models.json`. The rest of models.dev — the aggregators nobody has heard of, the hosts that resize a catalog of someone else's models, and the vendors with one or two models — is a `models.json` entry away and ships no data. `full` and `presets` ship this set; the model generator writes the concrete list back here, so a build never ships a provider the catalog does not have",
 			"providers": [
 				"amazon-bedrock",
 				"anthropic",
 				"antigravity",
 				"azure",
+				"devin",
 				"deepseek",
 				"fireworks",
-				"github-copilot",
 				"google",
 				"google-vertex",
 				"groq",
 				"huggingface",
 				"kimi-coding",
 				"meta",
+				"minimax",
+				"minimax-cn",
 				"moonshotai",
 				"openai",
 				"openai-codex",
 				"opencode",
 				"opencode-go",
 				"openrouter",
-				"qoder",
-				"qoder-cn",
 				"qwen-token-plan",
 				"qwen-token-plan-cn",
 				"qwen-token-plan-individual",
@@ -417,15 +469,17 @@
 				"anthropic",
 				"antigravity",
 				"azure",
+				"devin",
 				"deepseek",
 				"fireworks",
-				"github-copilot",
 				"google",
 				"google-vertex",
 				"groq",
 				"huggingface",
 				"kimi-coding",
 				"meta",
+				"minimax",
+				"minimax-cn",
 				"moonshotai",
 				"ollama-cloud-token-plan",
 				"openai",
@@ -433,8 +487,6 @@
 				"opencode",
 				"opencode-go",
 				"openrouter",
-				"qoder",
-				"qoder-cn",
 				"qwen-token-plan",
 				"qwen-token-plan-cn",
 				"qwen-token-plan-individual",

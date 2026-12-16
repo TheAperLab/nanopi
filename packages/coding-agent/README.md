@@ -16,31 +16,11 @@ Use nanopi [interactively](docs/usage.md), automate it in [print or JSON mode](d
 
 ## Getting started
 
-Install the command-line interface with npm. The package lives in the GitHub
-Packages registry, which GitHub only serves to authenticated clients, so name the
-registry and a token that carries `read:packages` first:
-
-```bash
-# ~/.npmrc
-@nekosekaimoe:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
-```
-
-```bash
-npm install -g --ignore-scripts @nekosekaimoe/nanopi
-```
-
-`GITHUB_TOKEN` is any token in the environment with `read:packages`; the scope
-line only redirects `@nekosekaimoe` packages, every other npm package keeps
-installing from npmjs.
-
-nanopi requires Node.js 24 or newer. The macOS, Linux, and Windows installers can install it if needed, and the `install.js` one-liner needs no registry token at all:
+With Node.js 24 or newer, install the CLI with `install.js`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/NekoSekaiMoe/nanopi/main/install.js | node
 ```
-
-nanopi does not require dependency lifecycle scripts for a normal npm installation.
 
 On macOS and Linux, Nix users can install the latest release with `nix profile add github:NekoSekaiMoe/nanopi/stable`. See the [quickstart](docs/quickstart.md#1-install-nanopi) for updating and pinning releases.
 
@@ -94,6 +74,8 @@ See the [SDK documentation](docs/sdk.md), the [modules guide](docs/modules.md), 
 Need a PDF? Export HTML, open the file in a browser, and print it. The print stylesheet expands everything the page keeps behind a click (tool output, thinking, compaction), so the PDF is the whole transcript rather than the collapsed preview. There is no built-in PDF writer: a PDF engine plus fonts would cost every build more than the export is worth.
 
 A `minimal` build carries neither format and drops `/export`; `base` carries Markdown and HTML.
+
+Two features ride only in `full`: the cloud chat (`nanopi cloud`, `auth login --provider openai --cloud`) and the editor inline completion the webui serves at `POST /completions`. `base` and `minimal` drop the `cloud` and `inline-completion` build components and answer "not included in this build".
 
 ## Share your OSS coding agent sessions
 

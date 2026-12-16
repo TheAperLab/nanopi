@@ -2,7 +2,7 @@ import type { Model } from "@nanopi/pi-ai";
 import { describe, expect, it } from "vitest";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "../src/modes/webui/model-list.ts";
 
-function model(provider: string, id: string): Model<"openai-completions"> {
+function model(provider: string, id: string, type?: "chat"): Model<"openai-completions"> {
 	return {
 		id,
 		name: id,
@@ -14,6 +14,7 @@ function model(provider: string, id: string): Model<"openai-completions"> {
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: 1000,
 		maxTokens: 100,
+		...(type ? { type } : {}),
 	};
 }
 
@@ -68,6 +69,19 @@ describe("mergeModelLists", () => {
 		const models: Model<any>[] = [model("anthropic", "claude-sonnet-4")];
 		mergeModelLists(models, [model("anthropic", "claude-sonnet-4"), undefined]);
 		expect(models).toHaveLength(1);
+	});
+
+	// Regression for #929: generated chat models carry `type: "chat"`. Treating
+	// that field as "not a chat model" dropped every subscription provider from
+	// the webui picker, leaving only untyped virtual models such as Copilot Auto.
+	it("keeps generated chat models that carry an explicit type", () => {
+		const models: Model<any>[] = [];
+		mergeModelLists(models, [
+			model("openai-codex", "gpt-6.1-sol", "chat"),
+			model("github-copilot", "gpt-6.1-sol", "chat"),
+			model("openai-codex", "gpt-6.1-sol", "chat"),
+		]);
+		expect(models.map((entry) => entry.provider)).toEqual(["openai-codex", "github-copilot"]);
 	});
 });
 

@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - plugins/vsc
   - packages/coding-agent/examples/extensions/with-deps
   - packages/coding-agent/examples/extensions/custom-provider-anthropic
   - packages/coding-agent/examples/extensions/custom-provider-gitlab-duo
@@ -14,26 +15,26 @@ linkWorkspacePackages: true
 # 它同时决定了 lockfile 的表示方式。packages/ai 把 zod 声明成 optional peer，
 # 开启时 pnpm 会把 zod 装进 importer 的 dependencies 段供 peer 解析，于是
 # lock 里 packages/ai 多出 zod@4.6.7、@anthropic-ai/sdk 与 openai 的 zod 从
-# 3.25.76 提到 4.6.7（68c5d7527 清 zod advisory 的实际来源）。关掉它这些行会
+# 3.25.76 提到 4.6.7。关掉它这些行会
 # 消失，advisory 回来，声明的 zod 4.6.7 也成了一个没人实现的空话。改这里等于
 # 改 lock，需要连带跑一次 pnpm install --lockfile-only 并复核 diff。
 autoInstallPeers: true
 
 overrides:
+  # CVE-2023-54404: @anthropic-ai/sandbox-runtime 声明 zod ^3.25.0，
+  # pnpm 解析出的 3.25.76 会被大型数组耗尽内存。全局钉到已修复的 4.6.7，
+  # 与 packages/ai 的 peer 声明保持一致。
+  zod: 4.6.7
   protobufjs: 7.6.6
   # aws-sdk 的跨包版本线必须自己钉住。它整族包互相声明 "^3.x"，而 ^ 在 3.x 上
   # 跨 minor，pnpm 于是能合法地装出两条线：一条是直接依赖要的新线，一条是上游
   # 精确锁定（@aws-sdk/credential-provider-sso、client-bedrock-runtime 对
   # token-providers 写的是精确版本）拖着的旧线。两条线各带一份 @smithy/core，
   # 而 @smithy/core 是 aws-sdk 的公共底座，单份约 200 KB，单文件产物里两份都进。
-  # 8.8 → 9.2 MiB 就是这么来的：一次依赖小版本升级把大部分包推到
-  # @smithy/core@3.40.0，只有 token-providers 的旧快照还钉着 3.39.0。
-  # 这里钉住跨版本线的那两家：token-providers（3.1162/3.1166/3.1167）→ 3.1167.0，
-  # smithy/core（3.39.0/3.40.0）→ 3.40.0。@aws-sdk/core 3.980/3.981 之类的分叉
-  # 是上游自己没对齐，钉哪一边都要赌，不动。理由与判据见
+  # 这里钉住跨版本线的那两家，理由与判据见
   # .agents/notes/implemented/process/2026-11-13-aws-sdk-version-line.md。
-  '@aws-sdk/token-providers': 3.1167.0
-  '@smithy/core': 3.40.0
+  '@aws-sdk/token-providers': 3.1181.0
+  '@smithy/core': 3.41.1
 
 # 36 小时冷却期，挡住刚发布的供应链投毒版本。
 # 单位是分钟，不是天：pnpm 的惯例是分钟（默认 1440 = 1 天），写 2 只等于 2 分钟，
@@ -53,14 +54,18 @@ minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeIgnoreMissingTime: true
 minimumReleaseAgeExclude:
   - '@isaacs/nonrecursive-glob-match@1.1.0'
-  - 'undici@8.12.4'
 
 allowBuilds:
   '@google/genai': true
+  # vsce 的签名二进制只在 vsce sign/publish 时用到，package 不依赖它；postinstall
+  # 从平台可选依赖复制预编译二进制。显式拒绝，避免 install 因未审批脚本失败。
+  '@vscode/vsce-sign': false
   autoevals: true
   canvas: true
   cpu-features: true
   esbuild: true
+  koffi: true
+  node-pty: true
   # protobufjs 的唯一 script 是 postinstall：只在依赖方声明的版本不满足它自己
   # 的 versionScheme（"~"）时往 stderr 打一行警告，装出来的 dist 与跳过脚本时
   # 逐字节相同。false 是有意的「拒绝」，不是待审：删掉这一行 pnpm 会把它当成

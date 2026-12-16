@@ -32,7 +32,7 @@ OpenAI 官方语义，而 OpenAI 官方语义里那几个字段恰好是别人�
 命中即并入 `isNonStandard` 与 `useMaxTokens`，于是 `supportsStore: false`、
 `maxTokensField: "max_tokens"`、`supportsReasoningEffort: false`（同时排除 Cerebras，
 它也不认这个字段）。运行时 `detectCompat` 和生成器
-`scripts/generate-models.ts` 的 `detectOpenAICompletionsCompat` 都调同一个 helper —— 这两份
+`packages/ai/scripts/generate-models.ts` 的 `detectOpenAICompletionsCompat` 都调同一个 helper —— 这两份
 是手工同步的拷贝（#580 第五节也点了这个漂移），至少判定逻辑不再分叉。
 
 **OpenRouter 只发调用方显式要求的输出上限。** `buildBaseOptions` 里新增
@@ -79,6 +79,6 @@ Anthropic 不受影响：它 `max_tokens` 必填，`buildParams` 本来就有 `?
   `cerebras.json` 多出 `supportsUsageInStreaming: false` 与 `supportsReasoningEffort: false`。
   这些文件是 gitignore 的构建产物，`packages/coding-agent/schemas/models.schema.json`
   则要跟着 `npm run generate:schemas` 重新生成并提交。
-- 覆盖：`test/openai-completions-request-fields.test.ts` 跑 7 种私网/loopback 地址断言三个
+- 覆盖：`packages/ai/test/openai-completions-request-fields.test.ts` 跑 7 种私网/loopback 地址断言三个
   字段都不发、公开地址仍发、OpenRouter 无显式上限时不发字段但有上限时照发、思考预算
-  仍在模型上限内；`test/xai-responses.test.ts` 断言两个 adapter 都只发 `x-grok-conv-id`。
+  仍在模型上限内；`packages/ai/test/xai-responses.test.ts` 断言两个 adapter 都只发 `x-grok-conv-id`。

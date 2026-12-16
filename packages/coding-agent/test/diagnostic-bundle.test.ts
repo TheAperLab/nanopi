@@ -51,7 +51,7 @@ async function input(options: { cwd: string; agentDir?: string; sessionJsonl?: s
 			phase: "startup" as const,
 			cwd: options.cwd,
 			sessionManager,
-			model: getModel("anthropic", "claude-sonnet-4-5"),
+			model: getModel("anthropic", "claude-sonnet-4-6"),
 			modelRuntime,
 			thinkingLevel: "medium" as const,
 			modules: emptyModules,
@@ -97,7 +97,7 @@ describe("diagnostic bundle contents", () => {
 
 		expect(metadata.kind).toBe("nanopi.diagnostics");
 		expect(metadata.phase).toBe("startup");
-		expect(metadata.model?.id).toBe("claude-sonnet-4-5");
+		expect(metadata.model?.id).toBe("claude-sonnet-4-6");
 		expect(metadata.provider?.id).toBe("anthropic");
 		expect(metadata.provider?.authTypes).toContain("api_key");
 		expect(metadata.session.transcriptIncluded).toBe(false);

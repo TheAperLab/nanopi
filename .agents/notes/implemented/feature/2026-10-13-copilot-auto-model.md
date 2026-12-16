@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The built-in model was superseded by [GitHub Copilot cloud sessions](../simplification/2026-12-14-copilot-cloud-only.md).
+
 ## Problem
 
 GitHub Copilot Free and Student plans force Auto model selection: the account's

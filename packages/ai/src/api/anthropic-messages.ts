@@ -28,6 +28,7 @@ import type {
 	Model,
 	ProviderEnv,
 	ProviderHeaders,
+	ProviderStreams,
 	SimpleStreamOptions,
 	StopReason,
 	StreamFunction,
@@ -39,6 +40,8 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
+import { hostnameOf, matchesHostname } from "../utils/endpoint.ts";
+import { deepestCause } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { parseJsonWithRepair, parseStreamingJson, parseToolCallArguments } from "../utils/json-parse.ts";
@@ -231,7 +234,7 @@ function shouldUseServerSideFallbackBeta(model: Model<"anthropic-messages">): bo
 }
 
 function getAnthropicCompat(model: Model<"anthropic-messages">) {
-	const isOpenRouter = model.provider === "openrouter" || model.baseUrl.includes("openrouter.ai");
+	const isOpenRouter = model.provider === "openrouter" || matchesHostname(model.baseUrl, "openrouter.ai");
 	return {
 		supportsEagerToolInputStreaming: model.compat?.supportsEagerToolInputStreaming ?? true,
 		supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? true,
@@ -306,7 +309,16 @@ export interface AnthropicOptions extends StreamOptions {
 	 * `AnthropicVertex` that shares the same messaging API.
 	 */
 	client?: Anthropic;
+	/**
+	 * With an OAuth token (Claude Pro/Max), send tools under Claude Code's names (`bash` as `Bash`, `read` as
+	 * `Read`, ...), so the model sees those names. Tool calls in the reply are mapped back to the request's tool names.
+	 * Default: true.
+	 */
+	claudeCodeToolNames?: boolean;
 }
+
+/** Settings applied to every request of `anthropicMessagesStreams()`; a request's own options win. */
+export type AnthropicMessagesSettings = Pick<AnthropicOptions, "claudeCodeToolNames">;
 
 function mergeHeaders(...headerSources: (ProviderHeaders | undefined)[]): ProviderHeaders {
 	const merged: ProviderHeaders = {};
@@ -469,9 +481,13 @@ function nextLineBreakIndex(text: string): number {
 	return Math.min(carriageReturnIndex, newlineIndex);
 }
 
-function consumeLine(text: string): { line: string; rest: string } | null {
+function consumeLine(text: string, finished = false): { line: string; rest: string } | null {
 	const lineBreakIndex = nextLineBreakIndex(text);
 	if (lineBreakIndex === -1) {
+		return null;
+	}
+	// Wait for the next chunk to tell a bare CR from a CRLF split across chunks.
+	if (!finished && text[lineBreakIndex] === "\r" && lineBreakIndex === text.length - 1) {
 		return null;
 	}
 
@@ -519,14 +535,14 @@ async function* iterateSseMessages(
 		}
 
 		buffer += decoder.decode();
-		let consumed = consumeLine(buffer);
+		let consumed = consumeLine(buffer, true);
 		while (consumed) {
 			buffer = consumed.rest;
 			const event = decodeSseLine(consumed.line, state);
 			if (event) {
 				yield event;
 			}
-			consumed = consumeLine(buffer);
+			consumed = consumeLine(buffer, true);
 		}
 
 		if (buffer.length > 0) {
@@ -654,6 +670,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				client = created.client;
 				isOAuth = created.isOAuthToken;
 			}
+			const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
 			let disablePreferredStrictTools = false;
 			let response: Response;
 			for (;;) {
@@ -676,7 +693,9 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 							maxRetries: options?.maxRetries,
 							maxRetryDelayMs: options?.maxRetryDelayMs,
 							signal: options?.signal,
+							onErrorResponse: options?.onErrorResponse,
 						},
+						model,
 					);
 					break;
 				} catch (error) {
@@ -711,6 +730,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			type Block = (ThinkingContent | TextContent | (ToolCall & { partialJson: string })) & { index: number };
 			const blocks = output.content as Block[];
 
+			// Compatible gateways can omit cache counts even when the cache was used.
+			const omittedCacheCountsAreZero = hostnameOf(response.url || client.baseURL) === "api.anthropic.com";
+			let cacheReadReported = false;
+			let cacheWriteReported = false;
+			const updateCacheReporting = () => {
+				const knownReads = omittedCacheCountsAreZero || cacheReadReported;
+				output.usage.cacheReported = knownReads || cacheWriteReported;
+				output.usage.cacheUnknown = knownReads ? 0 : output.usage.input;
+			};
+
 			for await (const event of iterateAnthropicEvents(response, options?.signal)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
@@ -728,11 +757,14 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
 					// Capture initial token usage from message_start event
 					// This ensures we have input token counts even if the stream is aborted early
+					cacheReadReported = typeof event.message.usage.cache_read_input_tokens === "number";
+					cacheWriteReported = typeof event.message.usage.cache_creation_input_tokens === "number";
 					output.usage.input = event.message.usage.input_tokens || 0;
 					output.usage.output = event.message.usage.output_tokens || 0;
 					output.usage.cacheRead = event.message.usage.cache_read_input_tokens || 0;
 					output.usage.cacheWrite = event.message.usage.cache_creation_input_tokens || 0;
 					output.usage.cacheWrite1h = event.message.usage.cache_creation?.ephemeral_1h_input_tokens || 0;
+					updateCacheReporting();
 					// Anthropic doesn't provide total_tokens, compute from components
 					output.usage.totalTokens =
 						output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
@@ -775,7 +807,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						const block: Block = {
 							type: "toolCall",
 							id: event.content_block.id,
-							name: isOAuth
+							name: claudeCodeToolNames
 								? fromClaudeCodeName(event.content_block.name, currentTools)
 								: event.content_block.name,
 							arguments: (event.content_block.input as Record<string, any>) ?? {},
@@ -877,6 +909,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					// Only update usage fields if present (not null).
 					// Preserves input_tokens from message_start when proxies omit it in message_delta.
 					if (event.usage) {
+						cacheReadReported ||= typeof event.usage.cache_read_input_tokens === "number";
+						cacheWriteReported ||= typeof event.usage.cache_creation_input_tokens === "number";
 						if (event.usage.input_tokens != null) {
 							output.usage.input = event.usage.input_tokens;
 						}
@@ -901,6 +935,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						if (thinkingTokens != null) {
 							output.usage.reasoning = thinkingTokens;
 						}
+						updateCacheReporting();
 					}
 					// Anthropic doesn't provide total_tokens, compute from components
 					output.usage.totalTokens =
@@ -950,7 +985,11 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				delete (block as { partialJson?: string }).partialJson;
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-			output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
+			// The Anthropic SDK collapses every transport failure into `"Connection error."`.
+			// The reason (`connect ECONNREFUSED 127.0.0.1:8080`) lives only on the cause chain.
+			const cause = error instanceof Error ? deepestCause(error) : undefined;
+			const message = error instanceof Error ? error.message : JSON.stringify(error);
+			output.errorMessage = cause && !message.includes(cause) ? `${message}: ${cause}` : message;
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();
 		}
@@ -984,17 +1023,33 @@ function mapThinkingLevelToEffort(
 	}
 }
 
-export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOptions> = (
+export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOptions> = (model, context, options) =>
+	streamSimpleWith(model, context, {}, options);
+
+/** `stream` and `streamSimple` with `settings` applied to every request; a request's own options win. */
+export function anthropicMessagesStreams(settings: AnthropicMessagesSettings): ProviderStreams {
+	return {
+		stream: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: AnthropicOptions) =>
+			stream(model, context, { ...settings, ...options }),
+		streamSimple: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: SimpleStreamOptions) =>
+			streamSimpleWith(model, context, settings, options),
+	};
+}
+
+function streamSimpleWith(
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
+	settings: AnthropicMessagesSettings,
 	options?: SimpleStreamOptions,
-): AssistantMessageEventStream => {
+): AssistantMessageEventStream {
 	if (!getAnthropicFederation(model, options?.apiKey, options?.headers, options?.env)) {
 		assertRequestAuth(model.provider, options?.apiKey, options?.headers);
 	}
 
 	const base = {
+		...settings,
 		...buildBaseOptions(model, context, options, options?.apiKey),
+		claudeCodeToolNames: options?.claudeCodeToolNames ?? settings.claudeCodeToolNames,
 		toolChoice: options?.toolChoice,
 	} satisfies AnthropicOptions;
 	if (!options?.reasoning) {
@@ -1032,7 +1087,7 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 		thinkingEnabled: true,
 		thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
 	} satisfies AnthropicOptions);
-};
+}
 
 function isOAuthToken(apiKey: string): boolean {
 	return apiKey.includes("sk-ant-oat");
@@ -1189,6 +1244,7 @@ function buildParams(
 ): { params: MessageCreateParamsStreaming; hasPreferredStrictTools: boolean } {
 	const { cacheControl } = getCacheControl(model, options?.cacheRetention, options?.env);
 	const compat = getAnthropicCompat(model);
+	const claudeCodeToolNames = isOAuthToken && options?.claudeCodeToolNames !== false;
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
 	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
@@ -1201,7 +1257,7 @@ function buildParams(
 	const convertToolDefinitions = (tools: Tool[], toolCacheControl?: CacheControlEphemeral): BetaTool[] => {
 		const definitions = convertTools(
 			tools,
-			isOAuthToken,
+			claudeCodeToolNames,
 			compat.supportsEagerToolInputStreaming,
 			compat.supportsStrictTools,
 			toolCacheControl,
@@ -1222,7 +1278,7 @@ function buildParams(
 		compat.supportsMidConvoSystemMessages && compat.supportsMidConvoToolChanges && initialTools.length > 0;
 	const converted = convertMessages(
 		conversationMessages,
-		isOAuthToken,
+		claudeCodeToolNames,
 		cacheControl,
 		compat.allowEmptySignature,
 		model.compat?.supportsMidConvoEffort === true ? model.provider : undefined,
@@ -1375,7 +1431,7 @@ interface ConvertedAnthropicMessages {
 
 function convertMessages(
 	transformedMessages: Message[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	cacheControl?: CacheControlEphemeral,
 	allowEmptySignature = false,
 	managedProvider?: string,
@@ -1415,7 +1471,7 @@ function convertMessages(
 					if (redefined.has(tool.name)) continue;
 					systemBlocks.push({
 						type: "tool_removal",
-						tool: { type: "tool_reference", name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name },
+						tool: { type: "tool_reference", name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name },
 					});
 				}
 				for (const definition of convertToolDefinitions(added)) {
@@ -1507,7 +1563,7 @@ function convertMessages(
 					blocks.push({
 						type: "tool_use",
 						id: block.id,
-						name: isOAuthToken ? toClaudeCodeName(block.name) : block.name,
+						name: claudeCodeToolNames ? toClaudeCodeName(block.name) : block.name,
 						input: block.arguments ?? {},
 					});
 				}
@@ -1655,7 +1711,7 @@ function inlinedProperties(parameters: Tool["parameters"]): unknown {
 
 function convertTools(
 	tools: Tool[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
 	cacheControl?: CacheControlEphemeral,
@@ -1670,13 +1726,15 @@ function convertTools(
 				? undefined
 				: resolveJsonSchemaStrictSampling(tool, supportsStrictTools, isAnthropicStrictUnsupportedKeyword);
 		const parameters = getJsonSchemaToolParameters(tool, strict);
-		const schema = parameters as { properties?: unknown; required?: string[] };
+		const schema = parameters as { properties?: unknown; required?: string[]; additionalProperties?: unknown };
 		const legacyInputSchema = {
 			type: "object" as const,
-			// The non-strict schema is rebuilt from these two keys alone, which drops a
-			// root $defs while the $refs inside properties survive. Inline it first.
+			// Keep shared definitions so property $refs still resolve, and additionalProperties so the
+			// model knows whether extra arguments are allowed. Other root keywords stay out: Anthropic
+			// rejects root anyOf/oneOf/allOf with a 400.
 			properties: strict === true ? (schema.properties ?? {}) : inlinedProperties(parameters),
 			required: schema.required ?? [],
+			...(schema.additionalProperties === undefined ? {} : { additionalProperties: schema.additionalProperties }),
 		};
 		const inputSchema =
 			strict === true
@@ -1687,7 +1745,7 @@ function convertTools(
 				: legacyInputSchema;
 
 		return {
-			name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
+			name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
 			description: tool.description,
 			...(supportsEagerToolInputStreaming ? { eager_input_streaming: true } : {}),
 			...(strict === true ? { strict: true } : {}),

@@ -1,4 +1,10 @@
 #!/usr/bin/env sh
-# Husky 9 runs hooks with `sh -e`, so the hook itself stays a shell stub and the
-# logic lives next to it in Node. Keep the two files in sync.
+# Husky 9 runs hooks with `sh -e`, so the hook itself stays a shell
+# stub and the logic lives next to it in Node. Keep the two files in
+EXTS='(ts|tsx|js|mjs)'
+
+git diff --cached --name-only | rg "\.${EXTS}$" >/dev/null || exit 0
+
+echo "Found changed ts files"
+
 exec node "$(dirname "$0")/pre-commit.mjs" "$@"

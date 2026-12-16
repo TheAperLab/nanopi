@@ -8,8 +8,9 @@
  * models.json (its documented `apiKey` field) and never returned to the page.
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import lockfile from "proper-lockfile";
 import { getAgentDir } from "../../config.ts";
 import { fetchModelListing, resolveSiteBaseUrl, type SiteEndpoints } from "../../core/model-listing.ts";
 import { stripJsonComments } from "../../utils/json.ts";
@@ -225,8 +226,9 @@ async function readModelsJson(path: string): Promise<ModelsJsonFile> {
 	let content: string;
 	try {
 		content = await readFile(path, "utf8");
-	} catch {
-		return { providers: {} };
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { providers: {} };
+		throw error;
 	}
 	let parsed: unknown;
 	try {
@@ -242,15 +244,48 @@ async function readModelsJson(path: string): Promise<ModelsJsonFile> {
 	}
 	const file = parsed as ModelsJsonFile;
 	if (file.providers === undefined) return { ...file, providers: {} };
-	if (typeof file.providers !== "object" || Array.isArray(file.providers)) {
+	if (typeof file.providers !== "object" || file.providers === null || Array.isArray(file.providers)) {
 		throw new ProviderAccountError('models.json "providers" is not an object', 500);
 	}
 	return file;
 }
 
-async function writeModelsJson(path: string, file: ModelsJsonFile): Promise<void> {
+async function updateModelsJson<T>(path: string, update: (file: ModelsJsonFile) => T): Promise<T> {
 	await mkdir(dirname(path), { recursive: true });
-	await writeFile(path, `${JSON.stringify(file, null, "\t")}\n`, "utf8");
+	// Replace the file the user configured, including when models.json is a symlink.
+	const target = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "ENOENT") throw error;
+		return readlink(path).then(
+			(link) => resolve(dirname(path), link),
+			(linkError: NodeJS.ErrnoException) => {
+				if (linkError.code === "ENOENT" || linkError.code === "EINVAL") return path;
+				throw linkError;
+			},
+		);
+	});
+	const release = await lockfile.lock(target, {
+		realpath: false,
+		retries: { retries: 20, minTimeout: 10, maxTimeout: 100, randomize: true },
+	});
+	try {
+		const file = await readModelsJson(target);
+		const result = update(file);
+		const temporaryDirectory = await mkdtemp(join(dirname(target), ".models-"));
+		const temporary = join(temporaryDirectory, "models.json");
+		try {
+			await writeFile(temporary, `${JSON.stringify(file, null, "\t")}\n`, {
+				encoding: "utf8",
+				mode: 0o600,
+				flag: "wx",
+			});
+			await rename(temporary, target);
+		} finally {
+			await rm(temporaryDirectory, { recursive: true, force: true }).catch(() => {});
+		}
+		return result;
+	} finally {
+		await release();
+	}
 }
 
 function modelToEntry(input: NewModelInput): ModelsJsonModel {
@@ -341,23 +376,21 @@ export async function createAccount(
 		throw new ProviderAccountError("every model needs an id", 400);
 	}
 
-	const file = await readModelsJson(path);
-	if (file.providers[id]) throw new ProviderAccountError(`account "${id}" already exists`, 409);
+	return updateModelsJson(path, (file) => {
+		if (file.providers[id]) throw new ProviderAccountError(`account "${id}" already exists`, 409);
+		const baseUrl = (input.base_url?.trim() || choice.default_base_url || "").trim();
+		if (choice.requires_api_key && !input.api_key?.trim()) {
+			throw new ProviderAccountError(`${choice.display_name} requires an API key`, 400);
+		}
 
-	const baseUrl = (input.base_url?.trim() || choice.default_base_url || "").trim();
-	if (choice.requires_api_key && !input.api_key?.trim()) {
-		throw new ProviderAccountError(`${choice.display_name} requires an API key`, 400);
-	}
-
-	const entry: ModelsJsonProvider = { api: choice.api };
-	if (input.display_name?.trim()) entry.name = input.display_name.trim();
-	if (baseUrl) entry.baseUrl = baseUrl;
-	if (input.api_key?.trim()) entry.apiKey = input.api_key.trim();
-	entry.models = input.models.map(modelToEntry);
-
-	file.providers[id] = entry;
-	await writeModelsJson(path, file);
-	return { account: id, models: entry.models.map((model) => model.id) };
+		const models = input.models.map(modelToEntry);
+		const entry: ModelsJsonProvider = { api: choice.api, models };
+		if (input.display_name?.trim()) entry.name = input.display_name.trim();
+		if (baseUrl) entry.baseUrl = baseUrl;
+		if (input.api_key?.trim()) entry.apiKey = input.api_key.trim();
+		file.providers[id] = entry;
+		return { account: id, models: models.map((model) => model.id) };
+	});
 }
 
 export interface EditAccountInput {
@@ -367,46 +400,47 @@ export interface EditAccountInput {
 }
 
 export async function editAccount(path: string, id: string, input: EditAccountInput): Promise<void> {
-	const file = await readModelsJson(path);
-	const entry = file.providers[id];
-	if (!entry) throw new ProviderAccountError(`no such account: ${id}`, 404);
-	if (input.display_name !== undefined) {
-		const name = input.display_name.trim();
-		if (name) entry.name = name;
-		else delete entry.name;
-	}
-	if (input.base_url !== undefined) {
-		const baseUrl = input.base_url.trim();
-		if (baseUrl) entry.baseUrl = baseUrl;
-		else delete entry.baseUrl;
-	}
-	// An omitted or empty key keeps the stored one; keys are never sent back.
-	if (input.api_key?.trim()) entry.apiKey = input.api_key.trim();
-	await writeModelsJson(path, file);
+	await updateModelsJson(path, (file) => {
+		const entry = file.providers[id];
+		if (!entry) throw new ProviderAccountError(`no such account: ${id}`, 404);
+		if (input.display_name !== undefined) {
+			const name = input.display_name.trim();
+			if (name) entry.name = name;
+			else delete entry.name;
+		}
+		if (input.base_url !== undefined) {
+			const baseUrl = input.base_url.trim();
+			if (baseUrl) entry.baseUrl = baseUrl;
+			else delete entry.baseUrl;
+		}
+		// An omitted or empty key keeps the stored one; keys are never sent back.
+		if (input.api_key?.trim()) entry.apiKey = input.api_key.trim();
+	});
 }
 
 export async function deleteAccount(path: string, id: string): Promise<void> {
-	const file = await readModelsJson(path);
-	if (!file.providers[id]) throw new ProviderAccountError(`no such account: ${id}`, 404);
-	delete file.providers[id];
-	await writeModelsJson(path, file);
+	await updateModelsJson(path, (file) => {
+		if (!file.providers[id]) throw new ProviderAccountError(`no such account: ${id}`, 404);
+		delete file.providers[id];
+	});
 }
 
 export async function addAccountModels(path: string, id: string, models: NewModelInput[]): Promise<string[]> {
-	const file = await readModelsJson(path);
-	const entry = file.providers[id];
-	if (!entry) throw new ProviderAccountError(`no such account: ${id}`, 404);
-	const existing = new Set((entry.models ?? []).map((model) => model.id));
-	const created: string[] = [];
-	for (const model of models) {
-		if (!model.model?.trim()) throw new ProviderAccountError("every model needs an id", 400);
-		if (existing.has(model.model)) continue;
-		existing.add(model.model);
-		entry.models = [...(entry.models ?? []), modelToEntry(model)];
-		created.push(model.model);
-	}
-	await writeModelsJson(path, file);
-	return created;
+	return updateModelsJson(path, (file) => {
+		const entry = file.providers[id];
+		if (!entry) throw new ProviderAccountError(`no such account: ${id}`, 404);
+		const existing = new Set((entry.models ?? []).map((model) => model.id));
+		const created: string[] = [];
+		for (const model of models) {
+			if (!model.model?.trim()) throw new ProviderAccountError("every model needs an id", 400);
+			if (existing.has(model.model)) continue;
+			existing.add(model.model);
+			entry.models ??= [];
+			entry.models.push(modelToEntry(model));
+			created.push(model.model);
+		}
+		return created;
+	});
 }
 
 export interface EditModelInput {
@@ -427,35 +461,35 @@ export async function editAccountModel(
 	modelId: string,
 	input: EditModelInput,
 ): Promise<void> {
-	const file = await readModelsJson(path);
-	const entry = file.providers[id];
-	const model = entry?.models?.find((candidate) => candidate.id === modelId);
-	if (!model) throw new ProviderAccountError(`no such model: ${id}/${modelId}`, 404);
-	if (input.display_name !== undefined) {
-		const name = input.display_name.trim();
-		if (name) model.name = name;
-		else delete model.name;
-	}
-	if (input.context_window) model.contextWindow = input.context_window;
-	if (input.max_tokens) model.maxTokens = input.max_tokens;
-	if (input.clear_max_tokens) delete model.maxTokens;
-	if (input.supports_vision !== undefined) model.input = ["text", "image"];
-	if (input.clear_supports_vision) delete model.input;
-	if (input.reasoning_effort) model.reasoning = true;
-	if (input.clear_reasoning_effort) delete model.reasoning;
-	await writeModelsJson(path, file);
+	await updateModelsJson(path, (file) => {
+		const entry = file.providers[id];
+		const model = entry?.models?.find((candidate) => candidate.id === modelId);
+		if (!model) throw new ProviderAccountError(`no such model: ${id}/${modelId}`, 404);
+		if (input.display_name !== undefined) {
+			const name = input.display_name.trim();
+			if (name) model.name = name;
+			else delete model.name;
+		}
+		if (input.context_window) model.contextWindow = input.context_window;
+		if (input.max_tokens) model.maxTokens = input.max_tokens;
+		if (input.clear_max_tokens) delete model.maxTokens;
+		if (input.supports_vision !== undefined) model.input = ["text", "image"];
+		if (input.clear_supports_vision) delete model.input;
+		if (input.reasoning_effort) model.reasoning = true;
+		if (input.clear_reasoning_effort) delete model.reasoning;
+	});
 }
 
 export async function deleteAccountModel(path: string, id: string, modelId: string): Promise<void> {
-	const file = await readModelsJson(path);
-	const entry = file.providers[id];
-	if (!entry?.models) throw new ProviderAccountError(`no such model: ${id}/${modelId}`, 404);
-	const next = entry.models.filter((model) => model.id !== modelId);
-	if (next.length === entry.models.length) {
-		throw new ProviderAccountError(`no such model: ${id}/${modelId}`, 404);
-	}
-	entry.models = next;
-	await writeModelsJson(path, file);
+	await updateModelsJson(path, (file) => {
+		const entry = file.providers[id];
+		if (!entry?.models) throw new ProviderAccountError(`no such model: ${id}/${modelId}`, 404);
+		const next = entry.models.filter((model) => model.id !== modelId);
+		if (next.length === entry.models.length) {
+			throw new ProviderAccountError(`no such model: ${id}/${modelId}`, 404);
+		}
+		entry.models = next;
+	});
 }
 
 /** The saved API key of one models.json provider, or undefined when it has none. */

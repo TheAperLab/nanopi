@@ -7,8 +7,10 @@ This page documents nanopi's built-in command-line commands and options. Run `na
 ```sh
 nanopi [options] [--] [@files...] [messages...]
 nanopi list
-nanopi auth <check|print-api-key|print-bearer-token> [options]
+nanopi auth <login|check|print-api-key|print-bearer-token> [options]
 nanopi mcp <add|remove|list> [options]
+nanopi cloud --provider github-copilot [--repo owner/name | --no-repo | --resume task-id]
+nanopi cloud --provider openai [--env environment-id | --resume session-id]
 ```
 
 <a id="modes"></a>
@@ -47,6 +49,66 @@ nanopi resolves `@path` from the current working directory. The working director
 nanopi writes no PDF. Export HTML and print that document from a browser when you need one (see [Export or share a session](sessions.md#export-or-share-a-session), which also lists what each build flavor carries).
 
 RPC mode rejects `@file` arguments. JSON and RPC modes reserve stdout for protocol records. See [JSON Event Stream](json.md) and [RPC Protocol](rpc.md).
+
+## GitHub Copilot cloud chat
+
+`nanopi cloud --provider github-copilot` opens an experimental terminal chat with a GitHub-hosted Copilot sandbox. GitHub hosts the model, files, and conversation. GitHub Copilot sign-in is part of this command. For existing local sessions or settings that select a GitHub Copilot model, select another provider's model.
+
+Cloud chat is a `full`-flavor feature: the `base` and `minimal` bundles drop the `cloud` build component and this command answers "the cloud chat is not included in this build". Editor inline completion (`POST /completions` in the webui server, `src/inline-completion/`) is the same: its `inline-completion` component is off in those flavors.
+
+```sh
+nanopi cloud --provider github-copilot
+nanopi cloud --provider github-copilot --repo owner/name
+nanopi cloud --provider github-copilot --no-repo
+nanopi cloud --provider github-copilot --resume <task-id>
+```
+
+GitHub Copilot checks out the GitHub repository from the current Git checkout. It uses the current branch's configured remote when available, then `origin`, or the only remote if there is one. Use `--repo` to select a different GitHub repository or `--no-repo` for a blank sandbox. A directory without a detectable GitHub remote opens a blank sandbox. GitHub must allow cloud sandbox provisioning for the selected repository and login.
+
+The title shows the GitHub task link and the command to reopen it. The composer appears when the chat is ready. Type `/` to see the cloud commands. `/exit` disconnects and leaves the cloud session available to resume.
+
+Use `/resume` to search recent GitHub cloud sessions from the terminal. `/resume <task-id>` also accepts a GitHub Copilot task link. The current session stays open until the selected session connects.
+
+`!command` runs a shell command in the GitHub sandbox when the host advertises shell support. The composer uses a red `>` for shell input, a yellow `>` in Plan mode, and a blue `>` for normal chat. The chat displays the command's output preview and exit code when GitHub reports them.
+
+Copilot tool calls appear in the transcript as they run. Use the configured tool-output shortcut, Ctrl+O by default, to expand the output. The transcript displays the arguments and output GitHub reports.
+
+`/model` opens the GitHub Copilot model picker. Use `/model <model-id>` to choose an available model, or `/model default` to use Auto. If GitHub rejects a model as unavailable, the next message uses Auto. The rejected turn shows the error returned by GitHub.
+
+`/plan` toggles GitHub's Plan mode. `/permissions` shows the current tool approval mode and which settings GitHub allows. Use `/permissions <mode>` to change it and `/approve` or `/deny` to answer a pending confirmation. `/yolo` toggles GitHub's `allow-all` approval mode when available. The terminal waits for the GitHub host to confirm changes.
+
+`/session` shows the GitHub task, session name, and resume command. `/name <title>` changes the session name through the host. `/status` shows the selected model, approval mode, and credit usage. `/copy` copies the last assistant reply and `/hotkeys` lists the configured cloud shortcuts. `/retry` resumes the last failed turn when GitHub says it can resume, or sends its prompt with the selected model after a model-unavailable error.
+
+`/usage` shows the Copilot account's credits used this billing cycle and the recorded credits for the current cloud session. GitHub can report the session's usage after the turn finishes.
+
+`/context` shows the latest turn's prompt tokens against the model's context window. The prompt is the uncached input plus the cache-read tokens, since the host reports cache hits apart from input and both occupy the window. The numbers come from the host's per-turn token usage and the model catalog, so the system prompt, instructions, skills, and tool definitions stay unattributed: that breakdown exists only in local sessions.
+
+`/init` and `/review` are the cloud agent's own commands. nanopi sends them to the cloud chat unchanged, so the sandbox's AGENTS.md generation and review behavior follows the hosted agent; both are offered in completion.
+
+Credentials are tried in this order:
+
+1. The saved GitHub.com login from `gh auth token`
+2. An existing GitHub.com device credential saved by an earlier nanopi version, or a new GitHub device sign-in
+3. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then a GitHub entry in `.netrc` (`_netrc` on Windows, or the file selected by `NETRC`)
+
+## OpenAI cloud chat
+
+Sign in to OpenAI Cloud through nanopi, then open a cloud session in the nanopi terminal UI.
+
+```sh
+nanopi auth login --provider openai --cloud
+nanopi cloud --provider openai
+nanopi cloud --provider openai --env <environment-id>
+nanopi cloud --provider openai --resume <session-id>
+```
+
+The Cloud sign-in uses the same nanopi credential as `auth login --provider openai-codex`. The regular `auth login --provider openai` authorizes Responses API requests. Add `--no-browser` to print the login link or device code when signing in on a remote machine.
+
+The command checks the ChatGPT plan and requires Plus or higher. OpenAI controls Cloud availability for the signed-in account and hosts the workspace and conversation. Use `--env` to choose a saved environment or `--resume` to reopen an existing session. `/session` shows the session ID and resume command. `/exit` disconnects and leaves remote work running. Finish pending tool approvals from the same session at chatgpt.com/codex when prompted.
+
+Answer `n` at the device sign-in prompt to proceed to the last group.
+
+GitHub requires an eligible Copilot account and a supported OAuth App or GitHub App user token for provisioning. The client keeps newly acquired credentials in memory and uses a GitHub-issued sealed token for the agent handshake. GitHub can change the sandbox endpoints used by this experimental command.
 
 <a id="model-options"></a>
 
@@ -228,6 +290,7 @@ Authentication commands require `--provider <provider>` or `--model <model>`. Se
 | `--no-refresh` | `auth check` | Do not refresh expired OAuth credentials; refresh is the default |
 | `--min-expiry <duration>` | `print-bearer-token` | Require remaining token lifetime using `ms`, `s`, `m`, or `h`, such as `30m` |
 | `--no-browser` | `auth login` | Print the sign-in URL or device code instead of opening a browser |
+| `--cloud` | `auth login --provider openai` | Authorize Codex Cloud for nanopi |
 
 `auth login` answers the flow's questions on the terminal: an OAuth flow that opens a URL, asks which sign-in method to use, or waits for a pasted code works the same way it does under `/login`. A build whose credentials are not managed by nanopi (no OAuth flows compiled in) has nothing to log in to, so use an API key instead.
 

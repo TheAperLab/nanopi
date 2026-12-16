@@ -37,7 +37,6 @@ The table lists the providers the default build ships a catalog for. A vendor wh
 | DeepSeek | `DEEPSEEK_API_KEY` |
 | NVIDIA NIM | `NVIDIA_API_KEY` |
 | Google Gemini | `GEMINI_API_KEY` |
-| GitHub Copilot | `COPILOT_GITHUB_TOKEN` |
 | Groq | `GROQ_API_KEY` |
 | Cerebras | `CEREBRAS_API_KEY` |
 | xAI | `XAI_API_KEY` |
@@ -55,6 +54,8 @@ The table lists the providers the default build ships a catalog for. A vendor wh
 | Kiro (AWS) | `KIRO_API_KEY` |
 | Google Antigravity (unofficial) | `ANTIGRAVITY_ACCESS_TOKEN` |
 | Meta | `META_API_KEY` |
+| MiniMax | `MINIMAX_API_KEY` |
+| MiniMax (China) | `MINIMAX_CN_API_KEY` |
 | Moonshot AI (Global and China) | `MOONSHOT_API_KEY` |
 | Qwen Token Plan and Individual | `QWEN_TOKEN_PLAN_API_KEY` |
 | Qwen Token Plan (China) | `QWEN_TOKEN_PLAN_CN_API_KEY` |
@@ -121,6 +122,16 @@ Regional endpoints filter models to their region. To use one, set the base URL i
 ```
 
 If the base URL rejects the key at `/models/user` or does not have that endpoint, for example a proxy configured as the OpenRouter base URL, nanopi lists every OpenRouter model.
+
+### DeepSeek
+
+Authenticate with `/login deepseek` or `DEEPSEEK_API_KEY`. The API key spends the key's own balance.
+
+`/login deepseek` signs in to a DeepSeek account through `platform.deepseek.com`: nanopi opens the Platform authorize page in the browser, receives the redirect on a local callback, and stores the account token issued by `auth_exchange`. That token authenticates DeepSeek API requests as an `x-dsh-auth-token` header and is the account's app-managed key on the Platform ("Managed by Harness"), so it cannot be copied or edited there. It has no expiry or refresh; sign in again if it is revoked, and `/logout` simply drops the local copy.
+
+Requests then spend the account's Platform balance instead of a key's. `auth.json` records it next to the API key under the `deepseek` provider, so only one of them is in effect at a time: log out to go back to `DEEPSEEK_API_KEY`, or keep using the key and skip the login.
+
+`DEEPSEEK_PLATFORM_ORIGIN` points the sign-in at another Platform origin (default `https://platform.deepseek.com`).
 
 ### Azure OpenAI
 
@@ -229,22 +240,6 @@ export ANTIGRAVITY_PROJECT_ID=your-cloud-code-project
 The token does not refresh itself, so it suits one-off runs rather than a long session.
 
 If login reports no Cloud Code project, open Antigravity once with the same account so Google provisions one, then log in again.
-
-### Qoder
-
-`/login qoder` (qoder.sh) and `/login qoder-cn` (qoder.com.cn) sign in through the browser and store a device token. The model list comes from the account's own list endpoint, so `/model` shows what the plan can run.
-
-Signing in does not configure the daily check-in. The global site pays the daily campaign only to a request that looks like an official installation, and it recognizes one by a device identity the login cannot derive:
-
-```
-QODER_MACHINE_TOKEN      # cosy-machinetoken
-QODER_MACHINE_TYPE       # cosy-machinetype
-QODER_CLIENT_VERSION     # cosy-version
-```
-
-Capture them from the desktop client: proxy it, open the usage panel, and read the request to `/sash/api/v1/me/campaigns`. Keep them on the credential (`env` in `auth.json`, see [above](#provider-specific-config)), not in the process environment — one account per capture, and an environment value is shared by every account signed in on the machine.
-
-Do not invent these values. The CN site rejects a forged fingerprint, and the global site withholds the campaign from one. A check-in that cannot claim says which fields it carried and which campaigns the server listed instead, so a `/qoder-checkin` run tells you whether the identity is missing or the account was issued nothing.
 
 ### Kiro
 

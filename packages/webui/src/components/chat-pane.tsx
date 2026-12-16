@@ -7,14 +7,17 @@ import { MessageItem } from "@/components/message-item";
 import { PermissionCard } from "@/components/permission-card";
 import { PlanCard } from "@/components/plan-card";
 import { UserInputCard } from "@/components/user-input-card";
-import type {
-	ApprovalMode,
-	ImageData,
-	ModelInfo,
-	PlanItem,
-	SessionStats,
-	UserInputRequestEvent,
-	UserInputResponse,
+import {
+	type ApprovalMode,
+	type ContextSegment,
+	type ImageData,
+	type ModelInfo,
+	type PlanItem,
+	type SessionStats,
+	type SubagentJob,
+	type UserInputRequestEvent,
+	type UserInputResponse,
+	isActiveSubagent,
 } from "@/lib/api";
 import type { TextAttachment } from "@/lib/attachments";
 import { type Poem, randomPoem } from "@/lib/greeting";
@@ -26,7 +29,7 @@ import type {
 	TurnError,
 	UiMessage,
 } from "@/lib/use-chat";
-import { cacheHitRate, cn, formatCost, formatDuration, formatTokens } from "@/lib/utils";
+import { cacheHitRate, cn, contextSegmentWidths, formatCost, formatDuration, formatTokens } from "@/lib/utils";
 import { getLocale, t } from "@/lib/i18n";
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -54,6 +57,7 @@ export function ChatPane({
 	permission,
 	userInput,
 	plan,
+	subagents,
 	stats,
 	statsUnavailable,
 	lastCost,
@@ -90,6 +94,7 @@ export function ChatPane({
 	permission: PendingPermission | null;
 	userInput: UserInputRequestEvent | null;
 	plan: PlanItem[];
+	subagents: SubagentJob[];
 	/** Session usage as the transcript counts it; absent for an empty session. */
 	stats?: SessionStats;
 	/** Why a restored transcript reports no totals (it compacted). */
@@ -213,13 +218,13 @@ export function ChatPane({
 							</Banner>
 						) : null}
 
-						<PlanCard items={plan} streaming={streaming} />
+						<SubagentCard jobs={subagents} />
 
-						<UsageDock stats={stats} unavailable={statsUnavailable} cost={lastCost} streaming={streaming} />
+						<PlanCard items={plan} streaming={streaming} />
 
 						{permission ? (
 							<PermissionCard
-								key={`${permission.callId}-${permission.toolName}`}
+								key={permission.requestId}
 								pending={permission}
 								onAnswer={onAnswerPermission}
 							/>
@@ -251,12 +256,21 @@ export function ChatPane({
 							files={files}
 							onFiles={onFiles}
 							onNotice={onNotice}
-							disabled={models.length === 0}
+							disabled={loading || models.length === 0}
 							modelLabel={modelLabel}
 							sheetOpen={modelSheetOpen}
 							onSheetOpen={() => onModelSheet(!modelSheetOpen)}
 							docked={!welcome}
 						/>
+
+						<ContextMeter
+							stats={stats}
+							unavailable={statsUnavailable}
+							cost={lastCost}
+							streaming={streaming}
+							model={currentModel}
+						/>
+
 						<p className="pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] text-center text-caption text-muted-foreground max-md:hidden">
 							{t("NanoPi 可能会出错，请核对重要信息。")}
 						</p>
@@ -269,56 +283,136 @@ export function ChatPane({
 }
 
 /**
- * The session's running total, docked one line above the composer.
- *
- * Every number here was already on hand: the transcript sums it
- * (`SessionStats`) and the turn's own settlement reports the rest. What was
- * missing was a place to read them together: what has this chat cost so far,
- * and how long did the last turn take, without opening the transcript file.
- *
- * The turn line is dropped while a turn streams: its numbers are not settled
- * yet, and a readout that keeps changing under the cursor reads as a progress
- * bar rather than a bill.
+ * One usage line under the composer: context first, then billed totals.
+ * The context readout opens a native disclosure, with its bar and breakdown
+ * positioned above the line so opening it never moves the composer or todo.
  */
-function UsageDock({
+function ContextMeter({
 	stats,
 	unavailable,
 	cost,
 	streaming,
+	model,
 }: {
 	stats?: SessionStats;
 	unavailable?: SessionStatsUnavailable;
 	cost: TurnCost | null;
 	streaming: boolean;
+	model?: ModelInfo;
 }) {
+	const currentModelUsage = stats?.context_usage;
+	// A model switch leaves the previous estimate on the wire until the next
+	// `/session` read. The window on the model row is the one the bar draws for.
+	const usage = currentModelUsage?.context_window === model?.context_window ? currentModelUsage : undefined;
 	const turn = cost && !streaming ? cost : null;
-	if (!stats && !unavailable && !turn) return null;
-
 	const context = stats ? stats.input + stats.cache_read + stats.cache_write : 0;
 	const hit = stats ? cacheHitRate({ context, cache_read: stats.cache_read }) : null;
 	const tokens = stats ? stats.input + stats.output + stats.cache_read + stats.cache_write : 0;
 	const turnTokens = turn ? turn.usage.context + turn.usage.output : 0;
+	const segments: ContextSegment[] = usage?.breakdown ?? [];
+	const used = usage?.tokens ?? null;
+	const window = model?.context_window ?? usage?.context_window ?? 0;
+	const percent = used !== null && window > 0 ? (used / window) * 100 : usage?.percent ?? null;
+	const usedLabel = `${used === null ? "?" : formatTokens(used)} / ${window > 0 ? formatTokens(window) : "?"}${percent !== null ? ` (${percent.toFixed(1)}%)` : ""}`;
+	const detail = segments
+		.map((segment) => `${segment.label} ${formatTokens(segment.tokens)}`)
+		.join(" · ");
+	const widths = contextSegmentWidths(segments);
+
+	if (!stats && !unavailable && !turn && !usage) return null;
 
 	return (
-		<div className="mx-auto w-full max-w-[840px] px-4 pb-1.5 sm:px-6 lg:px-10">
-			<div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-muted-foreground">
+		<div className="mx-auto w-full max-w-[840px] px-4 pt-2 sm:px-6 lg:px-10">
+			<div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1 text-caption text-muted-foreground/70">
+				<details className="group relative shrink-0">
+					<summary
+						aria-label={`${t("上下文使用率")} ${usedLabel}`}
+						title={t("上下文使用率")}
+						className="flex min-h-7 cursor-pointer list-none items-center gap-1 rounded-md tabular-nums hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring max-md:min-h-11 [&::-webkit-details-marker]:hidden"
+					>
+						<span>{usedLabel}</span>
+						<ChevronRight
+							className="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+							strokeWidth={1.75}
+						/>
+					</summary>
+					<div className="absolute bottom-full left-0 z-20 mb-2 max-h-[calc(var(--app-height,100dvh)/2)] w-80 max-w-[calc(100vw-4rem)] space-y-1 overflow-y-auto rounded-xl border border-border bg-popover p-3 text-caption text-popover-foreground">
+						<div className="flex items-center justify-between gap-2 pb-1">
+							<span className="font-medium">{t("上下文使用率")}</span>
+							<span className="shrink-0 tabular-nums">{usedLabel}</span>
+						</div>
+						<div
+							className="mb-2 flex h-1.5 w-full overflow-hidden rounded-full bg-muted"
+							role="img"
+							aria-label={detail || t("上下文使用率")}
+						>
+							{segments.map((segment, index) => (
+								<span
+									key={segment.key}
+									className={cn("h-full", index === 0 && "rounded-l-full", index === segments.length - 1 && "rounded-r-full")}
+									style={{ width: `${widths[index]}%`, background: segment.color }}
+								/>
+							))}
+						</div>
+						{usage?.message_count !== undefined ? (
+							<div className="flex items-center justify-between gap-2 py-0.5">
+								<span>{t("消息数")}</span>
+								<span className="tabular-nums">{usage.message_count}</span>
+							</div>
+						) : null}
+						{segments.map((segment) => (
+							<div key={segment.key} className="flex items-center gap-2 py-0.5">
+								<span className="size-2 shrink-0 rounded-full" style={{ background: segment.color }} />
+								<span className="min-w-0 flex-1 truncate">{segment.label}</span>
+								<span className="shrink-0 tabular-nums">{formatTokens(segment.tokens)}</span>
+							</div>
+						))}
+						{usage?.compact_threshold ? (
+							<div className="flex items-center justify-between gap-2 py-0.5">
+								<span>{t("自动压缩阈值")}</span>
+								<span className="tabular-nums">{formatTokens(usage.compact_threshold)}</span>
+							</div>
+						) : null}
+						{usage?.provider_input ? (
+							<div className="flex items-center justify-between gap-2 py-0.5">
+								<span>{t("供应商输入")}</span>
+								<span className="tabular-nums">{formatTokens(usage.provider_input)}</span>
+							</div>
+						) : null}
+						{hit !== null ? (
+							<div className="flex items-center justify-between gap-2 py-0.5">
+								<span>{t("Cache 命中率")}</span>
+								<span className="tabular-nums">{Math.round(hit * 100)}%</span>
+							</div>
+						) : null}
+						{stats?.cache_read ? (
+							<div className="flex items-center justify-between gap-2 py-0.5">
+								<span>{t("Cache 读取")}</span>
+								<span className="tabular-nums">{formatTokens(stats.cache_read)}</span>
+							</div>
+						) : null}
+						{segments.length === 0 ? (
+							<div className="py-0.5 text-muted-foreground">
+								{unavailable ? t("上下文压缩过，会话累计无法从记录重建") : t("上下文估算暂不可用")}
+							</div>
+						) : null}
+					</div>
+				</details>
+
 				{unavailable ? (
-					<span>{t("上下文压缩过，会话累计无法从记录重建")}</span>
+					<span>· {t("上下文压缩过，会话累计无法从记录重建")}</span>
 				) : stats ? (
 					<>
+						<span aria-hidden="true">·</span>
 						<span title={`${stats.input} ${t("输入")} · ${stats.output} ${t("输出")}`}>
 							{formatTokens(tokens)} {t("tokens")}
 						</span>
-						{hit !== null ? (
-							<span>
-								· {t("缓存")} {Math.round(hit * 100)}%
-							</span>
-						) : null}
+						{hit !== null ? <span>· {t("缓存")} {Math.round(hit * 100)}%</span> : null}
 						{stats.cost > 0 ? <span>· {formatCost(stats.cost)}</span> : null}
 					</>
 				) : null}
 				{turn ? (
-					<span className={cn("text-muted-foreground/70", stats && "ml-0.5")}>
+					<span className={cn(stats && "ml-0.5")}>
 						{t("本轮")} {formatDuration(turn.durationMs)} · {formatTokens(turnTokens)} {t("tokens")}
 					</span>
 				) : null}
@@ -412,6 +506,55 @@ function Welcome({
 					))}
 				</div>
 			)}
+		</div>
+	);
+}
+
+/**
+ * Live subagent jobs. The card collapses once every job has settled, so a run
+ * that finished does not sit in the composer dock forever.
+ */
+export function SubagentCard({ jobs }: { jobs: SubagentJob[] }) {
+	if (jobs.length === 0) return null;
+	const active = jobs.filter(isActiveSubagent);
+	const completed = jobs.filter((job) => job.status === "completed").length;
+
+	return (
+		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
+			<details open={active.length > 0} className="group rounded-2xl border border-border bg-card px-3.5">
+				<summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-control text-cop-title [&::-webkit-details-marker]:hidden">
+					{active.length > 0 ? (
+						<span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" />
+					) : null}
+					<span className="min-w-0 flex-1 truncate">
+						{t("子代理")} {active.length > 0 ? active.map((job) => job.scope || job.id).join(" · ") : `${completed}/${jobs.length} ${t("个任务成功")}`}
+					</span>
+					<ChevronRight className="size-4 shrink-0 transition-transform group-open:rotate-90" strokeWidth={1.75} />
+				</summary>
+				<div className="max-h-[min(18rem,calc(var(--app-height,100dvh)*0.3))] space-y-1 overflow-y-auto overscroll-y-contain pb-3.5">
+					{jobs.map((job) => (
+						<div key={job.id} className="rounded-xl bg-muted px-3 py-2">
+							<div className="flex items-center gap-2 text-caption text-muted-foreground">
+								<span className="font-mono">{job.id}</span>
+								<span>{job.status}</span>
+								{job.elapsed ? <span>{job.elapsed}</span> : null}
+								{job.toolUses !== undefined ? <span>{job.toolUses} tools</span> : null}
+							</div>
+							<p className="mt-1 text-control text-foreground whitespace-pre-wrap break-words">{job.scope}</p>
+							{job.recentActivities?.length ? (
+								<p className="mt-1 text-caption text-muted-foreground whitespace-pre-wrap break-words">
+									{job.recentActivities.at(-1)}
+								</p>
+							) : null}
+							{job.report ? (
+								<pre className="mt-1 max-h-48 overflow-auto text-caption leading-[1.6] text-muted-foreground whitespace-pre-wrap break-words">
+									{job.report}
+								</pre>
+							) : null}
+						</div>
+					))}
+				</div>
+			</details>
 		</div>
 	);
 }

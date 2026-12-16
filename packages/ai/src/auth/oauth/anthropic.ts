@@ -7,7 +7,7 @@
 
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
-import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "./callback-server.ts";
+import { startOAuthCallbackServer } from "./callback-server.ts";
 import { generatePKCE } from "./pkce.ts";
 
 const decode = (s: string) => atob(s);
@@ -26,7 +26,6 @@ const CALLBACK_HOST = getProviderEnvValue("NANOPI_OAUTH_CALLBACK_HOST") || "127.
 // so login falls back to a free port when this one cannot be bound (#10571).
 const CALLBACK_PORT = 53692;
 const CALLBACK_PATH = "/callback";
-const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}${CALLBACK_PATH}`;
 const COPY_CODE_REDIRECT_URI = "https://platform.claude.com/oauth/code/callback";
 const ANTHROPIC_BROWSER_LOGIN_METHOD = "browser";
 const ANTHROPIC_COPY_CODE_LOGIN_METHOD = "copy_code";
@@ -174,11 +173,13 @@ async function loginAnthropic(interaction: ProviderAuthInteraction): Promise<OAu
 			complete: async (code) => code,
 			signal: interaction.signal,
 		});
-	// Without a callback server, login continues with the pasted redirect URL.
+	// Fixed port first, then a system-assigned free port; no manual paste fallback.
 	const callback = await startCallbackServer(CALLBACK_PORT)
 		.catch(() => startCallbackServer(0))
-		.catch(() => undefined);
-	const redirectUri = callback?.redirectUri ?? REDIRECT_URI;
+		.catch(() => {
+			throw new Error("Anthropic sign-in needs a local callback port; none could be opened.");
+		});
+	const redirectUri = callback.redirectUri;
 
 	try {
 		const authParams = new URLSearchParams({
@@ -190,32 +191,22 @@ async function loginAnthropic(interaction: ProviderAuthInteraction): Promise<OAu
 			code_challenge: challenge,
 			code_challenge_method: "S256",
 			state,
+			// Without it the browser completes the consent screen silently from an
+			// existing claude.ai session and logs into whichever account is active there.
+			prompt: "login",
 		});
 		interaction.notify({
 			type: "auth_url",
 			url: `${AUTHORIZE_URL}?${authParams.toString()}`,
-			instructions:
-				"Complete login in your browser. If the browser is on another machine, paste the final redirect URL here.",
+			instructions: "Complete login in your browser. nanopi will save the credentials and finish automatically.",
 		});
 
-		const result = await waitForCallbackOrManualInput(interaction, callback, {
-			message: "Complete login in your browser, or paste the authorization code / redirect URL here:",
-			placeholder: redirectUri,
-		});
-		let code: string | undefined;
-		if (result.type === "callback") {
-			code = result.value;
-		} else {
-			const parsed = parseAuthorizationInput(result.input);
-			if (parsed.state && parsed.state !== state) throw new Error("OAuth state mismatch");
-			code = parsed.code;
-		}
-
+		const code = await callback.wait();
 		if (!code) throw new Error("Missing authorization code");
 		interaction.notify({ type: "progress", message: "Exchanging authorization code for tokens..." });
 		return await exchangeAuthorizationCode(code, state, verifier, redirectUri, interaction.signal);
 	} finally {
-		callback?.close();
+		callback.close();
 	}
 }
 
@@ -231,6 +222,8 @@ async function loginAnthropicCopyCode(interaction: ProviderAuthInteraction): Pro
 		code_challenge: challenge,
 		code_challenge_method: "S256",
 		state,
+		// See loginAnthropic: force the account picker instead of reusing the session.
+		prompt: "login",
 	});
 	interaction.notify({
 		type: "auth_url",

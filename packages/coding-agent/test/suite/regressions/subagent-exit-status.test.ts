@@ -1,9 +1,10 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseArgs } from "../../../src/cli/args.ts";
 import type { ModuleApi, ToolDefinition } from "../../../src/core/modules/types.ts";
-import subagentMini from "../../../src/extras/pi-subagent-mini/src/index.ts";
+import subagentMini from "../../../src/modules/pi-subagent-mini/src/index.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -60,14 +61,20 @@ async function register(): Promise<Rig> {
 	return { harness, tool: captured.tool, cwd: harness.tempDir };
 }
 
-async function call(rig: Rig, params: Record<string, unknown>, childCmd: string): Promise<string> {
+async function call(
+	rig: Rig,
+	params: Record<string, unknown>,
+	childCmd: string,
+	projectTrusted = true,
+): Promise<string> {
 	const ctx = {
 		cwd: rig.cwd,
 		ui: { setWidget: () => {}, setStatus: () => {} },
 		model: rig.harness.getModel(),
 		getAgentDir: () => join(rig.harness.tempDir, "agent"),
-		// The child is the fake script; the argv carries the flags, which it ignores.
+		isProjectTrusted: () => projectTrusted,
 		resolveHostEntry: () => ({ cmd: childCmd, args: [] }),
+		sessionManager: rig.harness.sessionManager,
 	} as never;
 	const result = await rig.tool.execute("call-1", params as never, undefined, undefined, ctx);
 	return (result.content as Array<{ type: string; text: string }>).map((part) => part.text).join("\n");
@@ -100,6 +107,42 @@ describe("subagent exit status", () => {
 	afterEach(() => {
 		while (cleanups.length > 0) cleanups.pop()?.();
 	});
+
+	it.each([
+		{ trusted: true, mcpOnlyPrompt: true, otherWorkspace: false, expected: true },
+		{ trusted: false, mcpOnlyPrompt: true, otherWorkspace: false, expected: false },
+		{ trusted: true, mcpOnlyPrompt: true, otherWorkspace: true, expected: undefined },
+		{ trusted: true, mcpOnlyPrompt: false, otherWorkspace: false, expected: undefined },
+	])(
+		"passes trust only to same-workspace MCP children ($trusted, $mcpOnlyPrompt, $otherWorkspace)",
+		async ({ trusted, mcpOnlyPrompt, otherWorkspace, expected }) => {
+			const child = fakeChild(`printf '%s\\n' "$@" > "$0.argv"\necho '${REPORT}'`);
+			cleanups.push(() => rmSync(child.dir, { recursive: true, force: true }));
+			const rig = await register();
+			cleanups.push(() => rig.harness.cleanup());
+
+			await call(
+				rig,
+				{
+					action: "spawn",
+					task: "GOAL: Read documentation",
+					cli: "nanopi",
+					tools: "mcp__docs__read",
+					mcpOnlyPrompt,
+					cwd: otherWorkspace ? child.dir : undefined,
+				},
+				child.cmd,
+				trusted,
+			);
+			await until(() => childJobs(rig.harness, "sa-1").length > 0, "the job to settle");
+			const parsed = parseArgs(readFileSync(`${child.cmd}.argv`, "utf8").trimEnd().split("\n"));
+			expect(parsed.diagnostics).toEqual([]);
+			expect(parsed.projectTrustOverride).toBe(expected);
+			expect(parsed.tools).toEqual(["mcp__docs__read"]);
+			expect(parsed.mcpOnlyPrompt === true).toBe(mcpOnlyPrompt);
+			expect(parsed.noContextFiles === true).toBe(mcpOnlyPrompt);
+		},
+	);
 
 	it("reports a child killed by a signal as killed, not completed", async () => {
 		// Prints a report, then kills itself the way the OOM killer would: the parent
@@ -217,5 +260,25 @@ describe("subagent dependency timeout", () => {
 		await until(() => childJobs(rig.harness, "sa-2").length > 0, "the dependent to be blocked");
 		expect(childJobs(rig.harness, "sa-2")[0]?.status).toBe("blocked");
 		expect(childJobs(rig.harness, "sa-2")[0]?.report).toContain("dependency sa-1 killed");
+	});
+});
+
+describe("subagent worker model routing", () => {
+	it("uses modelRouting.worker when no explicit model is given", async () => {
+		const rig = await register();
+		try {
+			const agentDir = join(rig.harness.tempDir, "agent");
+			mkdirSync(agentDir, { recursive: true });
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ modelRouting: { worker: "cheap/worker" } }));
+			const child = fakeChild(`printf '%s\\n' '${REPORT}'`);
+			try {
+				const text = await call(rig, { action: "spawn", task: "do work", tools: "read" }, child.cmd);
+				expect(text).toContain("model: cheap/worker");
+			} finally {
+				rmSync(child.dir, { recursive: true, force: true });
+			}
+		} finally {
+			rig.harness.cleanup();
+		}
 	});
 });

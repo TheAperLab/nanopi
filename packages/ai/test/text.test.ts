@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type AssistantMessage, contentText, type ToolResultMessage } from "../src/index.ts";
+import { countTextTokens } from "../src/utils/text.ts";
 
 const content: AssistantMessage["content"] = [
 	{ type: "thinking", thinking: "reasoning" },
@@ -29,5 +30,14 @@ describe("contentText", () => {
 		];
 
 		expect(contentText(toolResultContent, "")).toBe("firstsecond");
+	});
+});
+
+describe("countTextTokens", () => {
+	// Regression for #992: a resumed session with a tool result quoting
+	// `<|endoftext|>` crashed getContextUsage when gpt-tokenizer rejected it.
+	it("counts special-token strings in transcript text as ordinary characters", () => {
+		expect(countTextTokens("foo <|endoftext|> bar")).toBe(9);
+		expect(countTextTokens("<|im_start|>x<|im_end|>")).toBe(13);
 	});
 });

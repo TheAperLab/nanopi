@@ -8,7 +8,7 @@
  * catalog row, so the browser showed models the CLI never prints.
  */
 
-import type { Model } from "@nanopi/pi-ai";
+import { isModelType, type Model } from "@nanopi/pi-ai";
 import { resolveModelScopeFromModels } from "../../core/model-resolver.ts";
 
 /**
@@ -18,7 +18,7 @@ import { resolveModelScopeFromModels } from "../../core/model-resolver.ts";
 export function mergeModelLists(models: Model<any>[], extra: readonly (Model<any> | undefined)[]): void {
 	for (const model of extra) {
 		if (!model) continue;
-		if ("type" in model) continue;
+		if (!isModelType(model, "chat")) continue;
 		if (!models.some((entry) => entry.provider === model.provider && entry.id === model.id)) models.push(model);
 	}
 }

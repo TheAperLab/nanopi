@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -162,4 +162,86 @@ test("a diverged remote whose content survives locally is still mirrored", async
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /diverged histories/);
 	assert.equal(git(remote, ["rev-parse", "main^{tree}"]), git(local, ["rev-parse", "HEAD^{tree}"]));
+});
+
+// A local pre-push hook moves the remote ref after the script's fetch and exits
+// non-zero, so git rejects the first push. This reproduces the compare-and-swap
+// failure from CI: the mirror must refetch and recompute, not replay the stale
+// ref.
+test("a remote that advances between fetch and push is recomputed", async (t) => {
+	const { remote, root } = await createFixture(t, "race");
+	seedRepo(t, root, remote);
+	const local = clone(t, root, remote, "local");
+	const other = clone(t, root, remote, "other");
+
+	commit(local, "a.txt", "local", "local change");
+	assert.equal(mirror(local, remote).status, 0);
+	const firstLocal = git(local, ["rev-parse", "HEAD"]);
+
+	commit(local, "a.txt", "shared", "shared tree on local side");
+	commit(local, "race.txt", "shared", "shared content on local side");
+	git(other, ["fetch", "--quiet", remote, "main"]);
+	git(other, ["reset", "--hard", "FETCH_HEAD"]);
+	commit(other, "a.txt", "shared", "shared tree on remote side");
+	commit(other, "race.txt", "shared", "shared content on remote side");
+	assert.equal(git(local, ["rev-parse", "HEAD^{tree}"]), git(other, ["rev-parse", "HEAD^{tree}"]));
+
+	git(remote, ["fetch", "--quiet", local, `${firstLocal}:refs/heads/local-base`]);
+	git(remote, ["update-ref", "refs/heads/main", "refs/heads/local-base"]);
+	git(remote, ["fetch", "--quiet", other, "main:refs/heads/push-target"]);
+
+	const hook = join(local, ".git", "hooks", "pre-push");
+	writeFileSync(hook, `#!/bin/sh
+cat >/dev/null
+git --git-dir="${remote}" update-ref refs/heads/main refs/heads/push-target
+echo "simulated race: remote advanced" >&2
+exit 1
+`);
+	chmodSync(hook, 0o755);
+
+	const result = mirror(local, remote);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stderr, /simulated race: remote advanced/);
+	assert.match(result.stdout, /remote main advanced during push/);
+	assert.match(result.stdout, /already has this tree/);
+	assert.equal(git(remote, ["rev-parse", "main^{tree}"]), git(local, ["rev-parse", "HEAD^{tree}"]));
+});
+
+// CI can start from a checkout that is already behind source main (two back-to-back
+// pushes). Mirroring that stale tree as-is makes the guard treat files added by the
+// newer source commit as a removal, so the mirror must follow source main first.
+test("a stale local checkout mirrors the latest source tree", async (t) => {
+	const root = await scratch(t, "stale-checkout");
+	const sourceRepo = join(root, "source.git");
+	git(root, ["init", "-q", "--bare", sourceRepo]);
+
+	const local = join(root, "local");
+	git(root, ["init", "-q", "--initial-branch=main", local]);
+	git(local, ["config", "user.name", "Test"]);
+	git(local, ["config", "user.email", "test@example.com"]);
+	commit(local, "base.txt", "base", "init");
+	const staleHead = git(local, ["rev-parse", "HEAD"]);
+	git(local, ["remote", "add", "origin", sourceRepo]);
+	git(local, ["push", "-q", sourceRepo, "HEAD:refs/heads/main"]);
+
+	// Advance source main with a commit that adds a file the stale checkout lacks.
+	const source = clone(t, root, sourceRepo, "source");
+	commit(source, "source-only.txt", "source", "newer source commit");
+	const sourceHead = git(source, ["rev-parse", "HEAD"]);
+	git(source, ["push", "-q", sourceRepo, "HEAD:refs/heads/main"]);
+	// Simulate a CI checkout pinned to the old commit while the source branch
+	// has advanced: HEAD stays at the old commit.
+	git(local, ["symbolic-ref", "HEAD", "refs/heads/detached-main"]);
+	git(local, ["update-ref", "refs/heads/detached-main", staleHead]);
+
+	const result = spawnSync(process.execPath, [script, COMMAND, "--remote", sourceRepo], {
+		cwd: local,
+		encoding: "utf8",
+		env: { ...gitEnv, MIRROR_SOURCE_REMOTE: sourceRepo },
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /checkout is behind main/);
+	assert.equal(git(sourceRepo, ["rev-parse", "main"]), sourceHead);
+	assert.equal(git(sourceRepo, ["rev-parse", "main^{tree}"]), git(source, ["rev-parse", "HEAD^{tree}"]));
+	assert.notEqual(git(sourceRepo, ["rev-parse", "main"]), staleHead);
 });

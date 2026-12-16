@@ -63,7 +63,7 @@ export class BashExecutionComponent extends Container {
 			ui,
 			(spinner) => theme.fg(this.colorKey, spinner),
 			(text) => theme.fg("muted", text),
-			`Running... (${keyText("tui.select.cancel")} to cancel)`, // Plain text for loader
+			`Running... (${keyText("app.interrupt")} to cancel)`, // Plain text for loader
 		);
 
 		// Bottom border
@@ -106,6 +106,11 @@ export class BashExecutionComponent extends Container {
 		}
 
 		this.updateDisplay();
+	}
+
+	setOutput(output: string): void {
+		this.outputLines = [];
+		this.appendOutput(output);
 	}
 
 	setComplete(
@@ -153,7 +158,8 @@ export class BashExecutionComponent extends Container {
 
 	private buildDefaultBody(): Component {
 		const body = new Container();
-		// Apply truncation for LLM context limits (same limits as bash tool)
+		// Bound the row so an expanded `!` output cannot grow without limit. The model-facing text
+		// comes from the bash executor, which applies the configured tool output limits.
 		const fullOutput = this.outputLines.join("\n");
 		const contextTruncation = truncateTail(fullOutput, {
 			maxLines: DEFAULT_MAX_LINES,

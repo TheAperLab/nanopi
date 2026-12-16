@@ -10,6 +10,16 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { getDeclaredTools, resolveTranscript, resolveTranscriptTools } from "../utils/transcript.ts";
 import { type AzureEndpointOptions, resolveAzureConfig, resolveDeploymentName } from "./azure-openai-config.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
+import {
+	backOffHttpResponsesContinuation,
+	clearHttpResponsesContinuation,
+	httpResponsesAssistantItems,
+	httpResponsesContinuationDelta,
+	isPreviousResponseNotFoundError,
+	prepareSdkHttpResponsesContinuation,
+	setHttpResponsesContinuation,
+	withoutPreviousResponseId,
+} from "./http-responses-continuation.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.ts";
@@ -83,14 +93,42 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
-			const { data: openaiStream, response } = await retryProviderRequest(
-				() => client.responses.create(params, requestOptions).withResponse(),
-				{
-					maxRetries: options?.maxRetries,
-					maxRetryDelayMs: options?.maxRetryDelayMs,
-					signal: options?.signal,
-				},
-			);
+			const continuationScope = await prepareSdkHttpResponsesContinuation(client, {
+				api: model.api,
+				model: params.model ?? deploymentName,
+				sessionId: options?.cacheRetention === "none" ? undefined : options?.sessionId,
+				metadata: options?.metadata,
+			});
+			const fullParams = withoutPreviousResponseId(params as unknown as Record<string, unknown>);
+			const delta = httpResponsesContinuationDelta(continuationScope, fullParams);
+			const create = async (requestParams: ResponseCreateParamsStreaming) =>
+				retryProviderRequest(
+					() => client.responses.create(requestParams, requestOptions).withResponse(),
+					{
+						maxRetries: options?.maxRetries,
+						maxRetryDelayMs: options?.maxRetryDelayMs,
+						signal: options?.signal,
+						onErrorResponse: options?.onErrorResponse,
+					},
+					model,
+				);
+			let created: Awaited<ReturnType<typeof create>> | undefined;
+			if (delta) {
+				params = {
+					...params,
+					previous_response_id: delta.previousResponseId,
+					input: delta.input,
+				} as ResponseCreateParamsStreaming;
+				try {
+					created = await create(params);
+				} catch (error) {
+					if (!isPreviousResponseNotFoundError(error)) throw error;
+					backOffHttpResponsesContinuation(continuationScope, delta.previousResponseId);
+					params = fullParams as unknown as ResponseCreateParamsStreaming;
+				}
+			}
+			if (!created) created = await create(params);
+			const { data: openaiStream, response } = created;
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
 
@@ -110,6 +148,25 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
 
+			if (continuationScope && output.responseId) {
+				setHttpResponsesContinuation(
+					continuationScope,
+					output.responseId,
+					fullParams,
+					httpResponsesAssistantItems(
+						model,
+						{ ...normalizedContext, messages: [...normalizedContext.messages, output] },
+						normalizedContext,
+						AZURE_TOOL_CALL_PROVIDERS,
+						{
+							supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages,
+							grammarToolInputProperties,
+						},
+					),
+				);
+			} else {
+				clearHttpResponsesContinuation(continuationScope);
+			}
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
@@ -199,7 +256,7 @@ function buildParams(
 		model: deploymentName,
 		input: messages,
 		stream: true,
-		prompt_cache_key: clampOpenAIPromptCacheKey(options?.sessionId),
+		prompt_cache_key: clampOpenAIPromptCacheKey(options?.cacheRetention === "none" ? undefined : options?.sessionId),
 		store: false,
 	};
 

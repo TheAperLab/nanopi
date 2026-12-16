@@ -1214,6 +1214,62 @@ describe("agentLoop with AgentMessage", () => {
 		},
 	);
 
+	it("ends the run when a tool aborts it even though finishTurn asks to continue", async () => {
+		const controller = new AbortController();
+		const toolSchema = Type.Object({});
+		const tool: AgentTool<typeof toolSchema, undefined> = {
+			name: "cancel",
+			label: "Cancel",
+			description: "Cancel tool",
+			parameters: toolSchema,
+			async execute() {
+				controller.abort("the user interrupted the run");
+				return { content: [{ type: "text", text: "cancelled" }], details: undefined };
+			},
+		};
+		let providerCalls = 0;
+		let followUpPolls = 0;
+		const ordering: string[] = [];
+		await runAgentLoop(
+			[createUserMessage("run")],
+			{ messages: [], tools: [tool] },
+			{
+				model: createModel(),
+				convertToLlm: identityConverter,
+				finishTurn: () => ({ action: "continue" }),
+				getFollowUpMessages: async () => {
+					followUpPolls++;
+					return [createUserMessage("queued")];
+				},
+			},
+			(event) => {
+				if (event.type === "turn_end") ordering.push("turn_end");
+				if (event.type === "agent_end") ordering.push("agent_end");
+			},
+			controller.signal,
+			() => {
+				providerCalls++;
+				const response = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					response.push({
+						type: "done",
+						reason: "toolUse",
+						message: createAssistantMessage(
+							[{ type: "toolCall", id: "tool-1", name: "cancel", arguments: {} }],
+							"toolUse",
+						),
+					});
+				});
+				return response;
+			},
+		);
+
+		// A second request would replay a tool call whose result the aborted batch dropped.
+		expect(providerCalls).toBe(1);
+		expect(followUpPolls).toBe(0);
+		expect(ordering).toEqual(["turn_end", "agent_end"]);
+	});
+
 	it("action:end skips queue polling and next-turn preparation", async () => {
 		const toolSchema = Type.Object({});
 		const tool: AgentTool<typeof toolSchema, undefined> = {
@@ -2331,6 +2387,29 @@ describe("agentLoop failure handling", () => {
 
 		expect(events.map((event) => event.type)).not.toContain("agent_end");
 	});
+
+	// Closing the stream is not enough: a caller that only awaits `result()` got a promise
+	// that never settled, so the failure looked like a hang instead of a finished run.
+	it("settles result() with the messages the run produced when it rejects", async () => {
+		const prompt = createUserMessage("hi");
+		const context: AgentContext = { messages: [], tools: [] };
+		const config: AgentLoopConfig = { model: createModel(), convertToLlm: identityConverter };
+		const stream = agentLoop([prompt], context, config, undefined, () => {
+			throw new Error("provider exploded");
+		});
+
+		await expect(stream.result()).resolves.toEqual([prompt]);
+	});
+
+	it("settles result() when a continued run rejects", async () => {
+		const context: AgentContext = { messages: [createUserMessage("hi")], tools: [] };
+		const config: AgentLoopConfig = { model: createModel(), convertToLlm: identityConverter };
+		const stream = agentLoopContinue(context, config, undefined, () => {
+			throw new Error("provider exploded");
+		});
+
+		await expect(stream.result()).resolves.toEqual([]);
+	});
 });
 
 describe("interrupting steering", () => {
@@ -2478,6 +2557,55 @@ describe("interrupting steering", () => {
 		expect(executed).toEqual(["first", "second"]);
 	});
 
+	it("delivers plain steering polled at two separate call boundaries", async () => {
+		const executed: string[] = [];
+		const context: AgentContext = { messages: [], tools: [createEchoTool(executed, "sequential")] };
+		let callIndex = 0;
+		const delivered: boolean[][] = [];
+		// Three calls leave two gaps: the startup poll is not one of them.
+		let polls = 0;
+		const first = createUserMessage("first instruction");
+		const second = createUserMessage("second instruction");
+		const config: AgentLoopConfig = {
+			model: createModel(),
+			convertToLlm: identityConverter,
+			toolExecution: "sequential",
+			getSteeringMessages: async () => {
+				polls += 1;
+				if (polls === 2) return [first];
+				if (polls === 3) return [second];
+				return [];
+			},
+		};
+		const stream = agentLoop([createUserMessage("go")], context, config, undefined, (_model, ctx) => {
+			delivered.push([
+				ctx.messages.some((message) => message === first),
+				ctx.messages.some((message) => message === second),
+			]);
+			const response = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				const message =
+					callIndex === 0
+						? createAssistantMessage(
+								[
+									{ type: "toolCall", id: "tool-1", name: "echo", arguments: { value: "one" } },
+									{ type: "toolCall", id: "tool-2", name: "echo", arguments: { value: "two" } },
+									{ type: "toolCall", id: "tool-3", name: "echo", arguments: { value: "three" } },
+								],
+								"toolUse",
+							)
+						: createAssistantMessage([{ type: "text", text: "ok" }]);
+				callIndex += 1;
+				response.push({ type: "done", reason: callIndex === 1 ? "toolUse" : "stop", message });
+			});
+			return response;
+		});
+
+		await stream.result();
+		expect(executed).toEqual(["one", "two", "three"]);
+		// The follow-up turn sees both messages, not just the one polled last.
+		expect(delivered[delivered.length - 1]).toEqual([true, true]);
+	});
 	it("does not preempt a parallel batch", async () => {
 		const executed: string[] = [];
 		const context: AgentContext = { messages: [], tools: [createEchoTool(executed)] };

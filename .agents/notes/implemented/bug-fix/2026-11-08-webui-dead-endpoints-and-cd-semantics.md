@@ -73,6 +73,9 @@ Status: implemented
 `trusted` 取 `settingsManager.isProjectTrusted()`，未信任的项目把自己的
 `.nanopi/mcp.json` 记进 `blocked`。
 
+设置页也使用当前工作区实际加载的模块判断可用性。原因字段和切换目录时的配置读取见
+[WebUI workspace module settings](2026-12-10-webui-workspace-module-settings.md)。
+
 不从 HTTP 处理器里真去 `connect()`：那会给设置页每次渲染拉起一堆进程，而且没有
 人等着它们。设置页新增 `available === false` 分支，写「此构建不含 MCP」而不是
 「还没有 MCP 服务器」。
@@ -107,7 +110,7 @@ definitions、`SessionManager` 都还是旧的，表面上换了目录，实际�
 - 代价：`webui-server.ts` 通过 `as unknown as` 形状访问运行时的 `teardownCurrent` /
   `createRuntime` / `apply` / `finishSessionReplacement`。这四个是运行时的私有实现，
   上游改签名时 webui 会在运行时先看到，而不是编译期。回归测试
-  （`test/webui-cd-and-mcp-status.test.ts`）就是为此存在的。
+  （`packages/coding-agent/test/webui-cd-and-mcp-status.test.ts`）就是为此存在的。
 - 收益：剔掉 `module/mcp-lite` 的构建在设置页明确显示"不含 MCP"，而不是让用户
   以为自己没配。
 - 代价：`/mcp/status` 报的是配置不是连接，`status: "configured"` 这个值是新加的

@@ -7,8 +7,8 @@ import type {
 	ModuleWidgetDraw,
 } from "../src/core/modules/types.ts";
 import { WidgetChannelHost } from "../src/core/modules/widget-channels.ts";
-import { SUBAGENT_CHANNEL } from "../src/extras/shared-channels.ts";
 import type { Theme } from "../src/modes/interactive/theme/theme.ts";
+import { SUBAGENT_CHANNEL } from "../src/modules/shared-channels.ts";
 import { createTestUiContext } from "./suite/harness.ts";
 
 interface Rows {
@@ -128,9 +128,11 @@ describe("widget channels", () => {
 		expect(writes).toEqual([{ key: "todo", content: undefined }]);
 	});
 
-	test("the subagent channel accepts pi-subagent-mini rows and nothing else", () => {
-		expect(SUBAGENT_CHANNEL.is({ label: "subagent jobs", kind: "rows", rows: ["● 1 subagent running"] })).toBe(true);
-		expect(SUBAGENT_CHANNEL.is({ label: "subagent jobs", kind: "rows", rows: [1] })).toBe(false);
-		expect(SUBAGENT_CHANNEL.is({ label: "other", kind: "rows", rows: [] })).toBe(false);
+	test("the subagent channel accepts typed jobs, not pre-rendered terminal rows", () => {
+		const job = { id: "sa-1", status: "running", elapsed: "1s", scope: "Audit", detail: "cwd /repo", report: "" };
+		expect(SUBAGENT_CHANNEL.is({ label: "subagent jobs", kind: "jobs", jobs: [job] })).toBe(true);
+		expect(SUBAGENT_CHANNEL.is({ label: "subagent jobs", kind: "jobs", jobs: [1] })).toBe(false);
+		expect(SUBAGENT_CHANNEL.is({ label: "subagent jobs", kind: "rows", rows: ["● 1 subagent running"] })).toBe(false);
+		expect(SUBAGENT_CHANNEL.is({ label: "other", kind: "jobs", jobs: [] })).toBe(false);
 	});
 });

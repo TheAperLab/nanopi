@@ -34,7 +34,7 @@ describe("AgentSessionRuntime characterization", () => {
 
 	async function createRuntimeForTest(
 		extensionFactory: ModuleFactory,
-		options?: { cwd?: string; bootstrapModel?: boolean; bootstrapThinkingLevel?: boolean },
+		options?: { cwd?: string; sessionDir?: string; bootstrapModel?: boolean; bootstrapThinkingLevel?: boolean },
 	) {
 		const tempDir =
 			options?.cwd ?? join(tmpdir(), `nanopi-runtime-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -105,7 +105,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const runtime = await createAgentSessionRuntime(createRuntime, {
 			cwd: tempDir,
 			agentDir: tempDir,
-			sessionManager: SessionManager.create(tempDir),
+			sessionManager: SessionManager.create(tempDir, options?.sessionDir),
 		});
 		await runtime.session.bindModules({});
 
@@ -119,6 +119,27 @@ describe("AgentSessionRuntime characterization", () => {
 
 		return { runtime, faux, tempDir };
 	}
+
+	it("keeps a custom session dir across /new and resume", async () => {
+		const customDir = join(tmpdir(), `nanopi-runtime-custom-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(customDir, { recursive: true });
+		cleanups.push(() => rmSync(customDir, { recursive: true, force: true }));
+
+		const { runtime } = await createRuntimeForTest(() => {}, { sessionDir: customDir });
+		await runtime.session.prompt("hello");
+		const firstFile = runtime.session.sessionFile!;
+
+		expect(runtime.session.sessionManager.getSessionDir()).toBe(customDir);
+		expect(runtime.session.sessionManager.getCustomSessionDir()).toBe(customDir);
+
+		await runtime.newSession();
+		expect(runtime.session.sessionManager.getSessionDir()).toBe(customDir);
+		expect(runtime.session.sessionManager.getCustomSessionDir()).toBe(customDir);
+
+		await runtime.switchSession(firstFile);
+		expect(runtime.session.sessionManager.getSessionDir()).toBe(customDir);
+		expect(runtime.session.sessionManager.getCustomSessionDir()).toBe(customDir);
+	});
 
 	it("persists message_end assistant replacements to the session manager", async () => {
 		const { runtime } = await createRuntimeForTest((nanopi: ModuleApi) => {
@@ -198,17 +219,13 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(switchResult.cancelled).toBe(false);
 		expect(runtime.session.sessionFile).toBe(firstSessionFile);
 		// The outgoing session settled before replacement: the interrupted tool
-		// call has a persisted tool result instead of dangling forever.
+		// call has a persisted tool result instead of dangling forever. The
+		// transcript ends there — an aborted run makes no further request, so no
+		// trailing assistant message is appended after the tool result.
 		const outgoingEntries = SessionManager.open(outgoingSession.sessionFile!)
 			.getEntries()
 			.filter((entry) => entry.type === "message");
-		expect(outgoingEntries.map((entry) => entry.message.role)).toEqual([
-			"system",
-			"user",
-			"assistant",
-			"toolResult",
-			"assistant",
-		]);
+		expect(outgoingEntries.map((entry) => entry.message.role)).toEqual(["system", "user", "assistant", "toolResult"]);
 	});
 
 	it("preserves an existing session when importing a file with the same name", async () => {

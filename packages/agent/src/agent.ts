@@ -114,16 +114,29 @@ function createMutableAgentState(initialState?: AgentInitialState): MutableAgent
 	};
 }
 
+/**
+ * A captured request from {@link Agent.captureNextRequestConfig}.
+ *
+ * `context` is the loop's context snapshot; `config` carries the stream options and the resolved
+ * API key. Together they describe the next provider request the loop would send.
+ */
+export interface NextRequestConfig {
+	context: AgentContext;
+	config: AgentLoopConfig & { apiKey?: string };
+}
+
 /** Options for constructing an {@link Agent}. */
 export interface AgentOptions {
 	initialState?: AgentInitialState;
-	convertToLlm?: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
-	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	convertToLlm?: AgentLoopConfig["convertToLlm"];
+	/** Transforms the transcript without mutating its messages. See {@link AgentLoopConfig.transformContext}. */
+	transformContext?: AgentLoopConfig["transformContext"];
 	streamFn: StreamFn;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	onPayload?: SimpleStreamOptions["onPayload"];
 	onResponse?: SimpleStreamOptions["onResponse"];
 	onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
+	observeRequest?: AgentLoopConfig["observeRequest"];
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
 	finishTurn?: FinishTurn;
@@ -225,13 +238,15 @@ export class Agent {
 	private readonly steeringQueue: InterruptingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
 
-	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
-	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	public convertToLlm: AgentLoopConfig["convertToLlm"];
+	/** See {@link AgentOptions.transformContext}. */
+	public transformContext?: AgentLoopConfig["transformContext"];
 	public streamFunction: StreamFn;
 	public getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	public onPayload?: SimpleStreamOptions["onPayload"];
 	public onResponse?: SimpleStreamOptions["onResponse"];
 	public onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
+	public observeRequest?: AgentLoopConfig["observeRequest"];
 	public beforeToolCall?: (
 		context: BeforeToolCallContext,
 		signal?: AbortSignal,
@@ -275,6 +290,7 @@ export class Agent {
 		this.onPayload = runtimeOptions.onPayload;
 		this.onResponse = runtimeOptions.onResponse;
 		this.onProviderStreamEvent = runtimeOptions.onProviderStreamEvent;
+		this.observeRequest = runtimeOptions.observeRequest;
 		this.beforeToolCall = runtimeOptions.beforeToolCall;
 		this.afterToolCall = runtimeOptions.afterToolCall;
 		this.finishTurn = runtimeOptions.finishTurn;
@@ -481,6 +497,32 @@ export class Agent {
 		return [{ role: "user", content, timestamp: Date.now() }];
 	}
 
+	/**
+	 * Capture the request configuration a continuation would use right now.
+	 *
+	 * Callers that must reproduce the next provider request (for example prompt-cache compaction)
+	 * need the same tools, metadata, options, and resolved API key the loop passes to the stream
+	 * function. Rebuilding those fields by hand misses payload fields the provider keys its cache
+	 * on. The returned config is a snapshot: it shares the loop's config type but queues are not
+	 * drained and no provider request is sent.
+	 */
+	async captureNextRequestConfig(): Promise<NextRequestConfig> {
+		const activeMetadata = this.activeRequestMetadata ?? createAgentRequestMetadata(this.attributionSessionId);
+		const { observeRequest: _observeRequest, ...config } = this.createLoopConfig();
+		const apiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+		return {
+			context: this.createContextSnapshot(),
+			config: {
+				...config,
+				metadata: activeMetadata,
+				apiKey,
+				// The queue callbacks belong to a live loop; a captured replay has no messages to drain.
+				getSteeringMessages: undefined,
+				getFollowUpMessages: undefined,
+			},
+		};
+	}
+
 	private async runPromptMessages(
 		messages: AgentMessage[],
 		options: { skipInitialSteeringPoll?: boolean } = {},
@@ -528,6 +570,7 @@ export class Agent {
 			onPayload: this.onPayload,
 			onResponse: this.onResponse,
 			onProviderStreamEvent: this.onProviderStreamEvent,
+			observeRequest: this.observeRequest,
 			transport: this.transport,
 			thinkingBudgets: this.thinkingBudgets,
 			maxRetryDelayMs: this.maxRetryDelayMs,

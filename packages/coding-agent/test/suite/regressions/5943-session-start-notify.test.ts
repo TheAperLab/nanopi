@@ -65,7 +65,7 @@ type ReloadCommandContext = {
 		getShowHardwareCursor: () => boolean;
 		getClearOnShrink: () => boolean;
 	};
-	keybindings: { reload: () => void };
+	keybindings: { reload: () => void; getLoadError: () => string | undefined };
 	customHeader?: unknown;
 	builtInHeader?: unknown;
 	editorContainer: { clear: () => void; addChild: (component: unknown) => void };
@@ -127,7 +127,7 @@ function createReloadCommandContext(overrides: ReloadCommandContextOverrides = {
 			getClearOnShrink: () => false,
 			...overrides.settingsManager,
 		},
-		keybindings: { reload: () => {}, ...overrides.keybindings },
+		keybindings: { reload: () => {}, getLoadError: () => undefined, ...overrides.keybindings },
 		editorContainer: { clear: () => {}, addChild: () => {}, ...overrides.editorContainer },
 		ui: {
 			setFocus: () => {},

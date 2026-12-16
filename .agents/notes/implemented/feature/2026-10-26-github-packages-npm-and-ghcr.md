@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The [decision to retire npm publishing](../process/2026-12-12-retire-github-packages-npm.md) supersedes the npm portion of this note.
+
 ## Problem
 
 分发现状只有 GitHub Release 一条腿：`nanopi.js` / `nanopi-base.js` / `nanopi-minimal.js`、

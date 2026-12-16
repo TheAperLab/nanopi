@@ -4,9 +4,12 @@
  * from that framework; the assertions are on the lines kept, not on the regexes.
  */
 
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type BashOperations, createBashToolDefinition } from "../src/core/tools/bash.ts";
-import { digestFailures, formatFailureDigest } from "../src/core/tools/failure-digest.ts";
+import { digestFailures, digestFailuresFromFile, formatFailureDigest } from "../src/core/tools/failure-digest.ts";
 
 function texts(output: string): string[] | undefined {
 	return digestFailures(output)?.failures.map((failure) => failure.text);
@@ -141,6 +144,27 @@ describe("failure digest", () => {
 		const output = ["one", "two", "FAIL  a.test.ts > b", "AssertionError: c", "five", "six"].join("\n");
 		expect(digestFailures(output)?.failures.map((failure) => failure.line)).toEqual([3, 4]);
 		expect(digestFailures(output)?.totalLines).toBe(6);
+	});
+
+	it("preserves matches and line numbers across UTF-8 chunks and CRLF", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "nanopi-failure-digest-"));
+		const log = join(dir, "build.log");
+		try {
+			const label = "AssertionError: ";
+			const diagnostic = `${label}❯ expected 3`;
+			// The multibyte marker starts two bytes before the end of the first 64 KiB chunk.
+			const padding = ".".repeat(64 * 1024 - 3 - label.length);
+			const output = `${padding}\n${diagnostic}\r\ntrailing text`;
+			await writeFile(log, output);
+			const streamed = await digestFailuresFromFile(log);
+			expect(streamed).toEqual(digestFailures(output));
+			expect(streamed).toMatchObject({
+				failures: [{ line: 2, text: diagnostic, source: "assertion" }],
+				totalLines: 3,
+			});
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("fits the digest into the tail budget", () => {

@@ -125,7 +125,15 @@ describe("OpenAI Decisions", () => {
 			satisfaction: { type: "score", score: 1.8, confidence: 0.7 },
 			approved: { type: "bool", probability: 0.95 },
 		});
-		expect(result.usage).toMatchObject({ input: 164, output: 0, cacheRead: 0, totalTokens: 164 });
+		expect(result.usage).toMatchObject({
+			input: 164,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 164,
+			cacheReported: true,
+			cacheUnknown: 0,
+		});
 		expect(result.usage?.cost.total).toBeCloseTo(0.0000164, 12);
 	});
 
@@ -135,7 +143,31 @@ describe("OpenAI Decisions", () => {
 			fetch: async () => Response.json({ answers: wireAnswers, usage: { input_tokens: 300000, output_tokens: 0 } }),
 		});
 
+		expect(result.usage).toMatchObject({ input: 300000, cacheReported: false, cacheUnknown: 300000 });
 		expect(result.usage?.cost.total).toBeCloseTo(0.06, 12);
+	});
+
+	it.each([
+		{ cached_tokens: 8, cache_write_tokens: 0 },
+		{ cached_tokens: 0, cache_write_tokens: 8 },
+		{ cached_tokens: null, cache_write_tokens: 0 },
+	])("excludes an unaccounted classifier cache split (%j) without changing billing", async (details) => {
+		const result = await classify(model, context, {
+			apiKey: "secret",
+			fetch: async () =>
+				Response.json({ answers: wireAnswers, usage: { ...wireUsage, input_tokens_details: details } }),
+		});
+
+		expect(result.usage).toMatchObject({
+			input: 164,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 164,
+			cacheReported: false,
+			cacheUnknown: 164,
+		});
+		expect(result.usage?.cost.total).toBeCloseTo(0.0000164, 12);
 	});
 
 	it("sends images after the state in one user message", async () => {

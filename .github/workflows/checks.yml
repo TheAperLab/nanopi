@@ -22,6 +22,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -62,17 +65,17 @@ jobs:
       # 门禁唯一变慢的地方（原来几百毫秒，现在要先装完依赖），换来的是「装依赖能过、
       # 这个步骤就能过」，与外部网络无关。
       - name: Setup pnpm
-        run: npm install -g pnpm@12.15.0
+        run: npm install -g pnpm@12.29.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.2
+          node-version: 24.24.0
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep
+          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep debhelper
           sudo ln -s "$(command -v fdfind)" /usr/local/bin/fd
 
       - name: Install dependencies
@@ -108,7 +111,14 @@ jobs:
             --description-file "$desc" \
             --commit "${{ github.event.pull_request.head.sha }}"
 
+      # 笔记门禁（#728）在 `pnpm run check` 的末段（`verify:agent-notes`），
+      # 与本地 pre-commit 走同一条命令。基线只能从这里给：归档 manifest 的
+      # append-only 要拿「变更前的 commit」比，PR 用 base.sha、push 用 event.before。
+      # 新分支的 before 是全 0，那不是 commit；入口脚本解析不到就丢掉它，并在
+      # CI 上留一行 warning，而不是让 git show 安静地退化成「只校验磁盘哈希」。
       - name: Check
+        env:
+          AGENT_NOTE_ARCHIVE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: pnpm run check
 
       - name: Test

@@ -4,13 +4,22 @@ import { spawn, spawnSync } from "child_process";
 import { minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
+import { getAgentDir } from "../../config.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
+import { storeToolResult } from "../../utils/tool-result-store.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
 import { relativeToRoot, walkFiles } from "./fallback-walker.ts";
 import { pathExists, resolveToCwd } from "./path-utils.ts";
 import { findRenderers } from "./renderers/find.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-import { DEFAULT_MAX_BYTES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
+import {
+	formatSize,
+	resolveTruncationLimits,
+	type TruncationLimits,
+	type TruncationResult,
+	truncateHead,
+} from "./truncate.ts";
 
 /** Relativize a find result against the search root and normalize it to posix separators. */
 export function relativizeFindResultPath(
@@ -35,7 +44,7 @@ const findSchema = Type.Object({
 
 /** fd gained `--no-require-git` in 9.0; 8.x rejects the flag. */
 function supportsNoRequireGit(fdPath: string): boolean {
-	const result = spawnSync(fdPath, ["--help"], { encoding: "utf8" });
+	const result = spawnSync(fdPath, ["--help"], { encoding: "utf8", env: withoutSessionEnv() });
 	return `${result.stdout ?? ""}${result.stderr ?? ""}`.includes("--no-require-git");
 }
 
@@ -44,7 +53,13 @@ function isUnknownFdOptionError(stderr: string): boolean {
 	return stderr.includes("which wasn't expected") || stderr.includes("isn't valid in this context");
 }
 
-function formatFindResult(lines: string[], searchPath: string, effectiveLimit: number, fallback = false) {
+async function formatFindResult(
+	lines: string[],
+	searchPath: string,
+	effectiveLimit: number,
+	limits: TruncationLimits,
+	fallback = false,
+) {
 	if (lines.length === 0) {
 		const text = fallback
 			? `No files found matching pattern\n\n[${FALLBACK_NOTICE}]`
@@ -58,7 +73,10 @@ function formatFindResult(lines: string[], searchPath: string, effectiveLimit: n
 	// rather than a guess from a count that happens to equal the limit.
 	const resultLimitReached = lines.length > effectiveLimit;
 	const relativized = lines.slice(0, effectiveLimit).map((line) => relativizeFindResultPath(line, searchPath));
-	const truncation = truncateHead(relativized.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
+	const truncation = truncateHead(relativized.join("\n"), {
+		maxLines: Number.MAX_SAFE_INTEGER,
+		maxBytes: limits.maxBytes,
+	});
 	let resultOutput = truncation.content;
 	const details: FindToolDetails = {};
 	const notices: string[] = [];
@@ -67,7 +85,11 @@ function formatFindResult(lines: string[], searchPath: string, effectiveLimit: n
 		details.resultLimitReached = effectiveLimit;
 	}
 	if (truncation.truncated) {
-		notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+		const stored = await storeToolResult(getAgentDir(), relativized.join("\n"), "find");
+		details.toolResultRef = stored.ref;
+		notices.push(
+			`${formatSize(limits.maxBytes)} limit reached; full list saved to ${stored.path} (ref ${stored.ref}). Use recall_tool_result to read it`,
+		);
 		details.truncation = truncation;
 	}
 	if (fallback) {
@@ -170,6 +192,7 @@ export interface FindToolDetails {
 	resultLimitReached?: number;
 	/** True when fd was missing, so the in-process walker ran instead. */
 	fallback?: boolean;
+	toolResultRef?: string;
 }
 
 /**
@@ -192,6 +215,8 @@ const defaultFindOperations: FindOperations = {
 export interface FindToolOptions {
 	/** Custom operations for find. Default: local filesystem plus fd */
 	operations?: FindOperations;
+	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 }
 
 export function createFindToolDefinition(
@@ -199,10 +224,11 @@ export function createFindToolDefinition(
 	options?: FindToolOptions,
 ): ToolDefinition<typeof findSchema, FindToolDetails | undefined> {
 	const customOps = options?.operations;
+	const limits = resolveTruncationLimits(options?.limits);
 	return {
 		name: "find",
 		label: "find",
-		description: `Find files by glob pattern; respects .gitignore. Truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB.`,
+		description: `Find files by glob pattern; respects .gitignore. Truncated to ${DEFAULT_LIMIT} results or ${limits.maxBytes / 1024}KB.`,
 		promptSnippet: findToolSystemPromptContribution.snippet,
 		parameters: findSchema,
 		async execute(
@@ -268,7 +294,9 @@ export function createFindToolDefinition(
 								return;
 							}
 
-							settle(() => resolve(formatFindResult(results, searchPath, effectiveLimit)));
+							settle(
+								() => void formatFindResult(results, searchPath, effectiveLimit, limits).then(resolve, reject),
+							);
 							return;
 						}
 
@@ -284,7 +312,13 @@ export function createFindToolDefinition(
 								settle(() => reject(new Error("Operation aborted")));
 								return;
 							}
-							settle(() => resolve(formatFindResult(matches, searchPath, effectiveLimit, true)));
+							settle(
+								() =>
+									void formatFindResult(matches, searchPath, effectiveLimit, limits, true).then(
+										resolve,
+										reject,
+									),
+							);
 							return;
 						}
 
@@ -312,7 +346,11 @@ export function createFindToolDefinition(
 
 						const runFd = (args: string[]): Promise<{ code: number | null; stderr: string; lines: string[] }> =>
 							new Promise((resolveFd, rejectFd) => {
-								const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+								const child = spawn(fdPath, args, {
+									// fd is a child process: no editor channel URL, no parent session metadata.
+									env: withoutSessionEnv(),
+									stdio: ["ignore", "pipe", "pipe"],
+								});
 								const rl = createInterface({ input: child.stdout });
 								let stderr = "";
 								const lines: string[] = [];
@@ -376,7 +414,7 @@ export function createFindToolDefinition(
 							if (paths.length > effectiveLimit) break;
 						}
 						paths.sort();
-						settle(() => resolve(formatFindResult(paths, searchPath, effectiveLimit)));
+						settle(() => void formatFindResult(paths, searchPath, effectiveLimit, limits).then(resolve, reject));
 					} catch (e) {
 						if (signal?.aborted) {
 							settle(() => reject(new Error("Operation aborted")));

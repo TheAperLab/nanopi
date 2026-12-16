@@ -608,6 +608,21 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, []);
 		});
 
+		it("should find an end marker split across chunks at any position", () => {
+			const input = "\x1b[200~ab\x1b[201~c";
+			for (let chunkSize = 1; chunkSize <= input.length; chunkSize++) {
+				buffer.destroy();
+				buffer = new StdinBuffer({ timeout: 10 });
+				const pastes: string[] = [];
+				const sequences: string[] = [];
+				buffer.on("paste", (data) => pastes.push(data));
+				buffer.on("data", (sequence) => sequences.push(sequence));
+				for (let i = 0; i < input.length; i += chunkSize) buffer.process(input.slice(i, i + chunkSize));
+				assert.deepStrictEqual(pastes, ["ab"], `chunk size ${chunkSize}`);
+				assert.deepStrictEqual(sequences, ["c"], `chunk size ${chunkSize}`);
+			}
+		});
+
 		it("should handle paste with input before and after", () => {
 			processInput("a");
 			processInput("\x1b[200~pasted\x1b[201~");
@@ -629,6 +644,19 @@ describe("StdinBuffer", () => {
 
 			assert.deepStrictEqual(emittedPaste, ["Hello 世界 🎉"]);
 			assert.deepStrictEqual(emittedSequences, []);
+		});
+
+		it("should find an end marker split across chunks at every position", () => {
+			// Only the new chunk plus the tail is searched, so the tail must span the whole marker.
+			const marker = "\x1b[201~";
+			for (let split = 1; split < marker.length; split++) {
+				emittedPaste = [];
+				processInput(`\x1b[200~pasted${marker.slice(0, split)}`);
+				assert.deepStrictEqual(emittedPaste, [], `split ${split}`);
+				processInput(`${marker.slice(split)}`);
+				assert.deepStrictEqual(emittedPaste, ["pasted"], `split ${split}`);
+				assert.deepStrictEqual(emittedSequences, [], `split ${split}`);
+			}
 		});
 	});
 

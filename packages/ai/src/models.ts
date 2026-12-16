@@ -46,7 +46,6 @@ import type {
 	AssistantImages,
 	AssistantMessage,
 	AssistantMessageEventStream,
-	AuthorizationUpdate,
 	ClassifierApi,
 	ClassifierContext,
 	ClassifierModel,
@@ -86,9 +85,6 @@ export { ModelsError, type ModelsErrorCode } from "./auth/resolve.ts";
 // needs the types or the pure helpers does not reach the credential stores and the api registry.
 export * from "./model-core.ts";
 export { getModelType, isModelType } from "./utils/model-operations.ts";
-
-/** A rotated token is as fresh as a login, so it buys the same day of validity. */
-const AUTHORIZATION_UPDATE_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 function mergeHeaders(
 	base: ProviderHeaders | undefined,
@@ -470,8 +466,7 @@ class ModelsImpl implements MutableModels {
 				const models = provider.getModels();
 				if (provider.filterModels) return provider.filterModels(models, credential);
 				if (!provider.filterAllModels) return models;
-				// Keep chat models that a provider's every-type policy still allows, so OpenAI and
-				// GitHub Copilot restrict their chat list to what the signed-in account can use.
+				// Apply the provider's shared availability policy to its chat models.
 				const allowedIds = new Set(provider.filterAllModels(models, credential).map((model) => model.id));
 				return models.filter((model) => allowedIds.has(model.id));
 			});
@@ -525,40 +520,6 @@ class ModelsImpl implements MutableModels {
 				headers: mergeHeaders(result.auth.headers, providerOrModel.headers),
 			},
 		};
-	}
-
-	async storeAuthorizationUpdate(
-		providerId: string,
-		update: AuthorizationUpdate,
-		options?: AuthOperationOptions,
-	): Promise<void> {
-		const signal = operationSignal(options?.signal);
-		const rotate = async () =>
-			this.credentials.modify(
-				providerId,
-				async (current) => {
-					if (current?.type !== "oauth") return undefined; // logged out meanwhile
-					if (current.access !== update.token && !update.continues) return undefined;
-					return {
-						...current,
-						access: update.token,
-						refresh: update.refreshToken ?? current.refresh,
-						// The new pair is as fresh as a login; the old expiry described the old token.
-						expires: Math.max(current.expires, Date.now() + AUTHORIZATION_UPDATE_LIFETIME_MS),
-						env: {
-							...current.env,
-							QODER_DEVICE_TOKEN: update.token,
-							...(update.refreshToken ? { QODER_ACCOUNT_REFRESH_TOKEN: update.refreshToken } : {}),
-						},
-					};
-				},
-				{ signal },
-			);
-		try {
-			await raceWithAbortSignal(rotate(), signal);
-		} catch (error) {
-			throw new ModelsError("auth", `Credential store update failed for ${providerId}`, { cause: error });
-		}
 	}
 
 	async login(
@@ -905,18 +866,32 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	}
 
 	const baselineModels = input.models;
-	let dynamicModels: readonly ProviderModel<TApi>[] = [];
 	const fetchModels = input.fetchModels;
-	const currentModels = (): readonly ProviderModel<TApi>[] => {
-		const merged = [...baselineModels];
+	const chatModelsOf = (models: readonly ProviderModel<TApi>[]): readonly Model<TApi>[] =>
+		models.filter((model): model is Model<TApi> => isModelType(model, "chat"));
+	// Merged once per publish, not per read: getModels() is on hot paths such as Models.getModel().
+	let allModels: readonly ProviderModel<TApi>[] = baselineModels;
+	let chatModels = chatModelsOf(allModels);
+	const setDynamicModels = (dynamicModels: readonly ProviderModel<TApi>[]): void => {
+		const merged: ProviderModel<TApi>[] = [...baselineModels];
+		const indexByKey = new Map<string, number>();
+		const keyOf = (model: ProviderModel<TApi>) => `${getModelType(model)}\0${model.id}`;
+		merged.forEach((model, index) => {
+			const key = keyOf(model);
+			if (!indexByKey.has(key)) indexByKey.set(key, index);
+		});
 		for (const model of dynamicModels) {
-			const index = merged.findIndex(
-				(entry) => getModelType(entry) === getModelType(model) && entry.id === model.id,
-			);
-			if (index >= 0) merged[index] = model;
-			else merged.push(model);
+			const key = keyOf(model);
+			const index = indexByKey.get(key);
+			if (index !== undefined) {
+				merged[index] = model;
+			} else {
+				indexByKey.set(key, merged.length);
+				merged.push(model);
+			}
 		}
-		return merged;
+		allModels = merged;
+		chatModels = chatModelsOf(merged);
 	};
 	const apiFor = (model: Model<Api>): ProviderStreams | undefined => single ?? byApi?.[model.api];
 
@@ -939,8 +914,8 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		baseUrl: input.baseUrl,
 		headers: input.headers,
 		auth: input.auth,
-		getModels: () => currentModels().filter((model): model is Model<TApi> => isModelType(model, "chat")),
-		getAllModels: currentModels,
+		getModels: () => chatModels,
+		getAllModels: () => allModels,
 		refreshModels: fetchModels
 			? async (context) => {
 					if (context.stored) {
@@ -950,7 +925,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 						if (
 							!(await context.publish({
 								update: () => {
-									dynamicModels = restored;
+									setDynamicModels(restored);
 								},
 							}))
 						) {
@@ -964,7 +939,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 					await context.publish({
 						persist: { models: refreshed, checkedAt: Date.now() },
 						update: () => {
-							dynamicModels = refreshed;
+							setDynamicModels(refreshed);
 						},
 					});
 				}

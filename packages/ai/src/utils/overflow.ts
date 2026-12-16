@@ -28,6 +28,7 @@ import type { AssistantMessage } from "../types.ts";
  * - Kimi For Coding: "Your request exceeded model token limit: X (requested: Y)"
  * - DS4: "Prompt has X tokens, but the configured context size is Y tokens"
  * - Cerebras: "400/413 status code (no body)"
+ * - OpenCode Go: '400: {..."message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes ..."}'
  * - Mistral: "Prompt contains X tokens ... too large for model with Y maximum context length"
  * - z.ai: `{"code":"1261","message":"Prompt too long"}`, `{"code":"1261","message":"Prompt exceeds max length"}` (CN endpoint), or silent overflow via usage.input > contextWindow
  * - Xiaomi MiMo: Truncates input to fill contextWindow exactly, then returns finish_reason "length"
@@ -39,7 +40,8 @@ import type { AssistantMessage } from "../types.ts";
 const OVERFLOW_PATTERNS = [
 	/prompt (?:is )?too long/i, // Anthropic and z.ai token overflow
 	/prompt exceeds max length/i, // z.ai CN endpoint token overflow
-	/request_too_large/i, // Anthropic request byte-size overflow (HTTP 413)
+	/(?<![A-Za-z0-9_])request_too_large(?![A-Za-z0-9_])/i, // Anthropic request byte-size overflow (HTTP 413), not a longer identifier
+	/decoded body exceeds \d+ bytes/i, // OpenCode Go request byte-size limit, sent as HTTP 400
 	/input is too long for requested model/i, // Amazon Bedrock
 	/exceeds the context window/i, // OpenAI (Completions & Responses API)
 	/exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))/i, // OpenAI-compatible proxies (LiteLLM)
@@ -68,7 +70,30 @@ const OVERFLOW_PATTERNS = [
 	/^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))/i,
 ];
 
-const CEREBRAS_BODYLESS_OVERFLOW_PATTERN = /^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i;
+const CEREBRAS_WHITESPACE = /\s*/y;
+
+function skipCerebrasWhitespace(text: string, index: number): number {
+	CEREBRAS_WHITESPACE.lastIndex = index;
+	CEREBRAS_WHITESPACE.exec(text);
+	return CEREBRAS_WHITESPACE.lastIndex;
+}
+
+/**
+ * Cerebras answers an oversized request with a bodyless 400/413, "400 status code (no body)".
+ *
+ * Scanned by hand rather than `/^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i`: the two
+ * unbounded `\s*` runs each backtrack over the same whitespace when the message never reaches
+ * "(no body)", which is quadratic in the run length (a 32k-space body took ~900 ms to reject).
+ */
+function isCerebrasBodylessOverflow(message: string): boolean {
+	const status = message.slice(0, 3);
+	if (status !== "400" && status !== "413") return false;
+	let index = skipCerebrasWhitespace(message, 3);
+	if (message.slice(index, index + 11).toLowerCase() === "status code") {
+		index = skipCerebrasWhitespace(message, index + 11);
+	}
+	return message.slice(index, index + 9).toLowerCase() === "(no body)";
+}
 
 /**
  * Patterns that indicate non-overflow errors (e.g. rate limiting, server errors).
@@ -106,6 +131,7 @@ const NON_OVERFLOW_PATTERNS = [
  * - xAI (Grok): "maximum prompt length is X but request contains Y"
  * - Groq: "reduce the length of the messages"
  * - GitHub Copilot: HTTP 413 "failed to parse request" (request byte-size overflow)
+ * - OpenCode Go: HTTP 400 "decoded body exceeds X bytes" (request byte-size overflow)
  * - Cerebras: 400/413 status code (no body)
  * - Mistral: "Prompt contains X tokens ... too large for model with Y maximum context length"
  * - OpenRouter (most backends): "maximum context length is X tokens"
@@ -151,7 +177,7 @@ export function isContextOverflow(message: AssistantMessage, contextWindow?: num
 			if (OVERFLOW_PATTERNS.some((p) => p.test(message.errorMessage!))) {
 				return true;
 			}
-			if (message.provider === "cerebras" && CEREBRAS_BODYLESS_OVERFLOW_PATTERN.test(message.errorMessage)) {
+			if (message.provider === "cerebras" && isCerebrasBodylessOverflow(message.errorMessage)) {
 				return true;
 			}
 		}

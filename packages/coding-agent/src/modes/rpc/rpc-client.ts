@@ -12,6 +12,7 @@ import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { SessionExportFormat } from "../../core/session-export-formats.ts";
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
 import type { JsonAgentSessionEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "./rpc-types.ts";
@@ -94,7 +95,9 @@ export class RpcClient {
 
 		const childProcess = spawn("node", [cliPath, ...args], {
 			cwd: this.options.cwd,
-			env: { ...process.env, ...this.options.env },
+			// The RPC child is a session of its own: the parent's editor channel and
+			// session metadata stay with the parent unless a caller passes them.
+			env: { ...withoutSessionEnv(), ...this.options.env },
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		this.process = childProcess;
@@ -509,31 +512,57 @@ export class RpcClient {
 	 * Collect events until agent becomes idle.
 	 */
 	collectEvents(timeout = 60000): Promise<JsonAgentSessionEvent[]> {
-		return new Promise((resolve, reject) => {
-			const events: JsonAgentSessionEvent[] = [];
+		return this.createEventCollector(timeout).promise;
+	}
+
+	/**
+	 * A collector is a subscription plus the promise that settles it, so a caller that learns
+	 * no run will ever start can finish it instead of waiting for the timeout.
+	 */
+	private createEventCollector(timeout: number): {
+		promise: Promise<JsonAgentSessionEvent[]>;
+		finish: () => void;
+	} {
+		const events: JsonAgentSessionEvent[] = [];
+		let finish!: () => void;
+		let unsubscribe!: () => void;
+		const promise = new Promise<JsonAgentSessionEvent[]>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				unsubscribe();
 				reject(new Error(`Timeout collecting events. Stderr: ${this.stderr}`));
 			}, timeout);
-
-			const unsubscribe = this.onEvent((event) => {
+			finish = () => {
+				clearTimeout(timer);
+				unsubscribe();
+				resolve(events);
+			};
+			unsubscribe = this.onEvent((event) => {
 				events.push(event);
-				if (event.type === "agent_settled") {
-					clearTimeout(timer);
-					unsubscribe();
-					resolve(events);
-				}
+				if (event.type === "agent_settled") finish();
 			});
 		});
+		return { promise, finish };
 	}
 
 	/**
 	 * Send prompt and wait for completion, returning all events.
+	 *
+	 * A prompt the session handled itself starts no run, so no `agent_settled` follows and the
+	 * wait would run into the timeout; such a prompt finishes the collector with what it saw.
 	 */
 	async promptAndWait(message: string, images?: ImageContent[], timeout = 60000): Promise<JsonAgentSessionEvent[]> {
-		const eventsPromise = this.collectEvents(timeout);
-		await this.prompt(message, images);
-		return eventsPromise;
+		const collector = this.createEventCollector(timeout);
+		try {
+			const [, events] = await Promise.all([
+				this.prompt(message, images).then((disposition) => {
+					if (disposition === "handled") collector.finish();
+				}),
+				collector.promise,
+			]);
+			return events;
+		} finally {
+			collector.finish();
+		}
 	}
 
 	// =========================================================================

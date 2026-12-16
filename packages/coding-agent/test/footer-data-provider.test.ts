@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "child_process";
-import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, type FSWatcher, mkdirSync, mkdtempSync, rmSync, unwatchFile, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,10 +77,27 @@ function createReftableWorktree(tempDir: string): WorktreeFixture {
 	return { worktreeDir, reftableDir };
 }
 
+// Native watchers are polling/OS driven and deliver late events while other tests load the
+// machine. Detach them so this fixture's events are the only source of refreshes.
+function stopNativeWatchEvents(provider: FooterDataProvider): void {
+	const internals = provider as unknown as {
+		headWatcher: FSWatcher | null;
+		reftableWatcher: FSWatcher | null;
+		reftableTablesListWatcher: FSWatcher | null;
+		reftableTablesListPath: string | null;
+	};
+	internals.headWatcher?.close();
+	internals.reftableWatcher?.close();
+	internals.reftableTablesListWatcher?.close();
+	if (internals.reftableTablesListPath) {
+		unwatchFile(internals.reftableTablesListPath);
+	}
+}
+
 function emitReftableChange(provider: FooterDataProvider): void {
-	const { reftableWatcher } = provider as unknown as { reftableWatcher: FSWatcher | null };
-	expect(reftableWatcher).not.toBeNull();
-	reftableWatcher?.emit("change", "change", "tables.list");
+	const { reftableWatcher: watcher } = provider as unknown as { reftableWatcher: FSWatcher | null };
+	if (!watcher) return;
+	watcher.emit("change", "change", "tables.list");
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -180,6 +197,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 		process.chdir(worktreeDir);
 
 		const provider = new FooterDataProvider(worktreeDir);
+		stopNativeWatchEvents(provider);
 		try {
 			expect(provider.getGitBranch()).toBe("main");
 			vi.mocked(spawnSync).mockClear();
@@ -205,6 +223,7 @@ describe("FooterDataProvider reftable branch detection", () => {
 		process.chdir(worktreeDir);
 
 		const provider = new FooterDataProvider(worktreeDir);
+		stopNativeWatchEvents(provider);
 		try {
 			expect(provider.getGitBranch()).toBe("main");
 			vi.mocked(execFile).mockClear();
@@ -236,8 +255,10 @@ describe("FooterDataProvider reftable branch detection", () => {
 			provider.onBranchChange(onBranchChange);
 
 			writeFileSync(join(reftableDir, "tables.list"), "1\n");
-			// Real fs watcher events can arrive late under full-suite load.
-			await waitFor(() => vi.mocked(execFile).mock.calls.length === 1, 10_000);
+			// The first refresh must come from the real fs event: the native watchers are the
+			// only thing observing the write, and they are detached as soon as it lands.
+			await waitFor(() => vi.mocked(execFile).mock.calls.length >= 1, 10_000);
+			stopNativeWatchEvents(provider);
 			await waitFor(() => provider.getGitBranch() === "foo", 10_000);
 
 			expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);

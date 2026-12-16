@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ModuleApi, ToolDefinition } from "../../../src/core/modules/types.ts";
-import subagentMini from "../../../src/extras/pi-subagent-mini/src/index.ts";
+import subagentMini, { childSessionArgs } from "../../../src/modules/pi-subagent-mini/src/index.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -130,6 +130,7 @@ async function call(job: Job, params: Record<string, unknown>): Promise<string> 
 		model: job.harness.getModel(),
 		getAgentDir: () => join(job.harness.tempDir, "agent"),
 		resolveHostEntry: () => ({ cmd: process.execPath, args: [] }),
+		sessionManager: job.harness.sessionManager,
 	} as never;
 	const result = await job.tool.execute("call-1", params as never, undefined, undefined, ctx);
 	return (result.content as Array<{ type: string; text: string }>).map((part) => part.text).join("\n");
@@ -242,7 +243,7 @@ describe("subagent worktree merge self-check", () => {
 	});
 
 	it("returns the changed-file list and the gate outcome to the caller", async () => {
-		const { mergeWorktree } = await import("../../../src/extras/pi-subagent-mini/src/worktree.ts");
+		const { mergeWorktree } = await import("../../../src/modules/pi-subagent-mini/src/worktree.ts");
 		const repo = createRepo();
 		cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
 		stubCheck(repo, 0);
@@ -279,7 +280,7 @@ describe("subagent worktree merge self-check", () => {
 	// #504: the gate used to run in the main checkout, so it reported the state of
 	// commits that had already merged and passed every branch, broken or not.
 	it("runs the check in the job's worktree, not in the main checkout", async () => {
-		const { mergeWorktree } = await import("../../../src/extras/pi-subagent-mini/src/worktree.ts");
+		const { mergeWorktree } = await import("../../../src/modules/pi-subagent-mini/src/worktree.ts");
 		const repo = createRepo();
 		cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
 		stubCheck(repo, 0);
@@ -308,7 +309,7 @@ describe("subagent worktree merge self-check", () => {
 	});
 
 	it("refuses to merge while the main checkout has uncommitted changes", async () => {
-		const { mergeWorktree } = await import("../../../src/extras/pi-subagent-mini/src/worktree.ts");
+		const { mergeWorktree } = await import("../../../src/modules/pi-subagent-mini/src/worktree.ts");
 		const repo = createRepo();
 		cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
 		const worktree = resolve(tmpdir(), `.${basename(repo)}-subagent-merge-dirty`);
@@ -328,7 +329,7 @@ describe("subagent worktree merge self-check", () => {
 	});
 
 	it("refuses to merge a branch whose check fails, and keeps the tree", async () => {
-		const { mergeWorktree } = await import("../../../src/extras/pi-subagent-mini/src/worktree.ts");
+		const { mergeWorktree } = await import("../../../src/modules/pi-subagent-mini/src/worktree.ts");
 		const repo = createRepo();
 		cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
 		const worktree = resolve(tmpdir(), `.${basename(repo)}-subagent-merge-fail`);
@@ -349,7 +350,7 @@ describe("subagent worktree merge self-check", () => {
 	// #504: a conflicted merge used to leave `.git/MERGE_HEAD` behind, and every later
 	// git command in the main checkout then refused to run until the user aborted it.
 	it("aborts a conflicted merge instead of leaving the main checkout mid-merge", async () => {
-		const { mergeWorktree } = await import("../../../src/extras/pi-subagent-mini/src/worktree.ts");
+		const { mergeWorktree } = await import("../../../src/modules/pi-subagent-mini/src/worktree.ts");
 		const repo = createRepo();
 		cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
 		const worktree = resolve(tmpdir(), `.${basename(repo)}-subagent-merge-conflict`);
@@ -372,7 +373,7 @@ describe("subagent worktree merge self-check", () => {
 	});
 
 	it("treats a directory without package.json as no gate, not as a failure", async () => {
-		const { mergeWorktree } = await import("../../../src/extras/pi-subagent-mini/src/worktree.ts");
+		const { mergeWorktree } = await import("../../../src/modules/pi-subagent-mini/src/worktree.ts");
 		const repo = createRepo();
 		cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
 		const worktree = resolve(tmpdir(), `.${basename(repo)}-subagent-merge-nogate`);
@@ -389,13 +390,19 @@ describe("subagent worktree merge self-check", () => {
 	});
 });
 
-describe("subagent child argv", () => {
-	it("a child is never launched with --no-session", () => {
-		const source = readFileSync(
-			join(import.meta.dirname, "../../../src/extras/pi-subagent-mini/src/index.ts"),
-			"utf8",
-		);
-		expect(source).not.toContain('"--no-session"');
-		expect(source).toContain('args.push("--session", job.sessionId)');
+describe("subagent child session policy (#953, #993)", () => {
+	it("never persists a child's brief without a session id to resume", () => {
+		// #993: in an interactive (persisted) pi session the child used to launch
+		// with no session flag, so nanopi created a file on disk and wrote the
+		// task goal into it on every exit — success, failure, timeout or kill.
+		// No id was captured back, so the file was an orphan that `continue`
+		// could never reach. Both parents must keep the child off disk.
+		expect(childSessionArgs()).toEqual(["--no-session"]);
+	});
+
+	it("resumes an explicitly identified child session", () => {
+		// The persisted path is only for a job that already owns a real child
+		// session id; it must not also carry --no-session (the CLI rejects it).
+		expect(childSessionArgs("sa-child-id")).toEqual(["--session", "sa-child-id"]);
 	});
 });

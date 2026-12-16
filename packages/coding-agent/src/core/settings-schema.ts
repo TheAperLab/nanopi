@@ -2,7 +2,7 @@ import { ModelThinkingLevelSchema } from "@nanopi/pi-ai/providers/model-schema";
 import { type Static, type TSchemaOptions, Type } from "typebox";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 
-function nonNegativeSafeInteger(options: { default?: number } = {}) {
+function nonNegativeSafeInteger(options: { default?: number; description?: string } = {}) {
 	return Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, ...options });
 }
 
@@ -26,9 +26,24 @@ const CompactionSettingsSchema = Type.Object({
 	),
 	reserveTokens: Type.Optional(nonNegativeSafeInteger({ default: SETTINGS_DEFAULTS.compaction.reserveTokens })),
 	keepRecentTokens: Type.Optional(nonNegativeSafeInteger({ default: SETTINGS_DEFAULTS.compaction.keepRecentTokens })),
+	growthGateTokens: Type.Optional(
+		nonNegativeSafeInteger({
+			description:
+				"Additional context tokens required since the last compaction before auto-compaction may run again. 0 keeps the threshold-only behavior; the default requires meaningful growth to avoid repeated summaries.",
+			default: SETTINGS_DEFAULTS.compaction.growthGateTokens,
+		}),
+	),
 	modelOverrides: Type.Optional(
 		Type.Record(Type.String(), CompactionModelOverrideSchema, {
 			description: 'Per-model overrides keyed by exact "provider/modelId" strings.',
+		}),
+	),
+});
+
+const ModelRoutingSettingsSchema = Type.Object({
+	worker: Type.Optional(
+		Type.String({
+			description: "Model id (provider/model) used by subagent workers; the main session stays the coordinator.",
 		}),
 	),
 });
@@ -83,6 +98,26 @@ const RetrySettingsSchema = Type.Object({
 	),
 });
 
+const ToolOutputSettingsSchema = Type.Object({
+	maxBytes: Type.Optional(
+		Type.Integer({
+			minimum: 1,
+			maximum: Number.MAX_SAFE_INTEGER,
+			description:
+				"Byte limit for a tool result; whichever of `maxBytes` and `maxLines` is hit first cuts the result. The full output stays recallable from its saved file or ref.",
+			default: SETTINGS_DEFAULTS.toolOutput.maxBytes,
+		}),
+	),
+	maxLines: Type.Optional(
+		Type.Integer({
+			minimum: 1,
+			maximum: Number.MAX_SAFE_INTEGER,
+			description: "Line limit for a tool result. The full output stays recallable from its saved file or ref.",
+			default: SETTINGS_DEFAULTS.toolOutput.maxLines,
+		}),
+	),
+});
+
 const TerminalSettingsSchema = Type.Object({
 	showImages: Type.Optional(
 		Type.Boolean({
@@ -113,6 +148,34 @@ const TerminalSettingsSchema = Type.Object({
 		Type.Union([Type.Literal("kitty"), Type.Literal("iterm2"), Type.Literal("auto"), Type.Literal(false)]),
 	),
 	trueColor: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("auto")])),
+});
+
+const CompletionSettingsSchema = Type.Object({
+	model: Type.Optional(
+		Type.String({
+			description:
+				'Model used for editor inline completion: "auto" for the first OAuth sign-in that has a completion endpoint of its own (GitHub Copilot fill-in-the-middle first, then DeepSeek FIM and Kiro/CodeWhisperer; a sign-in without one is skipped rather than asked through a chat turn), "github-copilot" for Copilot only, or a "provider/modelId" for a fill-in-the-middle endpoint. API-key providers are not used by "auto".',
+			default: SETTINGS_DEFAULTS.completion.model,
+		}),
+	),
+	baseUrl: Type.Optional(
+		Type.String({
+			description:
+				'Base URL of a fill-in-the-middle completions endpoint. Overrides the model base URL; DeepSeek FIM lives at "https://api.deepseek.com/beta".',
+		}),
+	),
+	maxTokens: Type.Optional(
+		nonNegativeSafeInteger({
+			description: "Output token cap for one inline suggestion.",
+			default: SETTINGS_DEFAULTS.completion.maxTokens,
+		}),
+	),
+	temperature: Type.Optional(
+		Type.Number({
+			description: "Sampling temperature for inline completion.",
+			default: SETTINGS_DEFAULTS.completion.temperature,
+		}),
+	),
 });
 
 const ImageSettingsSchema = Type.Object({
@@ -203,6 +266,8 @@ export const SettingsSchema = Type.Object(
 			}),
 		),
 		compaction: Type.Optional(CompactionSettingsSchema),
+		toolOutput: Type.Optional(ToolOutputSettingsSchema),
+		modelRouting: Type.Optional(ModelRoutingSettingsSchema),
 		branchSummary: Type.Optional(BranchSummarySettingsSchema),
 		retry: Type.Optional(RetrySettingsSchema),
 		hideThinkingBlock: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.hideThinkingBlock })),
@@ -253,21 +318,12 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.collapseChangelog,
 			}),
 		),
-		enableInstallTelemetry: Type.Optional(
+		enableProviderAttribution: Type.Optional(
 			Type.Boolean({
 				description:
 					"Send provider attribution headers (HTTP-Referer and similar) with requests to OpenRouter and other gateways.",
-				default: SETTINGS_DEFAULTS.enableInstallTelemetry,
+				default: SETTINGS_DEFAULTS.enableProviderAttribution,
 			}),
-		),
-		enableAnalytics: Type.Optional(
-			Type.Boolean({
-				description: "Opt in to analytics data sharing.",
-				default: SETTINGS_DEFAULTS.enableAnalytics,
-			}),
-		),
-		trackingId: Type.Optional(
-			Type.String({ description: "Analytics tracking identifier, generated when analytics is enabled." }),
 		),
 		deviceId: Type.Optional(
 			Type.String({
@@ -286,6 +342,7 @@ export const SettingsSchema = Type.Object(
 		),
 		terminal: Type.Optional(TerminalSettingsSchema),
 		images: Type.Optional(ImageSettingsSchema),
+		completion: Type.Optional(CompletionSettingsSchema),
 		enabledModels: Type.Optional(
 			Type.Array(Type.String(), {
 				description: "Model patterns for cycling, in the same format as the --models CLI flag.",
@@ -392,6 +449,13 @@ export const SettingsSchema = Type.Object(
 							default: SETTINGS_DEFAULTS.modules.hotReload,
 						}),
 					),
+					disabled: Type.Optional(
+						Type.Array(Type.String(), {
+							description:
+								"Module names to skip at startup. A named built-in or disk module never runs its factory. `--modules` still narrows the set, and cannot enable a module named here.",
+							default: SETTINGS_DEFAULTS.modules.disabled,
+						}),
+					),
 				},
 				{ additionalProperties: true },
 			),
@@ -416,12 +480,15 @@ export interface CompactionSettings extends CompactionSettingsInput {
 	enabled: boolean;
 	reserveTokens: number;
 	keepRecentTokens: number;
+	growthGateTokens?: number;
 }
 export interface BranchSummarySettings extends Static<typeof BranchSummarySettingsSchema> {}
 export interface ProviderRetrySettings extends Static<typeof ProviderRetrySettingsSchema> {}
 export interface RetrySettings extends Omit<Static<typeof RetrySettingsSchema>, "maxDelayMs"> {}
+export interface ToolOutputSettings extends Static<typeof ToolOutputSettingsSchema> {}
 export interface TerminalSettings extends Static<typeof TerminalSettingsSchema> {}
 interface ImageSettings extends Static<typeof ImageSettingsSchema> {}
+export interface CompletionSettings extends Static<typeof CompletionSettingsSchema> {}
 export interface ThinkingBudgetsSettings extends Static<typeof ThinkingBudgetsSettingsSchema> {}
 export type MermaidRenderingMode = NonNullable<Static<typeof MarkdownSettingsSchema>["mermaid"]>;
 export interface MarkdownSettings extends Static<typeof MarkdownSettingsSchema> {}

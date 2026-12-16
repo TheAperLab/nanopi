@@ -6,7 +6,7 @@ Status: implemented
 
 Issue #506 asked to make `packages/coding-agent/src/index.ts` use `export *`. By the time PR #508
 landed, `core/compaction/index.ts` had already been restored to `export *` and pinned with a test
-(`test/compaction-barrel-exports.test.ts`): a hand-written whitelist there had silently dropped
+(`packages/coding-agent/test/compaction-barrel-exports.test.ts`): a hand-written whitelist there had silently dropped
 `getSummarizationFailure` because only two files import it, and both import the source. The lesson —
 a wildcard follows its source files by construction — is what motivates the #506 request.
 
@@ -58,7 +58,7 @@ eye and were wrong in both directions; re-run before quoting a number.
    `core/tools/index.ts`, `export *` dropping the name silently, eleven tool factories therefore
    re-exported by name) and kept that named block "just in case". Deleting the block changes
    nothing: `tsc` stays clean, the measured surface is identical, and
-   `test/root-barrel-exports.test.ts` now asserts there is no named block at all.
+   `packages/coding-agent/test/root-barrel-exports.test.ts` now asserts there is no named block at all.
 
    The general rule this settles: a *different body under the same name* is TS2308 at the barrel and
    fails the typecheck (that is why `CompactionSettings` / `MessageRunRenderOptions` had to be
@@ -82,10 +82,16 @@ eye and were wrong in both directions; re-run before quoting a number.
 
 ### Where the cost is held
 
-`scripts/check-entry-graphs.mjs` now budgets `packages/coding-agent` `"."`: 707 files, budget 780
-(`pi-ai` 336, `coding-agent` 318, `pi-tui` 46, `agent` 7). Root-only files from `./modules` — 601 —
-are mostly the provider catalog (270) behind `createAgentSession`'s model resolution. There is no
-`forbid` list: the root is a whole agent and always reached `providers/`.
+`scripts/check-entry-graphs.mjs` budgeted `packages/coding-agent` `"."` at 780 files against the
+707 measured here (`pi-ai` 336, `coding-agent` 318, `pi-tui` 46, `agent` 7). Root-only files from
+`./modules` — 601 — are mostly the provider catalog behind `createAgentSession`'s model resolution.
+There is no `forbid` list: the root is a whole agent and always reached `providers/`.
+
+Those numbers counted the generated model catalogs, which is not a property of this tree: #761 saw
+the same source at 801 and fail. The budget now counts the sources the root reaches (498 today,
+`maxFiles: 550`) and leaves `models.generated.ts` plus the `<provider>.models.ts` shards out of the
+count while still walking them, so a `forbid` pattern still sees them. See
+[the entry-graph count](../process/2026-11-15-entry-graphs-count-sources-not-catalogs.md).
 
 `packages/coding-agent/test/root-barrel-exports.test.ts` pins the shape: 43 `export *` lines, no
 named block, and the budget.

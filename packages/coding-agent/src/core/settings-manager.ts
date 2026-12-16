@@ -21,6 +21,7 @@ import type {
 	TransportSetting,
 	WarningSettings,
 } from "./settings-schema.ts";
+import type { TruncationLimits } from "./tools/truncate.ts";
 
 // `src/index.ts` exports this module with `export *`, so a name re-exported here is public API.
 // `Settings` and the blocks a caller hands the manager (`CompactionModelOverride`, `BranchSummarySettings`,
@@ -848,11 +849,22 @@ export class SettingsManager {
 		enabled: boolean;
 		reserveTokens: number;
 		keepRecentTokens: number;
+		growthGateTokens: number;
 	} {
+		const growthGateTokens = this.settings.compaction?.growthGateTokens;
+		if (
+			growthGateTokens !== undefined &&
+			(typeof growthGateTokens !== "number" || !Number.isSafeInteger(growthGateTokens) || growthGateTokens < 0)
+		) {
+			throw new Error(
+				`Invalid compaction.growthGateTokens setting: ${String(growthGateTokens)}. Expected a non-negative safe integer.`,
+			);
+		}
 		return {
 			enabled: this.getCompactionEnabled(),
 			reserveTokens: this.getCompactionReserveTokens(model),
 			keepRecentTokens: this.getCompactionKeepRecentTokens(model),
+			growthGateTokens: growthGateTokens ?? SETTINGS_DEFAULTS.compaction.growthGateTokens,
 		};
 	}
 
@@ -1059,32 +1071,13 @@ export class SettingsManager {
 		this.save();
 	}
 
-	getEnableInstallTelemetry(): boolean {
-		return this.settings.enableInstallTelemetry ?? SETTINGS_DEFAULTS.enableInstallTelemetry;
+	getEnableProviderAttribution(): boolean {
+		return this.settings.enableProviderAttribution ?? SETTINGS_DEFAULTS.enableProviderAttribution;
 	}
 
-	setEnableInstallTelemetry(enabled: boolean): void {
-		this.globalSettings.enableInstallTelemetry = enabled;
-		this.markModified("enableInstallTelemetry");
-		this.save();
-	}
-
-	getEnableAnalytics(): boolean {
-		return this.settings.enableAnalytics ?? SETTINGS_DEFAULTS.enableAnalytics;
-	}
-
-	getTrackingId(): string | undefined {
-		return this.settings.trackingId;
-	}
-
-	/** Set the analytics opt-in preference; generates a tracking identifier on first opt-in */
-	setEnableAnalytics(enabled: boolean): void {
-		this.globalSettings.enableAnalytics = enabled;
-		this.markModified("enableAnalytics");
-		if (enabled && !this.globalSettings.trackingId) {
-			this.globalSettings.trackingId = randomUUID();
-			this.markModified("trackingId");
-		}
+	setEnableProviderAttribution(enabled: boolean): void {
+		this.globalSettings.enableProviderAttribution = enabled;
+		this.markModified("enableProviderAttribution");
 		this.save();
 	}
 
@@ -1219,6 +1212,21 @@ export class SettingsManager {
 		this.save();
 	}
 
+	/**
+	 * Limits every tool result is cut to. A settings file is not validated before it is read, so an
+	 * unusable value (missing, zero, fractional, negative) falls back to the built-in default
+	 * instead of emptying every tool result.
+	 */
+	getToolOutputLimits(): TruncationLimits {
+		const setting = this.settings.toolOutput;
+		const positive = (value: unknown, fallback: number): number =>
+			typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : fallback;
+		return {
+			maxBytes: positive(setting?.maxBytes, SETTINGS_DEFAULTS.toolOutput.maxBytes),
+			maxLines: positive(setting?.maxLines, SETTINGS_DEFAULTS.toolOutput.maxLines),
+		};
+	}
+
 	getImageAutoResize(): boolean {
 		return this.settings.images?.autoResize ?? SETTINGS_DEFAULTS.images.autoResize;
 	}
@@ -1243,6 +1251,25 @@ export class SettingsManager {
 		this.globalSettings.images.blockImages = blocked;
 		this.markModified("images", "blockImages");
 		this.save();
+	}
+
+	/**
+	 * Editor inline-completion settings. `model` defaults to `auto`;
+	 * an empty string disables the endpoint.
+	 */
+	getCompletionSettings(): {
+		model: string | undefined;
+		baseUrl: string | undefined;
+		maxTokens: number;
+		temperature: number;
+	} {
+		const stored = this.settings.completion;
+		return {
+			model: stored?.model ?? SETTINGS_DEFAULTS.completion.model,
+			baseUrl: stored?.baseUrl,
+			maxTokens: stored?.maxTokens ?? SETTINGS_DEFAULTS.completion.maxTokens,
+			temperature: stored?.temperature ?? SETTINGS_DEFAULTS.completion.temperature,
+		};
 	}
 
 	getEnabledModels(): string[] | undefined {

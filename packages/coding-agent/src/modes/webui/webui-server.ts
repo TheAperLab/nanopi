@@ -29,10 +29,13 @@ import {
 	type ToolResultMessage,
 	type Usage,
 } from "@nanopi/pi-ai";
-import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge } from "@nanopi/pi-extra";
+import { countTextTokens, getCurrentSystemMessage } from "@nanopi/pi-ai/module-surface";
+import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
+import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge, type PermissionCallInfo } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
-import { getAgentDir, getPackageDir } from "../../config.ts";
-import type { AgentSession, AgentSessionEvent, SessionStats } from "../../core/agent-session.ts";
+import { createProjectTrustContext } from "../../cli/project-trust.ts";
+import { getPackageDir } from "../../config.ts";
+import type { AgentSession, AgentSessionEvent } from "../../core/agent-session.ts";
 import {
 	AgentSessionRuntime,
 	type CreateAgentSessionRuntimeFactory,
@@ -43,16 +46,34 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionServices,
 } from "../../core/agent-session-services.ts";
+import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
+import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
+import { createCustomMessage } from "../../core/messages.ts";
+import type { ModelRuntime } from "../../core/model-runtime.ts";
+import type { ContextUsage, LoadModulesResult } from "../../core/modules/types.ts";
+import { resolveProjectTrusted } from "../../core/project-trust.ts";
 import {
+	buildSessionProjection,
 	type FileEntry,
 	parseSessionEntries,
 	type SessionEntry,
-	type SessionInfo,
+	SessionFileIndex,
 	SessionManager,
+	type SessionMetadata,
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
-import { loadMcpConfig } from "../../extras/mcp-lite/src/config.ts";
-import { commandAvailable } from "../../extras/mcp-lite/src/executables.ts";
+import { fileChangeText, previewFileChange } from "../../core/tools/change-preview.ts";
+import {
+	hasTrustRequiringProjectResources,
+	isMcpModuleConfigured,
+	ProjectTrustStore,
+} from "../../core/trust-manager.ts";
+import { addUsageToTotals, createUsageTotals, getSessionEntryUsage } from "../../core/usage-totals.ts";
+import { completeInline } from "../../inline-completion/index.ts";
+import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
+import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
+import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
 import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "../../utils/shell.ts";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "./model-list.ts";
 import {
@@ -74,6 +95,10 @@ import {
 
 /** Default port for `nanopi webui`. */
 export const DEFAULT_WEBUI_PORT = 5335;
+
+/** Bound the ids reserved by clients that never submit a first message. */
+const MAX_SESSION_DRAFTS = 128;
+const SESSION_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 /**
  * Version of the running build, read once for `/health`.
@@ -98,6 +123,21 @@ const APP_VERSION: string = (() => {
 export interface WebuiModeOptions {
 	port: number;
 	host?: string;
+	projectTrustOverride?: boolean;
+	/** Lifetime of the launch URL token. Omit for a token that never expires. */
+	tokenTtlMs?: number;
+	/** How long an idle, reloadable runtime stays in memory. */
+	sessionIdleTimeoutMs?: number;
+}
+
+interface SessionRuntimeEntry {
+	cwd: string;
+	workspaceHash: string;
+	pending: Promise<AgentSessionRuntime>;
+	opened?: AgentSessionRuntime;
+	closing?: Promise<void>;
+	lastActivity: number;
+	keepAlive: boolean;
 }
 
 const MIME: Record<string, string> = {
@@ -127,6 +167,18 @@ interface WebuiModelInfo {
 	effort_levels: string[];
 	/** False for a catalog model whose provider has no usable credential, e.g. a models.json entry with no key. */
 	available: boolean;
+	/** The model comes from a models.json provider, not from a subscription login or the packaged catalog. */
+	is_custom: boolean;
+	/** Prompt budget the model can hold, for the composer's context meter. */
+	context_window?: number;
+}
+
+/** One segment of the context meter, with the wire labels the UI prints as-is. */
+interface WebuiContextSegment {
+	key: string;
+	label: string;
+	tokens: number;
+	color: string;
 }
 
 interface WebuiSessionMeta {
@@ -140,12 +192,31 @@ interface WebuiSessionMeta {
 }
 
 /**
+ * One subagent job as the browser sees it. Progress and completion reports ride
+ * the widget channel `pi-subagent-mini` already writes; webui has no terminal
+ * widget, so it exposes the snapshots through SSE and `/chat/active`.
+ */
+export interface WebuiSubagentJob {
+	id: string;
+	status: string;
+	elapsed: string;
+	scope: string;
+	detail: string;
+	report: string;
+	prompt?: string;
+	model?: string;
+	toolUses?: number;
+	tokens?: number;
+	recentActivities?: readonly string[];
+}
+
+/**
  * What one assistant reply was billed for, so the transcript bubble can say
  * how long it took and how many tokens it cost. `context` is the prompt the
  * request carried, which is what fills the context window; `cache_read` is the
  * part of it that a cache served.
  */
-export interface WebuiTurnUsage {
+interface WebuiTurnUsage {
 	input: number;
 	output: number;
 	cache_read: number;
@@ -161,19 +232,34 @@ export interface WebuiSessionStats {
 	cache_read: number;
 	cache_write: number;
 	cost: number;
+	/** Live context estimate for the current model; absent after compaction until the next reply. */
+	context_usage?: {
+		tokens: number | null;
+		context_window: number;
+		percent: number | null;
+		breakdown?: WebuiContextSegment[];
+		/** Rows the expanded meter prints under the segment list, as the TUI dialog does. */
+		message_count?: number;
+		compact_threshold?: number;
+		provider_input?: number;
+	};
 }
 
 interface WebuiSessionMessage {
-	role: "system" | "user" | "assistant" | "tool";
+	role: "system" | "user" | "assistant" | "tool" | "subagent";
 	content: string;
 	/** `provider/model` that produced an assistant reply. */
 	provider?: string;
 	synthetic?: boolean;
 	tool_calls?: { id: string; name: string; arguments: string; display: string }[];
 	tool_result?: { call_id: string; success: boolean; summary: string; line_count: number };
+	/** Thinking blocks of a restored assistant reply, in the order the model emitted them. */
+	reasoning?: string[];
 	images?: { media_type: string; data: string }[];
 	/** What this assistant reply was billed for; absent outside assistant replies. */
 	usage?: WebuiTurnUsage;
+	/** Job snapshot carried by a `subagent` transcript row. */
+	subagent?: WebuiSubagentJob;
 	created_at?: number;
 }
 
@@ -231,6 +317,9 @@ interface WebuiTurn {
 	/** Id the browser sent on `/chat`; `/chat/active` reports it and `/chat/stop` matches it. */
 	turnId: string;
 	attach(req: IncomingMessage, res: ServerResponse): void;
+	emitPrompt(event: SseEvent): void;
+	/** Attach a read-only stream to a turn another tab started; never aborts it. */
+	follow(req: IncomingMessage, res: ServerResponse): void;
 	runDetached(): void;
 }
 
@@ -254,6 +343,68 @@ export function bearerTokenMatches(expected: string, authorization: string | und
 	return presented.length === wanted.length && timingSafeEqual(presented, wanted);
 }
 
+/** Unit suffixes accepted by `--token-ttl`, normalized to milliseconds. */
+const TOKEN_TTL_UNITS: Record<string, number> = {
+	s: 1_000,
+	m: 60_000,
+	h: 3_600_000,
+	d: 86_400_000,
+};
+
+/** Longest lifetime accepted by `--token-ttl`: one year. */
+const MAX_TOKEN_TTL_MS = 365 * TOKEN_TTL_UNITS.d;
+
+/** Parse `--token-ttl` (`30s`, `5m`, `2h`, `1d`) into milliseconds; undefined means reject. */
+export function parseTokenTtl(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	const match = /^([1-9]\d*)([smhd])$/.exec(value.trim());
+	if (!match) return undefined;
+	const unit = TOKEN_TTL_UNITS[match[2]];
+	if (!unit) return undefined;
+	const ms = Number(match[1]) * unit;
+	return Number.isSafeInteger(ms) && ms <= MAX_TOKEN_TTL_MS ? ms : undefined;
+}
+
+/**
+ * Parse `-p/--port` for `nanopi webui`. `0` asks the OS for a free port and is
+ * valid: an embedding host (the VS Code panel) starts the child with `-p 0` and
+ * reads the real port from the `Open:` banner, so two panels never race for
+ * the fixed default.
+ */
+export function parseWebuiPort(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	// Digits only: `Number.parseInt` accepts the prefix of `8080abc` / `0x2071`
+	// and would silently start on a port nobody asked for.
+	if (!/^\d+$/.test(value)) return undefined;
+	const port = Number(value);
+	return port <= 65535 ? port : undefined;
+}
+
+/** Whether a token issued at `issuedAt` is still usable at `now`; no TTL never expires. */
+export function tokenWithinTtl(now: number, issuedAt: number, ttlMs: number | undefined): boolean {
+	return ttlMs === undefined || now - issuedAt < ttlMs;
+}
+
+/** Node clamps setTimeout to 2^31-1 ms; longer waits must be rescheduled. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/**
+ * Call `log` once when `expiresAt` passes. Waits in bounded slices so a TTL
+ * longer than setTimeout's signed-32-bit limit does not fire immediately.
+ * Exported for tests; the timer is unref'd so it never keeps the process up.
+ */
+export function scheduleTokenExpiryLog(expiresAt: number, log: () => void): void {
+	const tick = () => {
+		const remaining = expiresAt - Date.now();
+		if (remaining <= 0) {
+			log();
+			return;
+		}
+		setTimeout(tick, Math.min(remaining, MAX_TIMER_DELAY_MS)).unref();
+	};
+	tick();
+}
+
 function modelKey(model: Model<any>): string {
 	return `${model.provider}/${model.id}`;
 }
@@ -264,6 +415,31 @@ function modelKey(model: Model<any>): string {
  * `"<prefix> (<status>): <body>"`, so the status is recoverable without
  * wrapping every adapter's error type.
  */
+/**
+ * Browser-login provider cards for /config and /extra/oauth/providers.
+ *
+ * Both OpenAI OAuth flows use the same callback port. Show one sign-in card;
+ * logout still lists each stored credential separately.
+ */
+export async function listOAuthProviderInfos(modelRuntime: Pick<ModelRuntime, "getProviders" | "listCredentials">) {
+	const stored = new Set((await modelRuntime.listCredentials()).map((entry) => entry.providerId));
+	const providers = modelRuntime
+		.getProviders()
+		.filter((provider) => provider.auth.oauth)
+		.map((provider) => ({
+			id: provider.id,
+			name: provider.name ?? provider.id,
+			login_label: provider.auth.oauth?.loginLabel ?? undefined,
+			logged_in: stored.has(provider.id),
+		}));
+	const preferred = providers.find((provider) => provider.id === "openai");
+	return collapseOpenAILoginProviders(
+		providers,
+		(provider) => provider.id,
+		preferred && openAILoginDisplay(preferred),
+	);
+}
+
 export function describeProviderError(raw: string | undefined): { message: string; code?: number } {
 	const text = (raw ?? "").trim();
 	if (!text) return { message: "unknown provider error" };
@@ -372,19 +548,13 @@ async function isDirectory(target: string): Promise<boolean> {
  * directory the server started in.
  *
  * The runtime's own factory would still build services for the launch
- * directory; `setServicesHop` is what makes it build them for this one. The
- * module rebind is skipped because `bindModules` starts the session again with
- * the `session_start` event the factory already consumed, and that restart
- * rebuilds cwd-bound state from the runtime's fixed cwd.
+ * directory; `setServicesHop` builds them for this one. The runtime then binds
+ * the new session back to the WebUI.
  *
  * The conversation stays behind in the old transcript. It was about the old
  * directory, and carrying it along would mix two projects into one session.
  */
-async function replaceSessionCwd(
-	runtime: AgentSessionRuntime,
-	cwd: string,
-	bindSession: ((runtime: AgentSessionRuntime) => Promise<void>) | undefined,
-): Promise<void> {
+async function replaceSessionCwd(runtime: AgentSessionRuntime, cwd: string): Promise<void> {
 	const previousSessionFile = runtime.session.sessionFile;
 	const internals = runtime as unknown as {
 		services: AgentSessionServices;
@@ -412,12 +582,7 @@ async function replaceSessionCwd(
 			sessionStartEvent: { type: "session_start", reason: "new", previousSessionFile },
 		}),
 	);
-	runtime.setRebindSession(undefined);
-	try {
-		await internals.finishSessionReplacement();
-	} finally {
-		runtime.setRebindSession(bindSession ? () => bindSession(runtime) : undefined);
-	}
+	await internals.finishSessionReplacement();
 }
 
 /**
@@ -443,15 +608,22 @@ function sessionCwdOf(runtime: AgentSessionRuntime): string {
  * therefore reports `configured`, plus why its stdio command is missing when
  * the lookup fails on this machine.
  *
- * `available: false` means the build excludes the `module/mcp-lite` component,
- * which the settings page has to say out loud: an empty list would otherwise
- * read as "nothing configured yet".
+ * The server list is only relevant if the workspace can use mcp-lite. An open
+ * runtime supplies its loaded modules. For a saved or still-opening session,
+ * the module selection and settings supply a configuration-only snapshot.
  */
-function mcpStatusPayload(cwd: string, projectTrusted: boolean): Record<string, unknown> {
-	if (!isBuildComponentEnabled("module/mcp-lite")) {
-		return { available: false, servers: [], trusted: projectTrusted, blocked: [] };
+function mcpStatusPayload(cwd: string, agentDir: string, trusted: boolean, enabled: boolean): Record<string, unknown> {
+	const included = isBuildComponentEnabled("module/mcp-lite");
+	if (!included || !enabled) {
+		return {
+			available: false,
+			unavailable_reason: included ? "not_loaded" : "not_built",
+			servers: [],
+			trusted,
+			blocked: [],
+		};
 	}
-	const config = loadMcpConfig(cwd, { agentDir: getAgentDir() });
+	const config = loadMcpConfig(cwd, { agentDir, includeProject: trusted });
 	const servers = [...config.servers].map(([name, server]) => ({
 		name,
 		status: "configured",
@@ -462,8 +634,8 @@ function mcpStatusPayload(cwd: string, projectTrusted: boolean): Record<string, 
 				? `${server.command} is not on PATH`
 				: undefined,
 	}));
-	const blocked = [...(projectTrusted ? [] : [join(cwd, ".nanopi", "mcp.json")]), ...config.problems];
-	return { available: true, servers, trusted: projectTrusted, blocked };
+	const blocked = [...(trusted ? [] : [join(cwd, ".nanopi", "mcp.json")]), ...config.problems];
+	return { available: true, servers, trusted, blocked };
 }
 
 /** POSIX login shell for the scratch terminal. */
@@ -604,7 +776,9 @@ export function startTerminal(cwd: string): TerminalSession {
 			return new Promise((resolve) => {
 				const child = spawn(shell, ["-c", command], {
 					cwd: session.cwd,
-					env: { ...process.env, TERM: "dumb" },
+					// The terminal is the user's own shell, not the editor's channel: it
+					// takes the inherited env minus this session's variables.
+					env: { ...withoutSessionEnv(), TERM: "dumb" },
 					// Own process group, so cancel reaches any process the command spawns.
 					// spawns (`sh -c "make"` leaves make in the shell's group, not ours).
 					detached: process.platform !== "win32",
@@ -684,21 +858,11 @@ interface OAuthFlowState {
 /** A finished flow is dropped this long after the browser last read it. */
 const OAUTH_FLOW_RETENTION_MS = 60_000;
 
-/**
- * The outstanding structured-input request, in the webui's wire shape.
- *
- * Only one question is outstanding at a time (the broker serializes them), but
- * the question itself does not belong to a turn: a background turn or a job
- * reporting in asks with no request behind it, so the open question is process
- * state that whoever looks next can answer. `/chat/user-input` therefore only
- * needs the request id, and the composer card is fed by the turn's SSE when one
- * is streaming and by `/chat/active` when none is.
- */
+/** A question belongs to its session, even if it is raised between turns. */
 interface PendingUserInput extends Record<string, unknown> {
 	type: "user_input_request";
 	request_id: number;
-	/** The session whose turn raised it, when a turn raised it. */
-	session_id?: string;
+	session_id: string;
 	header: string;
 	question: string;
 	mode: "single" | "multiple" | "text";
@@ -729,6 +893,61 @@ function textOfContent(content: string | Array<{ type: string; text?: string }>)
 		.filter((part) => part.type === "text" && typeof part.text === "string")
 		.map((part) => part.text)
 		.join("");
+}
+
+/** The browser wire shape of a subagent snapshot; see `WebuiSubagentJob`. */
+function subagentJobOf(job: SubagentViewEntry): WebuiSubagentJob {
+	return {
+		id: job.id,
+		status: job.status,
+		elapsed: job.elapsed,
+		scope: job.scope,
+		detail: job.detail,
+		report: job.report,
+		...(job.prompt !== undefined ? { prompt: job.prompt } : {}),
+		...(job.model !== undefined ? { model: job.model } : {}),
+		...(job.toolUses !== undefined ? { toolUses: job.toolUses } : {}),
+		...(job.tokens !== undefined ? { tokens: job.tokens } : {}),
+		...(job.recentActivities !== undefined ? { recentActivities: job.recentActivities } : {}),
+	};
+}
+
+/** Subscribing replays the current snapshot synchronously. */
+function readSubagentJobs(session: AgentSession): readonly SubagentViewEntry[] {
+	let jobs: readonly SubagentViewEntry[] = [];
+	session.moduleRegistry
+		.getUIContext()
+		.channel(SUBAGENT_VIEW_CHANNEL)
+		.subscribe((content) => {
+			jobs = content?.jobs ?? [];
+		})();
+	return jobs;
+}
+
+/** `subagent-complete` custom messages are the reports a job actually delivered. */
+function subagentMessageOf(message: AgentMessage): WebuiSessionMessage | null {
+	if (message.role !== "custom") return null;
+	const custom = message as Extract<AgentMessage, { role: "custom" }>;
+	if (custom.customType !== "subagent-complete") return null;
+	const details = (custom.details ?? {}) as { jobId?: unknown; status?: unknown; scope?: unknown };
+	const content = textOfContent(custom.content);
+	return {
+		role: "subagent",
+		content,
+		...(typeof details.jobId === "string"
+			? {
+					subagent: {
+						id: details.jobId,
+						status: typeof details.status === "string" ? details.status : "unknown",
+						elapsed: "",
+						scope: typeof details.scope === "string" ? details.scope : "subagent",
+						detail: "",
+						report: content,
+					},
+				}
+			: {}),
+		created_at: custom.timestamp,
+	};
 }
 
 /** Map an AgentMessage to the webui session-message wire shape. */
@@ -764,18 +983,29 @@ function toWebuiMessage(message: AgentMessage): WebuiSessionMessage | null {
 					display: `${call.name} ${JSON.stringify(call.arguments).slice(0, 200)}`,
 				};
 			});
+		// The live stream sends thinking as `reasoning` events; the transcript keeps
+		// it as `thinking` content blocks. Carry both across so a reloaded reply
+		// still shows its process group instead of only the final text.
+		const reasoning = assistant.content
+			.filter((part) => part.type === "thinking")
+			.map((part) => (part as { thinking: string }).thinking)
+			.filter((text) => typeof text === "string" && text.length > 0);
 		return {
 			role: "assistant",
 			content: assistant.content
 				.filter((part) => part.type === "text")
 				.map((part) => (part as { text: string }).text)
 				.join(""),
+			...(reasoning.length ? { reasoning } : {}),
 			// A conversation can span several models; each reply names the one that
 			// produced it, so the transcript and the model list agree.
 			...(assistant.provider && assistant.model ? { provider: `${assistant.provider}/${assistant.model}` } : {}),
 			...(toolCalls.length ? { tool_calls: toolCalls } : {}),
 			...(assistant.usage ? { usage: turnUsageOf(assistant.usage) } : {}),
 		};
+	}
+	if (message.role === "custom") {
+		return subagentMessageOf(message);
 	}
 	if (message.role === "toolResult") {
 		const result = message as ToolResultMessage;
@@ -848,8 +1078,15 @@ function toolResultOf(entry: SessionEntry | undefined): { toolCallId: string; de
 	return { toolCallId: result.toolCallId, details: result.details };
 }
 
-/** Read a session file for GET session detail: messages, settings and the plan. */
-export function readSessionMessages(content: string): SessionDetailContent {
+/** Catalog and estimator inputs for a session that has no open runtime. */
+interface SessionContextSource {
+	getModel(provider: string, modelId: string): Model<string> | undefined;
+	settingsManager: Pick<SettingsManager, "getCompactionSettings">;
+	messageTypes: MessageTypeCodecMap;
+}
+
+/** Read a session file for GET session detail: messages, settings, plan and usage. */
+export function readSessionMessages(content: string, context?: SessionContextSource): SessionDetailContent {
 	const entries = parseSessionEntries(content);
 	const messages: WebuiSessionMessage[] = [];
 	let thinkingLevel: string | undefined;
@@ -857,13 +1094,35 @@ export function readSessionMessages(content: string): SessionDetailContent {
 		if (entry.type === "message") {
 			const mapped = toWebuiMessage(entry.message);
 			if (mapped) messages.push(mapped);
+		} else if (entry.type === "custom_message" && entry.display) {
+			const mapped = subagentMessageOf(
+				createCustomMessage(entry.customType, entry.content, entry.display, entry.details, entry.timestamp),
+			);
+			if (mapped) messages.push(mapped);
 		} else if (entry.type === "thinking_level_change") {
 			thinkingLevel = entry.thinkingLevel;
 		}
 	}
 	// The messages come from the whole file (the UI reads a conversation, not a
 	// branch), but the totals must not, so they are summed over the branch alone.
-	const stats = sessionStatsFromEntries(entries);
+	const branch = sessionBranchEntries(entries);
+	const stats = sessionStatsFromEntries(entries, branch);
+	if (stats && context) {
+		// Use the canonical projection, not billed totals or every transcript line.
+		// Reading history must not start modules or replace another tab's runtime.
+		const projection = buildSessionProjection(branch);
+		const recorded = projection.model;
+		const model = recorded ? context.getModel(recorded.provider, recorded.modelId) : undefined;
+		if (model && model.contextWindow > 0) {
+			const { tokens } = estimateProjectedContextTokens(projection, branch, context.messageTypes);
+			stats.context_usage = contextBreakdownOf(
+				{ tokens, contextWindow: model.contextWindow, percent: (tokens / model.contextWindow) * 100 },
+				projection.messages,
+				context.settingsManager.getCompactionSettings(model),
+				context.messageTypes,
+			);
+		}
+	}
 	return {
 		messages,
 		thinking_level: thinkingLevel,
@@ -961,23 +1220,131 @@ export function sessionStatsFromEntries(
 	return totals;
 }
 
-/**
- * Session usage as `AgentSession.getSessionStats` reports it, or undefined when
- * the session has not billed anything yet.
- */
-function sessionStatsOf(stats: SessionStats): WebuiSessionStats | undefined {
-	const { tokens } = stats;
-	if (tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite === 0) return undefined;
+/** Chinese label for a system prompt section; unknown names keep their key. */
+function sectionLabel(name: string): string {
+	const labels: Record<string, string> = {
+		preamble: "系统提示词",
+		rules: "工作区规则",
+		tools: "工具",
+		docs: "文档",
+		project_context: "记忆",
+		skills: "技能",
+		cwd: "工作目录",
+		addendum: "附加说明",
+		guidelines: "行为准则",
+	};
+	return labels[name] ?? name;
+}
+
+/** Distinguish neighboring sections without turning the bar into a rainbow. */
+function sectionColor(name: string): string {
+	const colors = ["#a78bfa", "#fbbf24", "#38bdf8", "#34d399", "#fb7185", "#f472b6"];
+	let hash = 0;
+	for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+	return colors[hash % colors.length];
+}
+
+/** Assemble the same context bands and numbers the TUI `/context` dialog prints. */
+export function contextUsageOf(session: AgentSession): WebuiSessionStats["context_usage"] {
+	const usage = session.getContextUsage();
+	const model = session.model;
+	if (!usage || !model || !usage.contextWindow || !session.sessionManager) return undefined;
+
+	return contextBreakdownOf(
+		usage,
+		session.sessionManager.buildSessionProjection().messages,
+		session.settingsManager.getCompactionSettings(model),
+		session.messageTypes,
+	);
+}
+
+/** Shared context rows for live sessions and read-only historical projections. */
+function contextBreakdownOf(
+	usage: ContextUsage,
+	messages: AgentMessage[],
+	compaction: { enabled: boolean; reserveTokens: number },
+	messageTypes: MessageTypeCodecMap,
+): WebuiSessionStats["context_usage"] {
+	const segments: WebuiContextSegment[] = [];
+	const push = (key: string, label: string, count: number, color: string) => {
+		if (count > 0) segments.push({ key, label, tokens: count, color });
+	};
+
+	// The system message in the projection carries the tagged sections the model
+	// actually sees; count each by its name so rules, memory and skills stay
+	// separate rows, as they do in the TUI dialog.
+	const system = getCurrentSystemMessage(messages);
+	if (system?.sections) {
+		for (const [name, value] of Object.entries(system.sections)) {
+			if (value) push(`section:${name}`, sectionLabel(name), countTextTokens(value), sectionColor(name));
+		}
+	}
+
+	let tools = 0;
+	let conversation = 0;
+	for (const message of messages) {
+		const count = estimateTokens(message, messageTypes);
+		if (
+			message.role === "toolResult" ||
+			(message.role === "assistant" && message.content.some((block) => block.type === "toolCall"))
+		) {
+			tools += count;
+		} else {
+			conversation += count;
+		}
+	}
+	push("tools", "工具", tools, "#fbbf24");
+	push("conversation", "对话", conversation, "#22d3ee");
+
+	let providerInput = 0;
+	for (let index = messages.length - 1; index >= 0; index -= 1) {
+		const replyUsage = getAssistantUsage(messages[index]);
+		if (!replyUsage) continue;
+		providerInput = replyUsage.input + replyUsage.cacheRead + replyUsage.cacheWrite;
+		break;
+	}
+
+	// When the projection and the settled usage disagree, the provider's larger
+	// figure is prompt overhead the replay cannot attribute; keep it visible.
+	const visible = segments.reduce((sum, s) => sum + s.tokens, 0);
+	if (providerInput > visible) push("other", "其他上下文", providerInput - visible, "#a78bfa");
+
+	const used = usage.tokens ?? providerInput;
+	const reserve = Math.max(0, Math.min(compaction.reserveTokens, Math.max(0, used - visible)));
+	push("reserve", "输出预留", reserve, "#6b7280");
+	if (usage.contextWindow > used) push("free", "剩余空间", usage.contextWindow - used, "#6b7280");
+
 	return {
-		input: tokens.input,
-		output: tokens.output,
-		cache_read: tokens.cacheRead,
-		cache_write: tokens.cacheWrite,
-		cost: stats.cost,
+		tokens: usage.tokens,
+		context_window: usage.contextWindow,
+		percent: usage.percent,
+		breakdown: segments,
+		message_count: messages.length,
+		compact_threshold: compaction.enabled ? Math.max(0, usage.contextWindow - compaction.reserveTokens) : 0,
+		provider_input: providerInput,
 	};
 }
 
-function sessionMeta(info: SessionInfo): WebuiSessionMeta & { project_hash: string } {
+/** Session billed totals plus the live context estimate for the active session. */
+function sessionStatsOf(session: AgentSession): WebuiSessionStats | undefined {
+	const totals = createUsageTotals();
+	for (const entry of session.sessionManager.getEntries()) {
+		const usage = getSessionEntryUsage(entry);
+		if (usage) addUsageToTotals(totals, usage);
+	}
+	const contextUsage = contextUsageOf(session);
+	if (totals.input + totals.output + totals.cacheRead + totals.cacheWrite === 0 && !contextUsage) return undefined;
+	return {
+		input: totals.input,
+		output: totals.output,
+		cache_read: totals.cacheRead,
+		cache_write: totals.cacheWrite,
+		cost: totals.cost,
+		...(contextUsage ? { context_usage: contextUsage } : {}),
+	};
+}
+
+function sessionMeta(info: SessionMetadata): WebuiSessionMeta & { project_hash: string } {
 	return {
 		id: info.id,
 		name: info.name ?? info.firstMessage.slice(0, 60) ?? "",
@@ -1033,8 +1400,24 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	const host = options.host ?? "127.0.0.1";
 	const port = options.port;
 	const token = randomBytes(24).toString("hex");
+	const tokenIssuedAt = Date.now();
+	const tokenValid = () => tokenWithinTtl(Date.now(), tokenIssuedAt, options.tokenTtlMs);
+	// Headless ask_user_question checks this before parking on the broker: in
+	// print/RPC there is no server to answer the card.
+	extraBridge.webuiServerActive = true;
 	const distDir = getWebuiDistDir();
 	const distExists = existsSync(join(distDir, "index.html"));
+
+	// Each HTTP turn locks only the session it runs on.
+	const runningTurns = new Map<string, TurnHolder>();
+	// Retain the latest settled turn between polls and after idle eviction.
+	const settledTurnRevisions = new Map<string, number>();
+	const turnWaiters = new Map<() => void, string | null>();
+	function notifyTurnChange(sessionId?: string): void {
+		for (const [wake, watching] of turnWaiters) {
+			if (sessionId === undefined || watching === sessionId) wake();
+		}
+	}
 
 	// Extensions run headless in webui mode: no UI context, but a mode marker so
 	// the extra module routes permission prompts through the bridge below.
@@ -1044,23 +1427,75 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	// across a `/cd`; it is the same call switching sessions makes, so it cannot
 	// start the runtime twice.
 	const bindSession = async (target: AgentSessionRuntime): Promise<void> => {
-		await target.session.bindModules({ mode: "webui" });
+		const session = target.session;
+		const sessionId = session.sessionId;
+		// Listen before modules can start runs and before SSE reads the settled revision.
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type !== "agent_settled") return;
+			settledTurnRevisions.set(sessionId, (settledTurnRevisions.get(sessionId) ?? 0) + 1);
+			// HTTP turns wake polls when they release their lock.
+			if (!runningTurns.has(sessionId)) notifyTurnChange(sessionId);
+		});
+		// Ask-lite can be loaded without the extra extension's shutdown hook.
+		target.setBeforeSessionInvalidate(() => {
+			unsubscribe();
+			if (extraBridge.available) extraBridge.clearSessionPrompts(sessionId);
+		});
+		try {
+			await session.bindModules({ mode: "webui" });
+		} catch (error) {
+			unsubscribe();
+			throw error;
+		}
 	};
 	await bindSession(runtime);
-	// The runtime factory closes over the launch directory's services, so every
-	// session replacement rebuilds them there and the runtime's fixed `cwd` can
-	// never move. This hop rebuilds them for the directory the incoming session
-	// manager points at and then creates the session on top of them; it is the
-	// platform's own two-step replace (`createAgentSessionServices` +
-	// `createAgentSessionFromServices`), just rooted somewhere the caller chose.
+	const trustStore = new ProjectTrustStore(runtime.services.agentDir);
+	function resolveWorkspaceTrust(
+		cwd: string,
+		mcpEnabled: boolean,
+		modulesResult?: LoadModulesResult,
+	): Promise<boolean> {
+		const { agentDir, settingsManager } = runtime.services;
+		return resolveProjectTrusted({
+			cwd,
+			agentDir,
+			trustStore,
+			mcpEnabled,
+			trustOverride: options.projectTrustOverride,
+			defaultProjectTrust: settingsManager.getDefaultProjectTrust(),
+			modulesResult,
+			projectTrustContext: createProjectTrustContext({ cwd, mode: "webui", settingsManager, hasUI: false }),
+		});
+	}
+
+	// The hop opens cwd-bound services without replacing the launch runtime. In
+	// the same workspace share its settings, so model/effort picks from the web
+	// settings routes reach pooled sessions as well as the launch session.
 	const servicesHop: CreateAgentSessionRuntimeFactory = async (next) => {
 		const cwd = next.sessionManager.getCwd();
+		const current = runtime.services;
+		const sameWorkspace = cwd === current.cwd;
+		const settingsManager = sameWorkspace
+			? current.settingsManager
+			: SettingsManager.create(cwd, next.agentDir, { projectTrusted: false });
+		const mcpEnabled = isMcpModuleConfigured(current.resourceLoaderOptions, settingsManager.getGlobalSettings());
+		const resolveTrustOnLoad =
+			!sameWorkspace &&
+			options.projectTrustOverride === undefined &&
+			hasTrustRequiringProjectResources(cwd, next.agentDir, mcpEnabled);
+		if (!sameWorkspace && !resolveTrustOnLoad) {
+			settingsManager.setProjectTrusted(await resolveWorkspaceTrust(cwd, mcpEnabled));
+		}
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir: next.agentDir,
-			modelRuntime: runtime.services.modelRuntime,
-			settingsManager: SettingsManager.create(cwd, next.agentDir),
-			extensionFlagValues: runtime.services.extensionFlagValues,
+			modelRuntime: current.modelRuntime,
+			settingsManager,
+			extensionFlagValues: current.extensionFlagValues,
+			resourceLoaderOptions: current.resourceLoaderOptions,
+			resourceLoaderReloadOptions: resolveTrustOnLoad
+				? { resolveProjectTrust: ({ modulesResult }) => resolveWorkspaceTrust(cwd, mcpEnabled, modulesResult) }
+				: undefined,
 		});
 		const created = await createAgentSessionFromServices({
 			services,
@@ -1072,30 +1507,28 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	runtime.setServicesHop(servicesHop);
 	runtime.setRebindSession(() => bindSession(runtime));
 
-	/**
-	 * A runtime beside the process's own, for a session a tab is running on.
-	 *
-	 * One `AgentSession` holds one open session, and replacing it (`switchSession`)
-	 * aborts the run it takes over, so "two tabs on two sessions, both streaming"
-	 * cannot be served by the runtime the process started with: whichever tab
-	 * switches would kill the other's turn. A session that needs its own turn gets
-	 * its own runtime object instead, built through the same hop (so its
-	 * cwd-bound services are rooted at that session's directory) over the shared
-	 * model catalog and settings path, which are per-path maps and safe to share.
-	 */
-	async function openRuntimeAt(
-		sessionPath: string,
-		cache: Map<string, Promise<AgentSessionRuntime>>,
+	/** Open one runtime per browser session, without taking over the launch runtime. */
+	async function openSessionRuntime(
+		sessionManager: SessionManager,
+		reason: "new" | "resume",
 	): Promise<AgentSessionRuntime> {
-		const existing = cache.get(sessionPath);
-		if (existing) return existing;
+		const id = sessionManager.getSessionId();
+		let existing = sessionRuntimes.get(id);
+		while (existing?.closing) {
+			await existing.closing;
+			existing = sessionRuntimes.get(id);
+		}
+		if (existing) {
+			existing.lastActivity = performance.now();
+			return existing.pending;
+		}
+		const cwd = sessionManager.getCwd();
 		const pending = (async () => {
-			const sessionManager = SessionManager.open(sessionPath);
 			const created = await servicesHop({
-				cwd: sessionManager.getCwd(),
+				cwd,
 				agentDir: runtime.services.agentDir,
 				sessionManager,
-				sessionStartEvent: { type: "session_start", reason: "resume" },
+				sessionStartEvent: { type: "session_start", reason },
 			});
 			const opened = new AgentSessionRuntime(created.session, created.services, servicesHop, created.diagnostics);
 			opened.setServicesHop(servicesHop);
@@ -1103,11 +1536,26 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			await bindSession(opened);
 			return opened;
 		})();
-		cache.set(sessionPath, pending);
+		// Cache the promise before awaiting it so two tabs cannot open two writers.
+		const entry: SessionRuntimeEntry = {
+			cwd,
+			workspaceHash: projectHash(cwd),
+			pending,
+			lastActivity: performance.now(),
+			keepAlive: false,
+		};
+		sessionRuntimes.set(id, entry);
 		try {
-			return await pending;
+			const opened = await pending;
+			entry.opened = opened;
+			opened.session.subscribe((event) => {
+				entry.lastActivity = performance.now();
+				// The shell-job registry, including completed jobs, belongs to this runtime.
+				if (event.type === "tool_execution_start" && event.toolName === "bash_bg") entry.keepAlive = true;
+			});
+			return opened;
 		} catch (error) {
-			cache.delete(sessionPath);
+			sessionRuntimes.delete(id);
 			throw error;
 		}
 	}
@@ -1132,6 +1580,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			socket.write(`HTTP/1.1 ${status} ${message}\r\nconnection: close\r\n\r\n`);
 			socket.destroy();
 		};
+		// Expiry gates every credential form below, not just the Authorization
+		// header; browsers normally present the token as a query parameter.
+		if (!tokenValid()) {
+			reject(401, "Unauthorized");
+			return;
+		}
 		// Browsers cannot set headers on a WebSocket, so the token may also arrive
 		// as the `token` query parameter (the SPA keeps it in session storage) or
 		// as a subprotocol entry.
@@ -1175,58 +1629,69 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			} catch {
 				/* an empty handshake still opens the terminal */
 			}
-			const cwd = (sessionKey ? await findSessionCwd(sessionKey) : undefined) ?? runtime.cwd;
+			const cwd = (sessionKey && (await sessionFiles.find(sessionKey))?.cwd) || runtime.cwd;
 			if (!socket.destroyed) runTerminalSocket(socket, cwd, terminal);
 		})();
 	});
 
-	// Turns in flight, keyed by session id. The lock is per session, not per
-	// process, so two tabs on different sessions both run; a second turn on the
-	// same session is refused because one AgentSession serves one run.
-	const runningTurns = new Map<string, TurnHolder>();
-	// Runtimes opened for sessions other than the process's own (see
-	// openRuntimeAt). Keyed by session file path, so two tabs on the same session
-	// share one object instead of opening it twice.
-	const sessionRuntimes = new Map<string, Promise<AgentSessionRuntime>>();
+	// A stop during model setup waits for that setup to relinquish the lock.
+	const cancelledTurnClaims = new WeakSet<TurnHolder>();
+	// The turn objects behind the holders above, so a tab reopening a session can
+	// attach a read-only stream to a turn it did not start. Removed at settle.
+	const runningTurnObjects = new Map<string, WebuiTurn>();
+	// A draft needs an id for the first /chat, but creating it must neither start
+	// a runtime nor put an empty transcript in history. Both maps use the session
+	// id, so a newly opened runtime is reachable before its first write.
+	const sessionDrafts = new Map<string, SessionManager>();
+	const sessionFiles = new SessionFileIndex();
+	const sessionRuntimes = new Map<string, SessionRuntimeEntry>();
 	// Prompts parked behind a running turn (`/chat` with `queue: true`). Only the
 	// producer that cannot retry later asks for this; see ChatRequestBody.queue.
 	const chatQueue: Array<{ sessionId: string; body: ChatRequestBody }> = [];
-	// Long-poll waiters on `/chat/active`; a turn start or end wakes them so a tab
-	// that did not start the turn learns it settled without polling the daemon.
-	// The snapshot is per turn, so `runDetached` turns (which nobody started from a
-	// request) wake the waiters too.
-	const turnWaiters = new Set<() => void>();
-	/** Wake every `/chat/active` waiter: the answer it is parked on has changed. */
-	function notifyTurnChange(): void {
-		for (const wake of turnWaiters) wake();
-		turnWaiters.clear();
-	}
+	const idleTimeoutMs = options.sessionIdleTimeoutMs ?? SESSION_IDLE_TIMEOUT_MS;
+	const idleSweep = setInterval(
+		() => {
+			const cutoff = performance.now() - idleTimeoutMs;
+			for (const [id, entry] of sessionRuntimes) {
+				if (!entry.opened || entry.closing || entry.keepAlive || entry.lastActivity > cutoff) continue;
+				const { session, services } = entry.opened;
+				if (runningTurns.has(id) || !session.isIdle || session.isBashRunning || session.hasPendingBashMessages)
+					continue;
+				if (session.pendingMessageCount > 0) continue;
+				if (session.moduleRegistry.hasActiveOperation() || chatQueue.some((queued) => queued.sessionId === id))
+					continue;
+				if (
+					!session.sessionFile ||
+					!session.sessionManager.usesDefaultSessionDir() ||
+					!existsSync(session.sessionFile)
+				)
+					continue;
+				// An extension loaded from disk can own background work outside the agent loop.
+				if (services.resourceLoader.getModules().modules.some((module) => module.sourceInfo.source !== "builtin"))
+					continue;
+				const cards = pendingCards(id);
+				if (cards.user_input || cards.permission) continue;
+				const hasSubagents = readSubagentJobs(session).some((job) =>
+					["queued", "blocked", "running"].includes(job.status),
+				);
+				if (hasSubagents) continue;
+				// Keep the entry discoverable during shutdown so a new writer waits for it.
+				entry.closing = entry.opened
+					.dispose()
+					.catch((error: unknown) => {
+						console.error(`Failed to close idle WebUI session ${id}:`, error);
+					})
+					.finally(() => {
+						if (sessionRuntimes.get(id) === entry) sessionRuntimes.delete(id);
+					});
+			}
+		},
+		Math.min(idleTimeoutMs, 60_000),
+	);
+	idleSweep.unref();
+	server.once("close", () => clearInterval(idleSweep));
 	// Browser-driven OAuth login flows (see /extra/oauth/*).
 	const oauthFlows = new Map<string, OAuthFlowState>();
-	// The structured-input request waiting for an answer, if any (see
-	// PendingUserInput). Process-wide, because the ask broker is.
-	let pendingUserInput: PendingUserInput | undefined;
-	// Session whose turn raised `pendingUserInput`, when a turn raised it. Set by
-	// the running turn, cleared when that turn settles.
-	let askSessionId: string | undefined;
-
-	/**
-	 * Claim the questions raised while this session's turn runs.
-	 *
-	 * The broker is process-wide and a question can outlive the turn that started
-	 * it (a background turn, a job reporting in), so the session is attached to the
-	 * question rather than the other way round: the turn that holds the lock is the
-	 * one that answers "which session is this card about". Release restores the
-	 * session that claimed before it, so a stop-and-restart leaves the newer turn's
-	 * claim in place.
-	 */
-	function ownUserInputSession(sessionId: string): () => void {
-		const previous = askSessionId;
-		askSessionId = sessionId;
-		return () => {
-			if (askSessionId === sessionId) askSessionId = previous;
-		};
-	}
 
 	/**
 	 * The browser's view of one broker prompt, in the card's wire shape.
@@ -1235,12 +1700,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * field is inert) and a running turn's stream, so the two cannot disagree about
 	 * what a question looks like.
 	 */
-	function userInputEvent(requestId: number, questions: AskBrokerQuestion[], sessionId?: string): PendingUserInput {
+	function userInputEvent(sessionId: string, requestId: number, questions: AskBrokerQuestion[]): PendingUserInput {
 		const first = questions[0];
 		return {
 			type: "user_input_request",
 			request_id: requestId,
-			...(sessionId ? { session_id: sessionId } : {}),
+			session_id: sessionId,
 			header: first?.header ?? "",
 			question: first?.question ?? "",
 			mode: first?.mode ?? "text",
@@ -1250,25 +1715,88 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		};
 	}
 
-	// Structured input takes one path whether or not a turn is streaming it: the
-	// pending request is process state, `/chat/active` reports it to a tab that is
-	// not attached to the turn that raised it, and the answer is matched by request
-	// id at `/chat/user-input`. Announcing it to running turns is what the turn's
-	// own SSE subscriber does; this listener only keeps the shared state current.
-	//
-	// The listener lives as long as the process does: runWebuiMode serves one port
-	// per process, so there is nothing to tear down.
-	const _unsubscribeAskBroker = extraBridge.available
-		? extraBridge.asks.subscribe((event) => {
-				if (event.type === "prompt") {
-					pendingUserInput = userInputEvent(event.requestId, event.questions, askSessionId);
-				} else if (pendingUserInput?.request_id === event.requestId) {
-					pendingUserInput = undefined;
-				}
-				// The snapshot a `/chat/active` long poll is parked on changed.
-				notifyTurnChange();
-			})
-		: undefined;
+	/** Where a session's files live, for a change preview: the session's own cwd. */
+	function cwdForSession(sessionId: string): string {
+		if (runtime.session.sessionId === sessionId) return sessionCwdOf(runtime);
+		const opened = sessionRuntimes.get(sessionId)?.opened;
+		return opened ? sessionCwdOf(opened) : runtime.cwd;
+	}
+
+	/**
+	 * Each pending card's change preview, computed once.
+	 *
+	 * `pendingCards` runs on every `/chat/active` poll, and a browser with a card
+	 * on screen re-polls once a second until it is answered. Recomputing the
+	 * preview there would `readFileSync` and diff the target file on every poll of
+	 * every open tab while the call waits on the gate. A card's diff cannot change
+	 * while it is up - the gate holds the write and the arguments are fixed - so
+	 * it is computed when the prompt is emitted and dropped when the card settles.
+	 */
+	const cardChanges = new Map<string, ReturnType<typeof previewFileChange>>();
+
+	function cardChange(sessionId: string, requestId: number, info: PermissionCallInfo) {
+		const key = `${sessionId}\u0000${requestId}`;
+		if (cardChanges.has(key)) return cardChanges.get(key);
+		const change = previewFileChange(info.toolName, info.args, cwdForSession(sessionId));
+		cardChanges.set(key, change);
+		return change;
+	}
+
+	function permissionEvent(sessionId: string, requestId: number, info: PermissionCallInfo, explaining = false) {
+		// An `edit`/`write` call shows the change it would make before the user
+		// approves it: the raw arguments of a replacement list or a whole file body
+		// are not something anyone can approve with confidence. Absent when the call
+		// changes no single file, or its arguments no longer match the file.
+		const change = cardChange(sessionId, requestId, info);
+		return {
+			type: "permission_request",
+			session_id: sessionId,
+			request_id: requestId,
+			tool_name: info.toolName,
+			reason: info.summary,
+			call_id: info.callId,
+			arguments: info.args,
+			...(change ? { change } : {}),
+			explainable: true,
+			explaining,
+		};
+	}
+
+	function pendingCards(sessionId: string) {
+		const prompts = extraBridge.available ? extraBridge.findSessionPrompts(sessionId) : undefined;
+		const ask = prompts?.asks.pending;
+		const permission = prompts?.permissions.pending;
+		return {
+			...(ask ? { user_input: userInputEvent(sessionId, ask.requestId, ask.questions) } : {}),
+			...(permission
+				? { permission: permissionEvent(sessionId, permission.requestId, permission.info, permission.explaining) }
+				: {}),
+		};
+	}
+
+	if (extraBridge.available) {
+		const unsubscribe = extraBridge.subscribeSessionPrompts(({ sessionId, kind, event }) => {
+			const turn = runningTurnObjects.get(sessionId);
+			const identity = { session_id: sessionId, request_id: event.requestId };
+			if (kind === "ask") {
+				turn?.emitPrompt(
+					event.type === "prompt"
+						? userInputEvent(sessionId, event.requestId, event.questions)
+						: { type: "user_input_resolved", ...identity },
+				);
+			} else {
+				// The card is gone (answered, dismissed, cancelled): so is its preview.
+				if (event.type === "resolved") cardChanges.delete(`${sessionId}\u0000${event.requestId}`);
+				turn?.emitPrompt(
+					event.type === "prompt"
+						? permissionEvent(sessionId, event.requestId, event.info)
+						: { type: event.type === "explain" ? "permission_explained" : "permission_resolved", ...identity },
+				);
+			}
+			notifyTurnChange(sessionId);
+		});
+		server.once("close", unsubscribe);
+	}
 
 	function json(res: ServerResponse, status: number, body: unknown): void {
 		res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
@@ -1276,7 +1804,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	function authorized(req: IncomingMessage): boolean {
-		return bearerTokenMatches(token, req.headers.authorization);
+		return tokenValid() && bearerTokenMatches(token, req.headers.authorization);
 	}
 
 	async function serveStatic(res: ServerResponse, pathname: string): Promise<void> {
@@ -1400,19 +1928,16 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	async function listAllSessions(): Promise<(WebuiSessionMeta & { project_hash: string })[]> {
-		const infos = await SessionManager.listAll();
+		const infos = await SessionManager.listAllMetadata();
 		return infos.map(sessionMeta);
 	}
 
-	/** Working directory of a session by id or short id; undefined when unknown. */
-	async function findSessionCwd(id: string): Promise<string | undefined> {
-		const info = await findSessionFile(id);
-		return info?.cwd || undefined;
-	}
-
-	async function findSessionFile(id: string): Promise<SessionInfo | undefined> {
-		const infos = await SessionManager.listAll();
-		return infos.find((info) => info.id === id || info.id.startsWith(id));
+	/** Fetch display fields only for the matched transcript. */
+	async function findSessionMetadata(id: string): Promise<SessionMetadata | undefined> {
+		const located = await sessionFiles.find(id);
+		if (!located) return undefined;
+		const info = await SessionManager.readMetadata(located.path);
+		return info?.id === located.id ? info : undefined;
 	}
 
 	function currentSession(): AgentSession {
@@ -1430,11 +1955,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * a second `/chat` on the same session is refused while a turn on another
 	 * session runs normally.
 	 */
-	function beginTurn(
-		target: AgentSessionRuntime,
-		body: ChatRequestBody,
-		opts: { abortOnDetach: boolean; turnId: string },
-	): WebuiTurn {
+	function beginTurn(target: AgentSessionRuntime, body: ChatRequestBody, holder: TurnHolder): WebuiTurn {
 		const session = target.session;
 		const startedAt = Date.now();
 		const state = {
@@ -1448,6 +1969,15 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			for (const send of subscribers) send(event);
 		};
 		const stats = { toolCalls: 0, rounds: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0 };
+		// A subagent job outlives the tool call that spawned it, and its report is a
+		// custom message that starts its own run. Both need a place in the browser:
+		// the widget channel is the only producer of that state, so subscribe to it
+		// here and forward snapshots as `subagent` events on this session's stream.
+		let currentSubagents = new Map<string, WebuiSubagentJob>();
+		let subagentSnapshotSent = false;
+		const sendSubagents = () => {
+			emit({ type: "subagents", jobs: [...currentSubagents.values()] });
+		};
 		// The final assistant message decides the turn outcome; keep its stop
 		// reason and provider error so `done` carries them.
 		let lastStopReason: string | undefined;
@@ -1496,6 +2026,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 							lastErrorCode = undefined;
 						}
 					}
+					const report = subagentMessageOf(message);
+					if (report) emit({ type: "subagent_report", message: report });
 					break;
 				}
 				case "tool_execution_start":
@@ -1508,14 +2040,14 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					break;
 				case "tool_execution_update": {
 					const partial = event.partialResult as { content?: unknown } | undefined;
-					const chunk =
+					const output =
 						partial && Array.isArray(partial.content)
 							? partial.content
 									.filter((part) => (part as { type?: string }).type === "text")
 									.map((part) => (part as { text?: string }).text ?? "")
 									.join("")
 							: "";
-					if (chunk) emit({ type: "tool_output", chunk });
+					emit({ type: "tool_output", id: event.toolCallId, output });
 					emit({ type: "tool_progress", id: event.toolCallId, progress: "" });
 					break;
 				}
@@ -1560,14 +2092,17 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				case "agent_settled": {
 					if (state.ended) return;
 					state.ended = true;
+					const revision = settledTurnRevisions.get(session.sessionId);
+					sendSubagents();
 					if (event.aborted) {
-						emit({ type: "stopped" });
+						emit({ type: "stopped", settled_turn_revision: revision });
 					} else {
 						emit({
 							type: "done",
 							tokens: null,
 							tool_calls: null,
 							session_id: session.sessionId,
+							settled_turn_revision: revision,
 							stop_reason: lastStopReason ?? undefined,
 							message: lastErrorMessage ?? undefined,
 							code: lastErrorCode ?? undefined,
@@ -1588,69 +2123,41 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			}
 		};
 
-		// A turn names the session on the question it surfaces, so the card can be
-		// answered on the session the turn runs on. Whoever prompts last wins: the
-		// turn that no longer holds the lock drops its claim in `detachAll`, and the
-		// next broker prompt re-announces itself.
-		const releaseAskOwner = ownUserInputSession(session.sessionId);
-
 		const eventUnsubscribe = session.subscribe(onEvent);
-		// Surface extra-module permission prompts as SSE permission_request events;
-		// POST /chat/permission answers them (see handleApi).
-		const unsubscribeBroker = extraBridge.available
-			? extraBridge.permissions.subscribe((event) => {
-					if (event.type === "prompt") {
-						emit({
-							type: "permission_request",
-							session_id: session.sessionId,
-							tool_name: event.info.toolName,
-							reason: event.info.summary,
-							call_id: event.info.callId,
-							arguments: event.info.args,
-							explainable: true,
-						});
-						return;
-					}
-					// The card asked for an explanation: nothing ran, and the card is
-					// still waiting for a real answer once the explanation lands.
-					if (event.type === "explain") {
-						emit({
-							type: "permission_explained",
-							tool_name: event.info.toolName,
-							call_id: event.info.callId,
-						});
-					}
-				})
-			: undefined;
-		// Structured input (ask_user_question) renders in the same composer seat.
-		// The frontend's flat fields mirror questions[0] so a single question needs
-		// no batch protocol; multi-question requests always send `questions`. A
-		// question raised with no turn streaming has no stream to ride and is read
-		// from `/chat/active` instead (see the process-wide subscriber).
-		const unsubscribeAsks = extraBridge.available
-			? extraBridge.asks.subscribe((event) => {
-					if (event.type !== "prompt") return;
-					emit(userInputEvent(event.requestId, event.questions, session.sessionId));
-				})
-			: undefined;
-
+		// A webui module has a UI context (for permission prompts), so the subagent
+		// widget channel is live. Only report jobs that belong to this session; the
+		// module registry is shared per runtime, which owns one session at a time.
+		const unsubscribeSubagents = session.moduleRegistry
+			.getUIContext()
+			.channel(SUBAGENT_VIEW_CHANNEL)
+			.subscribe((content) => {
+				if (!content) {
+					currentSubagents = new Map();
+				} else {
+					currentSubagents = new Map(content.jobs.map((job) => [job.id, subagentJobOf(job)]));
+				}
+				if (subagentSnapshotSent) sendSubagents();
+			});
 		const detachAll = () => {
 			eventUnsubscribe();
-			unsubscribeBroker?.();
-			unsubscribeAsks?.();
-			releaseAskOwner();
+			unsubscribeSubagents();
 		};
 		const finish = () => {
+			if (state.finished) return;
 			state.finished = true;
-			detachAll();
-			// Only the turn that holds the lock may release it: a stop-and-restart can
-			// leave an older turn settling after its session already accepted a new one.
-			if (runningTurns.get(session.sessionId)?.turn_id === opts.turnId) {
-				runningTurns.delete(session.sessionId);
+			// The turn cost in `done` is not the next request's context size. Send the
+			// owning runtime's settled totals before closing; no transcript read is needed.
+			if (state.ended && subscribers.size > 0) {
+				try {
+					emit({ type: "session_usage", stats: sessionStatsOf(session) });
+				} catch {
+					// Unavailable stats must not prevent the turn from releasing its lock.
+				}
 			}
-			// Wake `/chat/active` long polls: the snapshot they are parked on changed.
-			notifyTurnChange();
+			detachAll();
+			const released = releaseTurn(holder);
 			endTurn();
+			if (released) void releaseQueuedTurn(holder.session_id);
 		};
 
 		const images: ImageContent[] | undefined = body.images?.map((image) => ({
@@ -1679,7 +2186,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		const turn: WebuiTurn = {
 			sessionId: session.sessionId,
-			turnId: opts.turnId,
+			turnId: holder.turn_id,
+			emitPrompt: emit,
 			attach(req, res) {
 				// The SSE head is written with the first event: a queued turn may wait,
 				// and an open response with no body reads as a hang to the browser.
@@ -1703,6 +2211,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					model: model.id,
 				});
 				send({ type: "session_assigned", session_id: session.sessionId });
+				for (const card of Object.values(pendingCards(session.sessionId))) send(card);
+				send({ type: "subagents", jobs: [...currentSubagents.values()] });
+				subagentSnapshotSent = true;
 				const unsubscribe = attachEvents(send);
 				void cleared.then(() => {
 					unsubscribe();
@@ -1711,7 +2222,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				// Only a client that leaves mid-turn aborts the run, and only for a turn
 				// this request started: a background turn belongs to whoever started it.
 				req.on("close", () => {
-					if (state.finished || !opts.abortOnDetach) {
+					if (state.finished) {
 						unsubscribe();
 						return;
 					}
@@ -1722,9 +2233,41 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					});
 				});
 			},
+			follow(req, res) {
+				// A second tab reopening a running session has no stream of its own: it
+				// reads the transcript once and then follows this turn's events. Unlike
+				// `attach`, closing this response never aborts the run - the tab that
+				// started the turn owns it.
+				let opened = false;
+				const send = (event: SseEvent) => {
+					if (res.writableEnded) return;
+					if (!opened) {
+						opened = true;
+						res.writeHead(200, {
+							"content-type": "text/event-stream; charset=utf-8",
+							"cache-control": "no-cache",
+							connection: "keep-alive",
+						});
+					}
+					res.write(`data: ${JSON.stringify(event)}\n\n`);
+				};
+				const model = session.model ?? ({ provider: "", id: "" } as Model<any>);
+				send({ type: "runtime_info", provider: modelKey(model).replace(/^\//, ""), model: model.id });
+				send({ type: "session_assigned", session_id: session.sessionId });
+				for (const card of Object.values(pendingCards(session.sessionId))) send(card);
+				send({ type: "subagents", jobs: [...currentSubagents.values()] });
+				subagentSnapshotSent = true;
+				const unsubscribe = attachEvents(send);
+				const finishFollow = () => {
+					unsubscribe();
+					if (!res.writableEnded) res.end();
+				};
+				void cleared.then(finishFollow);
+				req.on("close", finishFollow);
+			},
 			runDetached() {
-				// A turn nobody reads still has to settle: wait for it, then let the queue go.
-				void cleared.then(() => releaseQueuedTurn());
+				// Kept for callers that hand a turn to no reader. `finish()` already
+				// releases the queue for every turn, attached or not.
 			},
 		};
 		return turn;
@@ -1738,30 +2281,50 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * The queued prompt has nobody attached: its reporter already got its answer, and
 	 * the turn it starts writes into the transcript, which is where the user reads it.
 	 */
-	function releaseQueuedTurn(): void {
-		const index = chatQueue.findIndex((entry) => !runningTurns.has(entry.sessionId));
+	async function releaseQueuedTurn(sessionId?: string): Promise<void> {
+		const index = chatQueue.findIndex(
+			(entry) => (sessionId === undefined || entry.sessionId === sessionId) && !runningTurns.has(entry.sessionId),
+		);
 		if (index === -1) return;
 		const [next] = chatQueue.splice(index, 1);
 		if (!next) return;
-		void startTurnFor(next.sessionId, next.body).catch(() => {
-			/* the producer is gone; the transcript keeps what ran */
-		});
+		const holder = claimTurn(next.sessionId, next.body);
+		try {
+			await startTurnFor(holder, next.body);
+		} catch {
+			// startTurnFor already released the claimed turn.
+		}
+		// A later queued prompt stays in chatQueue until this turn settles, so it
+		// cannot start a second run on the same session while this one is loading.
+		await releaseQueuedTurn(holder.session_id);
 	}
 
-	/**
-	 * Resolve the runtime a turn should run on, and whether it has to be opened.
-	 *
-	 * The runtime the process started with serves the session it already holds.
-	 * Any other session gets its own runtime from the pool, so opening a second tab
-	 * on a different session never replaces (and therefore never aborts) the run
-	 * the first tab is streaming.
-	 */
-	async function runtimeFor(sessionId: string | undefined): Promise<{ target: AgentSessionRuntime; key: string }> {
-		const info = sessionId ? await findSessionFile(sessionId) : undefined;
-		if (!info) return { target: runtime, key: runtime.session.sessionId };
-		if (info.id === runtime.session.sessionId) return { target: runtime, key: info.id };
-		if (!info.path) throw new Error(`session ${sessionId} has no file to open`);
-		return { target: await openRuntimeAt(info.path, sessionRuntimes), key: info.id };
+	/** Resolve the launch session, a reserved first turn, or a saved session. */
+	async function runtimeFor(id: string): Promise<AgentSessionRuntime | undefined> {
+		if (id === runtime.session.sessionId) return runtime;
+		const existing = await cachedRuntimeFor(id);
+		if (existing) return existing;
+		const draft = sessionDrafts.get(id);
+		if (draft) {
+			const opened = await openSessionRuntime(draft, "new");
+			sessionDrafts.delete(id);
+			return opened;
+		}
+		const info = await sessionFiles.find(id);
+		if (!info) return undefined;
+		if (info.id === runtime.session.sessionId) return runtime;
+		return (await cachedRuntimeFor(info.id)) ?? openSessionRuntime(SessionManager.open(info.path), "resume");
+	}
+
+	async function cachedRuntimeFor(id: string): Promise<AgentSessionRuntime | undefined> {
+		let entry = sessionRuntimes.get(id);
+		while (entry?.closing) {
+			await entry.closing;
+			entry = sessionRuntimes.get(id);
+		}
+		if (!entry) return undefined;
+		entry.lastActivity = performance.now();
+		return entry.pending;
 	}
 
 	/**
@@ -1809,37 +2372,84 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	/** Start a turn on an already-resolved runtime and session id. */
-	function startTurnOn(target: AgentSessionRuntime, key: string, body: ChatRequestBody): WebuiTurn {
-		const turnId = body.request_id ?? randomBytes(8).toString("hex");
-		runningTurns.set(key, { turn_id: turnId, session_id: key, started_at: Date.now() });
+	function startTurnOn(target: AgentSessionRuntime, holder: TurnHolder, body: ChatRequestBody): WebuiTurn {
+		const entry = sessionRuntimes.get(holder.session_id);
+		// Slash commands may keep their own in-memory state (for example /btw).
+		if (entry && body.message?.startsWith("/")) entry.keepAlive = true;
+		const turn = beginTurn(target, body, holder);
+		runningTurnObjects.set(holder.session_id, turn);
+		return turn;
+	}
+
+	/**
+	 * Claim the lock before the first await. A queued prompt has to load its runtime
+	 * and apply its model settings; a new `/chat` arriving in that gap must see the
+	 * turn as busy and queue behind it instead of starting and stealing the lock.
+	 */
+	function claimTurn(key: string, body: ChatRequestBody): TurnHolder {
+		const holder: TurnHolder = {
+			turn_id: body.request_id ?? randomBytes(8).toString("hex"),
+			session_id: key,
+			started_at: Date.now(),
+		};
+		runningTurns.set(key, holder);
 		notifyTurnChange();
-		return beginTurn(target, body, { abortOnDetach: true, turnId });
+		return holder;
 	}
 
-	/**
-	 * Send one prompt as a new turn on the session named by `body.session_id`
-	 * (`undefined` means the process's own session). Resolves the runtime the turn
-	 * has to run on, which is what keeps two tabs on two sessions apart.
-	 */
-	async function startTurnFor(
-		sessionId: string | undefined,
-		body: ChatRequestBody,
-	): Promise<{ turn: WebuiTurn; target: AgentSessionRuntime }> {
-		const { target, key } = await runtimeFor(sessionId);
-		await applyTurnSettings(target, body);
-		return { turn: startTurnOn(target, key, body), target };
+	function releaseTurn(holder: TurnHolder): boolean {
+		const key = holder.session_id;
+		if (runningTurns.get(key) !== holder) return false;
+		runningTurns.delete(key);
+		runningTurnObjects.delete(key);
+		notifyTurnChange();
+		return true;
 	}
 
-	/**
-	 * The runtime that currently holds a running turn for `sessionId`. Used by the
-	 * stop endpoints, which must reach the session's own runtime instead of the
-	 * process's: aborting the wrong one would leave the turn running.
-	 */
+	/** Run a queued prompt on the session it was queued for, under the lock taken by the producer. */
+	async function startTurnFor(holder: TurnHolder, body: ChatRequestBody): Promise<void> {
+		let started = false;
+		try {
+			const target = await runtimeFor(holder.session_id);
+			if (!target || cancelledTurnClaims.has(holder)) return;
+			const canonicalId = target.session.sessionId;
+			if (canonicalId !== holder.session_id) {
+				if (runningTurns.has(canonicalId)) {
+					chatQueue.push({ sessionId: canonicalId, body });
+					return;
+				}
+				runningTurns.delete(holder.session_id);
+				holder.session_id = canonicalId;
+				runningTurns.set(canonicalId, holder);
+				notifyTurnChange();
+			}
+			await applyTurnSettings(target, body);
+			if (cancelledTurnClaims.has(holder)) return;
+			startTurnOn(target, holder, body);
+			started = true;
+		} finally {
+			if (!started) releaseTurn(holder);
+		}
+	}
+
+	/** Stop lookup must not depend on the first user message having flushed to disk. */
 	async function runtimeForRunningTurn(sessionId: string): Promise<AgentSessionRuntime | undefined> {
 		if (sessionId === runtime.session.sessionId) return runtime;
-		const info = await findSessionFile(sessionId);
-		if (!info) return undefined;
-		return sessionRuntimes.get(info.path)?.catch(() => undefined);
+		return sessionRuntimes.get(sessionId)?.pending.catch(() => undefined);
+	}
+
+	async function stopTurn(holder: TurnHolder): Promise<boolean> {
+		const id = holder.session_id;
+		if (runningTurns.get(id) !== holder) return false;
+		if (!runningTurnObjects.has(id)) {
+			cancelledTurnClaims.add(holder);
+			return true;
+		}
+		const target = await runtimeForRunningTurn(id);
+		if (!target || runningTurns.get(id) !== holder) return false;
+		await target.session.abort();
+		if (releaseTurn(holder)) void releaseQueuedTurn(id);
+		return true;
 	}
 
 	/** Whether two session ids name the same session, allowing the short id a tab keeps. */
@@ -1869,7 +2479,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return;
 		}
 		if (
-			!/^\/(api|chat|sessions|projects|project|config|models|skills|fs|cd|command|approval_mode|mode|mcp|providers|provider-accounts|extra)\b/.test(
+			!/^\/(api|chat|sessions|projects|project|config|models|skills|fs|cd|command|completions|ide|approval_mode|mode|mcp|providers|provider-accounts|extra)\b/.test(
 				path,
 			)
 		) {
@@ -2008,6 +2618,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		function modelInfos(models: Model<any>[], defaultKey: string): WebuiModelInfo[] {
 			const current = session.model;
 			const authenticated = authenticatedProviders();
+			const custom = new Set(services.modelRuntime.getConfigProviderIds());
 			return models.map((model) => {
 				const key = modelKey(model);
 				const levels = getSupportedThinkingLevels(model).filter((level) => level !== "off");
@@ -2023,6 +2634,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					reasoning_effort: effective ?? (levels.length > 0 ? null : "off"),
 					effort_levels: levels,
 					available: active || authenticated.has(model.provider),
+					is_custom: custom.has(model.provider),
+					context_window: model.contextWindow > 0 ? model.contextWindow : undefined,
 				};
 			});
 		}
@@ -2035,24 +2648,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return modelId ? `${provider}/${modelId}` : provider;
 		}
 
-		/**
-		 * Providers whose only documented setup is a browser login (the subscription
-		 * providers: OpenAI/Codex, Anthropic Pro/Max, xAI, Kimi). The settings page
-		 * lists them next to the API-key accounts, because a fresh install has no
-		 * other way to reach them from the browser.
-		 */
-		async function oauthProviderInfos() {
-			const stored = new Set((await services.modelRuntime.listCredentials()).map((entry) => entry.providerId));
-			return services.modelRuntime
-				.getProviders()
-				.filter((provider) => provider.auth.oauth)
-				.map((provider) => ({
-					id: provider.id,
-					name: provider.name ?? provider.id,
-					login_label: provider.auth.oauth?.loginLabel ?? undefined,
-					logged_in: stored.has(provider.id),
-				}));
-		}
+		// Browser-login cards for the settings page; listOAuthProviderInfos owns
+		// the OpenAI group rule and the credential-state lookup.
+		const oauthProviderInfos = () => listOAuthProviderInfos(services.modelRuntime);
 
 		/** The /config payload: model defaults plus the provider-account catalog. */
 		async function configPayload(): Promise<Record<string, unknown>> {
@@ -2151,14 +2749,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return;
 		}
 		if (path === "/sessions" && req.method === "POST") {
-			await runtime.newSession();
-			json(res, 200, {
-				id: runtime.session.sessionId,
-				name: "",
-				working_dir: sessionCwdOf(runtime),
-				project_hash: projectHash(sessionCwdOf(runtime)),
-				created_at: Date.now(),
-			});
+			const cwd = sessionCwdOf(runtime);
+			const current = session.sessionManager;
+			const draft = current.isPersisted()
+				? SessionManager.create(cwd, current.getCustomSessionDir())
+				: SessionManager.inMemory(cwd);
+			const id = draft.getSessionId();
+			if (sessionDrafts.size >= MAX_SESSION_DRAFTS) {
+				const oldest = sessionDrafts.keys().next().value;
+				if (oldest !== undefined) sessionDrafts.delete(oldest);
+			}
+			sessionDrafts.set(id, draft);
+			json(res, 200, { id, name: "", working_dir: cwd, project_hash: projectHash(cwd), created_at: Date.now() });
 			return;
 		}
 		if (path === "/sessions/search" && req.method === "GET") {
@@ -2173,7 +2775,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		}
 		if (path.startsWith("/sessions/resolve/") && req.method === "GET") {
 			const id = decodeURIComponent(path.slice("/sessions/resolve/".length));
-			const found = await findSessionFile(id);
+			const found = await findSessionMetadata(id);
 			json(res, 200, found ? sessionMeta(found) : null);
 			return;
 		}
@@ -2192,22 +2794,34 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			if (sessionId && !action && req.method === "GET") {
-				const info = await findSessionFile(sessionId);
+				const info = await findSessionMetadata(sessionId);
 				if (!info) {
 					json(res, 404, { error: "session not found" });
 					return;
 				}
+				// A turn settling during the file read stays eligible for the next refresh.
+				const settledTurnRevision = settledTurnRevisions.get(info.id);
 				const content = await readFile(info.path, "utf8");
-				const detail = readSessionMessages(content);
+				const liveSession =
+					runtime.session.sessionId === info.id ? runtime.session : (await cachedRuntimeFor(info.id))?.session;
+				const detail = readSessionMessages(
+					content,
+					liveSession
+						? undefined
+						: {
+								getModel: (provider, modelId) => services.modelRuntime.getModel(provider, modelId),
+								settingsManager: SettingsManager.create(info.cwd, services.agentDir),
+								messageTypes: session.messageTypes,
+							},
+				);
 				const { messages, thinking_level, plan } = detail;
-				const active = runtime.session.sessionId === info.id;
 				// The transcript records the thinking level per session; resuming this
 				// session (the open one included) restores it, so the picker reports
 				// the level the next turn will actually use.
-				const level = active ? runtime.session.thinkingLevel : thinking_level;
+				const level = liveSession?.thinkingLevel ?? thinking_level;
 				// The open session knows what it actually billed, the summarized branches
 				// included; a transcript that cannot answer reports why instead.
-				const stats = active ? sessionStatsOf(runtime.session.getSessionStats()) : detail.stats;
+				const stats = liveSession ? sessionStatsOf(liveSession) : detail.stats;
 				json(res, 200, {
 					id: info.id,
 					name: info.name ?? "",
@@ -2215,6 +2829,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					created_at: info.created.getTime(),
 					updated_at: info.modified.getTime(),
 					message_count: info.messageCount,
+					...(settledTurnRevision === undefined ? {} : { settled_turn_revision: settledTurnRevision }),
 					thinking_level: level,
 					messages,
 					...(stats ? { stats } : {}),
@@ -2229,16 +2844,26 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			if (sessionId && action === "rename" && req.method === "PATCH") {
 				const body = await readBody(req);
 				const name = typeof body.name === "string" ? body.name : "";
-				if (runtime.session.sessionId === sessionId || runtime.session.sessionId.startsWith(sessionId)) {
-					session.setSessionName(name);
-					json(res, 200, {});
-					return;
+				const current = runtime.session;
+				if (current.sessionId === sessionId && projectHash(current.sessionManager.getCwd()) === hash) {
+					current.setSessionName(name);
+				} else {
+					const info = await sessionFiles.find(sessionId);
+					if (!info || projectHash(info.cwd) !== hash) {
+						json(res, 404, { error: "session not found in this project" });
+						return;
+					}
+					// Append on the live writer when there is one; a second manager
+					// would append from a different leaf while that turn persists.
+					const opened = info.id === runtime.session.sessionId ? runtime : await cachedRuntimeFor(info.id);
+					if (opened) opened.session.setSessionName(name);
+					else SessionManager.open(info.path).appendSessionInfo(name);
 				}
-				json(res, 400, { error: "only the active session can be renamed from the webui" });
+				json(res, 200, {});
 				return;
 			}
 			if (sessionId && !action && req.method === "DELETE") {
-				const info = await findSessionFile(sessionId);
+				const info = await sessionFiles.find(sessionId);
 				if (!info) {
 					json(res, 404, { error: "session not found" });
 					return;
@@ -2252,9 +2877,13 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				if (info.id === runtime.session.sessionId) {
 					await runtime.newSession();
+				} else {
+					const opened = await cachedRuntimeFor(info.id);
+					await opened?.dispose();
 				}
-				sessionRuntimes.delete(info.path);
 				await rm(info.path, { force: true });
+				sessionRuntimes.delete(info.id);
+				settledTurnRevisions.delete(info.id);
 				json(res, 200, {});
 				return;
 			}
@@ -2274,32 +2903,27 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			if (Array.isArray(body.images)) {
 				chatBody.images = body.images as { media_type: string; data: string }[];
 			}
-			// Which session the turn belongs to. An explicit id wins; without one the
-			// process's own session answers, and a `working_dir` the SPA believes it is
-			// in (it survives a `/cd`) may re-root that session first.
+			// Explicit ids address their own runtimes. Only a send without an id
+			// uses the launch session and can move its working directory.
 			let target = runtime;
-			let targetId = runtime.session.sessionId;
 			if (chatBody.session_id) {
-				const info = await findSessionFile(chatBody.session_id);
-				if (!info) {
+				const opened = await runtimeFor(chatBody.session_id);
+				if (!opened) {
 					json(res, 404, { error: `session ${chatBody.session_id} not found` });
 					return;
 				}
-				targetId = info.id;
-				if (info.id !== runtime.session.sessionId) {
-					target = await openRuntimeAt(info.path, sessionRuntimes);
-				}
+				target = opened;
 			} else if (typeof body.working_dir === "string" && body.working_dir) {
 				const wanted = resolveWorkspacePath(body.working_dir, runtime.cwd);
 				if (wanted && wanted !== sessionCwdOf(runtime) && (await isDirectory(wanted))) {
 					try {
-						await replaceSessionCwd(runtime, wanted, bindSession);
-						targetId = runtime.session.sessionId;
+						await replaceSessionCwd(runtime, wanted);
 					} catch {
 						// Keep serving the current directory.
 					}
 				}
 			}
+			const targetId = target.session.sessionId;
 			// The lock is per session: another tab on another session is not busy here.
 			if (runningTurns.has(targetId)) {
 				// A producer that cannot ask again later (a background job reporting in)
@@ -2321,20 +2945,52 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				});
 				return;
 			}
-			// The provider adapters drop images for a model without image input and
-			// send a placeholder instead (transform-messages.ts), so a turn with an
-			// attachment on such a model costs tokens and answers nothing. Refuse it
-			// here, where the browser can say which model to switch to.
-			await applyTurnSettings(target, chatBody);
-			const turnModel = target.session.model;
-			if (chatBody.images?.length && turnModel && !turnModel.input.includes("image")) {
-				json(res, 400, {
-					error: `${turnModel.id} does not accept images; switch to a vision model and resend`,
-					code: "model_without_image",
-				});
+			const holder = claimTurn(targetId, chatBody);
+			let started = false;
+			try {
+				await applyTurnSettings(target, chatBody);
+				if (res.destroyed) return;
+				if (cancelledTurnClaims.has(holder)) {
+					json(res, 409, { error: "turn was stopped before it started", code: "stopped" });
+					return;
+				}
+				// Reject unsupported attachments before the turn reaches the provider.
+				const turnModel = target.session.model;
+				if (chatBody.images?.length && turnModel && !turnModel.input.includes("image")) {
+					json(res, 400, {
+						error: `${turnModel.id} does not accept images; switch to a vision model and resend`,
+						code: "model_without_image",
+					});
+					return;
+				}
+				const turn = startTurnOn(target, holder, chatBody);
+				started = true;
+				turn.attach(req, res);
+			} finally {
+				if (!started && releaseTurn(holder)) void releaseQueuedTurn(targetId);
+			}
+			return;
+		}
+		// Follow a turn another tab started, without owning it. A tab reopened
+		// mid-turn loads the transcript once from disk and then rides this stream,
+		// so it shows the running answer live instead of a stopped snapshot. Closing
+		// this response never aborts the turn: the tab that started it still owns it.
+		if (path === "/chat/attach" && req.method === "GET") {
+			const wanted = url.searchParams.get("session_id") ?? "";
+			let match: WebuiTurn | undefined;
+			if (wanted) {
+				for (const [sessionId, turn] of runningTurnObjects) {
+					if (sameSessionId(sessionId, wanted)) {
+						match = turn;
+						break;
+					}
+				}
+			}
+			if (!match) {
+				json(res, 404, { error: "no running turn in this session" });
 				return;
 			}
-			startTurnOn(target, targetId, chatBody).attach(req, res);
+			match.follow(req, res);
 			return;
 		}
 		// Stop one turn. `session_id` picks the session (without it the process's own
@@ -2351,14 +3007,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			for (const [sessionId, holder] of [...runningTurns]) {
 				if (wantedSession && !sameSessionId(sessionId, wantedSession)) continue;
 				if (wantedTurn && holder.turn_id !== wantedTurn) continue;
-				const target = await runtimeForRunningTurn(sessionId);
-				if (!target) continue;
-				stopped.push(holder.turn_id);
-				await target.session.abort();
-				// `abort()` waits for the settle, so the normal path already released the
-				// lock; clearing it here keeps a turn that never emits `agent_settled`
-				// from wedging its session.
-				if (runningTurns.get(sessionId)?.turn_id === holder.turn_id) runningTurns.delete(sessionId);
+				if (await stopTurn(holder)) stopped.push(holder.turn_id);
 			}
 			json(res, 200, { stopped: stopped.length > 0, turns: stopped });
 			return;
@@ -2367,12 +3016,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// really running are touched, so this never wakes an idle runtime.
 		if (path === "/chat/stop-all" && req.method === "POST") {
 			const stopped: string[] = [];
-			for (const [sessionId, holder] of [...runningTurns]) {
-				const target = await runtimeForRunningTurn(sessionId);
-				if (!target) continue;
-				stopped.push(holder.turn_id);
-				await target.session.abort();
-				if (runningTurns.get(sessionId)?.turn_id === holder.turn_id) runningTurns.delete(sessionId);
+			for (const holder of [...runningTurns.values()]) {
+				if (await stopTurn(holder)) stopped.push(holder.turn_id);
 			}
 			json(res, 200, { stopped: stopped.length > 0, turns: stopped });
 			return;
@@ -2386,42 +3031,54 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			// one) any other way, and a client that sends no `wait_s` keeps the
 			// one-shot behaviour.
 			//
-			// The snapshot carries the open structured-input request as one `user_input`
-			// entry besides the turns. A turn that started the question already shows it
-			// in its own SSE, but a question raised with no turn streaming (a background
-			// turn, a job reporting in) has no stream to ride, and a tab that reloads
-			// mid-turn has no history of the event: the answer is matched by request id,
-			// so the entry is listed once, not per turn.
-			const snapshot = (): Array<TurnHolder | { user_input: PendingUserInput }> => [
-				...runningTurns.values(),
-				...(pendingUserInput ? [{ user_input: pendingUserInput }] : []),
-			];
+			// Include the requested session's latest settled turn and scoped cards.
+			// Read subagent jobs from the open runtime without extending its idle lifetime.
+			const sessionId = url.searchParams.get("session_id");
+			const snapshot = () => {
+				const cards = sessionId ? pendingCards(sessionId) : {};
+				const entry = sessionId ? sessionRuntimes.get(sessionId) : undefined;
+				const revision = sessionId ? settledTurnRevisions.get(sessionId) : undefined;
+				const launchSession = runtime.session;
+				const owner =
+					sessionId === launchSession.sessionId
+						? launchSession
+						: entry?.closing
+							? undefined
+							: entry?.opened?.session;
+				const jobs = owner ? readSubagentJobs(owner) : [];
+				return [
+					...runningTurns.values(),
+					...(cards.user_input ? [{ user_input: cards.user_input }] : []),
+					...(cards.permission ? [{ permission: cards.permission }] : []),
+					...(revision === undefined ? [] : [{ session_id: sessionId, settled_turn_revision: revision }]),
+					...(owner && jobs.length > 0
+						? [{ session_id: owner.sessionId, subagents: jobs.map(subagentJobOf) }]
+						: []),
+				];
+			};
 			const waitSeconds = Math.min(Math.max(Number(url.searchParams.get("wait_s") ?? "0"), 0), 30);
-			if (!Number.isFinite(waitSeconds) || waitSeconds === 0) {
-				json(res, 200, snapshot());
+			const current = snapshot();
+			// A poll that missed the creation event should still see a blocked card immediately.
+			if (
+				!Number.isFinite(waitSeconds) ||
+				waitSeconds === 0 ||
+				current.some((entry) => "user_input" in entry || "permission" in entry)
+			) {
+				json(res, 200, current);
 				return;
 			}
 			await new Promise<void>((resolve) => {
 				const done = () => {
+					turnWaiters.delete(done);
 					clearTimeout(timer);
 					res.off("close", done);
 					resolve();
 				};
-				const timer = setTimeout(() => {
-					turnWaiters.delete(done);
-					done();
-				}, waitSeconds * 1000);
-				turnWaiters.add(done);
-				// A closed request must not hold a waiter, or a tab that went away
-				// keeps a timer and a listener alive until it fires.
-				res.on("close", () => {
-					// Only the race lost: the waiter may have been cleared by a wake
-					// already, and `done` is idempotent either way.
-					turnWaiters.delete(done);
-					done();
-				});
+				const timer = setTimeout(done, waitSeconds * 1000);
+				turnWaiters.set(done, sessionId);
+				res.on("close", done);
 			});
-			if (res.writableEnded) return;
+			if (res.destroyed || res.writableEnded) return;
 			json(res, 200, snapshot());
 			return;
 		}
@@ -2431,15 +3088,46 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const body = await readBody(req);
-			const decision = typeof body.decision === "string" ? body.decision : "";
-			const callId = typeof body.call_id === "string" ? body.call_id : undefined;
-			const toolName = typeof body.tool_name === "string" ? body.tool_name : undefined;
-			const answered = extraBridge.answerPermission(decision, callId, toolName);
+			const sessionId = typeof body.session_id === "string" ? body.session_id : undefined;
+			const requestId = typeof body.request_id === "number" ? body.request_id : undefined;
+			if (!sessionId || requestId === undefined) {
+				json(res, 200, { success: false, error: "session_id and request_id are required" });
+				return;
+			}
+			const answered = extraBridge.answerPermission(sessionId, requestId, body.decision);
+			const entry = sessionRuntimes.get(sessionId);
+			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
+				entry.keepAlive = true;
+			}
 			json(
 				res,
 				200,
 				answered ? { success: true } : { success: false, error: "no matching permission request is pending" },
 			);
+			return;
+		}
+		// Both sides of a pending change card in full, for an editor shell that
+		// opens the change in its native diff view. The card's `change.patch` is
+		// cut at `MAX_PREVIEW_PATCH_CHARS` and is a patch; a diff editor wants the
+		// two texts. Read on demand (a click), not carried on every card event.
+		if (path === "/chat/permission/change" && req.method === "GET") {
+			if (!extraBridge.available) {
+				json(res, 404, { error: "permissions are not included in this build" });
+				return;
+			}
+			const sessionId = url.searchParams.get("session_id");
+			const requestId = Number(url.searchParams.get("request_id"));
+			const pending = sessionId ? extraBridge.findSessionPrompts(sessionId)?.permissions.pending : undefined;
+			if (!sessionId || !pending || pending.requestId !== requestId) {
+				json(res, 404, { error: "no matching permission request is pending" });
+				return;
+			}
+			const change = fileChangeText(pending.info.toolName, pending.info.args, cwdForSession(sessionId));
+			if (!change) {
+				json(res, 404, { error: "this call has no change to show" });
+				return;
+			}
+			json(res, 200, change);
 			return;
 		}
 		if (path === "/chat/user-input" && req.method === "POST") {
@@ -2448,14 +3136,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const body = await readBody(req);
+			const sessionId = typeof body.session_id === "string" ? body.session_id : undefined;
 			const requestId = typeof body.request_id === "number" ? body.request_id : undefined;
-			if (requestId === undefined) {
-				json(res, 200, { accepted: false, error: "request_id is required" });
+			if (!sessionId || requestId === undefined) {
+				json(res, 200, { accepted: false, error: "session_id and request_id are required" });
 				return;
 			}
-			// The session is advisory: the answer is matched by request id against the
-			// broker's one outstanding question, so a card answered from a tab that
-			// only saw the request through /chat/active still lands.
 			const resolution = Array.isArray(body.responses)
 				? { type: "batch" as const, answers: body.responses as AskBrokerAnswer[] }
 				: {
@@ -2466,9 +3152,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 							text: typeof body.text === "string" ? body.text : null,
 						},
 					};
-			const accepted = extraBridge.asks.answer(requestId, resolution);
-			// The broker's own resolution event clears the shared copy; a refusal here
-			// means the id names nothing outstanding.
+			const accepted = extraBridge.findSessionPrompts(sessionId)?.asks.answer(requestId, resolution);
 			json(res, 200, accepted ? { accepted: true } : { accepted: false, error: "no matching question is pending" });
 			return;
 		}
@@ -2614,49 +3298,56 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				timer.unref?.();
 			};
 			void services.modelRuntime
-				.login(providerId, "oauth", {
-					signal: controller.signal,
-					prompt: (prompt) =>
-						new Promise<string>((resolve, reject) => {
-							if (prompt.signal?.aborted) {
-								reject(new Error("login prompt cancelled"));
-								return;
+				.login(
+					providerId,
+					"oauth",
+					{
+						signal: controller.signal,
+						prompt: (prompt) =>
+							new Promise<string>((resolve, reject) => {
+								if (prompt.signal?.aborted) {
+									reject(new Error("login prompt cancelled"));
+									return;
+								}
+								flow.prompt = {
+									type: prompt.type,
+									message: prompt.message,
+									...("placeholder" in prompt && prompt.placeholder
+										? { placeholder: prompt.placeholder }
+										: {}),
+									...("options" in prompt
+										? { options: prompt.options.map((option) => ({ id: option.id, label: option.label })) }
+										: {}),
+								};
+								// A provider that races the prompt against its own callback aborts the
+								// prompt when the browser wins; the flow keeps running.
+								const onPromptAbort = () => reject(new Error("login prompt cancelled"));
+								prompt.signal?.addEventListener("abort", onPromptAbort, { once: true });
+								flow.answer = (value) => {
+									prompt.signal?.removeEventListener("abort", onPromptAbort);
+									flow.answer = undefined;
+									flow.prompt = undefined;
+									resolve(value);
+								};
+							}),
+						notify: (event) => {
+							if (event.type === "auth_url") {
+								flow.url = event.url;
+								if (event.instructions) flow.info = event.instructions;
 							}
-							flow.prompt = {
-								type: prompt.type,
-								message: prompt.message,
-								...("placeholder" in prompt && prompt.placeholder ? { placeholder: prompt.placeholder } : {}),
-								...("options" in prompt
-									? { options: prompt.options.map((option) => ({ id: option.id, label: option.label })) }
-									: {}),
-							};
-							// A provider that races the prompt against its own callback aborts the
-							// prompt when the browser wins; the flow keeps running.
-							const onPromptAbort = () => reject(new Error("login prompt cancelled"));
-							prompt.signal?.addEventListener("abort", onPromptAbort, { once: true });
-							flow.answer = (value) => {
-								prompt.signal?.removeEventListener("abort", onPromptAbort);
-								flow.answer = undefined;
-								flow.prompt = undefined;
-								resolve(value);
-							};
-						}),
-					notify: (event) => {
-						if (event.type === "auth_url") {
-							flow.url = event.url;
-							if (event.instructions) flow.info = event.instructions;
-						}
-						if (event.type === "device_code") {
-							flow.deviceCode = { userCode: event.userCode, verificationUri: event.verificationUri };
-							flow.url = event.verificationUri;
-						}
-						if (event.type === "info") {
-							flow.info = event.message;
-							if (event.links?.[0]) flow.url = event.links[0].url;
-						}
-						if (event.type === "progress") flow.info = event.message;
+							if (event.type === "device_code") {
+								flow.deviceCode = { userCode: event.userCode, verificationUri: event.verificationUri };
+								flow.url = event.verificationUri;
+							}
+							if (event.type === "info") {
+								flow.info = event.message;
+								if (event.links?.[0]) flow.url = event.links[0].url;
+							}
+							if (event.type === "progress") flow.info = event.message;
+						},
 					},
-				})
+					{ getDeviceId: () => services.settingsManager.getOrCreateDeviceId() },
+				)
 				.then(() => settle({ status: "done", info: undefined }))
 				.catch((error: unknown) => {
 					if (controller.signal.aborted) {
@@ -2904,7 +3595,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			try {
-				await replaceSessionCwd(runtime, target, bindSession);
+				await replaceSessionCwd(runtime, target);
 			} catch (error) {
 				json(res, 400, {
 					success: false,
@@ -2925,7 +3616,66 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		// --- MCP ---
 		if (path === "/mcp/status" && req.method === "GET") {
-			json(res, 200, mcpStatusPayload(sessionCwdOf(runtime), runtime.session.settingsManager.isProjectTrusted()));
+			const hash = url.searchParams.get("project_hash");
+			let scoped = runtime;
+			if (hash && hash !== projectHash(sessionCwdOf(runtime))) {
+				let openingCwd: string | undefined;
+				for (const { workspaceHash, cwd, opened, closing } of sessionRuntimes.values()) {
+					if (workspaceHash !== hash || closing) continue;
+					if (opened && projectHash(sessionCwdOf(opened)) === hash) {
+						scoped = opened;
+						break;
+					}
+					if (!opened) openingCwd ??= cwd;
+				}
+				if (scoped === runtime) {
+					const cwd =
+						openingCwd ??
+						(await listAllSessions()).find((item) => item.project_hash === hash && item.working_dir)?.working_dir;
+					if (!cwd) {
+						json(res, 404, { error: "workspace not found" });
+						return;
+					}
+					const { agentDir, resourceLoaderOptions } = services;
+					const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+					const mcpConfigured = isMcpModuleConfigured(resourceLoaderOptions, settingsManager.getGlobalSettings());
+					const trusted = await resolveWorkspaceTrust(cwd, mcpConfigured);
+					settingsManager.setProjectTrusted(trusted);
+					const enabled = isMcpModuleConfigured(resourceLoaderOptions, settingsManager.getSettings());
+					json(res, 200, mcpStatusPayload(cwd, agentDir, trusted, enabled));
+					return;
+				}
+			}
+			const { agentDir, resourceLoader, settingsManager } = scoped.services;
+			const loaded = resourceLoader.getModules().modules.some((module) => module.name === "mcp-lite");
+			json(res, 200, mcpStatusPayload(sessionCwdOf(scoped), agentDir, settingsManager.isProjectTrusted(), loaded));
+			return;
+		}
+		if (path === "/completions" && req.method === "POST") {
+			// Editor inline completion. A failure is an empty suggestion plus an
+			// `error` string: an editor asking on every keystroke cannot show a
+			// dialog for each one, and the extension logs the reason instead.
+			const body = await readBody(req);
+			const prefix = str(body.prefix) ?? "";
+			const suffix = str(body.suffix) ?? "";
+			const maxTokens = typeof body.max_tokens === "number" ? body.max_tokens : undefined;
+			// Kiro's completions route wants the file name and language; the generic
+			// FIM endpoints ignore both.
+			const filename = str(body.filename);
+			const language = str(body.language);
+			try {
+				const result = await completeInline(
+					{ prefix, suffix, filename, language, maxTokens, signal: AbortSignal.timeout(15_000) },
+					{
+						modelRuntime: services.modelRuntime,
+						settings: services.settingsManager.getCompletionSettings(),
+						preferredProvider: session.model?.provider,
+					},
+				);
+				json(res, 200, { text: result.text, source: result.source });
+			} catch (error) {
+				json(res, 200, { text: "", error: (error as Error).message });
+			}
 			return;
 		}
 		if (path === "/command" && req.method === "POST") {
@@ -3098,6 +3848,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				lines.push("webui assets are missing; run `pnpm --filter @nanopi/webui run build` and restart.");
 			}
 			lines.push(`Open: ${url}/?token=${token}`);
+			if (options.tokenTtlMs !== undefined) {
+				lines.push(`Token expires at ${new Date(tokenIssuedAt + options.tokenTtlMs).toISOString()}.`);
+				scheduleTokenExpiryLog(tokenIssuedAt + options.tokenTtlMs, () => {
+					console.log("nanopi webui token expired; restart `nanopi webui` for a new URL.");
+				});
+			}
 			lines.push("Press Ctrl+C to stop.");
 			console.log(lines.join("\n"));
 		});

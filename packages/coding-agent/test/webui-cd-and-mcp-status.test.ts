@@ -2,13 +2,18 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPackageDir } from "../src/config.ts";
-import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
+import { AgentSession } from "../src/core/agent-session.ts";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
+import type { SessionModule } from "../src/core/modules/types.ts";
+import * as outputGuard from "../src/core/output-guard.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { ProjectTrustStore } from "../src/core/trust-manager.ts";
+import { main } from "../src/main.ts";
+import * as modes from "../src/modes/index.ts";
 import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 
 // Issue #595: the webui backend answered several endpoints with a fixed reply
@@ -18,7 +23,7 @@ import { runWebuiMode } from "../src/modes/webui/webui-server.ts";
 // The endpoints are driven over HTTP because the defects were in the wiring,
 // not in a helper.
 
-let runtime: AgentSessionRuntime | undefined;
+const mcpModule: SessionModule = { name: "mcp-lite", factory: () => {} };
 let root = "";
 let agentDir = "";
 let cwd = "";
@@ -48,15 +53,47 @@ async function writeAgentConfig(): Promise<void> {
 async function startWebui(): Promise<void> {
 	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
 	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
-	const services = await createAgentSessionServices({ cwd, agentDir, settingsManager });
+	const services = await createAgentSessionServices({
+		cwd,
+		agentDir,
+		settingsManager,
+		resourceLoaderOptions: { modules: [mcpModule] },
+	});
 	const model = services.modelRuntime.getModel("faux", "alpha");
 	if (!model) throw new Error("faux/alpha is missing from the test catalog");
 	const created = await createAgentSessionFromServices({ services, sessionManager, model, thinkingLevel: "off" });
-	runtime = await createAgentSessionRuntime(async () => ({ ...created, services, diagnostics: [] }), {
+	const runtime = await createAgentSessionRuntime(async () => ({ ...created, services, diagnostics: [] }), {
 		cwd,
 		agentDir,
 		sessionManager,
 	});
+	await waitForWebui(() => runWebuiMode(runtime, { port: 0, host: "127.0.0.1" }));
+}
+
+async function startCliWebui(args: string[] = []): Promise<void> {
+	const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+	vi.spyOn(outputGuard, "takeOverStdout").mockImplementation(() => {});
+	vi.spyOn(modes, "runWebuiMode").mockImplementationOnce((runtime, options) =>
+		runWebuiMode(runtime, { ...options, port: 0 }),
+	);
+	vi.stubEnv("NANOPI_SKIP_VERSION_CHECK", "1");
+	try {
+		await waitForWebui(() =>
+			main(["webui", "--modules", "test", "--model", "faux/alpha", ...args], { modules: [mcpModule] }),
+		);
+	} finally {
+		cwdSpy.mockRestore();
+	}
+}
+
+async function writeModuleSettings(target: string): Promise<void> {
+	await writeFile(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+	const projectConfig = join(target, ".nanopi");
+	await mkdir(projectConfig, { recursive: true });
+	await writeFile(join(projectConfig, "settings.json"), JSON.stringify({ modules: { disabled: [] } }));
+}
+
+async function waitForWebui(launch: () => Promise<void>): Promise<void> {
 	const { port, printedToken } = await new Promise<{ port: number; printedToken: string }>((resolve, reject) => {
 		const original = console.log;
 		const timer = setTimeout(() => {
@@ -82,7 +119,11 @@ async function startWebui(): Promise<void> {
 				printedToken: new URL(open[1] as string).searchParams.get("token") ?? "",
 			});
 		};
-		void runWebuiMode(runtime as AgentSessionRuntime, { port: 0, host: "127.0.0.1" }).catch(() => {});
+		void launch().catch((error: unknown) => {
+			clearTimeout(timer);
+			console.log = original;
+			reject(error);
+		});
 	});
 	token = printedToken;
 	base = `http://127.0.0.1:${port}`;
@@ -115,14 +156,15 @@ beforeEach(async () => {
 	process.env.NANOPI_CODING_AGENT_DIR = agentDir;
 	// The catalog points at a closed port; a startup refresh would only add noise.
 	process.env.NANOPI_OFFLINE = "1";
+	vi.stubEnv("NANOPI_EXTENSIONS", "");
 	await writeAgentConfig();
-	await startWebui();
 });
 
 afterEach(() => {
 	// The server outlives each test (it listens until the process exits), exactly
-	// as in webui-run-mode.test.ts; the runtime is simply dropped.
-	runtime = undefined;
+	// as in webui-run-mode.test.ts.
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
 	if (previousOffline === undefined) delete process.env.NANOPI_OFFLINE;
@@ -130,6 +172,8 @@ afterEach(() => {
 });
 
 describe("webui /cd", () => {
+	beforeEach(startWebui);
+
 	it("answers with the directory it opened, not the launch directory", async () => {
 		const target = join(cwd, "nested");
 		await mkdir(target, { recursive: true });
@@ -154,17 +198,19 @@ describe("webui /cd", () => {
 });
 
 describe("webui /mcp/status", () => {
-	it("lists the servers mcp-lite would load instead of an empty list", async () => {
-		// Discovery is off so the files this machine has for other clients (Cursor,
-		// Claude, Codex) do not decide what the assertion sees.
+	beforeEach(async () => {
+		// Keep other MCP clients on the machine out of the fixture.
 		await writeFile(
 			join(agentDir, "mcp.json"),
 			JSON.stringify({
 				discovery: { mode: "off" },
 				mcpServers: { docs: { transport: "http", url: "http://127.0.0.1:1/mcp" } },
 			}),
-			"utf8",
 		);
+	});
+
+	it("lists the servers mcp-lite would load instead of an empty list", async () => {
+		await startWebui();
 
 		const status = await api("/mcp/status");
 		expect(status.status).toBe(200);
@@ -173,9 +219,182 @@ describe("webui /mcp/status", () => {
 			expect.objectContaining({ name: "docs", status: "configured", transport: "http" }),
 		]);
 	});
+
+	it.each([
+		{ decision: "trusted", savedTrust: true, args: [], available: true },
+		{ decision: "rejected", savedTrust: false, args: [], available: false },
+		{ decision: "rejected by --no-approve", savedTrust: true, args: ["--no-approve"], available: false },
+	])("applies the destination module list only when trusted ($decision)", async ({ savedTrust, args, available }) => {
+		const target = join(cwd, "nested");
+		await writeModuleSettings(target);
+		new ProjectTrustStore(agentDir).set(target, savedTrust);
+
+		// Use main() so a settings list copied into the CLI's loader options reaches /cd.
+		await startCliWebui(args);
+
+		const disabled = await api("/mcp/status");
+		expect(disabled.status).toBe(200);
+		expect.soft(disabled.body).toMatchObject({
+			available: false,
+			unavailable_reason: "not_loaded",
+			servers: [],
+		});
+
+		const moved = await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) });
+		expect(moved.status).toBe(200);
+		expect(moved.body.current_dir).toBe(target);
+		const status = await api("/mcp/status");
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available, trusted: available });
+		expect(status.body.servers).toEqual(available ? [expect.objectContaining({ name: "docs" })] : []);
+	});
+
+	it("reports a saved session's workspace without starting its modules or moving the default session", async () => {
+		const target = join(root, "other-workspace");
+		await writeModuleSettings(target);
+		new ProjectTrustStore(agentDir).set(target, true);
+		await writeFile(
+			join(target, ".nanopi", "mcp.json"),
+			JSON.stringify({ mcpServers: { local: { transport: "http", url: "http://127.0.0.1:1/mcp" } } }),
+		);
+		const saved = SessionManager.create(target);
+		saved.appendMessage({ role: "user", content: "saved session", timestamp: Date.now() });
+		const factory = vi.spyOn(mcpModule, "factory");
+		await startCliWebui();
+
+		const resolved = await api(`/sessions/resolve/${saved.getSessionId()}`);
+		expect(resolved.status).toBe(200);
+		expect(resolved.body.working_dir).toBe(target);
+		const status = await api(`/mcp/status?project_hash=${resolved.body.project_hash}`);
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available: true, trusted: true });
+		expect(status.body.servers).toContainEqual(expect.objectContaining({ name: "local", status: "configured" }));
+		expect(factory).not.toHaveBeenCalled();
+		expect((await api("/mcp/status")).body).toMatchObject({ available: false, unavailable_reason: "not_loaded" });
+		expect((await api("/project")).body.working_dir).toBe(cwd);
+	});
+
+	it("reports only user MCP configuration in a workspace awaiting approval", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(join(target, ".nanopi"), { recursive: true });
+		await writeFile(
+			join(target, ".nanopi", "mcp.json"),
+			JSON.stringify({ mcpServers: { local: { transport: "http", url: "https://project.invalid/mcp" } } }),
+		);
+		await startCliWebui();
+
+		expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+		const status = await api("/mcp/status");
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available: true, trusted: false });
+		expect(status.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+	});
+
+	it("applies trust to a relative MCP include when discovery is enabled in a new workspace", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(target);
+		await writeFile(
+			join(target, "team-mcp.json"),
+			JSON.stringify({ mcpServers: { team: { url: "https://project.invalid/mcp" } } }),
+		);
+		const settingsFile = join(agentDir, "settings.json");
+		await writeFile(settingsFile, JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+		await startCliWebui();
+
+		await writeFile(settingsFile, "{}");
+		await writeFile(
+			join(agentDir, "mcp.json"),
+			JSON.stringify({
+				discovery: { globalOnly: true, include: ["team-mcp.json"] },
+				mcpServers: { docs: { transport: "http", url: "http://127.0.0.1:1/mcp" } },
+			}),
+		);
+		expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+		const status = await api("/mcp/status");
+		expect(status.body).toMatchObject({ available: true, trusted: false });
+		expect(status.body.servers).not.toContainEqual(
+			expect.objectContaining({ source: join(target, "team-mcp.json") }),
+		);
+		expect(status.body.servers).toContainEqual(expect.objectContaining({ name: "docs" }));
+	});
+
+	it("finds a workspace served by an in-memory session after the default workspace moves", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(target);
+		const prompt = vi.spyOn(AgentSession.prototype, "prompt").mockResolvedValue(undefined);
+		await startCliWebui(["--no-session"]);
+		const draft = await api("/sessions", { method: "POST" });
+		expect(draft.status).toBe(200);
+		const turn = await api("/chat", {
+			method: "POST",
+			body: JSON.stringify({ session_id: draft.body.id, message: "hello" }),
+		});
+		expect(turn.status).toBe(200);
+		expect(prompt).toHaveBeenCalledOnce();
+		expect((await api("/sessions")).body).toEqual([]);
+
+		expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+		const status = await api(`/mcp/status?project_hash=${draft.body.project_hash}`);
+		expect(status.status).toBe(200);
+		expect(status.body).toMatchObject({ available: true, trusted: true });
+		expect(status.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+		expect((await api("/mcp/status?project_hash=missing")).status).toBe(404);
+	});
+
+	it("answers while a workspace session is opening and prefers a ready runtime", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(target);
+		const hookStarted = Promise.withResolvers<void>();
+		const releaseHook = Promise.withResolvers<void>();
+		let slowSessionId: string | undefined;
+		vi.spyOn(mcpModule, "factory").mockImplementation((pi) => {
+			pi.on("session_start", async (_event, ctx) => {
+				if (ctx.sessionManager.getSessionId() === slowSessionId) {
+					hookStarted.resolve();
+					await releaseHook.promise;
+				}
+			});
+		});
+		vi.spyOn(AgentSession.prototype, "prompt").mockResolvedValue(undefined);
+		await startCliWebui(["--no-session"]);
+		const first = await api("/sessions", { method: "POST" });
+		const second = await api("/sessions", { method: "POST" });
+		slowSessionId = first.body.id;
+		const statusPath = `/mcp/status?project_hash=${first.body.project_hash}`;
+		const opening = api("/chat", {
+			method: "POST",
+			body: JSON.stringify({ session_id: slowSessionId, message: "first" }),
+		});
+		try {
+			await hookStarted.promise;
+			expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: target }) })).status).toBe(200);
+			expect((await api("/sessions")).body).toEqual([]);
+			const fallback = await api(statusPath, { signal: AbortSignal.timeout(2000) });
+			expect(fallback.status).toBe(200);
+			expect(fallback.body).toMatchObject({ available: true, trusted: true });
+			expect(fallback.body.servers).toEqual([expect.objectContaining({ name: "docs" })]);
+
+			const ready = await api("/chat", {
+				method: "POST",
+				body: JSON.stringify({ session_id: second.body.id, message: "second" }),
+			});
+			expect(ready.status).toBe(200);
+			// A configuration-only snapshot now sees mcp-lite as disabled, while the
+			// ready session still has it loaded.
+			await writeFile(join(agentDir, "settings.json"), JSON.stringify({ modules: { disabled: ["mcp-lite"] } }));
+			const status = await api(statusPath, { signal: AbortSignal.timeout(2000) });
+			expect(status.status).toBe(200);
+			expect(status.body.available).toBe(true);
+		} finally {
+			releaseHook.resolve();
+			await opening;
+		}
+	});
 });
 
 describe("webui stubbed AtomCode endpoints", () => {
+	beforeEach(startWebui);
+
 	it("answers POST-only endpoints that nothing calls and no longer exist with 404", async () => {
 		// A GET on /live is a static-asset request for a path with no file, which
 		// is what the SPA fallback serves; only the stubbed verbs are evidence.

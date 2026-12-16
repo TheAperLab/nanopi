@@ -3,9 +3,9 @@
 This reference describes automatic compaction, branch summarization, persisted entries, and the module events around them. For the user workflow, see [Sessions and Context](sessions.md#manage-conversation-context).
 
 **Source files** ([nanopi](https://github.com/NekoSekaiMoe/nanopi)):
-- [`packages/coding-agent/src/core/compaction/compaction.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/compaction.ts) - Auto-compaction logic
-- [`packages/coding-agent/src/core/compaction/branch-summarization.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization.ts) - Branch summarization
-- [`packages/coding-agent/src/core/compaction/utils.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/utils.ts) - Shared utilities (file tracking, serialization)
+- [`packages/coding-agent/src/core/compaction/compaction-core.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/compaction-core.ts) - Auto-compaction logic
+- [`packages/coding-agent/src/core/compaction/branch-summarization-core.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization-core.ts) - Branch summarization
+- [`packages/coding-agent/src/core/compaction/utils-core.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/utils-core.ts) - Shared utilities (file tracking, serialization)
 - [`packages/coding-agent/src/core/session-store.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/session-store.ts) - Entry types (`CompactionEntry`, `BranchSummaryEntry`, `SessionEntry`)
 - [`packages/coding-agent/src/core/session-manager.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/session-manager.ts) - Session file I/O over those entries
 - [`packages/coding-agent/src/core/modules/types.ts`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/modules/types.ts) - Module event types
@@ -34,6 +34,8 @@ contextTokens > contextWindow - reserveTokens
 ```
 
 By default, `reserveTokens` is 16384 tokens (configurable in `~/.nanopi/agent/settings.json` or `<project-dir>/.nanopi/settings.json`). It only decides when compaction starts: summary requests use the model's output limit, reduced when needed so input and output fit the context window.
+
+With `growthGateTokens` set, an automatic threshold compaction also needs enough context to have grown since the last compaction on the branch. The gate is measured from estimated tokens of messages after the last `compaction` entry. It prevents a threshold that is still barely exceeded from producing a second summary right after one finished. The default is `22500`: a threshold that stays barely exceeded will not trigger another summary until the retained tail has grown by that much. Set `growthGateTokens` to `0` to keep threshold-only behavior.
 
 During a multi-turn agent run, nanopi checks the canonical projected context after tools finish and their results are appended, before starting the next assistant response. If the threshold is crossed, nanopi compacts during `prepareNextTurn`, then performs the existing catch-up steering poll before `turn_start`. It skips this between-turn check when the completed tool batch terminates the run and no queued message requires another response. nanopi also performs final-attempt overflow recovery after the low-level run ends.
 
@@ -84,6 +86,12 @@ What the LLM sees:
 ```
 
 On repeated compactions, the summarized span starts at the previous compaction's kept boundary (`firstKeptEntryId`), not at the compaction entry itself, falling back to the entry after the previous compaction if that kept entry cannot be found in the path. A retain-none compaction records its own ID as `firstKeptEntryId`; repeated compaction starts after that entry. This preserves messages that survived the earlier compaction by including them in the next summarization pass as well. nanopi also recalculates `tokensBefore` from the rebuilt, context-edited session projection before writing the new `CompactionEntry`, so the token count reflects the actual pre-compaction context being replaced. Omitted raw entries remain stored but do not affect cut selection, summaries, checkpoints, or token estimates.
+
+### Recalling replaced history
+
+The built-in compaction module includes a bounded index of replaced regions in the summary. Use `recall_context({ ref: "E1" })` with a region named in the current summary. To see omitted regions, call `recall_context({ ref: "list" })` and pass the `offset` shown in the reply to continue. A new compaction can change the refs; use the latest summary or index page.
+
+`recall_context` also accepts `[rN]` citations and `cNrN` Key Facts refs. Citation bodies are restored to the conversation, while Key Facts and region bodies are returned as tool output.
 
 ### In-context compaction
 
@@ -189,7 +197,7 @@ interface CompactionDetails {
 
 Modules can store any JSON-serializable data in `details`. The default compaction tracks file operations, but a custom implementation can use its own structure. Generated and module-provided summaries store their LLM `usage` when available so session totals include summarization work.
 
-See [`prepareCompaction()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/compaction.ts) and [`compact()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/compaction.ts) for the implementation. For direct programmatic summarization, `generateSummary()` returns the summary text and `generateSummaryWithUsage()` returns `{ text, usage }`.
+See [`prepareCompaction()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/compaction-core.ts) and [`compact()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/compaction-core.ts) for the implementation. For direct programmatic summarization, `generateSummary()` returns the summary text and `generateSummaryWithUsage()` returns `{ text, usage }`.
 
 ## Branch Summarization
 
@@ -254,7 +262,7 @@ interface BranchSummaryDetails {
 
 Same as compaction, modules can store custom data in `details`.
 
-See [`collectEntriesForBranchSummary()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization.ts), [`prepareBranchEntries()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization.ts), and [`generateBranchSummary()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization.ts) for the implementation.
+See [`collectEntriesForBranchSummary()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization-core.ts), [`prepareBranchEntries()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization-core.ts), and [`generateBranchSummary()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/branch-summarization-core.ts) for the implementation.
 
 ## Summary Format
 
@@ -300,7 +308,7 @@ path/to/changed.ts
 
 ### Message Serialization
 
-Before summarization, messages are serialized to text via [`serializeConversation()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/utils.ts):
+Before summarization, messages are serialized to text via [`serializeConversation()`](https://github.com/NekoSekaiMoe/nanopi/blob/main/packages/coding-agent/src/core/compaction/utils-core.ts):
 
 ```
 [User]: What they said
@@ -320,7 +328,7 @@ Modules can intercept and customize both compaction and branch summarization thr
 
 ### session_before_compact
 
-Fired before auto-compaction or `/compact`. Can cancel or provide custom summary. See `SessionBeforeCompactEvent` and `CompactionPreparation` in the types file.
+Fired before auto-compaction or `/compact`. Can cancel or provide a custom summary. If no module generates a summary, nanopi calls the hook again after default summarization with `replacedCompaction` set to the result, including its final kept entry and metadata. A handler can return a partial result to rewrite it without calling a model again. See `SessionBeforeCompactEvent` and `CompactionPreparation` in the types file.
 
 ```typescript
 nanopi.on("session_before_compact", async (event, ctx) => {
@@ -438,6 +446,7 @@ Configure compaction in `~/.nanopi/agent/settings.json` or `<project-dir>/.nanop
     "enabled": true,
     "reserveTokens": 16384,
     "keepRecentTokens": 20000,
+    "growthGateTokens": 22500,
     "inContext": false
   }
 }
@@ -448,6 +457,7 @@ Configure compaction in `~/.nanopi/agent/settings.json` or `<project-dir>/.nanop
 | `enabled` | `true` | Enable auto-compaction |
 | `reserveTokens` | `16384` | Free context tokens below which auto-compaction starts |
 | `keepRecentTokens` | `20000` | Recent tokens to keep (not summarized) |
+| `growthGateTokens` | `22500` | Additional context tokens required since the last compaction before auto-compaction runs again. `0` disables the gate |
 | `inContext` | `false` | Generate the summary inside the cached conversation when that is cheaper. See [In-context compaction](#in-context-compaction) |
 
 Disable auto-compaction with `"enabled": false`. You can still compact manually with `/compact`.

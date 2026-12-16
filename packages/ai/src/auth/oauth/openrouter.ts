@@ -3,9 +3,7 @@
  *
  * OpenRouter exchanges an authorization code for a permanent, user-controlled
  * API key rather than an expiring access/refresh token pair. The callback is
- * handled by a one-shot loopback server on an ephemeral port, raced against a
- * manual prompt so remote/headless sessions can paste the redirect URL when
- * the browser cannot reach the loopback server.
+ * handled by a one-shot loopback server on an ephemeral port.
  *
  * NOTE: This module uses node:http (via callback-server.ts) for the OAuth callback server.
  * It is only intended for CLI use, not browser environments.
@@ -13,7 +11,7 @@
 
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
-import { startOAuthCallbackServer, waitForCallbackOrManualInput } from "./callback-server.ts";
+import { startOAuthCallbackServer } from "./callback-server.ts";
 import { generatePKCE } from "./pkce.ts";
 
 const AUTHORIZE_URL = "https://openrouter.ai/auth";
@@ -26,23 +24,6 @@ function getCallbackHost(): string {
 }
 
 type JsonObject = Record<string, unknown>;
-
-function parseAuthorizationInput(input: string): string | undefined {
-	const value = input.trim();
-	if (!value) return undefined;
-
-	try {
-		return new URL(value).searchParams.get("code") ?? undefined;
-	} catch {
-		// not a URL
-	}
-
-	if (value.includes("code=")) {
-		return new URLSearchParams(value).get("code") ?? undefined;
-	}
-
-	return value;
-}
 
 function errorDetail(body: JsonObject): string | undefined {
 	if (typeof body.error_description === "string") return body.error_description;
@@ -138,19 +119,12 @@ async function loginOpenRouter(interaction: ProviderAuthInteraction): Promise<OA
 		interaction.notify({
 			type: "auth_url",
 			url: authorizeUrl.toString(),
-			instructions:
-				"Complete sign-in in your browser. If the browser is on another machine, paste the final redirect URL here.",
+			instructions: "Complete sign-in in your browser. nanopi will save the credentials and finish automatically.",
 		});
 
-		const result = await waitForCallbackOrManualInput(interaction, callback, {
-			message: "Complete sign-in in your browser, or paste the authorization code / redirect URL here:",
-			placeholder: callback.redirectUri,
-		});
-		if (result.type === "callback") return result.value;
-		const code = parseAuthorizationInput(result.input);
-		if (!code) throw new Error("Missing authorization code");
-		interaction.notify({ type: "progress", message: "Exchanging authorization code for an API key..." });
-		return await exchangeAuthorizationCode(code, verifier, interaction.signal);
+		const credential = await callback.wait();
+		if (!credential) throw new Error("Missing authorization code");
+		return credential;
 	} finally {
 		callback.close();
 	}

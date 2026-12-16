@@ -35,7 +35,10 @@ export type { PermissionCallInfo, PermissionDecision, PermissionOutcome };
  * `"explain"` for a UI whose prompt offers that answer: the call is then paused
  * (see `PermissionGate.explain`) and the gate asks again afterwards.
  */
-export type PermissionPrompter = (info: PermissionCallInfo) => Promise<PermissionDecision | "explain" | undefined>;
+export type PermissionPrompter = (
+	info: PermissionCallInfo,
+	signal?: AbortSignal,
+) => Promise<PermissionDecision | "explain" | undefined>;
 
 /** The prompt to reuse while a call is paused: it delivers the answer given after the explanation. */
 export type PermissionExplanationPrompter = (
@@ -173,7 +176,7 @@ export class PermissionGate {
 		}
 	}
 
-	async check(info: PermissionCallInfo): Promise<PermissionOutcome> {
+	async check(info: PermissionCallInfo, signal?: AbortSignal): Promise<PermissionOutcome> {
 		// Claim the approval before anything can ask: an approved call must not
 		// prompt underneath a dialog the user already answered.
 		if (this.approvedCalls.delete(info.callId)) return { action: "allow" };
@@ -191,7 +194,9 @@ export class PermissionGate {
 		// `undefined` and the loop asks again for the real answer, which is the
 		// card's next message.
 		for (;;) {
-			const decision = await this.prompter(info);
+			if (signal?.aborted) return this.settle(info, undefined);
+			const decision = await this.prompter(info, signal);
+			if (signal?.aborted) return this.settle(info, undefined);
 			// An approval for this call that arrived while the prompt was up (the
 			// user read the explanation and continued) wins: no second prompt.
 			if (this.approvedCalls.delete(info.callId)) return { action: "allow" };
@@ -210,17 +215,20 @@ export class PermissionGate {
 // ============================================================================
 
 export type PermissionBrokerEvent =
-	| { type: "prompt"; info: PermissionCallInfo }
+	| { type: "prompt"; requestId: number; info: PermissionCallInfo }
 	/** The user asked for an explanation of the outstanding prompt. */
-	| { type: "explain"; info: PermissionCallInfo }
-	| { type: "resolved"; callId: string; decision: PermissionDecision | undefined };
+	| { type: "explain"; requestId: number; info: PermissionCallInfo }
+	| { type: "resolved"; requestId: number; decision: PermissionDecision | undefined };
 
 interface BrokerEntry {
+	requestId: number;
 	info: PermissionCallInfo;
+	signal?: AbortSignal;
+	drop: () => void;
 	/** Ordinary answer path: the gate settles the call with it. */
 	resolve: (decision: PermissionPromptAnswer | undefined) => void;
 	/** Explanation path: the card's answer, delivered to `explanationPrompter`. */
-	resolveChoice: (answer: PermissionPromptAnswer | undefined) => void;
+	resolveChoice: (answer: PermissionDecision | undefined) => void;
 	explanationGranted?: boolean;
 }
 
@@ -228,13 +236,26 @@ interface BrokerEntry {
 export type PermissionPromptAnswer = PermissionDecision | "explain";
 
 /**
- * Queue of permission prompts shared with the webui server (same process).
- * One prompt is outstanding at a time; answers arrive via POST /chat/permission.
+ * A session's permission prompts for the webui. Only one is outstanding at a time.
  */
 export class PermissionBroker {
 	private queue: BrokerEntry[] = [];
 	private active: BrokerEntry | undefined;
 	private readonly listeners = new Set<(event: PermissionBrokerEvent) => void>();
+	private readonly explanationAnswers = new WeakMap<PermissionCallInfo, Promise<PermissionDecision | undefined>>();
+	private nextRequestId = 1;
+	private readonly allocateRequestId: () => number;
+
+	constructor(allocateRequestId = () => this.nextRequestId++) {
+		this.allocateRequestId = allocateRequestId;
+	}
+
+	get pending(): { requestId: number; info: PermissionCallInfo; explaining: boolean } | undefined {
+		const entry = this.active;
+		return entry
+			? { requestId: entry.requestId, info: entry.info, explaining: entry.explanationGranted === true }
+			: undefined;
+	}
 
 	subscribe(listener: (event: PermissionBrokerEvent) => void): () => void {
 		this.listeners.add(listener);
@@ -248,15 +269,27 @@ export class PermissionBroker {
 	 * included: that answer keeps the entry active, so the gate pauses the call
 	 * and the card's real answer arrives through `explanationPrompter`.
 	 */
-	readonly prompter: PermissionPrompter = (info) =>
-		new Promise((resolve) => {
-			this.queue.push({
+	readonly prompter: PermissionPrompter = (info, signal) => {
+		if (signal?.aborted) return Promise.resolve(undefined);
+		return new Promise((resolve) => {
+			const entry: BrokerEntry = {
+				requestId: this.allocateRequestId(),
 				info,
-				resolve: (decision) => resolve(decision),
+				signal,
+				resolve,
 				resolveChoice: () => {},
-			});
+				drop: () => {
+					if (this.active === entry) this.active = undefined;
+					else this.queue = this.queue.filter((queued) => queued !== entry);
+					this.settle(entry, undefined);
+					this.pump();
+				},
+			};
+			this.queue.push(entry);
+			signal?.addEventListener("abort", entry.drop, { once: true });
 			this.pump();
 		});
+	};
 
 	/**
 	 * Prompter behind the gate's `explain()`: resolves with the card's next
@@ -265,20 +298,16 @@ export class PermissionBroker {
 	 * answer lands here.
 	 */
 	readonly explanationPrompter: PermissionExplanationPrompter = (info) => {
-		const active = this.active;
-		// Nothing outstanding for this call: the prompt was settled between the
-		// pause and now, so the gate has its answer already.
-		if (!active || active.info.callId !== info.callId) return Promise.resolve(undefined);
-		return new Promise((resolve) => {
-			active.resolveChoice = resolve;
-		});
+		const answer = this.explanationAnswers.get(info);
+		this.explanationAnswers.delete(info);
+		return answer ?? Promise.resolve(undefined);
 	};
 
 	private pump(): void {
 		if (this.active || this.queue.length === 0) return;
 		this.active = this.queue.shift();
 		if (!this.active) return;
-		this.emit({ type: "prompt", info: this.active.info });
+		this.emit({ type: "prompt", requestId: this.active.requestId, info: this.active.info });
 	}
 
 	/**
@@ -289,29 +318,28 @@ export class PermissionBroker {
 	 * the card into its explained state. The entry stays active for the real
 	 * answer.
 	 */
-	answer(callId: string | undefined, toolName: string | undefined, decision: PermissionPromptAnswer): boolean {
+	answer(requestId: number, decision: PermissionPromptAnswer): boolean {
 		const active = this.active;
-		if (!active) return false;
-		if (callId !== undefined && active.info.callId !== callId) return false;
-		if (callId === undefined && toolName !== undefined && active.info.toolName !== toolName) return false;
+		if (!active || active.requestId !== requestId) return false;
 		if (decision === "explain") {
 			// One explanation per prompt: asking twice would stack two turns on the
 			// same blocked call.
 			if (active.explanationGranted) return false;
 			active.explanationGranted = true;
-			// The gate is waiting on the prompt and learns "explain" here; it then
-			// parks on `explanationPrompter` for the card's real answer.
+			// Record the second wait before emitting. The answer can arrive before the
+			// gate resumes, and another request may reuse the provider's tool call ID.
+			const answer = Promise.withResolvers<PermissionDecision | undefined>();
+			this.explanationAnswers.set(active.info, answer.promise);
+			active.resolveChoice = answer.resolve;
+			// The gate first receives "explain" and then takes the exact request's answer.
 			const pending = active.resolve;
 			active.resolve = () => {};
-			this.emit({ type: "explain", info: active.info });
+			this.emit({ type: "explain", requestId, info: active.info });
 			pending(decision);
 			return true;
 		}
 		this.active = undefined;
-		this.emit({ type: "resolved", callId: active.info.callId, decision });
-		active.resolve(decision);
-		// The explanation path delivers the real answer to `explanationPrompter`.
-		active.resolveChoice(decision);
+		this.settle(active, decision);
 		this.pump();
 		return true;
 	}
@@ -321,11 +349,14 @@ export class PermissionBroker {
 		const all = this.active ? [this.active, ...this.queue] : [...this.queue];
 		this.active = undefined;
 		this.queue = [];
-		for (const entry of all) {
-			this.emit({ type: "resolved", callId: entry.info.callId, decision: undefined });
-			entry.resolve(undefined);
-			entry.resolveChoice(undefined);
-		}
+		for (const entry of all) this.settle(entry, undefined);
+	}
+
+	private settle(entry: BrokerEntry, decision: PermissionDecision | undefined): void {
+		entry.signal?.removeEventListener("abort", entry.drop);
+		this.emit({ type: "resolved", requestId: entry.requestId, decision });
+		entry.resolve(decision);
+		entry.resolveChoice(decision);
 	}
 
 	private emit(event: PermissionBrokerEvent): void {

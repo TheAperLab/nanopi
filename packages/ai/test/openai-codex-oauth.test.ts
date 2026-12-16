@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { openaiCodexOAuth } from "../src/auth/oauth/openai-codex.ts";
 
 const neverAbortedSignal = new AbortController().signal;
+const nativeFetch = globalThis.fetch;
 
 function jsonResponse(body: unknown, status: number = 200): Response {
 	return new Response(JSON.stringify(body), {
@@ -454,6 +455,30 @@ describe("OpenAI Codex OAuth", () => {
 		);
 	});
 
+	it.each(["access_token", "refresh_token", "expires_in"])(
+		"does not expose tokens when the token response is missing %s",
+		async (missingField) => {
+			const response: Record<string, unknown> = {
+				access_token: "private-access-token",
+				refresh_token: "private-refresh-token",
+				expires_in: 3600,
+			};
+			delete response[missingField];
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(async () => jsonResponse(response)),
+			);
+			const error = await openaiCodexOAuth
+				.refresh({ type: "oauth", access: "old", refresh: "old", expires: 0 }, neverAbortedSignal)
+				.catch((error: unknown) => error);
+
+			expect(error).toBeInstanceOf(Error);
+			expect((error as Error).message).toContain(missingField);
+			expect((error as Error).message).not.toContain("private-access-token");
+			expect((error as Error).message).not.toContain("private-refresh-token");
+		},
+	);
+
 	it("does not write token refresh failures to stderr", async () => {
 		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 		vi.stubGlobal(
@@ -502,18 +527,27 @@ describe("OpenAI Codex OAuth", () => {
 		);
 
 		let authUrl = "";
+		let callbackPage: Promise<Response> | undefined;
 		const credential = await openaiCodexOAuth.login({
 			signal: neverAbortedSignal,
 			notify: (event) => {
-				if (event.type === "auth_url") authUrl = event.url;
+				if (event.type !== "auth_url") return;
+				authUrl = event.url;
+				const params = new URL(authUrl).searchParams;
+				const callbackUrl = new URL(params.get("redirect_uri") ?? "");
+				callbackUrl.hostname = "127.0.0.1";
+				callbackUrl.search = new URLSearchParams({
+					code: "browser-code",
+					state: params.get("state") ?? "",
+				}).toString();
+				callbackPage = nativeFetch(callbackUrl);
 			},
 			prompt: async (prompt) => {
 				if (prompt.type === "select") return "browser";
-				if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-				const state = new URL(authUrl).searchParams.get("state");
-				return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
+				throw new Error(`Unexpected prompt: ${prompt.type}`);
 			},
 		});
+		await callbackPage;
 
 		expect(credential.modelIds).toEqual(["gpt-5.6-luna", "gpt-5.6-terra", "gpt-6-luna"]);
 	});
@@ -535,18 +569,27 @@ describe("OpenAI Codex OAuth", () => {
 		);
 
 		let authUrl = "";
+		let callbackPage: Promise<Response> | undefined;
 		const credential = await openaiCodexOAuth.login({
 			signal: neverAbortedSignal,
 			notify: (event) => {
-				if (event.type === "auth_url") authUrl = event.url;
+				if (event.type !== "auth_url") return;
+				authUrl = event.url;
+				const params = new URL(authUrl).searchParams;
+				const callbackUrl = new URL(params.get("redirect_uri") ?? "");
+				callbackUrl.hostname = "127.0.0.1";
+				callbackUrl.search = new URLSearchParams({
+					code: "browser-code",
+					state: params.get("state") ?? "",
+				}).toString();
+				callbackPage = nativeFetch(callbackUrl);
 			},
 			prompt: async (prompt) => {
 				if (prompt.type === "select") return "browser";
-				if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-				const state = new URL(authUrl).searchParams.get("state");
-				return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
+				throw new Error(`Unexpected prompt: ${prompt.type}`);
 			},
 		});
+		await callbackPage;
 
 		expect(credential.accountId).toBe("acct");
 		expect(credential.modelIds).toBeUndefined();
@@ -583,26 +626,35 @@ describe("OpenAI Codex OAuth", () => {
 		);
 
 		let authUrl = "";
+		let callbackPage: Promise<Response> | undefined;
 		await openaiCodexOAuth.login(
 			{
 				signal: neverAbortedSignal,
 				notify: (event) => {
-					if (event.type === "auth_url") authUrl = event.url;
+					if (event.type !== "auth_url") return;
+					authUrl = event.url;
+					const params = new URL(authUrl).searchParams;
+					const callbackUrl = new URL(params.get("redirect_uri") ?? "");
+					callbackUrl.hostname = "127.0.0.1";
+					callbackUrl.search = new URLSearchParams({
+						code: "browser-code",
+						state: params.get("state") ?? "",
+					}).toString();
+					callbackPage = nativeFetch(callbackUrl);
 				},
 				prompt: async (prompt) => {
 					if (prompt.type === "select") return "browser";
-					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-					const state = new URL(authUrl).searchParams.get("state");
-					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
+					throw new Error(`Unexpected prompt: ${prompt.type}`);
 				},
 			},
 			{ agentName: "my-app" },
 		);
+		await callbackPage;
 
 		expect(new URL(authUrl).searchParams.get("originator")).toBe("my-app");
 	});
 
-	it("falls back to the pasted redirect URL when the fixed callback port is taken", async () => {
+	it("falls back to a free callback port when the fixed port is taken", async () => {
 		// Port 1455 is registered with OpenAI; the Codex CLI may hold it. Occupy it unless it already is.
 		const blocker = createServer();
 		await new Promise<void>((resolve) => {
@@ -624,23 +676,33 @@ describe("OpenAI Codex OAuth", () => {
 				}),
 			);
 
-			let authUrl = "";
+			let redirectUri = "";
+			let callbackPage: Promise<Response> | undefined;
 			const credential = await openaiCodexOAuth.login({
 				signal: neverAbortedSignal,
 				notify: (event) => {
-					if (event.type === "auth_url") authUrl = event.url;
+					if (event.type !== "auth_url") return;
+					const params = new URL(event.url).searchParams;
+					redirectUri = params.get("redirect_uri") ?? "";
+					const callbackUrl = new URL(redirectUri);
+					callbackUrl.hostname = "127.0.0.1";
+					callbackUrl.search = new URLSearchParams({
+						code: "browser-code",
+						state: params.get("state") ?? "",
+					}).toString();
+					callbackPage = nativeFetch(callbackUrl);
 				},
 				prompt: async (prompt) => {
 					if (prompt.type === "select") return "browser";
-					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-					const state = new URL(authUrl).searchParams.get("state");
-					return `http://localhost:1455/auth/callback?code=pasted-code&state=${state}`;
+					throw new Error(`Unexpected prompt: ${prompt.type}`);
 				},
 			});
+			await callbackPage;
 
 			expect(credential.accountId).toBe("acct");
-			expect(exchangeBody?.get("code")).toBe("pasted-code");
-			expect(exchangeBody?.get("redirect_uri")).toBe("http://localhost:1455/auth/callback");
+			expect(exchangeBody?.get("code")).toBe("browser-code");
+			expect(exchangeBody?.get("redirect_uri")).toBe(redirectUri);
+			expect(new URL(redirectUri).port).not.toBe("1455");
 		} finally {
 			blocker.close();
 		}

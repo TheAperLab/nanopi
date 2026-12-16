@@ -286,6 +286,46 @@ describe("TreeSelectorComponent", () => {
 		});
 	});
 
+	describe("empty state", () => {
+		test("names the search that matched nothing instead of a bare empty list", () => {
+			const entries = [userMessage("user-1", null, "hello"), assistantMessage("asst-1", "user-1", "hi")];
+			const tree = buildTree(entries);
+			const selector = new TreeSelectorComponent(
+				tree,
+				"asst-1",
+				24,
+				() => {},
+				() => {},
+			);
+			const list = selector.getTreeList();
+
+			selector.handleInput("zzz");
+			const rendered = list.render(200).map(stripVTControlCharacters).join("\n");
+
+			expect(rendered).toContain('No entries match "zzz"');
+			expect(rendered).not.toContain("No entries found");
+		});
+
+		test("keeps the generic empty message when there is no search", () => {
+			const entries = [userMessage("user-1", null, "hello"), assistantMessage("asst-1", "user-1", "hi")];
+			const tree = buildTree(entries);
+			const selector = new TreeSelectorComponent(
+				tree,
+				"asst-1",
+				24,
+				() => {},
+				() => {},
+			);
+			const list = selector.getTreeList();
+
+			// Labeled-only filter, with no query typed: nothing is labeled, so the list is empty.
+			selector.handleInput("\x0c"); // Ctrl+L
+			const rendered = list.render(200).map(stripVTControlCharacters).join("\n");
+
+			expect(rendered).toContain("No entries found");
+		});
+	});
+
 	describe("help", () => {
 		test("renders semantic help rows without truncating narrow terminal controls", () => {
 			const entries = [userMessage("user-1", null, "hello"), assistantMessage("asst-1", "user-1", "hi")];
@@ -764,6 +804,37 @@ describe("TreeSelectorComponent", () => {
 
 			selector.handleInput(DOWN); // user-3a → asst-3a (not user-3b)
 			expect(list.getSelectedNode()?.entry.id).toBe("asst-3a");
+		});
+
+		test("search accepts Kitty CSI-u and xterm modifyOtherKeys printable keys", () => {
+			const tree = buildTree([userMessage("u1", null, "alpha"), userMessage("u2", "u1", "Edge:Case")]);
+			const selector = new TreeSelectorComponent(
+				tree,
+				"u2",
+				24,
+				() => {},
+				() => {},
+			);
+			const list = selector.getTreeList();
+
+			selector.handleInput("\x1b[27;2;69~"); // modifyOtherKeys Shift+E -> E
+			selector.handleInput("\x1b[100u"); // Kitty CSI-u d -> d
+			selector.handleInput("\x1b[103u"); // Kitty CSI-u g -> g
+			selector.handleInput("\x1b[101u"); // Kitty CSI-u e -> e
+			selector.handleInput("\x1b[27;2;58~"); // modifyOtherKeys : -> :
+			selector.handleInput("\x1b[99:67;2u"); // Kitty CSI-u Shift+C -> C
+			// Shift+Backspace reports DEL. It must delete from the query, not insert DEL as text.
+			selector.handleInput("\x1b[27;2;127~"); // modifyOtherKeys Shift+Backspace deletes "C"
+			selector.handleInput("\x1b[127;2u"); // Kitty CSI-u Shift+Backspace deletes ":"
+
+			expect(list.getSelectedNode()?.entry.id).toBe("u2");
+			const rendered = selector
+				.render(80)
+				.map((line) => stripVTControlCharacters(line))
+				.join("\n");
+			expect(rendered).toContain("Type to search: Edge");
+			expect(rendered).toContain("Edge:Case");
+			expect(rendered).not.toContain("alpha");
 		});
 	});
 });

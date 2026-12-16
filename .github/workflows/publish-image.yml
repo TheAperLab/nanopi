@@ -1,10 +1,7 @@
 name: Publish Image
 
-# The container image is a separate job from the release pipeline on purpose: it
-# is the one channel that can be republished on its own when a release is already
-# out (the GitHub Release and the npm package refuse to be mutated). A workflow
-# dispatch with `asset_source: release` takes the published `nanopi.js` and
-# pushes new tags without touching the release.
+# Use `asset_source: release` to rebuild the container image from the
+# published `nanopi.js`. The GitHub Release stays immutable.
 
 on:
   workflow_call:

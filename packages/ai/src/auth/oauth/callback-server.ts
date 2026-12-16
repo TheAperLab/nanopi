@@ -7,7 +7,6 @@
 
 import { createServer, type ServerResponse } from "node:http";
 import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.ts";
-import type { ProviderAuthInteraction } from "../types.ts";
 
 export interface OAuthCallbackServerOptions<T> {
 	/** Provider name used on the browser page, for example `OpenAI`. */
@@ -21,13 +20,22 @@ export interface OAuthCallbackServerOptions<T> {
 	pageOrigin?: string;
 	/** Host in `redirectUri` when it differs from `host`, for example `localhost`. */
 	redirectHost?: string;
-	/** Expected `state` parameter. Omit when the provider does not send one. */
-	state?: string;
+	/**
+	 * Expected `state` parameter. Omit when the provider does not send one. A matcher covers providers
+	 * that decorate the echoed value, such as ChatGPT appending an onboarding suffix.
+	 */
+	state?: string | ((state: string | null) => boolean);
+	/**
+	 * Extra callback check that runs after the path, state, and code checks. Return the message to
+	 * show on the browser page. The callback is not claimed, so a stray one cannot end the login.
+	 */
+	invalidCallbackMessage?: (url: URL) => string | undefined;
 	/**
 	 * Finishes the sign-in with the received code before the browser page is sent, so the page can
-	 * show exchange failures. Pass `async (code) => code` to exchange the code later.
+	 * show exchange failures. Pass `async (code) => code` to exchange the code later. The second
+	 * argument is the full callback URL, for flows whose callback carries more than the code.
 	 */
-	complete: (code: string) => Promise<T>;
+	complete: (code: string, url: URL) => Promise<T>;
 	signal?: AbortSignal;
 	timeoutMs?: number;
 }
@@ -61,6 +69,13 @@ export async function startOAuthCallbackServer<T>(
 ): Promise<OAuthCallbackServer<T>> {
 	const { providerName, signal } = options;
 	const pageOrigin = options.pageOrigin ?? "*";
+	const expectedState = options.state;
+	const acceptState =
+		expectedState === undefined
+			? undefined
+			: typeof expectedState === "function"
+				? expectedState
+				: (received: string | null) => received === expectedState;
 	if (signal?.aborted) throw new Error("Login cancelled");
 
 	let resolveWait: (value: T | undefined) => void = () => {};
@@ -92,7 +107,7 @@ export async function startOAuthCallbackServer<T>(
 				sendPage(response, 404, oauthErrorHtml("Callback route not found."), pageOrigin);
 				return;
 			}
-			if (options.state !== undefined && url.searchParams.get("state") !== options.state) {
+			if (acceptState && !acceptState(url.searchParams.get("state"))) {
 				sendPage(response, 400, oauthErrorHtml("State mismatch."), pageOrigin);
 				return;
 			}
@@ -112,9 +127,14 @@ export async function startOAuthCallbackServer<T>(
 				sendPage(response, 400, oauthErrorHtml("Missing authorization code."), pageOrigin);
 				return;
 			}
+			const rejection = options.invalidCallbackMessage?.(url);
+			if (rejection) {
+				sendPage(response, 400, oauthErrorHtml(rejection), pageOrigin);
+				return;
+			}
 			claimed = true;
 			try {
-				const value = await options.complete(code);
+				const value = await options.complete(code, url);
 				sendPage(
 					response,
 					200,
@@ -160,39 +180,4 @@ export async function startOAuthCallbackServer<T>(
 			server.close();
 		},
 	};
-}
-
-/**
- * Wait for the browser callback, or for the user to paste the code or redirect URL when the browser
- * cannot reach the loopback server (for example over SSH). Without a callback server only the manual
- * prompt is used.
- */
-export async function waitForCallbackOrManualInput<T>(
-	interaction: ProviderAuthInteraction,
-	callback: OAuthCallbackServer<T> | undefined,
-	prompt: { message: string; placeholder: string },
-): Promise<{ type: "callback"; value: T } | { type: "manual"; input: string }> {
-	const manualAbort = new AbortController();
-	let manualError: Error | undefined;
-	const manual = interaction
-		.prompt({ type: "manual_code", ...prompt, signal: manualAbort.signal })
-		.then((input) => {
-			callback?.cancel();
-			return input;
-		})
-		.catch((error: unknown) => {
-			manualError = error instanceof Error ? error : new Error(String(error));
-			callback?.cancel();
-			return undefined;
-		});
-	try {
-		const value = await callback?.wait();
-		if (manualError) throw manualError;
-		if (value !== undefined) return { type: "callback", value };
-		const input = await manual;
-		if (manualError) throw manualError;
-		return { type: "manual", input: input ?? "" };
-	} finally {
-		manualAbort.abort();
-	}
 }

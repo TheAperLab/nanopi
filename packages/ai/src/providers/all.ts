@@ -12,8 +12,8 @@ import { cloudflareAIGatewayProvider } from "./cloudflare-ai-gateway.ts";
 import { cloudflareWorkersAIProvider } from "./cloudflare-workers-ai.ts";
 import modelDataManifest from "./data/.manifest.json" with { type: "json" };
 import { deepseekProvider } from "./deepseek.ts";
+import { devinProvider } from "./devin.ts";
 import { fireworksProvider } from "./fireworks.ts";
-import { githubCopilotProvider } from "./github-copilot.ts";
 import { googleProvider } from "./google.ts";
 import { googleVertexProvider } from "./google-vertex.ts";
 import { groqProvider } from "./groq.ts";
@@ -21,6 +21,8 @@ import { huggingfaceProvider } from "./huggingface.ts";
 import { kimiCodingProvider } from "./kimi-coding.ts";
 import { kiroProvider } from "./kiro.ts";
 import { metaProvider } from "./meta.ts";
+import { minimaxProvider } from "./minimax.ts";
+import { minimaxCnProvider } from "./minimax-cn.ts";
 import { modalProvider } from "./modal.ts";
 import { moonshotaiProvider } from "./moonshotai.ts";
 import { nvidiaProvider } from "./nvidia.ts";
@@ -30,7 +32,6 @@ import { openaiCodexProvider } from "./openai-codex.ts";
 import { opencodeProvider } from "./opencode.ts";
 import { opencodeGoProvider } from "./opencode-go.ts";
 import { openrouterProvider } from "./openrouter.ts";
-import { qoderCnProvider, qoderProvider } from "./qoder.ts";
 import { qwenTokenPlanProvider } from "./qwen-token-plan.ts";
 import { qwenTokenPlanCnProvider } from "./qwen-token-plan-cn.ts";
 import { qwenTokenPlanIndividualProvider } from "./qwen-token-plan-individual.ts";
@@ -147,9 +148,9 @@ export function builtinProviders(): Provider[] {
 		cerebrasProvider(),
 		cloudflareAIGatewayProvider(),
 		cloudflareWorkersAIProvider(),
+		devinProvider(),
 		deepseekProvider(),
 		fireworksProvider(),
-		githubCopilotProvider(),
 		googleProvider(),
 		googleVertexProvider(),
 		groqProvider(),
@@ -157,6 +158,8 @@ export function builtinProviders(): Provider[] {
 		kimiCodingProvider(),
 		kiroProvider(),
 		metaProvider(),
+		minimaxProvider(),
+		minimaxCnProvider(),
 		modalProvider(),
 		moonshotaiProvider(),
 		nvidiaProvider(),
@@ -166,8 +169,6 @@ export function builtinProviders(): Provider[] {
 		opencodeGoProvider(),
 		ollamaCloudTokenPlanProvider(),
 		openrouterProvider(),
-		qoderProvider(),
-		qoderCnProvider(),
 		qwenTokenPlanProvider(),
 		qwenTokenPlanCnProvider(),
 		qwenTokenPlanIndividualProvider(),

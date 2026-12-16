@@ -159,6 +159,32 @@ describe("Models runtime", () => {
 		expect(long.cacheWrite).toBe(0.0000125);
 	});
 
+	it("prices image output tokens at the image rate and the rest of output at the output rate", () => {
+		const model = testModel("openrouter", "google/gemini-3-pro-image");
+		model.cost = { input: 2, output: 12, imageOutput: 120, cacheRead: 0.2, cacheWrite: 0.375 };
+		const createUsage = (imageOutput?: number): Usage => ({
+			input: 10,
+			output: 1370,
+			cacheRead: 0,
+			cacheWrite: 0,
+			reasoning: 250,
+			...(imageOutput === undefined ? {} : { imageOutput }),
+			totalTokens: 1380,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		});
+
+		// 1120 image tokens at $120/M and 250 reasoning tokens at $12/M.
+		expect(calculateCost(model, createUsage(1120)).total).toBeCloseTo(0.13742, 9);
+		// Without the provider's split, all output counts as image tokens.
+		expect(calculateCost(model, createUsage()).output).toBeCloseTo(0.1644, 9);
+		// A count above output cannot price more tokens than were produced.
+		expect(calculateCost(model, createUsage(5000)).output).toBeCloseTo(0.1644, 9);
+
+		const { imageOutput: _, ...withoutImageRate } = model.cost;
+		model.cost = withoutImageRate;
+		expect(calculateCost(model, createUsage(1120)).output).toBeCloseTo(0.01644, 9);
+	});
+
 	it("registers, replaces, and deletes providers", () => {
 		const models = createModels();
 		models.setProvider(testProvider({ id: "p1" }));
@@ -405,6 +431,32 @@ describe("Models runtime", () => {
 		);
 		expect((await offline.refresh({ allowNetwork: false })).errors.size).toBe(0);
 		expect(offline.getModel("dynamic", "fetched")).toBeDefined();
+	});
+
+	// #12311: the merged catalog is built once per publish, not on every read.
+	it("merges fetched models over the baseline once per publish", async () => {
+		const baseline = [testModel("dynamic", "a"), testModel("dynamic", "b")];
+		const fetchedB = { ...testModel("dynamic", "b"), name: "fetched b" };
+		const fetchedC = testModel("dynamic", "c");
+		const provider = createProvider({
+			id: "dynamic",
+			auth: { apiKey: envKeyAuth("key") },
+			models: baseline,
+			fetchModels: async () => [fetchedC, fetchedB],
+			api: {
+				stream: () => new AssistantMessageEventStream(),
+				streamSimple: () => new AssistantMessageEventStream(),
+			},
+		});
+		const models = createModels();
+		models.setProvider(provider);
+		expect(provider.getModels()).toBe(provider.getModels());
+
+		expect((await models.refresh()).errors.size).toBe(0);
+
+		expect(provider.getModels()).toEqual([baseline[0], fetchedB, fetchedC]);
+		expect(provider.getModels()).toBe(provider.getModels());
+		expect(provider.getAllModels?.()).toBe(provider.getAllModels?.());
 	});
 
 	it("passes effective API-key credentials and refresh options while skipping unconfigured providers", async () => {
@@ -1291,58 +1343,5 @@ describe("Models runtime", () => {
 		expect(events).toEqual(["start", "done"]);
 		const message = await stream.result();
 		expect(message.stopReason).toBe("stop");
-	});
-});
-
-describe("storeAuthorizationUpdate", () => {
-	const oauthCredential = {
-		type: "oauth" as const,
-		access: "dt-old",
-		refresh: "drt-old",
-		expires: Date.now() + 60_000,
-		env: { QODER_DEVICE_TOKEN: "dt-old", QODER_ACCOUNT_REFRESH_TOKEN: "drt-old" },
-	};
-
-	async function modelsWithStoredCredential() {
-		const credentials = new InMemoryCredentialStore();
-		await credentials.modify("qoder", async () => oauthCredential);
-		return { credentials, models: createModels({ credentials }) };
-	}
-
-	it("persists both tokens of a rotation that continues the stored credential", async () => {
-		const { credentials, models } = await modelsWithStoredCredential();
-
-		await models.storeAuthorizationUpdate("qoder", {
-			token: "dt-new",
-			refreshToken: "drt-new",
-			continues: true,
-		});
-
-		const stored = await credentials.read("qoder");
-		expect(stored).toMatchObject({
-			type: "oauth",
-			access: "dt-new",
-			refresh: "drt-new",
-			env: { QODER_DEVICE_TOKEN: "dt-new", QODER_ACCOUNT_REFRESH_TOKEN: "drt-new" },
-		});
-	});
-
-	it("drops a rotation the store has moved past", async () => {
-		const { credentials, models } = await modelsWithStoredCredential();
-		await credentials.modify("qoder", async () => ({ ...oauthCredential, access: "dt-other" }));
-
-		await models.storeAuthorizationUpdate("qoder", { token: "dt-new", refreshToken: "drt-new" });
-
-		expect((await credentials.read("qoder"))?.type === "oauth" && (await credentials.read("qoder"))).toMatchObject({
-			access: "dt-other",
-		});
-	});
-
-	it("replaces the device token the provider itself rotated when no refresh token came back", async () => {
-		const { credentials, models } = await modelsWithStoredCredential();
-
-		await models.storeAuthorizationUpdate("qoder", { token: "dt-renewed", continues: true });
-
-		expect(await credentials.read("qoder")).toMatchObject({ access: "dt-renewed", refresh: "drt-old" });
 	});
 });

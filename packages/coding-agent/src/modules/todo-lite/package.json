@@ -1,0 +1,38 @@
+{
+	"name": "todo-lite",
+	"version": "0.5.0",
+	"description": "AI-driven todo list for Pi — stateful task management with session persistence and /todos command. (lean fork, zero deps)",
+	"type": "module",
+	"main": "src/index.ts",
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"keywords": [
+		"pi-package",
+		"extension",
+		"todo",
+		"task",
+		"list"
+	],
+	"license": "MIT",
+	"files": [
+		"src/",
+		"index.ts"
+	],
+	"peerDependencies": {
+		"@nanopi/pi-coding-agent": "*",
+		"@nanopi/pi-tui": "*",
+		"@nanopi/pi-ai": "*",
+		"typebox": "1.4.7"
+	},
+	"peerDependenciesMeta": {
+		"@nanopi/pi-tui": {
+			"optional": true
+		},
+		"@nanopi/pi-ai": {
+			"optional": true
+		}
+	}
+}

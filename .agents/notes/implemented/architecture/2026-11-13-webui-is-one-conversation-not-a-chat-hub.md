@@ -70,8 +70,8 @@ socket would collapse those into one channel and make a shared live view
 possible.
 
 Rejected: the request/response split is what makes the server stateless about
-clients. `/chat/stop`, `/chat/permission`, and `/chat/user-input` are matched by
-`request_id` rather than by connection identity, so a reloaded tab, a second
+clients. A turn or [card](../bug-fix/2026-12-10-webui-cards-follow-session.md) is
+matched by its IDs rather than connection identity, so a reloaded tab, a second
 tab, and a background job reporting in all work without a reconnect protocol.
 SSE also survives proxies that break idle WebSockets, which matters because the
 daemon binds loopback but is commonly reached through a tunnel. The `?sync=1`

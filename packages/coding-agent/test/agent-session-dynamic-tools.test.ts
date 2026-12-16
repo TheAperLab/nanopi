@@ -65,7 +65,7 @@ describe("AgentSession dynamic tool registration", () => {
 		});
 		await resourceLoader.reload();
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
@@ -135,7 +135,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -185,7 +185,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -211,6 +211,48 @@ describe("AgentSession dynamic tool registration", () => {
 			origin: "top-level",
 		});
 		expect(session.getActiveToolNames()).toContain("sdk_tool");
+
+		session.dispose();
+	});
+
+	it("reports outputSchema in getAllTools", async () => {
+		const settingsManager = SettingsManager.create(tempDir, agentDir);
+		const sessionManager = SessionManager.inMemory();
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: tempDir,
+			agentDir,
+			settingsManager,
+		});
+		await resourceLoader.reload();
+
+		const outputSchema = Type.Object({ ok: Type.Boolean() });
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
+			settingsManager,
+			sessionManager,
+			resourceLoader,
+			customTools: [
+				{
+					name: "schema_tool",
+					label: "Schema Tool",
+					description: "Tool with an output schema",
+					parameters: Type.Object({}),
+					outputSchema,
+					execute: async () => ({
+						content: [{ type: "text", text: "ok" }],
+						details: {},
+					}),
+				},
+			],
+		});
+
+		const schemaTool = session.getAllTools().find((tool) => tool.name === "schema_tool");
+		expect(schemaTool?.outputSchema).toBe(outputSchema);
+
+		const readTool = session.getAllTools().find((tool) => tool.name === "read");
+		expect(readTool?.outputSchema).toBeDefined();
 
 		session.dispose();
 	});
@@ -248,7 +290,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 			settingsManager,
 			sessionManager,
 			resourceLoader,

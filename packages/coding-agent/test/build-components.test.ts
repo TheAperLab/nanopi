@@ -31,18 +31,17 @@ describe("oauth flows outside a flavored bundle", () => {
 		expect(enabledOAuthFlows()).toEqual([
 			"anthropic",
 			"antigravity",
-			"github-copilot",
+			"deepseek",
 			"kimi-coding",
 			"kiro",
 			"meta",
 			"openai-chatgpt",
 			"openai-codex",
 			"openrouter",
-			"qoder-oauth",
 			"xai",
 		]);
 		expect(hasOAuthFlows()).toBe(true);
-		expect(isOAuthFlowEnabled("github-copilot")).toBe(true);
+		expect(isOAuthFlowEnabled("anthropic")).toBe(true);
 		expect(isOAuthFlowEnabled("not-a-flow")).toBe(true);
 	});
 });

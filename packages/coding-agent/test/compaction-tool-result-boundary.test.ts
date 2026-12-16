@@ -214,3 +214,105 @@ describe("tool results across a compaction", () => {
 		}
 	});
 });
+
+describe("orphaned tool calls in a compaction range", () => {
+	// Fixes #946. OpenAI Responses tool calls carry `call_*|fc_*` ids. A call whose
+	// result never landed in the transcript is repaired with a synthetic result when
+	// the next request is built; it must not make compaction throw.
+	function parallelCallTurn(session: SessionManager, ids: string[], size: number, withResults: boolean): void {
+		const now = Date.now();
+		session.appendMessage({
+			role: "user",
+			content: [{ type: "text", text: `run ${"x".repeat(size)}` }],
+			timestamp: now,
+		});
+		session.appendMessage({
+			role: "assistant",
+			content: ids.map((id) => ({ type: "toolCall" as const, id, name: "bash", arguments: { command: "true" } })),
+			api: "openai-responses",
+			provider: "openai",
+			model: "gpt-5",
+			thinkingLevel: "off",
+			usage: {
+				input: 1,
+				output: 1,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 2,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: now,
+		});
+		if (withResults) {
+			for (const id of ids) {
+				session.appendMessage({
+					role: "toolResult",
+					toolCallId: id,
+					toolName: "bash",
+					content: [{ type: "text", text: `result of ${id}` }],
+					isError: false,
+					timestamp: now,
+				});
+			}
+		}
+	}
+
+	it("does not throw when the range contains calls with no results", () => {
+		const session = SessionManager.inMemory();
+		const ids = Array.from({ length: 8 }, (_, i) => `call_${i}|fc_${i}`);
+		for (let i = 0; i < 5; i++)
+			parallelCallTurn(
+				session,
+				ids.map((id) => `${id}-${i}`),
+				1500,
+				false,
+			);
+		parallelCallTurn(
+			session,
+			ids.map((id) => `${id}-tail`),
+			2000,
+			false,
+		);
+
+		for (let keep = 1; keep <= 3000; keep += 37) {
+			// No budget may throw on the orphaned calls. A large budget can legitimately
+			// leave nothing to summarize.
+			prepareCompaction(session.getBranch(), {
+				enabled: true,
+				reserveTokens: 16384,
+				keepRecentTokens: keep,
+			});
+		}
+	});
+
+	it("still keeps a call and its result on the same side of the cut", () => {
+		const session = SessionManager.inMemory();
+		const ids = ["call_0|fc_0", "call_1|fc_1", "call_2|fc_2"];
+		for (let i = 0; i < 6; i++)
+			parallelCallTurn(
+				session,
+				ids.map((id) => `${id}-${i}`),
+				1500,
+				true,
+			);
+
+		for (let keep = 1; keep <= 3000; keep += 37) {
+			const preparation = prepareCompaction(session.getBranch(), {
+				enabled: true,
+				reserveTokens: 16384,
+				keepRecentTokens: keep,
+			});
+			if (!preparation) continue;
+			const summarizedCalls = new Set(
+				preparation.messagesToSummarize.flatMap((m) =>
+					m.role === "assistant" ? m.content.filter((b) => b.type === "toolCall").map((b) => b.id) : [],
+				),
+			);
+			const summarizedResults = new Set(
+				preparation.messagesToSummarize.filter((m) => m.role === "toolResult").map((m) => m.toolCallId),
+			);
+			for (const id of summarizedCalls) expect(summarizedResults.has(id)).toBe(true);
+		}
+	});
+});

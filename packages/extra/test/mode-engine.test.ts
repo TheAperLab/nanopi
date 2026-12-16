@@ -1,5 +1,5 @@
-import { describe, expect, test } from "vitest";
-import { judgeWithModel } from "../src/ai-judge.ts";
+import { describe, expect, test, vi } from "vitest";
+import { type JudgeModelRegistry, judgeWithModel } from "../src/ai-judge.ts";
 import { narrowsToItself } from "../src/extension.ts";
 import { ModeEngine } from "../src/mode-engine.ts";
 import type { PermissionCallInfo } from "../src/permission-types.ts";
@@ -53,11 +53,19 @@ describe("judgeWithModel", () => {
 		firstCommand: "rm",
 	};
 
-	test("parses an allow verdict", async () => {
-		const registry = {
-			complete: async () => ({ content: [{ type: "text", text: '{"allow": true, "reason": "build cleanup"}' }] }),
-		};
-		await expect(judgeWithModel(info, {}, registry)).resolves.toEqual({ action: "allow" });
+	test("sends the permission rules as a system prompt and parses the verdict", async () => {
+		const complete = vi.fn<JudgeModelRegistry["complete"]>(async () => ({
+			content: [{ type: "text", text: '{"allow": true, "reason": "build cleanup"}' }],
+		}));
+		await expect(judgeWithModel(info, {}, { complete })).resolves.toEqual({ action: "allow" });
+		expect(complete).toHaveBeenCalledWith(
+			{},
+			{
+				systemPrompt: expect.stringContaining("permission gate"),
+				messages: [{ role: "user", content: expect.stringContaining("tool: bash"), timestamp: expect.any(Number) }],
+			},
+			{ signal: undefined },
+		);
 	});
 
 	test("parses a deny verdict from fenced output", async () => {

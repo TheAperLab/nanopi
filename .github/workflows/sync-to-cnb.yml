@@ -43,8 +43,9 @@ jobs:
       - name: Push main and tags to CNB
         env:
           CNB_KEY: ${{ secrets.CNB_KEY }}
+          MIRROR_SOURCE_REMOTE: https://github.com/${{ github.repository }}.git
         run: |
           set -euo pipefail
-          remote=https://cnb.cool/shinytale/nanopi.git
+          remote=https://cnb.cool/sekaimoeaospdev/nanopi.git
           node scripts/mirror.mjs main --remote "$remote" --token-user cnb --token-env CNB_KEY
           node scripts/mirror.mjs tags --remote "$remote" --token-user cnb --token-env CNB_KEY

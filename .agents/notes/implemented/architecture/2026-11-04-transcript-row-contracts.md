@@ -85,7 +85,9 @@ supersedes a core setting does not patch `SettingsList.render`.
   already implements it that way.
 - `Loader.updateDisplay` for retry/compaction status text. Those are not the
   working row; they carry their own copy and would need a status-row contract
-  of their own.
+  of their own. [2026-11-27-retry-status-shimmer](../bug-fix/2026-11-27-retry-status-shimmer.md)
+  later extended `registerWorkingIndicator` with a `kind` so those rows share
+  the contract instead.
 
 ## Alternatives considered
 
@@ -127,7 +129,7 @@ supersedes a core setting does not patch `SettingsList.render`.
 - Cost: `registerAssistantMessageRenderer` runs on every message, including
   plain text ones. Each renderer must return `false` cheaply; pi-ui checks for
   thinking content first.
-- Testing: `test/module-transcript-hooks.test.ts` covers resolver ordering,
+- Testing: `packages/coding-agent/test/module-transcript-hooks.test.ts` covers resolver ordering,
   `next()` delegation, `hide()`, shell delegation, settings rows and removal,
   and working-indicator replacement. The existing pi-ui suites
   (`pi-ui-exploring-group`, `pi-ui-working-step`, `pi-ui-footer-status`) still
@@ -139,4 +141,4 @@ Part of the #453 sequence: the `ModuleApi` split into composed contracts and the
 runtime message codec registry are the other two tiers; this one is independent
 of both.
 Supersedes the "prototype patches are the only option" premise recorded in
-[pi-ui gradient editor](../feature/2026-10-11-pi-ui-gradient-editor-menu-above.md).
+[pi-ui gradient editor](../../archived/feature/2026-10-11-pi-ui-gradient-editor-menu-above.md).

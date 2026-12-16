@@ -4,15 +4,55 @@
 
 ### Added
 
+- The editor's open files are pulled once per run from the shell that started the session (`NANOPI_IDE_ENDPOINT`) and rendered as the `<ide_context>` prompt section ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
+
+### Removed
+
+- `ExtraBridge.setIdeContext` / `ideContext`: the last snapshot is no longer stored between turns ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
+
+## [20261212]
+
+### Breaking Changes
+
+- Custom `JudgeModelRegistry.complete()` implementations must accept `systemPrompt` instead of `system` and a `timestamp` on the user message ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- WebUI prompt producers get their brokers through `extraBridge.promptsForSession(sessionId)`. `PermissionBroker.answer()` takes the prompt's numeric request ID, not a tool call ID or tool name.
+
+### Fixed
+
+- Permission prompts cover subagent delegation and `lsp_edit` calls that apply edits. Read-only LSP previews do not ask for approval ([#965](https://cnb.cool/shinytale/agent/nanopi/-/issues/965))
+- “Let the AI decide” sends its permission rules as a system prompt ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Starting with `--yolo` or using `/plan` no longer calls actions on an uninitialized or unloaded `extra` module. Session shutdown detaches its mode listener and browser bridge actions ([#74](https://github.com/TheAperLab/nanopi/pull/74) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Pending questions are dismissed when their request is cancelled. Headless runs with no interface to answer fail promptly.
+
+## [20261128]
+
+### Added
+
+- `generate_image` is a gated tool: one call is a paid provider request the model can issue on its own, so a non-yolo session asks before the money is spent ([#757](https://cnb.cool/shinytale/nanopi/-/issues/757))
+
+### Changed
+
+- Unattended sessions (`print`, `json`, `rpc`) now fail closed on shell calls when a configured sandbox launcher is missing, instead of falling back to unsandboxed execution; interactive sessions keep local execution with a warning. Added `sandboxIsUnattended()` (issue [#803](https://cnb.cool/shinytale/agent/nanopi/-/issues/803))
+
+### Fixed
+
+- The `/plan` exit prompt now reaches webui sessions: the same two choices are asked through the structured-input card, so approving submits the plan for execution instead of requiring a manual mode switch ([#903](https://cnb.cool/shinytale/nanopi/-/issues/903))
+
+## [20261114]
+
+### Added
+
 - `/gitguard on|off` and `/shellguard on|off` take a scope: `global`, `project`, or `session`. Omitting it writes the layer already in effect, and a bare command only reports the state with the file it came from (`Git guard: off (project)`) instead of switching anything. `session` is memory only and survives an extension reload. `saveExtraSettings` accepts a target layer, and a `null` guard value removes the key from that layer (issue [#614](https://cnb.cool/shinytale/nanopi/-/issues/614))
 
 ### Changed
 
 - A project file that turns a guard off behind a global `on` no longer applies silently: the session asks whether to keep it off, to use the global value and repair the project file, or to block shell and git calls until it changes. A session that cannot show a dialog keeps the guard on and says so in its log (issue [#614](https://cnb.cool/shinytale/nanopi/-/issues/614))
+- Plan mode renders its rules as their own <guidelines> section instead of one bullet among the shared rules, so leaving the mode looks like what it is: a section going away. The read-only shell allowlist widens to what planning needs (`cat`, `wc`, `rg`, `git`, `gh`, …), with `git` and `gh` checked by subcommand because `git branch new-name` and `gh pr create` write without a write flag. The guideline forbids claiming the build or tests pass — the plan says what verifies the change — and a turn that ended in `ask_user_question` keeps planning instead of asking for approval of a plan the user has not answered for ([#622](https://cnb.cool/shinytale/nanopi/-/issues/622))
 
 ### Fixed
 
 - `pi-fake-opencode` declares the tool a mapped official call comes back as, so a free-tier tool call reaches the nanopi tool it was redirected to instead of naming a tool the shaped request never declared (issue [#687](https://cnb.cool/shinytale/nanopi/-/issues/687))
+- `pi-fake-opencode` replays each lane's own identity: the 2.x lanes send the conversation affinity in `x-opencode-session` / `x-session-affinity` / `X-Session-Id` with the client's session in `x-opencode-session-id` and no `x-opencode-request` (the v2 gate 403s it), and the 1.x `/zen` lane gets the AI SDK's `Accept: */*` plus a per-protocol provider-utils version. The 1.x prompt and tool set are their own captures now, not the 2.x pair with names substituted (issue [#725](https://cnb.cool/shinytale/nanopi/-/issues/725))
 - `allow this session` on the prompt shown after an explanation now covers only that call, like `allow once`: the user read an explanation of this call, not of every future call of the tool. The ordinary prompt still remembers the tool for the session (issue [#614](https://cnb.cool/shinytale/nanopi/-/issues/614))
 
 - The git guard isolates a command only when `git -C <dir>` actually lands in another checkout: a path holding no checkout at all (`git -C /does/not/exist stash`, `git -C .git stash`) used to count as isolation and skipped the prompt, while `git -C <other worktree>` keeps its exemption. `--work-tree` is no longer read as isolation — it swaps the working tree but leaves the index in this checkout, so `git --work-tree=<other> stash` now reports the hazard it always was (issue [#613](https://cnb.cool/shinytale/nanopi/-/issues/613))

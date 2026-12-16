@@ -30,6 +30,9 @@ interface ChannelState {
 	options: ModuleWidgetChannelUpdateOptions | undefined;
 }
 
+/** A reader of one channel's latest content. Transforms draw; subscribers only watch. */
+type ChannelSubscriber = (content: unknown) => void;
+
 /**
  * Bind a ui context to channels. One host per interactive session: the
  * transforms a module registers only ever see the content written through the
@@ -46,6 +49,7 @@ export class WidgetChannelHost {
 	private channelUI: ModuleUIContext | undefined;
 	private states = new Map<string, ChannelState>();
 	private transforms = new Map<string, ModuleWidgetChannelTransform[]>();
+	private subscribers = new Map<string, Set<ChannelSubscriber>>();
 	/** Widget writes recorded through `redrawWidget`, owned by the module runtime. */
 	private draws = new Map<string, ModuleWidgetDraw>();
 
@@ -84,6 +88,7 @@ export class WidgetChannelHost {
 				this.update(channel, content, options);
 			},
 			transform: (transform) => this.addTransform(channel, transform as ModuleWidgetChannelTransform),
+			subscribe: (subscriber) => this.addSubscriber(channel, subscriber as ChannelSubscriber),
 		};
 	}
 
@@ -114,8 +119,23 @@ export class WidgetChannelHost {
 		}
 		const state: ChannelState = { content, options };
 		this.states.set(channel.name, state);
+		for (const subscriber of this.subscribers.get(channel.name) ?? []) subscriber(content);
 		if (content !== undefined) this.draw(channel.name, state);
 		else this.ui?.setWidget(channelWidgetKey(channel), undefined);
+	}
+
+	private addSubscriber(channel: ModuleWidgetChannel, subscriber: ChannelSubscriber): () => void {
+		const set = this.subscribers.get(channel.name) ?? new Set();
+		set.add(subscriber);
+		this.subscribers.set(channel.name, set);
+		const state = this.states.get(channel.name);
+		if (state !== undefined) subscriber(state.content);
+		return () => {
+			const current = this.subscribers.get(channel.name);
+			if (!current) return;
+			current.delete(subscriber);
+			if (current.size === 0) this.subscribers.delete(channel.name);
+		};
 	}
 
 	private addTransform(channel: ModuleWidgetChannel, transform: ModuleWidgetChannelTransform): () => void {

@@ -11,9 +11,11 @@ Three places, depending on what you are building:
 | You are... | Add the module by | Documented in |
 |---|---|---|
 | Writing an app that embeds nanopi | passing `modules: [myModule]` to `createAgentSession()` or `DefaultResourceLoader` | [SDK modules](sdk.md#modules) |
-| Working inside this repository | putting the source under `packages/coding-agent/src/`, importing it in `src/modules/index.ts`, and adding a `module/<name>` component to `buildconfig.json` | [Repo-local modules](configuration.md#repo-local-modules), [Build flavors](sdk.md#build-flavors) |
+| Working inside this repository | putting the source under `packages/coding-agent/src/`, importing it in `src/modules/registry.ts`, and adding a `module/<name>` component to `buildconfig.json` | [Repo-local modules](configuration.md#repo-local-modules), [Build flavors](sdk.md#build-flavors) |
 
 A published package ships every built-in module. `--modules a,b` narrows that list for one run; it cannot add a module the binary does not carry.
+
+To leave a module out of every session, add its name to `modules.disabled` in either `settings.json` layer. The names are the entries in `BUILTIN_MODULES` (`extra`, `ask-lite`, `mcp-lite`, `pi-lsp-mini`, `todo-lite`, and so on); a disk module is named by its `SessionModule.name`. A disabled module never runs its factory, so its tools, commands, flags, and event handlers are absent. See [Modules in settings](settings.md#modules).
 
 ## Write a module
 
@@ -292,6 +294,6 @@ Skills, prompt templates, and context files are still local files that nanopi di
 
 ## Learn from the built-ins
 
-Everything shipped with nanopi is a module: run modes and permissions (`packages/extra`), `/compact`, `/context`, `/status`, `/init`, codex-style compaction, and the extras under `packages/coding-agent/src/extras/` (`ask-lite`, `todo-lite`, `websearch`, `pi-rewind`, `pi-subagent-mini`, `pi-ui`, `pi-btw`, and the rest). This repository's own `.agents/extensions/` modules (`import-repro`, `prompt-url-widget`, `redraws`) are smaller, readable examples of the same shape; point `$NANOPI_EXTENSIONS` at that directory to load them into a development build.
+Everything shipped with nanopi is a module: run modes and permissions (`packages/extra`), `/compact`, `/context`, `/status`, `/init`, codex-style compaction, and the extras under `packages/coding-agent/src/modules/` (`ask-lite`, `todo-lite`, `websearch`, `pi-image`, `pi-rewind`, `pi-subagent-mini`, `pi-ui`, `pi-btw`, and the rest). This repository's own `.agents/extensions/` modules (`import-repro`, `prompt-url-widget`, `redraws`) are smaller, readable examples of the same shape; point `$NANOPI_EXTENSIONS` at that directory to load them into a development build.
 
 A full runnable SDK example is [06-modules.ts](../examples/sdk/06-modules.ts).

@@ -2,9 +2,61 @@
 
 ## [Unreleased]
 
+## [20261212]
+
+### Changed
+
+- `tui.editor.deleteCharBackward` and `tui.editor.deleteCharForward` now include `shift+backspace` and `shift+delete` in their defaults, replacing the `Editor`'s hard-coded handling of those keys, so `Input` deletes with them too (upstream `8dfd53c83`)
+- Updated the Markdown renderer (`marked`) to `18.4.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
+- The main-screen renderer reuses prepared scrollback rows when only the tail changes, instead of repeating line normalization and image discovery over the whole transcript.
+
+### Fixed
+
+- HTML comment stripping in the Markdown renderer scans the token once, so a token full of unterminated `<!--` openers no longer takes seconds ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
+- Enter now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
+- `Input.setValue()` now puts the cursor after the new value instead of clamping the old position, so typing into a prefilled `Input` continues it (upstream `35b9817da`)
+- `Input.setValue()` is now one undo step and ends the current typing, kill, or yank, as `Editor.setText()` does: undo after a programmatic clear no longer skips the cleared value, the next kill is a new kill-ring entry, and yank-pop no longer deletes characters of the new value (upstream `1baa42441`)
+- `@` file autocomplete now passes `--` to `fd`, so a query starting with `-` is a pattern rather than an option; also strips the `./` prefix `fd` 10.5 and 8.3 to 8.4 print for names starting with `-` (upstream `4c13cc004`)
+- `Input` now accepts shifted printable keys (uppercase letters, `"`, `:`) sent as xterm `modifyOtherKeys` sequences, through `decodePrintableKey()`; `decodeKittyPrintable()`/`decodePrintableKey()` no longer return DEL or C1 control characters, so Shift+Backspace is not inserted as text (upstream `84eddd7bb`)
+- TUI now uses 256 colors under GNU screen when an inherited `COLORTERM` advertises truecolor, since screen drops 24-bit color unless its `truecolor` option is on; `NANOPI_TRUE_COLOR=1` still opts in (upstream `d87e3273f`)
+- Blockquote color is kept after list bullets inside blockquotes, and HTML and LaTeX blocks inside blockquotes no longer take the default message color (upstream `be59c5cff`)
+- In the main screen, `Ran` replaces `Running` in place even on terminals that display ambiguous-width characters as wide. Automatic wrapping is off while the TUI draws rows and restored afterward.
+- Fixed native clipboard reads on Linux ARM64 by linking the shipped add-on with `libxcb`.
+- Attachment autocomplete treats characters such as `[` as literal text, so `@[` can find names such as `[slug]`.
+
+## [20261128]
+
+### Added
+
+- Added protected `Editor.confirmAutocomplete()` so subclasses can apply the selected autocomplete suggestion the way `tui.select.confirm` does (upstream `27157503e`)
+- `TUI.setSuspendSignalHandler()` registers a SIGTSTP handler only while the TUI owns the terminal (`start()` to `stop()`). The listener is removed only after the terminal is restored and is not churned on redundant updates (upstream `e4f50d76d`, `3107a58d2`)
+
+### Changed
+
+- `getGraphemeCellRange()`, `sliceWithWidth()`, and `extractSegments()` skip `Intl.Segmenter` on pure single-column ASCII chunks
+
+### Fixed
+
+- Fixed `SettingsList` hint hardcoding Enter and Esc instead of naming the configured `tui.select.confirm` and `tui.select.cancel` keys (upstream `b882d08f3`)
+- `SettingsList` keeps the current row selection when non-editing keystrokes leave the search query unchanged (issue [#783](https://cnb.cool/shinytale/agent/nanopi/-/issues/783))
+- LaTeX `normalizeScriptValue()` now strips operator whitespace with a linear scan instead of a backtracking regex (issue [#796](https://cnb.cool/shinytale/agent/nanopi/-/issues/796))
+- Right-click paste no longer inserts the clipboard twice in Tabby on Windows, which pastes on right-click itself (upstream `165c70df9`)
+- Repeated prompts already in Up-arrow history now move to the most recent position instead of being added again, so `/tree`, fork and resume do not duplicate them (upstream `06a20368a`)
+- Markdown after an unclosed `$` before a number, such as `+$50`, is no longer rendered as raw text across the rest of the paragraph (upstream `362bf6f1b`)
+- `hyperlink()` no longer emits OSC 8 for URLs over 8192 characters, so a bare URL running into a multi-megabyte line cannot exhaust the heap when wrapped (upstream `6ca01d1e9`)
+- Bracketed-paste end markers split across input chunks are found without rescanning the whole paste on every chunk (upstream `da7e26cc8`)
+- Kitty image IDs stay within the signed 32-bit range so Konsole no longer reads IDs above `0x7fffffff` as 0, which left images undisplayed or deleted every placement (upstream `ed0f27d62`)
+- Appending a Kitty image that fits in the viewport no longer forces a full screen redraw when the append scrolls: differential rendering reserves the image rows and draws the placement without `2J`/`3J` clears (upstream `fd68df1cf`)
+
+- Enter on an absolute-path autocomplete menu completes the path instead of submitting the half-written prompt; only slash-command name menus submit on Enter (upstream `9a7cfba47`)
+
+## [20261114]
+
 ### Changed
 
 - `Markdown` reuses the rows of the blocks an append cannot restructure: the previous pass kept only its tokens, so every streamed delta rendered every settled block again, which is quadratic in the block count on top of the lexer work (issue [#631](https://cnb.cool/shinytale/nanopi/-/issues/631))
+- `invalidate()` means "draw the same content again": containers forward it and rebuild their subtree through the new `repaintChildren()`, so a mid-frame rebuild no longer clears the children being rendered. One call used to do both jobs, which left every caller to know which one it wanted ([#624](https://cnb.cool/shinytale/nanopi/-/issues/624))
+- `Text.setText` returns early when the string did not change, so the wrap is trusted exactly when the text and width it was built for still hold. Callers that re-set an identical string every frame (the write tool's card) paid for the wrap, and everyone else had to carry their own `text !== previous` guard
 
 ### Fixed
 
@@ -15,6 +67,10 @@
 - Alacritty is detected as an OSC 8 hyperlink terminal: it never sets `TERM_PROGRAM`, so the capability probe fell through to `hyperlinks: false` and Markdown links rendered as `label (url)`. The Alacritty branch now also matches `TERM` starting with `alacritty` and `ALACRITTY_WINDOW_ID`; the tmux and screen branches still run first, so multiplexed sessions are unchanged (issue [#640](https://cnb.cool/shinytale/nanopi/-/issues/640))
 - Cursor markers no longer reach the terminal: `sliceWithWidth` accumulated every escape before the slice into `pendingAnsi`, so the zero-width APCs (`CURSOR_MARKER`, the fake cursor pair) were re-emitted at the slice start instead of at their own column, and `extractCursorPosition` stripped only the first marker on a line. A highlighted selection slices each row three times, which is how a second marker survived to a write. A marker now stays only where it already sits in the original text order and `extractCursorPosition` removes every occurrence (issue [#640](https://cnb.cool/shinytale/nanopi/-/issues/640))
 - File completion stops spawning `fd` once the request was aborted: the abort can land while the first listing is awaited, and the recursive walk that follows it started a process the cancellation could no longer reach (issue [#613](https://cnb.cool/shinytale/nanopi/-/issues/613))
+- Rows keep their colors after the terminal reports its palette: the Markdown render cache was keyed on `(text, width)` while the rows carry the escapes of the theme instance the style functions read at call time, and `invalidate()` left the settled rows in `cachedRun`, so a resumed pass pushed old-theme rows into the new frame. The cache is keyed on the theme instance next to the width, and message components hand over a new theme through `setMarkdownTheme()` before the repaint ([#624](https://cnb.cool/shinytale/nanopi/-/issues/624), [#656](https://cnb.cool/shinytale/nanopi/-/issues/656))
+- A terminal color reply is no longer delivered as typed input once nothing is waiting for it: the reply window only guarded replies while a query was outstanding and was never closed early, so after a timeout it stayed open and swallowed a reply the terminal sent again. The window is now derived from the pending queue, its only writer ([#592](https://cnb.cool/shinytale/nanopi/-/issues/592))
+- `stripAnsi` no longer treats a CSI private-parameter marker as the final byte, so `ESC[=5h` no longer leaks `5h` into the text
+- Shift+Enter is ESC+CR on some Terminal.app versions and was parsed as Alt+Enter; the two are now told apart
 
 ## [20261107]
 

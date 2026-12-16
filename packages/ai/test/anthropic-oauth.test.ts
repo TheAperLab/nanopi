@@ -2,7 +2,6 @@ import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { anthropicOAuth } from "../src/auth/oauth/anthropic.ts";
 import { startOAuthCallbackServer } from "../src/auth/oauth/callback-server.ts";
-import type { AuthEvent, AuthPrompt } from "../src/auth/types.ts";
 
 // `platform.claude.com/v1/oauth/token` answers only browser-originated requests (403 otherwise),
 // so login exchanges and refreshes against the api.anthropic.com deployment.
@@ -44,8 +43,9 @@ describe("Anthropic OAuth", { concurrent: false }, () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("keeps the localhost redirect_uri for manual callback login", async () => {
+	it("keeps the localhost redirect_uri for browser callback login", async () => {
 		let authUrl = "";
+		let callbackPage: Promise<Response> | undefined;
 		const fetchMock = vi.fn(async (input: unknown, init?: RequestInit): Promise<Response> => {
 			expect(getUrl(input)).toBe(TOKEN_URL);
 			expect(init?.method).toBe("POST");
@@ -53,7 +53,7 @@ describe("Anthropic OAuth", { concurrent: false }, () => {
 			expect(new Headers(init?.headers).get("user-agent")).toMatch(/^claude-cli\//);
 			const body = getJsonBody(init);
 			expect(body.grant_type).toBe("authorization_code");
-			expect(body.code).toBe("manual-code");
+			expect(body.code).toBe("browser-code");
 			expect(body.redirect_uri).toBe("http://localhost:53692/callback");
 			return jsonResponse({
 				access_token: "access-token",
@@ -66,22 +66,27 @@ describe("Anthropic OAuth", { concurrent: false }, () => {
 		const credentials = await anthropicOAuth.login({
 			signal: neverAbortedSignal,
 			notify: (event) => {
-				if (event.type === "auth_url") authUrl = event.url;
+				if (event.type !== "auth_url") return;
+				authUrl = event.url;
+				const params = new URL(authUrl).searchParams;
+				const callbackUrl = new URL(params.get("redirect_uri") ?? "");
+				callbackUrl.hostname = "127.0.0.1";
+				callbackUrl.search = new URLSearchParams({
+					code: "browser-code",
+					state: params.get("state") ?? "",
+				}).toString();
+				callbackPage = nativeFetch(callbackUrl);
 			},
 			prompt: async (prompt) => {
 				if (prompt.type === "select") return "browser";
-				if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-				const url = new URL(authUrl);
-				const state = url.searchParams.get("state");
-				const redirectUri = url.searchParams.get("redirect_uri");
-				if (!state || !redirectUri) throw new Error("Missing OAuth state or redirect_uri in auth URL");
-				return `${redirectUri}?code=manual-code&state=${state}`;
+				throw new Error(`Unexpected prompt: ${prompt.type}`);
 			},
 		});
 
 		expect(credentials.access).toBe("access-token");
 		expect(credentials.refresh).toBe("refresh-token");
 		expect(fetchMock).toHaveBeenCalledOnce();
+		expect((await callbackPage)?.status).toBe(200);
 	});
 
 	it("offers browser login first and uses the selected Anthropic copy code flow", async () => {
@@ -180,40 +185,50 @@ describe("Anthropic OAuth", { concurrent: false }, () => {
 		expect(fetchMock).toHaveBeenCalledOnce();
 	});
 
-	it("anthropicOAuth.login resolves through the manual_code prompt and aborts it after settling", async () => {
-		const fetchMock = vi.fn(async (input: unknown): Promise<Response> => {
-			const url = typeof input === "string" ? input : String(input);
-			if (url.includes("/oauth/token")) {
-				return jsonResponse({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
-			}
-			throw new Error(`Unexpected fetch: ${url}`);
-		});
-		vi.stubGlobal("fetch", fetchMock);
+	it("forces the account picker in both login flows", { concurrent: false }, async () => {
+		// Without prompt=login the consent screen completes silently from an existing
+		// claude.ai session and signs into whichever account is active in that browser.
+		const urls: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async (): Promise<Response> =>
+					jsonResponse({ access_token: "access", refresh_token: "refresh", expires_in: 3600 }),
+			),
+		);
 
-		const events: AuthEvent[] = [];
-		const prompts: AuthPrompt[] = [];
-		let manualSignal: AbortSignal | undefined;
+		for (const method of ["browser", "copy_code"]) {
+			let callbackPage: Promise<Response> | undefined;
+			await anthropicOAuth.login({
+				signal: neverAbortedSignal,
+				notify: (event) => {
+					if (event.type !== "auth_url") return;
+					urls.push(event.url);
+					if (method !== "browser") return;
+					const params = new URL(event.url).searchParams;
+					const callbackUrl = new URL(params.get("redirect_uri") ?? "");
+					callbackUrl.hostname = "127.0.0.1";
+					callbackUrl.search = new URLSearchParams({
+						code: "browser-code",
+						state: params.get("state") ?? "",
+					}).toString();
+					callbackPage = nativeFetch(callbackUrl);
+				},
+				prompt: async (prompt) => {
+					if (prompt.type === "select") return method;
+					if (method !== "copy_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
+					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
+					const params = new URL(urls[urls.length - 1]).searchParams;
+					return `manual-code#${params.get("state")}`;
+				},
+			});
+			if (callbackPage) await callbackPage;
+		}
 
-		const credential = await anthropicOAuth.login({
-			signal: neverAbortedSignal,
-			notify: (event) => events.push(event),
-			prompt: async (prompt) => {
-				prompts.push(prompt);
-				if (prompt.type === "select") return "browser";
-				if (prompt.type === "manual_code") {
-					manualSignal = prompt.signal;
-					return "the-code";
-				}
-				throw new Error(`Unexpected prompt: ${prompt.type}`);
-			},
-		});
-
-		expect(credential.type).toBe("oauth");
-		expect(credential.access).toBe("access");
-		expect(events.some((e) => e.type === "auth_url")).toBe(true);
-		expect(prompts.some((p) => p.type === "manual_code")).toBe(true);
-		// the prompt's signal is aborted once login settles, so UIs can dismiss it
-		expect(manualSignal?.aborted).toBe(true);
+		expect(urls).toHaveLength(2);
+		for (const url of urls) {
+			expect(new URL(url).searchParams.get("prompt")).toBe("login");
+		}
 	});
 
 	it("round-trips a state of its own instead of the PKCE verifier", async () => {
@@ -225,18 +240,27 @@ describe("Anthropic OAuth", { concurrent: false }, () => {
 		});
 		vi.stubGlobal("fetch", fetchMock);
 
+		let callbackPage: Promise<Response> | undefined;
 		await anthropicOAuth.login({
 			signal: neverAbortedSignal,
 			notify: (event) => {
-				if (event.type === "auth_url") authUrl = event.url;
+				if (event.type !== "auth_url") return;
+				authUrl = event.url;
+				const params = new URL(authUrl).searchParams;
+				const callbackUrl = new URL(params.get("redirect_uri") ?? "");
+				callbackUrl.hostname = "127.0.0.1";
+				callbackUrl.search = new URLSearchParams({
+					code: "browser-code",
+					state: params.get("state") ?? "",
+				}).toString();
+				callbackPage = nativeFetch(callbackUrl);
 			},
 			prompt: async (prompt) => {
 				if (prompt.type === "select") return "browser";
-				if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-				const params = new URL(authUrl).searchParams;
-				return `${params.get("redirect_uri")}?code=manual-code&state=${params.get("state")}`;
+				throw new Error(`Unexpected prompt: ${prompt.type}`);
 			},
 		});
+		await callbackPage;
 
 		const params = new URL(authUrl).searchParams;
 		const state = params.get("state");
@@ -247,27 +271,43 @@ describe("Anthropic OAuth", { concurrent: false }, () => {
 		expect(exchangedState).toBe(state);
 	});
 
-	it("rejects a pasted redirect URL whose state does not match", async () => {
-		vi.stubGlobal(
-			"fetch",
-			vi.fn(
-				async (): Promise<Response> => jsonResponse({ access_token: "a", refresh_token: "r", expires_in: 3600 }),
-			),
-		);
+	it("rejects a browser callback whose state does not match", async () => {
+		const fetchMock = vi.fn(async (): Promise<Response> => {
+			throw new Error("token request should not run after a state mismatch");
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		const controller = new AbortController();
+		let callbackPage: Promise<Response> | undefined;
+		let authUrlSeen: (() => void) | undefined;
+		const seen = new Promise<void>((resolve) => {
+			authUrlSeen = resolve;
+		});
 
-		await expect(
-			anthropicOAuth.login({
-				signal: neverAbortedSignal,
-				notify: () => {},
-				prompt: async (prompt) => {
-					if (prompt.type === "select") return "browser";
-					if (prompt.type !== "manual_code") throw new Error(`Unexpected prompt: ${prompt.type}`);
-					return "http://localhost:53692/callback?code=manual-code&state=forged";
-				},
-			}),
-		).rejects.toThrow("OAuth state mismatch");
+		const login = anthropicOAuth.login({
+			signal: controller.signal,
+			notify: (event) => {
+				if (event.type !== "auth_url") return;
+				const params = new URL(event.url).searchParams;
+				const callbackUrl = new URL(params.get("redirect_uri") ?? "");
+				callbackUrl.hostname = "127.0.0.1";
+				callbackUrl.search = new URLSearchParams({ code: "browser-code", state: "forged" }).toString();
+				callbackPage = nativeFetch(callbackUrl);
+				authUrlSeen?.();
+			},
+			prompt: async (prompt) => {
+				if (prompt.type === "select") return "browser";
+				throw new Error(`Unexpected prompt: ${prompt.type}`);
+			},
+		});
+
+		await seen;
+		const page = await callbackPage;
+		expect(page?.status).toBe(400);
+		expect(await page?.text()).toContain("State mismatch.");
+		expect(fetchMock).not.toHaveBeenCalled();
+		controller.abort();
+		await expect(login).rejects.toThrow("Login cancelled");
 	});
-
 	it("completes login through the browser callback and shows the sign-in page", async () => {
 		const login = await loginThroughBrowserCallback();
 

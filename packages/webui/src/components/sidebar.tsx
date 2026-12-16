@@ -37,11 +37,6 @@ interface OpenDir {
 
 const C_EXTENSIONS = new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "json", "css", "py", "rs", "go", "sh"]);
 
-/** Whether a session id from the daemon names the session a row holds (full or short id). */
-function sessionMatches(known: string, held: string): boolean {
-	return known === held || known.startsWith(held) || held.startsWith(known);
-}
-
 function fileIcon(name: string): React.ReactNode {
 	const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 	if (C_EXTENSIONS.has(ext)) return <FileCode className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.7} />;
@@ -343,7 +338,7 @@ export function Sidebar({
 										<SidebarGroupLabel>{label}</SidebarGroupLabel>
 										<ul className="space-y-px">
 											{items.map((session) => {
-												const isRunning = (runningSessions ?? []).some((id) => sessionMatches(id, session.id));
+												const isRunning = runningSessions?.includes(session.id);
 												return (
 												<li key={session.id} className="relative">
 													<div

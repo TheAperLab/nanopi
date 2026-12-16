@@ -25,16 +25,15 @@ const importOAuthModule = (specifier: string): Promise<unknown> => {
 
 type OAuthFlowLoaders = {
 	anthropic: () => OAuthAuth | Promise<OAuthAuth>;
+	deepseek: () => OAuthAuth | Promise<OAuthAuth>;
+	devin: () => OAuthAuth | Promise<OAuthAuth>;
 	antigravity: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiCodex: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiChatGPT: () => OAuthAuth | Promise<OAuthAuth>;
-	githubCopilot: () => OAuthAuth | Promise<OAuthAuth>;
 	openrouter: () => OAuthAuth | Promise<OAuthAuth>;
 	kimiCoding: () => OAuthAuth | Promise<OAuthAuth>;
 	kiro: () => OAuthAuth | Promise<OAuthAuth>;
 	meta: () => OAuthAuth | Promise<OAuthAuth>;
-	qoder: () => OAuthAuth | Promise<OAuthAuth>;
-	qoderCn: () => OAuthAuth | Promise<OAuthAuth>;
 	xai: () => OAuthAuth | Promise<OAuthAuth>;
 };
 
@@ -50,6 +49,16 @@ export const loadAnthropicOAuth = async (): Promise<OAuthAuth> => {
 	return ((await importOAuthModule("./anthropic.ts")) as { anthropicOAuth: OAuthAuth }).anthropicOAuth;
 };
 
+export const loadDeepseekOAuth = async (): Promise<OAuthAuth> => {
+	if (bundledLoaders) return bundledLoaders.deepseek();
+	return ((await importOAuthModule("./deepseek.ts")) as { deepseekOAuth: OAuthAuth }).deepseekOAuth;
+};
+
+export const loadDevinOAuth = async (): Promise<OAuthAuth> => {
+	if (bundledLoaders) return bundledLoaders.devin();
+	return ((await importOAuthModule("./devin.ts")) as { devinOAuth: OAuthAuth }).devinOAuth;
+};
+
 export const loadAntigravityOAuth = async (): Promise<OAuthAuth> => {
 	if (bundledLoaders) return bundledLoaders.antigravity();
 	return ((await importOAuthModule("./antigravity.ts")) as { antigravityOAuth: OAuthAuth }).antigravityOAuth;
@@ -63,11 +72,6 @@ export const loadOpenAICodexOAuth = async (): Promise<OAuthAuth> => {
 export const loadOpenAIChatGPTOAuth = async (): Promise<OAuthAuth> => {
 	if (bundledLoaders) return bundledLoaders.openaiChatGPT();
 	return ((await importOAuthModule("./openai-chatgpt.ts")) as { openaiChatGPTOAuth: OAuthAuth }).openaiChatGPTOAuth;
-};
-
-export const loadGitHubCopilotOAuth = async (): Promise<OAuthAuth> => {
-	if (bundledLoaders) return bundledLoaders.githubCopilot();
-	return ((await importOAuthModule("./github-copilot.ts")) as { githubCopilotOAuth: OAuthAuth }).githubCopilotOAuth;
 };
 
 export const loadOpenRouterOAuth = async (): Promise<OAuthAuth> => {
@@ -88,16 +92,6 @@ export const loadKiroOAuth = async (): Promise<OAuthAuth> => {
 export const loadMetaOAuth = async (): Promise<OAuthAuth> => {
 	if (bundledLoaders) return bundledLoaders.meta();
 	return ((await importOAuthModule("./meta.ts")) as { metaOAuth: OAuthAuth }).metaOAuth;
-};
-
-export const loadQoderOAuth = async (): Promise<OAuthAuth> => {
-	if (bundledLoaders) return bundledLoaders.qoder();
-	return ((await importOAuthModule("./qoder-oauth.ts")) as { qoderOAuth: OAuthAuth }).qoderOAuth;
-};
-
-export const loadQoderCnOAuth = async (): Promise<OAuthAuth> => {
-	if (bundledLoaders) return bundledLoaders.qoderCn();
-	return ((await importOAuthModule("./qoder-oauth.ts")) as { qoderCnOAuth: OAuthAuth }).qoderCnOAuth;
 };
 
 export const loadXaiOAuth = async (): Promise<OAuthAuth> => {

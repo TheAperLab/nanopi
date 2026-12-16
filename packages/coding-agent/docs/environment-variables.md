@@ -72,6 +72,8 @@ const powershellTool = createPowerShellTool(cwd, {
 
 When disabled, nanopi removes inherited values for these variables so nested nanopi processes do not expose stale parent-session metadata.
 
+The processes a session spawns for the model — shell commands, `bash_bg` jobs, the `grep` and `find` tools' ripgrep and fd children, subagents and the other CLIs they start, the subagent worktree's `pnpm run check`, config `!command` values, MCP and LSP servers, the RPC client and the webui terminal — start from the inherited environment minus this session's own variables: the five in the table above, plus `NANOPI_IDE_ENDPOINT`, the loopback URL an editor shell hands its CLI child, whose query token is the whole check that shell makes on `GET /ide/context`. `NANOPI_IDE_ENDPOINT` is never re-added, so a session the editor did not start has no editor state.
+
 ## nanopi Process Configuration
 
 These variables are read by nanopi itself:
@@ -84,7 +86,7 @@ These variables are read by nanopi itself:
 | `NANOPI_DEBUG` | Debug mode. Appends a memory sample to `nanopi-debug.log` in the agent dir every `NANOPI_DEBUG_INTERVAL_MS` (default `5000`), plus one at startup, because interactive mode paints over stderr and the file is the only place these numbers survive. Interactive mode also writes a diagnostic bundle to `<agent dir>/diagnostics/` at startup and at exit: environment, model and provider (credentials redacted), loaded modules, settings, failed assistant turns, recorded crashes, the session transcript, and the tail of `nanopi-debug.log`. Nothing is uploaded; the directory is printed when the session ends |
 | `NANOPI_PACKAGE_DIR` | Override the package directory, useful for Nix/Guix store paths |
 | `NANOPI_OFFLINE` | Disable automatic network activity, including model catalog refreshes. `grep` and `find` keep working: without `ripgrep`/`fd` they fall back to an in-process walker and say so in the output |
-| `NANOPI_TELEMETRY` | Override provider attribution headers: `1`/`true`/`yes` or `0`/`false`/`no` |
+| `NANOPI_PROVIDER_ATTRIBUTION` | Override provider attribution headers: `1`/`true`/`yes` or `0`/`false`/`no` |
 | `NANOPI_CACHE_RETENTION` | Set to `long` for extended provider prompt caching where supported |
 | `NANOPI_HARDWARE_CURSOR` | Set to `1` to show the hardware cursor; see [Terminal setup](terminal-setup.md) |
 | `NANOPI_CLIPBOARD_OSC52` | Set to `1` to also send copied text to the terminal with OSC 52 after the local clipboard write, as nanopi does over SSH. Use it when a remote client reaches nanopi without SSH variables, such as a multiplexer attached from another machine or a remote IDE daemon |

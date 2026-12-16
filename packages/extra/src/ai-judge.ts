@@ -8,11 +8,13 @@
 
 import type { PermissionCallInfo, PermissionOutcome } from "./permission-types.ts";
 
-/** Minimal structural view of the pieces of ctx the judge needs. */
+export type JudgeModel = { contextWindow?: number };
+
+/** Structural subset of the host registry, checked when the extension is registered. */
 export type JudgeModelRegistry = {
 	complete(
-		model: unknown,
-		context: { system: string; messages: Array<{ role: "user"; content: string }> },
+		model: JudgeModel,
+		context: { systemPrompt: string; messages: Array<{ role: "user"; content: string; timestamp: number }> },
 		options?: { signal?: AbortSignal },
 	): Promise<{ content: Array<{ type: string; text?: string }> }>;
 };
@@ -46,7 +48,7 @@ function parseVerdict(text: string): { allow: boolean; reason: string } | undefi
 /** Judge one call. Never throws; failures deny. */
 export async function judgeWithModel(
 	info: PermissionCallInfo,
-	model: unknown,
+	model: JudgeModel | undefined,
 	registry: JudgeModelRegistry | undefined,
 	options?: { cwd?: string; signal?: AbortSignal },
 ): Promise<PermissionOutcome> {
@@ -57,11 +59,12 @@ export async function judgeWithModel(
 		const response = await registry.complete(
 			model,
 			{
-				system: SYSTEM_PROMPT,
+				systemPrompt: SYSTEM_PROMPT,
 				messages: [
 					{
 						role: "user",
 						content: `cwd: ${options?.cwd ?? "(unknown)"}\ntool: ${info.toolName}\narguments: ${JSON.stringify(info.args)}`,
+						timestamp: Date.now(),
 					},
 				],
 			},

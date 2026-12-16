@@ -24,8 +24,8 @@ issue #411 要的是：给这种「立刻插队」一个按键，并且真的能
   `tool_execution_end` + error tool result，正文写明「被用户的 steering 打断」并带上那句提示词原文。
 - 已经跑完的 call 保留自己的 result。丢掉它们会篡改「确实发生过的事」，也会让历史里出现没有提问的
   toolResult。
-- 这条 steer 消息带上 `interruptDelivered`，主循环跳过本回合收尾的那次轮询——消息已被批次消费，再轮询
-  一次就让 one-at-a-time 模式一个回合注入两条。
+- 批次把已经出队的指令连同工具结果交给主循环。主循环先加工具结果，再把指令按出队顺序送入下一个请求，
+  不在批次收尾时再取一轮队列。先前取出的普通指令也不会被中断丢掉。
 
 **session 层：谁能标 interrupting。** `Agent` 的 steering 队列改成 `InterruptingMessageQueue`，记住哪些
 消息是插队进来的。`drainForPoll()` 只要本次抽出的消息里有插队的，就返回

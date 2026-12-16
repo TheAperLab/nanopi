@@ -94,12 +94,15 @@ function exportedValueNames(source) {
 
 /**
  * Module inside packages/ai/src for one API id. Everything is a `.lazy.ts`
- * wrapper, except `openrouter-images`: the images registration
+ * wrapper, except the two image apis: the images registration
  * (`providers/images/register-builtins.ts`) imports the implementation module
- * itself, so that is the one the stand-in replaces.
+ * itself, so that is the one the stand-in replaces. Aliasing the implementation
+ * also covers the `.lazy` wrapper's dynamic import of it.
  */
 function apiModulePath(apiId) {
-	return apiId === "openrouter-images" ? `api/${apiId}.ts` : `api/${apiId}${LAZY_SUFFIX}`;
+	return apiId === "openrouter-images" || apiId === "openai-codex-images"
+		? `api/${apiId}.ts`
+		: `api/${apiId}${LAZY_SUFFIX}`;
 }
 
 function assertStubs({ aiDir, ids, stubDir, sourcePath, stubSuffix, label }) {

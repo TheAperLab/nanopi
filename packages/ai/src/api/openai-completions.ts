@@ -36,7 +36,7 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../types.ts";
-import { isSelfHostedEndpoint } from "../utils/endpoint.ts";
+import { isSelfHostedEndpoint, matchesHostname } from "../utils/endpoint.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
@@ -68,6 +68,17 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
+import {
+	appendOpenAIReasoningDetail,
+	type CompletionsThinkingSignature,
+	decodeLegacyToolCallReasoningDetail,
+	decodeThinkingSignature,
+	encodeThinkingSignature,
+	isOpenAIReasoningDetail,
+	OPENAI_COMPLETIONS_REASONING_FIELDS,
+	type OpenAICompletionsReasoningField,
+	type OpenAIReasoningDetail,
+} from "./openai-completions-reasoning.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import {
 	buildBaseOptions,
@@ -94,7 +105,14 @@ function hasHeader(headers: ProviderHeaders | undefined, name: string): boolean 
 
 function getClientApiKey(provider: string, apiKey: string | undefined, headers: ProviderHeaders | undefined): string {
 	if (apiKey) return apiKey;
-	if (hasHeader(headers, "authorization") || hasHeader(headers, "cf-aig-authorization")) return "unused";
+	if (
+		hasHeader(headers, "authorization") ||
+		hasHeader(headers, "cf-aig-authorization") ||
+		// DeepSeek account login: the token replaces key auth and rides its own header.
+		hasHeader(headers, "x-dsh-auth-token")
+	) {
+		return "unused";
+	}
 	throw new Error(`No API key for provider: ${provider}`);
 }
 
@@ -110,22 +128,6 @@ function hasToolHistory(messages: Message[]): boolean {
 		}
 	}
 	return false;
-}
-
-function isTextContentBlock(block: { type: string }): block is TextContent {
-	return block.type === "text";
-}
-
-function isThinkingContentBlock(block: { type: string }): block is ThinkingContent {
-	return block.type === "thinking";
-}
-
-function isToolCallBlock(block: { type: string }): block is ToolCall {
-	return block.type === "toolCall";
-}
-
-function isImageContentBlock(block: { type: string }): block is ImageContent {
-	return block.type === "image";
 }
 
 function isReasoningDetailObject(detail: unknown): detail is Record<string, unknown> {
@@ -166,6 +168,10 @@ function isJsonObjectValue(value: unknown): value is JsonObject {
  */
 function mergeStreamingArgumentObject(target: JsonObject, delta: JsonObject): void {
 	for (const [key, value] of Object.entries(delta)) {
+		if (key === "__proto__" || key === "constructor" || key === "prototype") {
+			Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+			continue;
+		}
 		const existing = target[key];
 		if (isJsonObjectValue(existing) && isJsonObjectValue(value)) {
 			mergeStreamingArgumentObject(existing, value);
@@ -175,31 +181,20 @@ function mergeStreamingArgumentObject(target: JsonObject, delta: JsonObject): vo
 	}
 }
 
-function hasValidCommonReasoningDetailFields(candidate: Record<string, unknown>): boolean {
-	return (
-		(candidate.id === undefined || candidate.id === null || typeof candidate.id === "string") &&
-		(candidate.format === undefined || typeof candidate.format === "string") &&
-		(candidate.index === undefined || typeof candidate.index === "number")
-	);
+function isTextContentBlock(block: { type: string }): block is TextContent {
+	return block.type === "text";
 }
 
-function isOpenAIReasoningDetail(detail: unknown): detail is OpenAIReasoningDetail {
-	if (!isReasoningDetailObject(detail) || !hasValidCommonReasoningDetailFields(detail)) {
-		return false;
-	}
-	switch (detail.type) {
-		case "reasoning.summary":
-			return typeof detail.summary === "string";
-		case "reasoning.encrypted":
-			return typeof detail.data === "string";
-		case "reasoning.text":
-			return (
-				typeof detail.text === "string" &&
-				(detail.signature === undefined || detail.signature === null || typeof detail.signature === "string")
-			);
-		default:
-			return false;
-	}
+function isThinkingContentBlock(block: { type: string }): block is ThinkingContent {
+	return block.type === "thinking";
+}
+
+function isToolCallBlock(block: { type: string }): block is ToolCall {
+	return block.type === "toolCall";
+}
+
+function isImageContentBlock(block: { type: string }): block is ImageContent {
+	return block.type === "image";
 }
 
 export interface OpenAICompletionsOptions extends StreamOptions {
@@ -252,94 +247,10 @@ type KimiToolSystemMessageParam = {
 	tools: OpenAI.Chat.Completions.ChatCompletionTool[];
 };
 
-type OpenAIReasoningDetailBase = Record<string, JsonValue> & {
-	id?: string | null;
-	format?: string;
-	index?: number;
-};
-
-type OpenAIReasoningSummaryDetail = OpenAIReasoningDetailBase & {
-	type: "reasoning.summary";
-	summary: string;
-};
-
-type OpenAIEncryptedReasoningDetail = OpenAIReasoningDetailBase & {
-	type: "reasoning.encrypted";
-	data: string;
-};
-
-type OpenAIReasoningTextDetail = OpenAIReasoningDetailBase & {
-	type: "reasoning.text";
-	text: string;
-	signature?: string | null;
-};
-
-type OpenAIReasoningDetail = OpenAIReasoningSummaryDetail | OpenAIEncryptedReasoningDetail | OpenAIReasoningTextDetail;
-
-function parseOpenAIReasoningDetails(signature: string | undefined): OpenAIReasoningDetail[] | undefined {
-	if (!signature) return undefined;
-	try {
-		const parsed = JSON.parse(signature) as unknown;
-		return Array.isArray(parsed) && parsed.length > 0 && parsed.every(isOpenAIReasoningDetail) ? parsed : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function parseLegacyEncryptedReasoningDetail(
-	signature: string | undefined,
-): OpenAIEncryptedReasoningDetail | undefined {
-	if (!signature) return undefined;
-	try {
-		const parsed = JSON.parse(signature) as unknown;
-		return isOpenAIReasoningDetail(parsed) &&
-			parsed.type === "reasoning.encrypted" &&
-			typeof parsed.id === "string" &&
-			parsed.id.length > 0 &&
-			parsed.data.length > 0
-			? parsed
-			: undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-function fillMissingCommonReasoningDetailFields(
-	target: OpenAIReasoningDetailBase,
-	source: OpenAIReasoningDetail,
-): void {
-	target.id ??= source.id;
-	target.format ||= source.format;
-	target.index ??= source.index;
-}
-
-function appendOpenAIReasoningDetail(details: OpenAIReasoningDetail[], detail: OpenAIReasoningDetail): void {
-	const lastDetail = details[details.length - 1];
-	if (detail.type === "reasoning.text" && lastDetail?.type === "reasoning.text") {
-		lastDetail.text += detail.text;
-		lastDetail.signature ||= detail.signature;
-		fillMissingCommonReasoningDetailFields(lastDetail, detail);
-		return;
-	}
-	if (detail.type === "reasoning.summary" && lastDetail?.type === "reasoning.summary") {
-		lastDetail.summary += detail.summary;
-		fillMissingCommonReasoningDetailFields(lastDetail, detail);
-		return;
-	}
-	details.push({ ...detail });
-}
-
-const OPENAI_COMPLETIONS_REASONING_FIELDS = ["reasoning", "reasoning_content", "reasoning_text"] as const;
-
-type OpenAICompletionsReasoningField = (typeof OPENAI_COMPLETIONS_REASONING_FIELDS)[number];
-
-function isOpenAICompletionsReasoningField(field: string): field is OpenAICompletionsReasoningField {
-	return OPENAI_COMPLETIONS_REASONING_FIELDS.includes(field as OpenAICompletionsReasoningField);
-}
-
 type ChatCompletionAssistantMessageParamWithReasoning = ChatCompletionAssistantMessageParam &
 	Partial<Record<OpenAICompletionsReasoningField, string>> & {
 		reasoning_details?: JsonValue[];
+		reasoning_opaque?: string;
 	};
 
 type ChatCompletionTextPartWithCacheControl = ChatCompletionContentPartText & {
@@ -387,12 +298,23 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			timestamp: Date.now(),
 		};
 
-		// `reasoning_details` are replay metadata, not user-visible stream deltas.
+		// `reasoning_details` and `reasoning_opaque` are replay metadata, not user-visible stream deltas.
 		// Keep them in memory during streaming and serialize once when the block is finalized.
 		let streamedReasoningDetails: OpenAIReasoningDetail[] | undefined;
-		const applyStreamedReasoningDetails = (block: ThinkingContent): void => {
+		let streamedReasoningField: OpenAICompletionsReasoningField | undefined;
+		// Copilot sends one opaque value per reasoning segment; like its VS Code client, the latest one is
+		// replayed with the concatenated reasoning text.
+		let streamedReasoningOpaque: string | undefined;
+		// Without either, the block keeps the reasoning field name it was created with.
+		const applyStreamedReplayData = (block: ThinkingContent): void => {
 			if (streamedReasoningDetails !== undefined) {
-				block.thinkingSignature = JSON.stringify(streamedReasoningDetails);
+				block.thinkingSignature = encodeThinkingSignature({ kind: "details", details: streamedReasoningDetails });
+			} else if (streamedReasoningOpaque !== undefined) {
+				block.thinkingSignature = encodeThinkingSignature({
+					kind: "opaque",
+					field: streamedReasoningField,
+					opaque: streamedReasoningOpaque,
+				});
 			}
 		};
 
@@ -437,7 +359,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					maxRetries: options?.maxRetries,
 					maxRetryDelayMs: options?.maxRetryDelayMs,
 					signal: options?.signal,
+					onErrorResponse: options?.onErrorResponse,
 				},
+				model,
 			);
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
@@ -504,7 +428,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						partial: output,
 					});
 				} else if (block.type === "thinking") {
-					applyStreamedReasoningDetails(block);
+					applyStreamedReplayData(block);
 					stream.push({
 						type: "thinking_end",
 						contentIndex,
@@ -661,26 +585,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				}
 
 				if (choice.delta) {
-					const contentText = normalizeStreamingContentText(choice.delta.content);
-					if (contentText.length > 0) {
-						const block = ensureTextBlock();
-						block.text += contentText;
-						stream.push({
-							type: "text_delta",
-							contentIndex: getContentIndex(block),
-							delta: contentText,
-							partial: output,
-						});
-					}
-
 					// Some endpoints return reasoning in reasoning_content (llama.cpp),
 					// or reasoning (other openai compatible endpoints)
 					// Use the first non-empty reasoning field to avoid duplication
 					// (e.g., chutes.ai returns both reasoning_content and reasoning with same content)
-					const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
 					const deltaFields = choice.delta as Record<string, unknown>;
-					let foundReasoningField: string | null = null;
-					for (const field of reasoningFields) {
+					let foundReasoningField: OpenAICompletionsReasoningField | null = null;
+					for (const field of OPENAI_COMPLETIONS_REASONING_FIELDS) {
 						const value = deltaFields[field];
 						if (typeof value === "string" && value.length > 0) {
 							foundReasoningField = field;
@@ -691,10 +602,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					if (foundReasoningField) {
 						const delta = deltaFields[foundReasoningField];
 						if (typeof delta === "string" && delta.length > 0) {
-							const thinkingSignature =
+							const thinkingSignature: OpenAICompletionsReasoningField =
 								model.provider === "opencode-go" && foundReasoningField === "reasoning"
 									? "reasoning_content"
 									: foundReasoningField;
+							streamedReasoningField = thinkingSignature;
 							const block = ensureThinkingBlock(thinkingSignature);
 							block.thinking += delta;
 							stream.push({
@@ -706,40 +618,10 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						}
 					}
 
-					if (choice?.delta?.tool_calls) {
-						for (const toolCall of choice.delta.tool_calls as StreamingToolCallDelta[]) {
-							const block = ensureToolCallBlock(toolCall);
-							if (!block.id && toolCall.id) {
-								block.id = toolCall.id;
-								toolCallBlocksById.set(toolCall.id, block);
-							}
-							const name = toolCall.function?.name ?? toolCall.custom?.name;
-							if (!block.name && name) {
-								block.name = name;
-							}
-
-							let delta = "";
-							const args = toolCall.function?.arguments;
-							if (typeof args === "string" && args.length > 0) {
-								delta = args;
-								block.partialArgs = (block.partialArgs ?? "") + args;
-								block.arguments = parseStreamingJson(block.partialArgs);
-							} else if (isJsonObjectValue(args)) {
-								// Object-form deltas only show up through `partial`; the serialized
-								// form keeps the finished call and the delta text consistent.
-								mergeStreamingArgumentObject(block.arguments, args);
-								block.partialArgs = JSON.stringify(block.arguments);
-							} else if (toolCall.custom?.input) {
-								const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
-								delta = appendCustomToolCallInput(block, nextInput, false) ?? "";
-							}
-							stream.push({
-								type: "toolcall_delta",
-								contentIndex: getContentIndex(block),
-								delta,
-								partial: output,
-							});
-						}
+					const reasoningOpaque = deltaFields.reasoning_opaque;
+					if (typeof reasoningOpaque === "string" && reasoningOpaque.length > 0) {
+						ensureThinkingBlock("");
+						streamedReasoningOpaque = reasoningOpaque;
 					}
 
 					const reasoningDetails = (choice.delta as { reasoning_details?: unknown }).reasoning_details;
@@ -748,11 +630,57 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							if (!isOpenAIReasoningDetail(detail)) continue;
 							ensureThinkingBlock("");
 							streamedReasoningDetails ??= [];
-							// Keep provider replay data in the existing signature slot. OpenRouter streams
-							// reasoning_details as deltas: consecutive text/summary deltas are merged into
-							// logical entries, while encrypted entries remain opaque and discrete.
 							appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
 						}
+					}
+				}
+
+				// Handle reasoning before content so replay metadata creates the thinking block first.
+				const contentText = normalizeStreamingContentText(choice.delta.content);
+				if (contentText.length > 0) {
+					const block = ensureTextBlock();
+					block.text += contentText;
+					stream.push({
+						type: "text_delta",
+						contentIndex: getContentIndex(block),
+						delta: contentText,
+						partial: output,
+					});
+				}
+
+				if (choice?.delta?.tool_calls) {
+					for (const toolCall of choice.delta.tool_calls as StreamingToolCallDelta[]) {
+						const block = ensureToolCallBlock(toolCall);
+						if (!block.id && toolCall.id) {
+							block.id = toolCall.id;
+							toolCallBlocksById.set(toolCall.id, block);
+						}
+						const name = toolCall.function?.name ?? toolCall.custom?.name;
+						if (!block.name && name) {
+							block.name = name;
+						}
+
+						let delta = "";
+						const args = toolCall.function?.arguments;
+						if (typeof args === "string" && args.length > 0) {
+							delta = args;
+							block.partialArgs = (block.partialArgs ?? "") + args;
+							block.arguments = parseStreamingJson(block.partialArgs);
+						} else if (isJsonObjectValue(args)) {
+							// Object-form deltas only show up through `partial`; the serialized
+							// form keeps the finished call and the delta text consistent.
+							mergeStreamingArgumentObject(block.arguments, args);
+							block.partialArgs = JSON.stringify(block.arguments);
+						} else if (toolCall.custom?.input) {
+							const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
+							delta = appendCustomToolCallInput(block, nextInput, false) ?? "";
+						}
+						stream.push({
+							type: "toolcall_delta",
+							contentIndex: getContentIndex(block),
+							delta,
+							partial: output,
+						});
 					}
 				}
 			}
@@ -790,7 +718,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 		} catch (error) {
 			for (const block of output.content) {
 				if (block.type === "thinking") {
-					applyStreamedReasoningDetails(block);
+					applyStreamedReplayData(block);
 				}
 				delete (block as { index?: number }).index;
 				// Streaming scratch buffers are only used during parsing; never persist them.
@@ -931,7 +859,7 @@ function buildParams(
 		messages,
 		stream: true,
 		prompt_cache_key:
-			(model.baseUrl.includes("api.openai.com") && cacheRetention !== "none") ||
+			(matchesHostname(model.baseUrl, "api.openai.com") && cacheRetention !== "none") ||
 			(cacheRetention === "long" && compat.supportsLongCacheRetention)
 				? clampOpenAIPromptCacheKey(options?.sessionId)
 				: undefined,
@@ -1418,14 +1346,7 @@ export function convertMessages(
 
 			const thinkingBlocks = msg.content.filter(isThinkingContentBlock);
 			const toolCalls = msg.content.filter(isToolCallBlock);
-			const signedReasoningDetails = thinkingBlocks
-				.map((block) => parseOpenAIReasoningDetails(block.thinkingSignature))
-				.find((details) => details !== undefined);
-			const legacyReasoningDetails = toolCalls
-				.map((toolCall) => parseLegacyEncryptedReasoningDetail(toolCall.thoughtSignature))
-				.filter((detail): detail is OpenAIEncryptedReasoningDetail => detail !== undefined);
-			const preservedReasoningDetails =
-				signedReasoningDetails ?? (legacyReasoningDetails.length > 0 ? legacyReasoningDetails : undefined);
+			const reasoningReplay = resolveReasoningReplay(thinkingBlocks, toolCalls);
 
 			const nonEmptyThinkingBlocks = thinkingBlocks.filter((block) => block.thinking.trim().length > 0);
 			if (nonEmptyThinkingBlocks.length > 0) {
@@ -1446,14 +1367,13 @@ export function convertMessages(
 					}
 
 					// reasoning_details is the structured alternative to a raw reasoning field.
-					if (!preservedReasoningDetails) {
-						// Use the signature from the first thinking block if available (for llama.cpp server + gpt-oss)
-						let signature = nonEmptyThinkingBlocks[0].thinkingSignature;
-						if (model.provider === "opencode-go" && signature === "reasoning") {
-							signature = "reasoning_content";
+					if (reasoningReplay?.kind !== "details") {
+						let field = reasoningReplay?.field;
+						if (model.provider === "opencode-go" && field === "reasoning") {
+							field = "reasoning_content";
 						}
-						if (signature && isOpenAICompletionsReasoningField(signature)) {
-							assistantMsg[signature] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
+						if (field) {
+							assistantMsg[field] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
 						}
 					}
 				}
@@ -1489,8 +1409,10 @@ export function convertMessages(
 					};
 				});
 			}
-			if (preservedReasoningDetails) {
-				assistantMsg.reasoning_details = preservedReasoningDetails;
+			if (reasoningReplay?.kind === "details") {
+				assistantMsg.reasoning_details = reasoningReplay.details;
+			} else if (reasoningReplay?.kind === "opaque") {
+				assistantMsg.reasoning_opaque = reasoningReplay.opaque;
 			}
 			if (
 				compat.requiresReasoningContentOnAssistantMessages &&
@@ -1589,6 +1511,28 @@ export function convertMessages(
 	return params;
 }
 
+/**
+ * The reasoning replay data of one assistant message: the first `reasoning_details` (or, for older sessions, the
+ * encrypted details on its tool calls), else the latest Copilot `reasoning_opaque`, else the reasoning field of
+ * the first thinking block with text.
+ */
+function resolveReasoningReplay(
+	thinkingBlocks: ThinkingContent[],
+	toolCalls: ToolCall[],
+): CompletionsThinkingSignature | undefined {
+	const signatures = thinkingBlocks.map((block) => decodeThinkingSignature(block.thinkingSignature));
+	const details = signatures.find((signature) => signature?.kind === "details");
+	if (details) return details;
+	const legacyDetails = toolCalls
+		.map((toolCall) => decodeLegacyToolCallReasoningDetail(toolCall.thoughtSignature))
+		.filter((detail) => detail !== undefined);
+	if (legacyDetails.length > 0) return { kind: "details", details: legacyDetails };
+	const opaque = signatures.findLast((signature) => signature?.kind === "opaque");
+	if (opaque) return opaque;
+	const firstWithText = signatures[thinkingBlocks.findIndex((block) => block.thinking.trim().length > 0)];
+	return firstWithText?.kind === "field" ? firstWithText : undefined;
+}
+
 function convertTools(
 	tools: Tool[],
 	compat: ResolvedOpenAICompletionsCompat,
@@ -1632,17 +1576,20 @@ function parseChunkUsage(
 	rawUsage: {
 		prompt_tokens?: number;
 		completion_tokens?: number;
-		cached_tokens?: number;
-		prompt_cache_hit_tokens?: number;
-		prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+		cached_tokens?: number | null;
+		prompt_cache_hit_tokens?: number | null;
+		prompt_tokens_details?: { cached_tokens?: number | null; cache_write_tokens?: number | null } | null;
 		completion_tokens_details?: { reasoning_tokens?: number };
 	},
 	model: Model<"openai-completions">,
 ): AssistantMessage["usage"] {
 	const promptTokens = rawUsage.prompt_tokens || 0;
-	const cacheReadTokens =
-		rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens ?? 0;
-	const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
+	const rawCacheReadTokens =
+		rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? rawUsage.cached_tokens;
+	const rawCacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens;
+	const cacheReadReported = typeof rawCacheReadTokens === "number";
+	const cacheReadTokens = rawCacheReadTokens ?? 0;
+	const cacheWriteTokens = rawCacheWriteTokens || 0;
 
 	// Follow documented OpenAI/OpenRouter semantics: cached_tokens is cache-read
 	// tokens (hits). Providers disagree on placement: OpenAI/OpenRouter use
@@ -1663,6 +1610,8 @@ function parseChunkUsage(
 		output: outputTokens,
 		cacheRead: cacheReadTokens,
 		cacheWrite: cacheWriteTokens,
+		cacheReported: cacheReadReported || typeof rawCacheWriteTokens === "number",
+		cacheUnknown: cacheReadReported ? 0 : input,
 		reasoning: rawUsage.completion_tokens_details?.reasoning_tokens || 0,
 		totalTokens: input + outputTokens + cacheReadTokens + cacheWriteTokens,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
@@ -1712,17 +1661,19 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 	const isZai =
 		provider === "zai" ||
 		provider === "zai-coding-cn" ||
-		baseUrl.includes("api.z.ai") ||
-		baseUrl.includes("open.bigmodel.cn");
+		matchesHostname(baseUrl, "z.ai") ||
+		matchesHostname(baseUrl, "bigmodel.cn");
 	const isTogether =
-		provider === "together" || baseUrl.includes("api.together.ai") || baseUrl.includes("api.together.xyz");
-	const isMoonshot = provider === "moonshotai" || baseUrl.includes("api.moonshot.");
-	const isOpenRouter = provider === "openrouter" || baseUrl.includes("openrouter.ai");
-	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || baseUrl.includes("api.cloudflare.com");
-	const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
-	const isNvidia = provider === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
-	const isCerebras = provider === "cerebras" || baseUrl.includes("cerebras.ai");
-	const isDeepSeek = provider === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
+		provider === "together" || matchesHostname(baseUrl, "together.ai") || matchesHostname(baseUrl, "together.xyz");
+	const isMoonshot =
+		provider === "moonshotai" || matchesHostname(baseUrl, "moonshot.cn") || matchesHostname(baseUrl, "moonshot.ai");
+	const isOpenRouter = provider === "openrouter" || matchesHostname(baseUrl, "openrouter.ai");
+	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || matchesHostname(baseUrl, "cloudflare.com");
+	const isCloudflareAiGateway =
+		provider === "cloudflare-ai-gateway" || matchesHostname(baseUrl, "gateway.ai.cloudflare.com");
+	const isNvidia = provider === "nvidia" || matchesHostname(baseUrl, "integrate.api.nvidia.com");
+	const isCerebras = provider === "cerebras" || matchesHostname(baseUrl, "cerebras.ai");
+	const isDeepSeek = provider === "deepseek" || matchesHostname(baseUrl, "deepseek.com");
 
 	const isSelfHosted = isSelfHostedEndpoint(baseUrl);
 
@@ -1730,20 +1681,20 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		isNvidia ||
 		isCerebras ||
 		provider === "xai" ||
-		baseUrl.includes("api.x.ai") ||
+		matchesHostname(baseUrl, "x.ai") ||
 		isTogether ||
-		baseUrl.includes("chutes.ai") ||
+		matchesHostname(baseUrl, "chutes.ai") ||
 		isDeepSeek ||
 		isZai ||
 		isMoonshot ||
 		provider === "opencode" ||
-		baseUrl.includes("opencode.ai") ||
+		matchesHostname(baseUrl, "opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
 		isSelfHosted;
 
 	const useMaxTokens =
-		baseUrl.includes("chutes.ai") ||
+		matchesHostname(baseUrl, "chutes.ai") ||
 		isDeepSeek ||
 		isMoonshot ||
 		isCloudflareAiGateway ||
@@ -1752,14 +1703,15 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		isZai ||
 		isSelfHosted;
 
-	const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
-	const isOpenRouterDeveloperRoleModel =
-		isOpenRouter && (model.id.startsWith("anthropic/") || model.id.startsWith("openai/"));
+	const isGrok = provider === "xai" || matchesHostname(baseUrl, "x.ai");
+	// The developer role is OpenAI's. Other hosts' chat templates often reject it (#10741),
+	// so only api.openai.com gets developer by default; every other host uses system.
+	const isOpenAI = provider === "openai" || matchesHostname(baseUrl, "api.openai.com");
 	const cacheControlFormat = provider === "openrouter" && model.id.startsWith("anthropic/") ? "anthropic" : undefined;
 
 	return {
 		supportsStore: !isNonStandard,
-		supportsDeveloperRole: isOpenRouterDeveloperRoleModel || (!isNonStandard && !isOpenRouter),
+		supportsDeveloperRole: isOpenAI,
 		supportsReasoningEffort:
 			!isGrok &&
 			!isZai &&

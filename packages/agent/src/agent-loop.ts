@@ -29,12 +29,24 @@ import type {
 	AgentToolCallOutcome,
 	AgentToolResult,
 	InterruptingSteerQueue,
+	PreparedRequestObserver,
 	PrepareNextTurnContext,
 	SteeringPollResult,
 	StreamFn,
 } from "./types.ts";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
+
+/**
+ * The messages one run has produced so far, filled in as the run goes.
+ *
+ * `agentLoop()` hands the stream to a caller that may only read `result()`, so a run that
+ * rejects has to settle it with something. The loop's own array is created inside the run and
+ * is gone by the time the rejection handler sees it; this one lives outside.
+ */
+export interface ProducedMessages {
+	messages: AgentMessage[];
+}
 
 /**
  * Start an agent loop with a new prompt message.
@@ -48,6 +60,9 @@ export function agentLoop(
 	streamFn: StreamFn,
 ): EventStream<AgentEvent, AgentMessage[]> {
 	const stream = createAgentStream();
+	// The messages the run has emitted so far, kept outside the loop so a rejection can
+	// still resolve `result()` with what the transcript already holds.
+	const produced: ProducedMessages = { messages: [] };
 
 	void runAgentLoop(
 		prompts,
@@ -58,12 +73,14 @@ export function agentLoop(
 		},
 		signal,
 		streamFn,
+		produced,
 	).then(
 		(messages) => stream.end(messages),
 		// A run that rejects is a run that ends: without this the consumer waits
 		// on a stream nobody closes, and the rejection surfaces as an unhandled
-		// one at process level.
-		() => stream.end(),
+		// one at process level. The messages the run did produce are what
+		// `result()` resolves with; ending without them leaves it unsettled.
+		() => stream.end(produced.messages),
 	);
 
 	return stream;
@@ -83,6 +100,7 @@ export function agentLoopContinue(
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
 ): EventStream<AgentEvent, AgentMessage[]> {
+	const produced: ProducedMessages = { messages: [] };
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
 	}
@@ -101,10 +119,12 @@ export function agentLoopContinue(
 		},
 		signal,
 		streamFn,
+		produced,
 	).then(
 		(messages) => stream.end(messages),
-		// See agentLoop(): a rejection still has to close the stream.
-		() => stream.end(),
+		// See agentLoop(): a rejection still has to close the stream, and the
+		// messages it produced are its result.
+		() => stream.end(produced.messages),
 	);
 
 	return stream;
@@ -117,9 +137,11 @@ export async function runAgentLoop(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	produced?: ProducedMessages,
 ): Promise<AgentMessage[]> {
 	let currentContext: AgentContext = { ...context, messages: [...context.messages] };
 	const newMessages: AgentMessage[] = [];
+	if (produced) produced.messages = newMessages;
 
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });
@@ -144,6 +166,7 @@ export async function runAgentLoopContinue(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	produced?: ProducedMessages,
 ): Promise<AgentMessage[]> {
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
@@ -154,6 +177,7 @@ export async function runAgentLoopContinue(
 	}
 
 	const newMessages: AgentMessage[] = [];
+	if (produced) produced.messages = newMessages;
 	const currentContext: AgentContext = { ...context };
 
 	await emit({ type: "agent_start" });
@@ -252,8 +276,6 @@ async function runLoop(
 	// Check for steering messages at start (user may have typed while waiting)
 	let poll = readSteeringPoll(await config.getSteeringMessages?.());
 	let pendingMessages: AgentMessage[] = poll.messages;
-	// Set when the batch itself polled and found interrupting steering: the trailing poll is skipped.
-	let interruptDelivered = false;
 	// An interrupting poll skipped calls of an earlier batch. Those calls are still unanswered, so
 	// the transcript cannot take an input batch until a tool result fills the hole. Loop straight
 	// back to the provider instead.
@@ -363,6 +385,7 @@ async function runLoop(
 			const toolCalls = message.content.filter((c) => c.type === "toolCall");
 
 			const toolResults: ToolResultMessage[] = [];
+			let steeringConsumed: AgentMessage[] | undefined;
 			hasMoreToolCalls = false;
 			if (toolCalls.length > 0) {
 				// A "length" stop means the output was cut off by the token limit, so
@@ -374,16 +397,7 @@ async function runLoop(
 						: await executeToolCalls(currentContext, message, config, signal, emit);
 				toolResults.push(...executedToolBatch.messages);
 				hasMoreToolCalls = !executedToolBatch.terminate;
-				if (executedToolBatch.interrupted) {
-					// The batch stopped early, so these messages must not ride on the trailing poll
-					// below: that poll has already consumed them.
-					poll = readSteeringPoll(executedToolBatch.interrupted);
-					interruptDelivered = true;
-				} else if (executedToolBatch.steeringConsumed) {
-					// Drained at a call boundary, so it is no longer in the queue for the next poll.
-					poll = readSteeringPoll(executedToolBatch.steeringConsumed);
-					interruptDelivered = true;
-				}
+				steeringConsumed = executedToolBatch.steeringConsumed;
 
 				for (const result of toolResults) {
 					currentContext.messages.push(result);
@@ -400,16 +414,19 @@ async function runLoop(
 			const decision = await config.finishTurn?.(lastCompletedTurn, signal);
 			await emit({ type: "turn_end", message, toolResults });
 
-			if (decision?.action === "end") {
+			// An aborted run stops here even when finishTurn asks to continue: the tool batch
+			// stopped early, so continuing would send a transcript with unanswered calls.
+			if (signal?.aborted || decision?.action === "end") {
 				await emit({ type: "agent_end", messages: newMessages });
 				return;
 			}
 
 			explicitContinuation = decision?.action === "continue";
-			if (!interruptDelivered) {
-				poll = readSteeringPoll(await config.getSteeringMessages?.());
-			}
-			interruptDelivered = false;
+			// A batch that drained messages already supplied results for skipped calls. Deliver
+			// those messages at the next boundary without draining the queue a second time.
+			poll = steeringConsumed
+				? { messages: steeringConsumed }
+				: readSteeringPoll(await config.getSteeringMessages?.());
 			pendingMessages = poll.messages;
 			resumeToolBatch = poll.interrupted;
 			if (hasMoreToolCalls || pendingMessages.length > 0) {
@@ -520,18 +537,38 @@ async function streamAssistantResponse(
 	const resolvedApiKey =
 		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 
-	const response = await streamFunction(config.model, llmContext, {
-		...config,
-		apiKey: resolvedApiKey,
-		signal,
-	});
+	const { observeRequest, ...streamConfig } = config;
+	const options = { ...streamConfig, apiKey: resolvedApiKey, signal };
+	let observeResponse: ReturnType<NonNullable<AgentLoopConfig["observeRequest"]>>;
+	let observeFallback: (() => void) | undefined;
+	let onRequestPrepared: PreparedRequestObserver | undefined;
+	if (observeRequest) {
+		const startedAt = Date.now();
+		observeFallback = () => {
+			observeFallback = undefined;
+			observeResponse = observeRequest(config.model, llmContext, options, startedAt);
+		};
+		onRequestPrepared = (model, context, preparedOptions) => {
+			if (!observeFallback) return;
+			observeFallback = undefined;
+			observeResponse = observeRequest(model, context, preparedOptions, Date.now());
+		};
+	}
+	const response = await streamFunction(config.model, llmContext, options, onRequestPrepared);
 	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	const result = async () => {
+		observeFallback?.();
+		const message = Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+		observeResponse?.(message);
+		return message;
+	};
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;
 
 	for await (const event of response) {
+		// A custom stream may not report preparation. Observe before adding its reply to context.
+		observeFallback?.();
 		switch (event.type) {
 			case "start":
 				partialMessage = event.partial;
@@ -658,7 +695,7 @@ async function interruptToolBatch(
 	nextIndex: number,
 	queue: InterruptingSteerQueue,
 	emit: AgentEventSink,
-): Promise<{ messages: ToolResultMessage[]; interrupted: InterruptingSteerQueue }> {
+): Promise<ToolResultMessage[]> {
 	const dropped = toolCalls.slice(nextIndex);
 	for (const toolCall of dropped) {
 		await emit({
@@ -678,14 +715,7 @@ async function interruptToolBatch(
 		await emitToolResultMessage(toolResultMessage, emit);
 		messages.push(toolResultMessage);
 	}
-	return {
-		messages,
-		interrupted: {
-			messages: queue.messages,
-			interrupt: true,
-			interruptedToolCallId: queue.interruptedToolCallId,
-		},
-	};
+	return messages;
 }
 
 /** Text of the steering messages, for the tool results that report the interruption. */
@@ -722,10 +752,8 @@ function interruptingSteerQueue(result: SteeringPollResult | undefined): Interru
 type ExecutedToolCallBatch = {
 	messages: ToolResultMessage[];
 	terminate: boolean;
-	/** Interrupting steering found between calls; the loop delivers it instead of polling again. */
-	interrupted?: InterruptingSteerQueue;
-	/** Plain steering drained at a call boundary, which the loop would otherwise lose. */
-	steeringConsumed?: SteeringPollResult;
+	/** Steering drained at call boundaries, ready to follow the batch's tool results. */
+	steeringConsumed?: AgentMessage[];
 };
 
 async function executeToolCallsSequential(
@@ -738,8 +766,7 @@ async function executeToolCallsSequential(
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
-	let interrupted: InterruptingSteerQueue | undefined;
-	let consumed: SteeringPollResult | undefined;
+	const consumed: AgentMessage[] = [];
 
 	for (const [index, toolCall] of toolCalls.entries()) {
 		await emit({
@@ -757,12 +784,14 @@ async function executeToolCallsSequential(
 			const queue = interruptingSteerQueue(polled);
 			if (queue) {
 				const skipped = await interruptToolBatch(toolCalls, index, queue, emit);
-				messages.push(...skipped.messages);
-				return { messages, terminate: true, interrupted: skipped.interrupted };
+				messages.push(...skipped);
+				consumed.push(...queue.messages);
+				return { messages, terminate: true, steeringConsumed: consumed };
 			}
 			// The poll consumed what it returned. Hand non-interrupting messages to the loop so they
-			// are delivered at the next turn boundary instead of being dropped.
-			if (polled && (!Array.isArray(polled) ? polled.messages : polled).length > 0) consumed = polled;
+			// are delivered at the next turn boundary instead of being dropped. A batch has several
+			// call boundaries, so append here: assigning would keep only the last gap's messages.
+			if (polled) consumed.push(...(!Array.isArray(polled) ? polled.messages : polled));
 		}
 
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
@@ -799,8 +828,7 @@ async function executeToolCallsSequential(
 	return {
 		messages,
 		terminate: shouldTerminateToolBatch(finalizedCalls),
-		...(interrupted === undefined ? {} : { interrupted }),
-		...(consumed === undefined ? {} : { steeringConsumed: consumed }),
+		...(consumed.length === 0 ? {} : { steeringConsumed: consumed }),
 	};
 }
 

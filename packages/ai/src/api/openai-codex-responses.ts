@@ -41,6 +41,16 @@ import {
 } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
+import {
+	backOffHttpResponsesContinuation,
+	clearHttpResponsesContinuation,
+	httpResponsesAssistantItems,
+	httpResponsesContinuationDelta,
+	isPreviousResponseNotFoundError as isHttpPreviousResponseNotFoundError,
+	prepareHttpResponsesContinuation,
+	setHttpResponsesContinuation,
+	withoutPreviousResponseId,
+} from "./http-responses-continuation.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
@@ -375,6 +385,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			stopReason: "pending",
 			timestamp: Date.now(),
 		};
+		let retryAfterMs: number | undefined;
 
 		try {
 			const apiKey = options?.apiKey;
@@ -439,6 +450,35 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 				requestIdentity,
 			);
 			const websocketOwnerKey = getWebSocketOwnerKey(websocketUrl, websocketHeaders);
+			const fullBody = withoutPreviousResponseId(body as unknown as Record<string, unknown>) as RequestBody;
+			// Codex request metadata carries per-turn ids and timestamps. The WebSocket
+			// continuation already excludes it from comparison; do the same for HTTP so a
+			// later turn in the same window can continue the stored response. Full replays
+			// still send `fullBody`, which keeps the real metadata.
+			const { client_metadata: _continuationMetadata, ...continuationBodyRest } = fullBody;
+			const continuationBody = continuationBodyRest as unknown as Record<string, unknown>;
+			// WebSocket has its own connection-scoped continuation. The HTTP helper applies
+			// only on the SSE transport, where every turn is otherwise a full replay.
+			const continuationScope =
+				transport === "sse"
+					? prepareHttpResponsesContinuation({
+							api: model.api,
+							url: codexUrl,
+							model: body.model,
+							headers: sseHeaders,
+							sessionId: cacheSessionId,
+							metadata: options?.metadata,
+							windowId: requestIdentity?.windowId,
+						})
+					: undefined;
+			const sseDelta = httpResponsesContinuationDelta(continuationScope, continuationBody);
+			if (sseDelta) {
+				body = {
+					...body,
+					previous_response_id: sseDelta.previousResponseId,
+					input: sseDelta.input as RequestBody["input"],
+				};
+			}
 			const bodyJson = JSON.stringify(body);
 			const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
@@ -527,18 +567,26 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			// Compress the request body once for the SSE path. The Codex backend
 			// decodes Content-Encoding: zstd; the WebSocket transport above sends the
 			// uncompressed JSON frame, matching the official Codex client.
+			let sseBody: Uint8Array<ArrayBuffer> | string = bodyJson;
 			const compressedBody = compressRequestBodyZstd(bodyJson);
 			if (compressedBody) {
 				sseHeaders.set("content-encoding", "zstd");
+				sseBody = compressedBody;
 			}
-			const sseBody: Uint8Array<ArrayBuffer> | string = compressedBody ?? bodyJson;
+			let retriedMissingContinuation = false;
+			// The full replay must run even when no retries are configured. Reserve one
+			// extra attempt for it only when the fallback happens at the last budgeted
+			// attempt; never refund the budget the way `attempt--` did.
+			let allowFallbackAttempt = false;
 
 			// Fetch with retry logic for rate limits and transient errors
 			let response: Response | undefined;
 			let lastError: Error | undefined;
 			const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
 
-			for (let attempt = 0; attempt <= maxRetries; attempt++) {
+			for (let attempt = 0; attempt <= maxRetries || allowFallbackAttempt; attempt++) {
+				retryAfterMs = undefined;
+				if (attempt > maxRetries) allowFallbackAttempt = false;
 				if (options?.signal?.aborted) {
 					throw new Error("Request was aborted");
 				}
@@ -576,12 +624,32 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					}
 
 					const errorText = await response.text();
+					// If a delta continuation was rejected, clear it and replay the full input once.
+					if (
+						sseDelta &&
+						!retriedMissingContinuation &&
+						isHttpPreviousResponseNotFoundError({ status: response.status, body: errorText })
+					) {
+						retriedMissingContinuation = true;
+						backOffHttpResponsesContinuation(continuationScope, sseDelta.previousResponseId);
+						const fullJson = JSON.stringify(fullBody);
+						const fullCompressed = compressRequestBodyZstd(fullJson);
+						if (fullCompressed) {
+							sseHeaders.set("content-encoding", "zstd");
+							sseBody = fullCompressed;
+						} else {
+							sseHeaders.delete("content-encoding");
+							sseBody = fullJson;
+						}
+						if (attempt >= maxRetries) allowFallbackAttempt = true;
+						continue;
+					}
+					retryAfterMs = getRetryAfterDelayMs(response.headers);
 					if (attempt < maxRetries && isRetryableError(response.status, errorText)) {
-						const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
 						const delayMs =
-							retryAfterDelayMs === undefined
+							retryAfterMs === undefined
 								? BASE_DELAY_MS * 2 ** attempt
-								: validateRetryDelayMs(retryAfterDelayMs, options);
+								: validateRetryDelayMs(retryAfterMs, options);
 
 						await sleep(delayMs, options?.signal ?? NEVER_ABORTED);
 						continue;
@@ -634,6 +702,33 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 
 			assertSuccessfulOutput(output);
+			if (continuationScope && output.responseId) {
+				setHttpResponsesContinuation(
+					continuationScope,
+					output.responseId,
+					continuationBody,
+					httpResponsesAssistantItems(
+						model,
+						{ ...normalizedContext, messages: [...normalizedContext.messages, output] },
+						normalizedContext,
+						CODEX_TOOL_CALL_PROVIDERS,
+						{
+							includeSystemPrompt: false,
+							supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
+							supportsAdditionalTools: model.compat?.supportsAdditionalTools ?? false,
+							supportsToolSearch: model.compat?.supportsToolSearch ?? false,
+							grammarToolInputProperties,
+							toolOptions: {
+								strict: null,
+								supportsStrictMode: model.compat?.supportsStrictMode ?? true,
+								supportsOpenAIGrammarTools: model.compat?.supportsOpenAIGrammarTools ?? false,
+							},
+						},
+					),
+				);
+			} else {
+				clearHttpResponsesContinuation(continuationScope);
+			}
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
@@ -644,6 +739,9 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
+			if (output.stopReason === "error" && retryAfterMs !== undefined) {
+				output.retryAfterMs = retryAfterMs;
+			}
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();
 		}

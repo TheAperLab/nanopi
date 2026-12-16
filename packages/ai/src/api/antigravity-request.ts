@@ -23,7 +23,11 @@ export const ENVELOPE_ENDPOINTS = [
 	"https://cloudcode-pa.googleapis.com",
 ];
 // Cloud Code rejects newer models from clients below 2.23.0, so this is a floor, not a cap.
-export const ANTIGRAVITY_VERSION = "2.23.1";
+// 2.39.0 is the newest client version in the current Antigravity CLI's embedded
+// version registry (1.5.27, 2026-12-09), the binary pi-antigravity-bridge wraps.
+// The backend only checks the floor, but a stale version string is another difference
+// from the native client for no benefit. Bump it when the CLI does.
+export const ANTIGRAVITY_VERSION = "2.39.0";
 export const ANTIGRAVITY_CLIENT_NAME = "antigravity";
 export const USER_AGENT = `${ANTIGRAVITY_CLIENT_NAME}/hub/${ANTIGRAVITY_VERSION} darwin/arm64`;
 export const ANTIGRAVITY_API_CLIENT = `google-cloud-sdk vscode_cloudshelleditor/0.1 ${ANTIGRAVITY_CLIENT_NAME}/${ANTIGRAVITY_VERSION}`;
@@ -81,6 +85,9 @@ export function buildEnvelope(
  * Headers the native client puts on every Cloud Code call. The Google SDK client
  * built underneath always identifies itself as `nanopi (...)`, so the Antigravity
  * identity has to be layered on top of it.
+ *
+ * The OAuth project lookup is a direct Cloud Code call outside the SDK, so it
+ * uses the same list. Do not let the login and inference paths drift.
  */
 export function clientHeaders(): Record<string, string> {
 	return {

@@ -18,9 +18,6 @@
 			"@nanopi/pi-ai/dist/*": [
 				"./packages/ai/src/*"
 			],
-			"@nanopi/pi-ai/qoder": [
-				"./packages/ai/src/qoder/index.ts"
-			],
 			"@nanopi/pi-agent-core": [
 				"./packages/agent/src/index.ts"
 			],
@@ -92,12 +89,30 @@
 		"scripts/model-catalog-protocol.test.ts",
 		"packages/*/src/**/*",
 		"packages/*/test/**/*",
+		"plugins/*/src/**/*",
+		"plugins/*/test/**/*",
 		"packages/coding-agent/examples/**/*",
 		"packages/agent/examples/**/*"
 	],
 	"exclude": [
 		"**/dist/**",
 		"packages/webui",
-		"packages/coding-agent/src/extras/**/__tests__/**"
+		"packages/coding-agent/src/modules/ask-lite/**/__tests__/**",
+		"packages/coding-agent/src/modules/mcp-lite/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-btw/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-fake-codex/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-fake-opencode/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-git-tools/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-image/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-lsp-mini/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-memory/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-rewind/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-simplify/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-smart-flow/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-subagent-mini/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-ui/**/__tests__/**",
+		"packages/coding-agent/src/modules/todo-lite/**/__tests__/**",
+		"packages/coding-agent/src/modules/tool-result-store/**/__tests__/**",
+		"packages/coding-agent/src/modules/websearch/**/__tests__/**"
 	]
 }

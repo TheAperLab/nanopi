@@ -1,5 +1,7 @@
+import { getEventListeners } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "../src/providers/faux.ts";
+import type { AssistantMessage } from "../src/types.ts";
 import {
 	isRetryableAssistantError,
 	isTerminalFinishReason,
@@ -59,6 +61,24 @@ describe("provider retry classification", () => {
 		}
 	});
 
+	it("matches node-fetch and stream transport wording that names no cause", () => {
+		// `request to ... failed, reason:` is node-fetch's generic wording; the Vertex
+		// ADC token fetch surfaces it with an empty reason, so nothing else in the
+		// message says the failure was transient.
+		for (const errorMessage of [
+			"request to https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/endpoints/e:generateContent failed, reason: ",
+			"upstream_request_failed",
+			"upstream request failed",
+			"upstream_stream_read_error",
+			"stream was interrupted",
+			"http/2 stream failed",
+			"HTTP2 stream failed",
+			"upstream_error: upstream SSE stream failed",
+		]) {
+			expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
+		}
+	});
+
 	it("matches upstream request buffer exhaustion wording", () => {
 		expect(
 			isRetryableAssistantError(
@@ -87,6 +107,53 @@ describe("provider retry classification", () => {
 	])("matches service unavailable wording: %s", (errorMessage) => {
 		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
 	});
+
+	it("matches Bedrock throttling wording", () => {
+		// ThrottlingException surfaces as "Throttling error: ..." from formatBedrockError.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: "Throttling error: Too many tokens" }),
+			),
+		).toBe(true);
+	});
+
+	it("retries a Google MALFORMED_RESPONSE stop and keeps other Google stops terminal", () => {
+		// Native google-generative-ai and google-vertex report a malformed response this way.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Provider stopped with: MALFORMED_RESPONSE",
+				}),
+			),
+		).toBe(true);
+		for (const errorMessage of ["Provider stopped with: MALFORMED_FUNCTION_CALL", "Provider stopped with: SAFETY"]) {
+			expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
+		}
+	});
+
+	it("matches gateway wording for a closed connection", () => {
+		const errorMessage = '{"type":"error","error":{"type":"api_error","message":"Connection closed."}}';
+		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
+	});
+
+	it.each([
+		"read ECONNRESET",
+		"connect ETIMEDOUT 140.82.113.3:443",
+		"write EPIPE",
+		"connect ECONNREFUSED 127.0.0.1:443",
+		"ECONNABORTED",
+		"Connection reset by peer",
+	])("matches Node socket error codes: %s", (errorMessage) => {
+		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
+	});
+
+	it.each(["Invalid value EXECONNRESET", "Unknown field ETIMEDOUTX", "Invalid key ERR_EPIPE_ID"])(
+		"does not match socket error codes inside longer identifiers: %s",
+		(errorMessage) => {
+			expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
+		},
+	);
 
 	it.each(["The pending stream has been canceled", "The pending stream has been canceled (caused by: socket closed)"])(
 		"matches HTTP/2 pending stream cancellation: %s",
@@ -276,11 +343,59 @@ describe("retryDelayMs", () => {
 		expect(retryDelayMs({ baseDelayMs: 2000, maxAgentDelayMs: 5000 }, 5)).toBe(5000);
 		expect(retryDelayMs({ baseDelayMs: 2000, maxAgentDelayMs: 0 }, 5)).toBe(0);
 	});
+
+	it("floors backoff with the server retry hint", () => {
+		// Issue #1080: a 429 asking to wait 30s must not be retried after the 15s backoff.
+		const policy = { baseDelayMs: 15000, maxAgentDelayMs: 60000 };
+		expect(retryDelayMs(policy, 1, 30000)).toBe(30000);
+		expect(retryDelayMs(policy, 2, 30000)).toBe(30000);
+		expect(retryDelayMs(policy, 3, 30000)).toBe(60000);
+		// A shorter hint never shortens the backoff.
+		expect(retryDelayMs(policy, 1, 1000)).toBe(15000);
+		// The cap still wins over an oversized hint.
+		expect(retryDelayMs(policy, 1, 120000)).toBe(60000);
+	});
+
+	it("ignores invalid server retry hints", () => {
+		const policy = { baseDelayMs: 15000, maxAgentDelayMs: 60000 };
+		for (const hint of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+			expect(retryDelayMs(policy, 1, hint)).toBe(15000);
+		}
+	});
 });
 
 describe("retryAssistantCall", () => {
 	const disabled: RetryPolicy = { enabled: false, maxRetries: 3, baseDelayMs: 0 };
 	const enabled: RetryPolicy = { enabled: true, maxRetries: 3, baseDelayMs: 0 };
+
+	it("waits for the server hint on a failed turn", async () => {
+		// Issue #1080: retryAssistantCall must read the structured field on the response,
+		// not just the exponential policy, or a 30s rate limit is retried after 15s.
+		const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void) => {
+			callback();
+			return 0 as unknown as ReturnType<typeof setTimeout>;
+		}) as typeof setTimeout);
+		const scheduled: number[] = [];
+		const failed: AssistantMessage = {
+			...fauxAssistantMessage("", { stopReason: "error", errorMessage: "rate limit" }),
+			retryAfterMs: 30000,
+		};
+		const produce = vi
+			.fn<() => Promise<typeof failed>>()
+			.mockResolvedValueOnce(failed)
+			.mockResolvedValueOnce(fauxAssistantMessage("ok"));
+
+		const res = await retryAssistantCall(produce, { enabled: true, maxRetries: 1, baseDelayMs: 15000 }, undefined, {
+			onRetryScheduled: (_attempt, _max, delayMs) => {
+				scheduled.push(delayMs);
+			},
+		});
+
+		expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 30000);
+		setTimeoutSpy.mockRestore();
+		expect(scheduled).toEqual([30000]);
+		expect(res.content).toEqual([{ type: "text", text: "ok" }]);
+	});
 
 	it("returns a successful response immediately without retrying", async () => {
 		const produce = vi.fn(async () => fauxAssistantMessage("ok"));
@@ -339,19 +454,22 @@ describe("retryAssistantCall", () => {
 		expect(onRetryScheduled.mock.calls.map((call) => call[2])).toEqual([10, 15, 15, 15]);
 	});
 
-	it("stops retrying once a call succeeds", async () => {
+	// #10506: a completed backoff must release its abort listener, not keep it on the caller's signal.
+	it("stops retrying once a call succeeds and removes backoff abort listeners", async () => {
+		const controller = new AbortController();
 		let n = 0;
 		const produce = vi.fn(async () => {
 			n++;
-			return n < 3
+			return n < 4
 				? fauxAssistantMessage("", { stopReason: "error", errorMessage: "terminated" })
 				: fauxAssistantMessage("recovered");
 		});
 		const onRetryFinished = vi.fn();
-		const res = await retryAssistantCall(produce, enabled, undefined, { onRetryFinished });
+		const res = await retryAssistantCall(produce, enabled, controller.signal, { onRetryFinished });
 		expect(res.content).toEqual([{ type: "text", text: "recovered" }]);
-		expect(produce).toHaveBeenCalledTimes(3);
-		expect(onRetryFinished).toHaveBeenCalledWith(true, 2);
+		expect(produce).toHaveBeenCalledTimes(4);
+		expect(onRetryFinished).toHaveBeenCalledWith(true, 3);
+		expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
 	});
 
 	it("reports an aborted retried call as unsuccessful", async () => {

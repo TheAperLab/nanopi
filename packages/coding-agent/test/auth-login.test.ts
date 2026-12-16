@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import {
 	createProvider,
 	fauxProvider,
@@ -65,7 +66,7 @@ function subscriptionProvider(options: { prompts: string[] }) {
 	});
 }
 
-async function createRuntime(credentials: AuthStorage): Promise<ModelRuntime> {
+async function createRuntime(credentials: AuthStorage, prompts: string[] = []): Promise<ModelRuntime> {
 	const runtime = await ModelRuntime.create({
 		credentials,
 		modelsPath: null,
@@ -73,7 +74,7 @@ async function createRuntime(credentials: AuthStorage): Promise<ModelRuntime> {
 		allowModelNetwork: false,
 		refreshOnCreate: false,
 	});
-	runtime.registerNativeProvider(subscriptionProvider({ prompts: [] }));
+	runtime.registerNativeProvider(subscriptionProvider({ prompts }));
 	return runtime;
 }
 
@@ -93,6 +94,15 @@ describe("auth login command", () => {
 		);
 	});
 
+	test("routes --cloud to login only", () => {
+		expect(parseAuthCommand(["auth", "login", "--provider", "openai", "--cloud"])).toMatchObject({
+			kind: "login",
+			args: ["--provider", "openai"],
+			cloud: true,
+		});
+		expect(() => parseAuthCommand(["auth", "check", "--provider", "openai", "--cloud"])).toThrow(AuthCommandError);
+	});
+
 	test("signs in and stores the credential for later sessions", async () => {
 		const credentials = AuthStorage.inMemory();
 		const runtime = await createRuntime(credentials);
@@ -106,6 +116,45 @@ describe("auth login command", () => {
 
 		expect(result).toEqual({ provider: PROVIDER, name: "Faux Subscription" });
 		await expect(credentials.read(PROVIDER)).resolves.toMatchObject({ type: "oauth", access: "access-token" });
+	});
+
+	test.each([
+		["1", "browser"],
+		["2", "code"],
+	])("passes terminal choice %s to the provider as %s", async (input, option) => {
+		const prompts: string[] = [];
+		const runtime = await createRuntime(AuthStorage.inMemory(), prompts);
+		const stdin = new PassThrough();
+		const mock = vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin);
+		try {
+			const result = runAuthLogin(parseArgs(["--provider", PROVIDER]), runtime, {
+				signal: new AbortController().signal,
+				openBrowser: false,
+			});
+			stdin.end(`${input}\n`);
+			await result;
+			expect(prompts).toEqual([option]);
+		} finally {
+			mock.mockRestore();
+		}
+	});
+
+	test("cancels instead of delivering an empty answer when stdin closes", async () => {
+		const prompts: string[] = [];
+		const runtime = await createRuntime(AuthStorage.inMemory(), prompts);
+		const stdin = new PassThrough();
+		const mock = vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as unknown as typeof process.stdin);
+		try {
+			const result = runAuthLogin(parseArgs(["--provider", PROVIDER]), runtime, {
+				signal: new AbortController().signal,
+				openBrowser: false,
+			});
+			stdin.end();
+			await expect(result).rejects.toThrow("Login cancelled");
+			expect(prompts).toEqual([]);
+		} finally {
+			mock.mockRestore();
+		}
 	});
 
 	test("prints the provider notice before the flow asks anything", async () => {

@@ -92,6 +92,25 @@ describe("status indicators", () => {
 		}
 	});
 
+	it("draws a module-registered status row flush left, like a tool row", () => {
+		initTheme();
+		const tui = { requestRender: vi.fn(), terminal: { rows: 10 } } as unknown as TUI;
+		const editor = new CustomEditor(tui, getEditorTheme(), KeybindingsManager.create(), {
+			embedWorkingStatus: true,
+			style: "composer",
+		});
+		const indicator = new WorkingStatusIndicator(tui, "Working");
+		indicator.setRowRenderer(() => ({ text: "• Running bash ls" }));
+		editor.setWorkingStatusIndicator(indicator);
+
+		try {
+			const topBorder = stripAnsi(editor.render(40)[0]!);
+			expect(topBorder.startsWith("• Running")).toBe(true);
+		} finally {
+			indicator.dispose();
+		}
+	});
+
 	it("repaints while a module-registered row is installed", () => {
 		initTheme();
 		vi.useFakeTimers();
@@ -184,6 +203,33 @@ describe("status indicators", () => {
 			expect(stripAnsi(editor.render(120)[0]!)).toBe("─".repeat(120));
 		} finally {
 			for (const indicator of indicators) indicator.dispose();
+		}
+	});
+
+	it("lets a module shimmer the retry row through the status-row renderer", () => {
+		initTheme();
+		vi.useFakeTimers();
+		const requestRender = vi.fn();
+		const tui = { requestRender } as unknown as TUI;
+		const indicator = new RetryStatusIndicator(tui, 1, 3, 3000);
+		const frames: { kind: string; dtMs: number; message: string }[] = [];
+		indicator.setRowRenderer((state) => {
+			frames.push({ kind: state.kind, dtMs: state.dtMs, message: state.message });
+			return { text: theme.fg("warning", state.message) };
+		});
+
+		try {
+			const first = indicator.render(80)[1]!;
+			expect(frames[0]).toMatchObject({ kind: "retry", dtMs: 0 });
+			expect(stripAnsi(first)).toContain("Retrying (1/3) in 3s");
+			expect(first).toContain(theme.getFgAnsi("warning"));
+
+			vi.advanceTimersByTime(1000);
+			indicator.render(80);
+			expect(frames[1]!.dtMs).toBeGreaterThan(0);
+			expect(frames[1]!.message).toContain("in 2s");
+		} finally {
+			indicator.dispose();
 		}
 	});
 

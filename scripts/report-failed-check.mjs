@@ -43,9 +43,32 @@ function writeBody(body) {
 }
 
 const repo = process.env.CNB_REPO_NAMESPACE ?? process.env.CNB_REPO_SLUG ?? "";
-const sn = process.env.CNB_PIPELINE_ID ?? process.env.CNB_BUILD_ID ?? "";
 
+// 读构建日志用的都是「构建号」（cnb-68q-1k7c6nhcs），而 endStages 里能拿到的是
+// 「流水线号」（cnb-68q-1k7c6nhcs-001）：CNB_BUILD_ID 在这里没有值，CNB_PIPELINE_ID
+// 多一个 -001 后缀。`cnb build get-build-logs --sn` 与 `cnb pulls get-ci-logs --sn` 都
+// 只认构建号，传流水线号返回空列表（#735）。
+//
+// 序号是纯数字，构建号的末段是字母数字混合，所以「末段全数字」正好判出这条后缀。
+function buildSequenceNumber() {
+	const pipelineId = process.env.CNB_PIPELINE_ID ?? "";
+	return process.env.CNB_BUILD_ID || pipelineId.replace(/-\d+$/, "");
+}
+
+const sn = buildSequenceNumber();
+
+// 「这次该不该报」只认 CNB_PIPELINE_STATUS。endStages 跑的时候这条构建自己还没结束，
+// `cnb build get-build-logs` 读到的整体状态仍是 pending——按「不是 success 就报」去判，
+// 每一条绿构建都会被报成失败（#737：#736 与 #735 的两次构建都是 success，钩子各开了
+// 一条 Issue）。平台文档里 CNB_PIPELINE_STATUS 正是为 endStages 准备的，值为
+// success / error / cancel。
+//
+// 变量缺席（在流水线外手工跑）才退回 API，而且只认终态 error：pending 不是结论，
+// 拿它当失败就是 #737。
 function buildStatus() {
+	const fromPlatform = process.env.CNB_PIPELINE_STATUS ?? "";
+	if (fromPlatform) return fromPlatform;
+	console.log("CNB_PIPELINE_STATUS is not set; falling back to the build history");
 	if (!sn) return "";
 	try {
 		const rows = api("build", "get-build-logs", ["--repo", repo, "--sn", sn]).data ?? [];
@@ -57,9 +80,15 @@ function buildStatus() {
 	}
 }
 
+// 只认「这次失败属于哪条分支」的明确信号：push 的目标分支、pull_request.target
+// 的源分支。绝不回退到 CNB_BRANCH——那是构建 checkout 的目标分支（通常 main），
+// 不是出错的源分支。PR 源分支事件（pull_request / pull_request.comment@npc）里
+// CNB_BRANCH 就是 main，回退到它会把 PR 的红写成「CI 红：main」（#1071）。
+// PR 的红由 pull_request.target 上的 ci-failure-notify @ 作者开工作模式兜底（#1065），
+// 这里不再为它重复开 Issue。
 function sourceBranch() {
 	const fromEvent = { push: process.env.CNB_TARGET_REF, "pull_request.target": process.env.CNB_PULL_REQUEST_BRANCH };
-	return (fromEvent[process.env.CNB_EVENT] ?? process.env.CNB_BRANCH ?? "").replace(/^refs\/heads\//, "");
+	return (fromEvent[process.env.CNB_EVENT] ?? "").replace(/^refs\/heads\//, "");
 }
 
 function logTail() {
@@ -82,6 +111,11 @@ if (!status) {
 }
 if (status === "success") {
 	console.log(`build ${sn} succeeded; nothing to report`);
+	process.exit(0);
+}
+// cancel 与 pending 都不是「红了」：取消的构建没人要修，还没结束的构建还没有结论。
+if (status !== "error") {
+	console.log(`build ${sn} is ${status}; not a failure, nothing to report`);
 	process.exit(0);
 }
 

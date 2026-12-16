@@ -5,6 +5,9 @@ import { spawn } from "child_process";
 import { minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
+import { getAgentDir } from "../../config.ts";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
+import { storeToolResult } from "../../utils/tool-result-store.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
 import { relativeToRoot, walkFiles } from "./fallback-walker.ts";
@@ -12,9 +15,10 @@ import { resolveToCwd } from "./path-utils.ts";
 import { grepRenderers } from "./renderers/grep.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
-	DEFAULT_MAX_BYTES,
 	formatSize,
 	GREP_MAX_LINE_LENGTH,
+	resolveTruncationLimits,
+	type TruncationLimits,
 	type TruncationResult,
 	truncateHead,
 	truncateLine,
@@ -80,6 +84,8 @@ export interface GrepTrimmedFile {
 
 export interface GrepToolDetails {
 	truncation?: TruncationResult;
+	/** Ref for the full text when truncation dropped part of the output. */
+	toolResultRef?: string;
 	matchLimitReached?: number;
 	linesTruncated?: boolean;
 	/** True when ripgrep was stopped before it finished, so files were never searched. */
@@ -88,6 +94,12 @@ export interface GrepToolDetails {
 	trimmedFiles?: GrepTrimmedFile[];
 	/** True when ripgrep was missing, so the in-process walker ran instead. */
 	fallback?: boolean;
+	/**
+	 * Matches whose line holds a NUL byte, which makes the file binary data rather than text. The
+	 * content is still reported, but a minified bundle or a `git show` dump reads like source, so
+	 * the notice says what it is instead of letting the model quote it as code.
+	 */
+	binaryMatches?: number;
 }
 
 /**
@@ -163,6 +175,8 @@ function ripgrepArgs(
 export interface GrepToolOptions {
 	/** Custom operations for grep. Default: local filesystem plus ripgrep */
 	operations?: GrepOperations;
+	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 }
 
 export function createGrepToolDefinition(
@@ -170,10 +184,11 @@ export function createGrepToolDefinition(
 	options?: GrepToolOptions,
 ): ToolDefinition<typeof grepSchema, GrepToolDetails | undefined> {
 	const customOps = options?.operations;
+	const limits = resolveTruncationLimits(options?.limits);
 	return {
 		name: "grep",
 		label: "grep",
-		description: `Search file contents; respects .gitignore. Truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB; long lines to ${GREP_MAX_LINE_LENGTH} chars.`,
+		description: `Search file contents; respects .gitignore. Truncated to ${DEFAULT_LIMIT} matches or ${limits.maxBytes / 1024}KB; long lines to ${GREP_MAX_LINE_LENGTH} chars.`,
 		promptSnippet: grepToolSystemPromptContribution.snippet,
 		parameters: grepSchema,
 		async execute(
@@ -205,22 +220,34 @@ export function createGrepToolDefinition(
 					return;
 				}
 				let settled = false;
+				// Set once the ripgrep child exists; an abort before that has no process to kill.
+				let stopChild: (() => void) | undefined;
+				const onAbort = () => {
+					stopChild?.();
+					settle(() => reject(new Error("Operation aborted")));
+				};
 				const settle = (fn: () => void) => {
 					if (!settled) {
 						settled = true;
+						signal?.removeEventListener("abort", onAbort);
 						fn();
 					}
 				};
+				// Registered before the first await: aborting during tool lookup or a stat must not
+				// leave the search running until ripgrep happens to exit.
+				signal?.addEventListener("abort", onAbort, { once: true });
 
 				(async () => {
 					try {
 						const rgPath = await ensureTool("rg");
+						if (settled) return;
 
 						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
 						const ops = customOps ?? defaultGrepOperations;
 						let isDirectory: boolean;
 						try {
 							isDirectory = await ops.isDirectory(searchPath);
+							if (settled) return;
 						} catch {
 							settle(() => reject(new Error(`Path not found: ${searchPath}`)));
 							return;
@@ -281,6 +308,9 @@ export function createGrepToolDefinition(
 										// --glob is rooted at the child's cwd (#634), so the search path has to
 										// be inside it or the glob means something else entirely.
 										cwd: isDirectory ? searchPath : undefined,
+										// ripgrep is a child process: no editor channel URL, no parent session
+										// metadata (see `withoutSessionEnv`).
+										env: withoutSessionEnv(),
 										stdio: ["ignore", "pipe", "pipe"],
 									},
 								)
@@ -296,7 +326,8 @@ export function createGrepToolDefinition(
 						let trailingContextEnd = 0;
 						let trailingFile: string | undefined;
 						let linesTruncated = false;
-						let aborted = false;
+						/** Match rows printed for content with a NUL byte in it, i.e. not text. */
+						let binaryRows = 0;
 						let killedDueToLimit = false;
 						let stoppedEarly = false;
 						// No ripgrep means the in-process walker runs instead, and that is the only
@@ -344,19 +375,14 @@ export function createGrepToolDefinition(
 
 						const cleanup = () => {
 							rl?.close();
-							signal?.removeEventListener("abort", onAbort);
 						};
-						const stopChild = (dueToLimit = false) => {
+						const killChild = (dueToLimit = false) => {
 							if (child && !child.killed) {
 								killedDueToLimit = dueToLimit;
 								child.kill();
 							}
 						};
-						const onAbort = () => {
-							aborted = true;
-							stopChild();
-						};
-						signal?.addEventListener("abort", onAbort, { once: true });
+						stopChild = killChild;
 
 						const formatBlock = async (filePath: string, lineNumber: number): Promise<string[]> => {
 							const relativePath = formatPath(filePath);
@@ -415,6 +441,10 @@ export function createGrepToolDefinition(
 							const block: string[] = [];
 							for (const row of rows) {
 								const text = formatRowText(row.lineText);
+								// ripgrep escapes a NUL byte as the six characters backslash-x-zero-zero. The
+								// line reader decodes that escape while reading, so the NUL itself is what the
+								// row holds: a match inside a bundle or a dump reads as source without this.
+								if (row.isMatch && text.includes("\u0000")) binaryRows++;
 								block.push(
 									`${relativePath}${row.isMatch ? ":" : "-"}${row.lineNumber}${row.isMatch ? ":" : "-"} ${text}`,
 								);
@@ -526,10 +556,6 @@ export function createGrepToolDefinition(
 
 						/** Formats the collected matches and resolves. The search is over by now. */
 						const finish = async (errorText?: string): Promise<void> => {
-							if (aborted) {
-								settle(() => reject(new Error("Operation aborted")));
-								return;
-							}
 							if (errorText !== undefined) {
 								settle(() => reject(new Error(errorText)));
 								return;
@@ -569,13 +595,17 @@ export function createGrepToolDefinition(
 							// can be async. ripgrep already printed its own lines as the stream arrived,
 							// so only the walker's matches are left to format here.
 							if (rgPath === undefined) {
-								for (const match of matches) await formatBlock(match.filePath, match.lineNumber);
+								for (const match of matches) {
+									if (settled) return;
+									await formatBlock(match.filePath, match.lineNumber);
+								}
 							}
 
 							const rawOutput = printedLines.length > 0 ? printedLines.join("\n") : outputLines.join("\n");
 							// Apply byte truncation. There is no line limit here because the match limit already capped rows.
 							const truncation = truncateHead(rawOutput, {
 								maxLines: Number.MAX_SAFE_INTEGER,
+								maxBytes: limits.maxBytes,
 							});
 							let output = truncation.content;
 							// What actually made it into the output, for the notices that report drops.
@@ -609,7 +639,7 @@ export function createGrepToolDefinition(
 								// still visible is counted on the surviving rows, not derived from
 								// line totals, because context lines inflate those.
 								notices.push(
-									`${formatSize(DEFAULT_MAX_BYTES)} limit reached; ${matchCount - matchesKept} of ${matchCount} matches dropped. Narrow with path= or glob=`,
+									`${formatSize(limits.maxBytes)} limit reached; ${matchCount - matchesKept} of ${matchCount} matches dropped. Narrow with path= or glob=`,
 								);
 								details.truncation = truncation;
 							}
@@ -655,11 +685,24 @@ export function createGrepToolDefinition(
 								);
 								details.trimmedFiles = trimmedFiles;
 							}
+							if (binaryRows > 0) {
+								notices.push(
+									`${binaryRows} match${binaryRows === 1 ? " is" : "es are"} inside binary content (NUL bytes), not source text. Use read to inspect the file`,
+								);
+								details.binaryMatches = binaryRows;
+							}
 							if (linesTruncated) {
 								notices.push(
 									`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`,
 								);
 								details.linesTruncated = true;
+							}
+							if (truncation.truncated) {
+								const stored = await storeToolResult(getAgentDir(), rawOutput, "grep");
+								details.toolResultRef = stored.ref;
+								notices.push(
+									`Full matches saved to ${stored.path} (ref ${stored.ref}). Use recall_tool_result to read it`,
+								);
 							}
 							if (notices.length > 0) output += `\n\n[${notices.join(". ")}]`;
 							settle(() =>
@@ -739,8 +782,12 @@ export function createGrepToolDefinition(
 									trailingContextEnd = lineNumber + contextValue;
 								});
 								if (!accepted) {
-									// The limit cut this match: its leading context was already collected, and
-									// printing both stops the run without losing what led up to it.
+									// The limit was just filled here: its leading context was already
+									// collected, so print both. The child is left running on purpose --
+									// nothing yet proves more results were cut off, and the event that does
+									// is still in the pipe. Killing at this point raced that event away, so
+									// "Search stopped early" showed up only when the scheduler delivered it
+									// first (#747).
 									blockRows.push({
 										filePath,
 										lineNumber,
@@ -748,7 +795,6 @@ export function createGrepToolDefinition(
 										isMatch: true,
 									});
 									flushBlock();
-									stopChild(true);
 									return;
 								}
 								if (pendingMatch !== undefined) {
@@ -770,9 +816,8 @@ export function createGrepToolDefinition(
 								pendingMatch = { filePath, lineNumber, lineText };
 								return;
 							}
-							// Only the last allowed match keeps its trailing context; a match inside that
-							// window is shown as a context line, and one outside proves the limit cut
-							// results off, so the walk stops instead of scanning every remaining file.
+							// Only the last allowed match keeps its trailing context; a line inside that
+							// window is shown as context.
 							if (filePath === trailingFile && lineNumber <= trailingContextEnd) {
 								if (!isMatch)
 									blockRows.push({
@@ -783,10 +828,13 @@ export function createGrepToolDefinition(
 									});
 								return;
 							}
-							if (isMatch && filePath !== trailingFile) {
-								stoppedEarly = true;
-								stopChild(true);
-							}
+							// Past that window the result belongs to a match the limit cut off, so it is
+							// not printed. Only a match proves files later in the walk went unsearched:
+							// ripgrep sends a match's leading context before the match itself, so a
+							// context line here may still be followed by the match that explains it.
+							if (!isMatch) return;
+							stoppedEarly = true;
+							killChild(true);
 						});
 						child.on("error", (error) => {
 							cleanup();
@@ -794,6 +842,9 @@ export function createGrepToolDefinition(
 						});
 						child.on("close", async (code) => {
 							cleanup();
+							// Abort already rejected; a killed child exits non-zero and must not be
+							// reported as a ripgrep failure.
+							if (settled) return;
 							if (!killedDueToLimit && code !== 0 && code !== 1) {
 								await finish(stderr.trim() || `ripgrep exited with code ${code}`);
 								return;

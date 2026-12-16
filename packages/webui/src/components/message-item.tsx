@@ -4,7 +4,7 @@ import { AlertTriangle, Check, ChevronRight, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Markdown } from "@/components/markdown";
 import type { TurnUsage } from "@/lib/api";
-import type { ReasoningBlock, TextBlock, ToolBlock, UiBlock, UiMessage } from "@/lib/use-chat";
+import type { ReasoningBlock, SubagentBlock, TextBlock, ToolBlock, UiBlock, UiMessage } from "@/lib/use-chat";
 import { cacheHitRate, cn, formatCost, formatTokens } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 
@@ -24,7 +24,7 @@ function toolSummary(block: ToolBlock): string {
 	return (args || "").replace(/\s+/g, " ").slice(0, 120);
 }
 
-type ProcessBlock = ToolBlock | ReasoningBlock;
+type ProcessBlock = ToolBlock | ReasoningBlock | SubagentBlock;
 
 type Segment =
 	| { kind: "text"; block: TextBlock }
@@ -35,6 +35,10 @@ function segment(blocks: UiBlock[]): Segment[] {
 	for (const block of blocks) {
 		if (block.kind === "text") {
 			segments.push({ kind: "text", block });
+			continue;
+		}
+		if (block.kind === "subagent") {
+			segments.push({ kind: "process", blocks: [block] });
 			continue;
 		}
 		const last = segments[segments.length - 1];
@@ -159,18 +163,21 @@ function UsageLine({ usage }: { usage: TurnUsage }) {
 
 function ProcessGroup({ blocks }: { blocks: ProcessBlock[] }) {
 	const tools = blocks.filter((block): block is ToolBlock => block.kind === "tool");
-	const running = tools.some((block) => block.status === "running");
+	const agents = blocks.filter((block): block is SubagentBlock => block.kind === "subagent");
+	const running = tools.some((block) => block.status === "running") || agents.some((block) => isPendingStatus(block.job.status));
 	const [open, setOpen] = useState(running);
 
 	useEffect(() => {
 		if (running) setOpen(true);
 	}, [running]);
 
-	const reasoningCount = blocks.length - tools.length;
+	const reasoningCount = blocks.length - tools.length - agents.length;
 	const label =
-		tools.length > 0
-			? `${t("已运行")} ${tools.length} ${t("条命令")}`
-			: `${t("已思考")}${reasoningCount > 1 ? ` ${reasoningCount} ${t("次")}` : ""}`;
+		agents.length > 0
+			? `${t("子代理")} ${agents.length}`
+			: tools.length > 0
+				? `${t("已运行")} ${tools.length} ${t("条命令")}`
+				: `${t("已思考")}${reasoningCount > 1 ? ` ${reasoningCount} ${t("次")}` : ""}`;
 
 	return (
 		<div className="min-w-0">
@@ -188,13 +195,11 @@ function ProcessGroup({ blocks }: { blocks: ProcessBlock[] }) {
 			</button>
 			{open ? (
 				<div className="mt-1 space-y-0.5 rounded-xl bg-muted p-1.5">
-					{blocks.map((block, index) =>
-						block.kind === "tool" ? (
-							<ToolRow key={block.id} block={block} />
-						) : (
-							<ReasoningRow key={`r-${index}`} block={block} />
-						),
-					)}
+					{blocks.map((block, index) => {
+						if (block.kind === "tool") return <ToolRow key={block.id} block={block} />;
+						if (block.kind === "subagent") return <SubagentRow key={block.job.id} block={block} />;
+						return <ReasoningRow key={`r-${index}`} block={block} />;
+					})}
 				</div>
 			) : null}
 		</div>
@@ -240,6 +245,49 @@ function ReasoningRow({ block }: { block: ReasoningBlock }) {
 			</summary>
 			<div className="max-h-72 overflow-auto border-t border-border-soft px-3 py-2.5 text-control leading-relaxed text-muted-foreground whitespace-pre-wrap">
 				{block.text}
+			</div>
+		</details>
+	);
+}
+
+
+function isPendingStatus(status: string): boolean {
+	return status === "running" || status === "queued";
+}
+
+function statusIcon(status: string) {
+	if (isPendingStatus(status)) return <Loader2 className="size-3.5 animate-spin" />;
+	if (status === "completed") return <Check className="size-3.5 text-success/80" />;
+	return <AlertTriangle className="size-3.5 text-destructive" />;
+}
+
+function SubagentRow({ block }: { block: SubagentBlock }) {
+	const { job } = block;
+	const activity = job.recentActivities?.at(-1);
+	return (
+		<details className="group rounded-lg transition-colors hover:bg-overlay-hover open:bg-overlay-hover-light">
+			<summary className="flex h-9 cursor-pointer list-none items-center gap-2 px-2.5 text-control text-foreground">
+				<span className="grid size-4 shrink-0 place-items-center text-muted-foreground">{statusIcon(job.status)}</span>
+				<span className="min-w-0 flex-1 truncate">{job.scope || job.id}</span>
+				<span className="shrink-0 font-mono text-caption text-muted-foreground">{job.id}</span>
+				<ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+			</summary>
+			<div className="space-y-2 border-t border-border-soft px-3 py-2.5">
+				<p className="text-caption text-muted-foreground">
+					{job.status}
+					{job.elapsed ? ` · ${job.elapsed}` : ""}
+					{job.toolUses !== undefined ? ` · ${job.toolUses} tools` : ""}
+					{job.tokens !== undefined ? ` · ${job.tokens} tokens` : ""}
+				</p>
+				{activity ? <p className="text-caption text-muted-foreground whitespace-pre-wrap break-words">{activity}</p> : null}
+				{job.prompt ? (
+					<pre className="text-caption leading-[1.6] text-foreground whitespace-pre-wrap break-words">{job.prompt}</pre>
+				) : null}
+				{job.report ? (
+					<pre className="max-h-80 overflow-auto text-caption leading-[1.6] text-muted-foreground whitespace-pre-wrap break-words">
+						{job.report}
+					</pre>
+				) : null}
 			</div>
 		</details>
 	);

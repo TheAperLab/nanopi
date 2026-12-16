@@ -46,6 +46,8 @@ export interface Args {
 	promptTemplates?: string[];
 	noPromptTemplates?: boolean;
 	noContextFiles?: boolean;
+	/** `--mcp-only-prompt`: replace the default system prompt with the MCP tool-call prompt. */
+	mcpOnlyPrompt?: boolean;
 	/** `--hot`: reload module files from disk as they change. */
 	hot?: boolean;
 	/** `--no-hot`: keep modules static even when settings turn hot reload on. */
@@ -125,6 +127,8 @@ export function parseArgs(args: string[]): Args {
 			result.resume = true;
 		} else if (arg === "--provider" && i + 1 < args.length) {
 			result.provider = args[++i];
+		} else if (arg.startsWith("--provider=")) {
+			result.provider = arg.slice("--provider=".length);
 		} else if (arg === "--model" && i + 1 < args.length) {
 			result.model = args[++i];
 		} else if (arg === "--api-key" && i + 1 < args.length) {
@@ -219,6 +223,8 @@ export function parseArgs(args: string[]): Args {
 			result.noSkills = true;
 		} else if (arg === "--no-prompt-templates" || arg === "-np") {
 			result.noPromptTemplates = true;
+		} else if (arg === "--mcp-only-prompt") {
+			result.mcpOnlyPrompt = true;
 		} else if (arg === "--no-context-files" || arg === "-nc") {
 			result.noContextFiles = true;
 		} else if (arg === "--hot") {
@@ -298,8 +304,9 @@ ${chalk.bold("Usage:")}
 ${chalk.bold("Commands:")}
   ${APP_NAME} auth <command>            Log in, print credentials, or check provider readiness
   ${APP_NAME} mcp <command>             Add, remove, or list MCP servers
-  ${APP_NAME} webui [-p <port>]        Start the browser UI on a loopback port (default ${5335})
-  ${APP_NAME} <command> --help          Show help for auth/mcp/webui
+  ${APP_NAME} webui [-p <port>]        Start the browser UI on a loopback port (see --help)
+  ${APP_NAME} cloud --provider <name>  Open a cloud chat with OpenAI or GitHub Copilot
+  ${APP_NAME} <command> --help           Show help for a subcommand
 
 ${chalk.bold("Options:")}
   --provider <name>              Provider to search for --model (requires --model)
@@ -331,6 +338,7 @@ ${chalk.bold("Options:")}
   --prompt-template <path>       Load a prompt template file or directory (can be used multiple times)
   --no-prompt-templates, -np     Disable prompt template discovery and loading
   --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading
+  --mcp-only-prompt              Use the minimal prompt for a single MCP tool call
   --hot                          Reload module files from disk as they change
   --no-hot                       Keep modules static even when settings enable hot reload
   --export <file>                Export a session file and exit (format from the extension)
@@ -395,7 +403,7 @@ ${chalk.bold("Examples:")}
   ${APP_NAME} --models claude-sonnet,claude-haiku,gpt-4o
 
   # Limit to a specific provider with glob pattern
-  ${APP_NAME} --models "github-copilot/*"
+  ${APP_NAME} --models "anthropic/*"
 
   # Cycle models with fixed thinking levels
   ${APP_NAME} --models sonnet:high,haiku:low
@@ -441,6 +449,8 @@ ${chalk.bold("Environment Variables:")}
   AI_GATEWAY_API_KEY               - Vercel AI Gateway API key
   ZAI_API_KEY                      - ZAI Coding Plan API key (Global)
   ZAI_CODING_CN_API_KEY            - ZAI Coding Plan API key (China)
+  MINIMAX_API_KEY                  - MiniMax API key
+  MINIMAX_CN_API_KEY               - MiniMax CN API key
   MOONSHOT_API_KEY                 - Moonshot AI API key
   OPENCODE_API_KEY                 - OpenCode Zen/OpenCode Go API key
   KIMI_API_KEY                     - Kimi For Coding API key
@@ -463,7 +473,7 @@ ${chalk.bold("Environment Variables:")}
   ${ENV_SESSION_DIR.padEnd(32)} - Session storage directory (overridden by --session-dir)
   NANOPI_PACKAGE_DIR                   - Override package directory (for Nix/Guix store paths)
   NANOPI_OFFLINE                       - Disable startup network operations when set to 1/true/yes
-  NANOPI_TELEMETRY                     - Override provider attribution headers when set to 1/true/yes or 0/false/no
+  NANOPI_PROVIDER_ATTRIBUTION          - Override provider attribution headers when set to 1/true/yes or 0/false/no
 
 ${chalk.bold("Built-in Tool Names:")}
   read       - Read file contents

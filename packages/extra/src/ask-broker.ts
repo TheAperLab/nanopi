@@ -8,8 +8,8 @@
  * fed by `user_input_request` SSE and answered at `/chat/user-input`); only the
  * daemon-side half was missing.
  *
- * Same shape as PermissionBroker: one outstanding request, answers matched by
- * request id, session shutdown drops the queue.
+ * Like PermissionBroker, it holds one outstanding request per instance. The
+ * bridge owns one instance per session.
  */
 
 /** One question, in the webui's wire shape (see UserInputQuestion in api.ts). */
@@ -41,6 +41,8 @@ interface BrokerEntry {
 	requestId: number;
 	questions: AskBrokerQuestion[];
 	resolve: (resolution: AskBrokerResolution | undefined) => void;
+	drop: () => void;
+	signal?: AbortSignal;
 }
 
 export class AskBroker {
@@ -48,6 +50,16 @@ export class AskBroker {
 	private queue: BrokerEntry[] = [];
 	private active: BrokerEntry | undefined;
 	private readonly listeners = new Set<(event: AskBrokerEvent) => void>();
+	private readonly allocateRequestId: () => number;
+
+	constructor(allocateRequestId = () => this.nextRequestId++) {
+		this.allocateRequestId = allocateRequestId;
+	}
+
+	get pending(): Extract<AskBrokerEvent, { type: "prompt" }> | undefined {
+		const entry = this.active;
+		return entry ? { type: "prompt", requestId: entry.requestId, questions: entry.questions } : undefined;
+	}
 
 	subscribe(listener: (event: AskBrokerEvent) => void): () => void {
 		this.listeners.add(listener);
@@ -58,12 +70,42 @@ export class AskBroker {
 	 * Ask the webui and wait. Resolves undefined when the request is dropped
 	 * (session shutdown) or answered with a `declined` payload.
 	 */
-	ask(questions: AskBrokerQuestion[]): Promise<AskBrokerResolution | undefined> {
+	ask(questions: AskBrokerQuestion[], signal?: AbortSignal): Promise<AskBrokerResolution | undefined> {
 		if (questions.length === 0) return Promise.resolve(undefined);
+		if (signal?.aborted) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
-			this.queue.push({ requestId: this.nextRequestId++, questions, resolve });
+			const entry: BrokerEntry = {
+				requestId: this.allocateRequestId(),
+				questions,
+				resolve,
+				signal,
+				drop: () => {
+					signal?.removeEventListener("abort", entry.drop);
+					this.queue = this.queue.filter((item) => item !== entry);
+					if (this.active === entry) this.active = undefined;
+					this.emit({ type: "resolved", requestId: entry.requestId });
+					resolve(undefined);
+					this.pump();
+				},
+			};
+			this.queue.push(entry);
+			if (signal) {
+				signal.addEventListener("abort", entry.drop, { once: true });
+			}
 			this.pump();
 		});
+	}
+
+	/** Drop one pending request by id. The waiter resolves undefined, as for a shutdown. */
+	cancel(requestId: number): boolean {
+		const queued = this.queue.find((entry) => entry.requestId === requestId);
+		if (queued) {
+			queued.drop();
+			return true;
+		}
+		if (this.active?.requestId !== requestId) return false;
+		this.active.drop();
+		return true;
 	}
 
 	private pump(): void {
@@ -78,6 +120,7 @@ export class AskBroker {
 		const active = this.active;
 		if (!active || active.requestId !== requestId) return false;
 		this.active = undefined;
+		active.signal?.removeEventListener("abort", active.drop);
 		this.emit({ type: "resolved", requestId });
 		active.resolve(resolution);
 		this.pump();
@@ -90,6 +133,7 @@ export class AskBroker {
 		this.active = undefined;
 		this.queue = [];
 		for (const entry of all) {
+			entry.signal?.removeEventListener("abort", entry.drop);
 			this.emit({ type: "resolved", requestId: entry.requestId });
 			entry.resolve(undefined);
 		}

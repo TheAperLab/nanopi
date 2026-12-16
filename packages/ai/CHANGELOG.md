@@ -2,12 +2,129 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added DeepSeek account login: the `deepseek` provider now carries a browser OAuth flow (`nanopi auth login --provider deepseek`) that authorizes against `platform.deepseek.com` and sends the account token as `x-dsh-auth-token`. The token is the account's app-managed Platform key and has no expiry or refresh ([#1102](https://cnb.cool/shinytale/agent/nanopi/-/issues/1102))
+- Added the `claudeCodeToolNames` option (`anthropicProvider({ claudeCodeToolNames: false })`, `anthropicMessagesApi(settings)`, or per request on `AnthropicOptions`) to send tools under their own names with an Anthropic OAuth token instead of Claude Code's (`read` instead of `Read`). Default: renamed, as before. ([#1086](https://cnb.cool/shinytale/agent/nanopi/-/issues/1086), upstream `4377bdf8`, `Earendil-Works/pi#13015`)
+
+### Fixed
+
+- The Cerebras bodyless-overflow check and the compat host checks no longer backtrack or match a host name that only appears in a URL path or a lookalike host ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
+- Retargeted tests to current OpenAI model IDs after the upstream catalog retired the original GPT-5 family, so `pnpm check` and `node test.mjs` pass on a fresh checkout ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))
+- Fixed the fallback token limits for the original GPT-5 family.
+- Scoped HTTP Responses continuation to cache-enabled sessions and the credentials sent on the request. Context compaction releases the previous checkpoint. A missing response pauses continuation for five minutes.
+- Honored Anthropic OAuth tool naming overrides on simple requests and stopped forwarding stale Retry-After hints from completed Codex SSE retries.
+- Retried interrupted model catalog downloads across a wider outage window (eight attempts) and released failed HTTP response bodies before retrying.
+- Sign in with ChatGPT now uses the shared OAuth callback server, so its callback page carries the same CSP header and the same wording as the other subscription logins ("State mismatch." instead of "OAuth state mismatch") ([#1104](https://cnb.cool/shinytale/agent/nanopi/-/issues/1104))
+
+### Removed
+
+- Removed the built-in GitHub Copilot model provider, catalog, and OAuth flow.
+
+## [20261212]
+
+### Added
+
+- HTTP Responses adapters (`openai-responses`, `azure-openai-responses`, Codex SSE) send only new input with `previous_response_id` when continuing a stored response in the same session, context window, model, credential, and base URL. If the stored response is missing, they retry with the full input and omit the stale ID ([#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
+- Restored the `minimax` and `minimax-cn` built-in providers using the Anthropic Messages API, with `MINIMAX_API_KEY` / `MINIMAX_CN_API_KEY` discovery and the direct MiniMax model catalog (issue [#1022](https://cnb.cool/shinytale/agent/nanopi/-/issues/1022))
+- Added the `devin` provider for SWE models over the unofficial Devin Connect API. Run `nanopi auth login --provider devin` to sign in through a local browser callback, then select a model such as `devin/swe-2`. Sign in again if you used the earlier dashboard flow ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988)) ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Added `openai-codex-images` and its `gpt-image-1` catalog entry for image generation with a Codex subscription. The request runs the hosted image tool on the chat model supplied in `ImagesOptions.carrierModel`, or `gpt-6.1-sol` when no matching carrier is supplied ([#947](https://cnb.cool/shinytale/agent/nanopi/-/issues/947), [#971](https://cnb.cool/shinytale/agent/nanopi/-/issues/971))
+- Added OpenAI login display helpers so callers can show one Sign in with ChatGPT option without merging the two OAuth credentials ([#970](https://cnb.cool/shinytale/agent/nanopi/-/issues/970))
+- Exported `getOpenAICodexAccountId()` from `./utils/openai-codex-account-id` so clients such as `/usage` can read the account ID from a Codex OAuth token ([#73](https://github.com/TheAperLab/nanopi/pull/73) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- `Usage` can report `cacheReported` and `cacheUnknown` to distinguish a reported zero from missing cache data without changing token totals or costs. The optional `cache` field defines the type for host-side request diagnostics; providers do not populate it.
+
+### Changed
+
+- The signed-in Devin account's catalog limits model and thinking-level choices to what the plan can use. Its model entries carry a `quota` annotation (plan, credit rate, and reset times when reported). Refresh failures keep the last-known catalog or fall back to the packaged list ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+- Antigravity, OpenRouter, OpenAI Codex, Anthropic browser, and Sign in with ChatGPT complete browser OAuth through a local callback instead of asking for a pasted redirect URL. Anthropic copy-code login is unchanged ([#972](https://cnb.cool/shinytale/agent/nanopi/-/issues/972))
+- Antigravity request headers and login scopes follow the current official `agy` CLI (1.5.27): the client version is 2.39.0 for `User-Agent` / `X-Client-Version` / `X-Goog-Api-Client`, and `/login antigravity` requests the same seven scopes as `agy acp --login` (adds `userinfo.profile`, `cclog`, `experimentsandconfigs`, `openid`) ([#1031](https://cnb.cool/shinytale/agent/nanopi/-/issues/1031))
+- The Antigravity catalog follows the CLI's model list: Gemini 4 Neon and Carbon, Gemini 3.8 Flash, and the Claude 5.5 pair join it, with only the thinking levels supported by the CLI. Gemini 4 uses a 512K context watermark and `gpt-oss-120b` is text-only with 16K output ([#985](https://cnb.cool/shinytale/agent/nanopi/-/issues/985))
+- Qwen Token Plan recognizes the `low` thinking level advertised for DeepSeek V4 Flash (`deepseek-v4-flash-0731`) and Pro (`deepseek-v4-pro-0813`) ([#915](https://cnb.cool/shinytale/agent/nanopi/-/issues/915))
+- Updated the Amazon Bedrock SDK to `3.1181.0` ([#67](https://github.com/TheAperLab/nanopi/pull/67) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated the Anthropic SDK to `1.15.0` ([#68](https://github.com/TheAperLab/nanopi/pull/68) by [@renovate[bot]](https://github.com/apps/renovate))
+- Updated the OpenAI SDK to `7.66.0` ([#70](https://github.com/TheAperLab/nanopi/pull/70) by [@renovate[bot]](https://github.com/apps/renovate))
+
+### Fixed
+
+- Kept the `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, and `gpt-5-pro` entries in the built-in OpenAI catalog after models.dev retired them, so model resolution and reasoning behavior for those ids stay stable.
+- A failed response can carry `retryAfterMs`. `retryDelayMs()` uses the greater of that hint and exponential backoff, subject to the configured maximum delay ([#1080](https://cnb.cool/shinytale/agent/nanopi/-/issues/1080))
+- Bedrock `ThrottlingException` (`Throttling error: ...`) is now retried instead of reported as a terminal failure (upstream `84975815b`)
+- A native Google `MALFORMED_RESPONSE` stop is now retried; other Google stops such as `SAFETY` and `MALFORMED_FUNCTION_CALL` stay terminal (upstream `db5ee1b18`)
+- Gateway errors worded `upstream SSE stream failed` are now retried (upstream `e67240c1f`)
+- OpenCode Go's `decoded body exceeds N bytes` 400 is now treated as request byte-size context overflow, so the session compacts instead of failing (upstream `e2e8a4fb2`)
+- URL-safe base64 Google thought signatures are now kept on replay instead of being dropped as invalid (upstream `5531da4d6`)
+- Groq models no longer report `supportsStrictMode`, since Groq constrains `response_format` only: `strict` tool schemas turned omitted optional arguments into 400 errors (upstream `4240517b5`)
+- Applied Groq's supported thinking levels to `qwen/qwen3.8-27b` instead of its retired Qwen predecessor ([#919](https://cnb.cool/shinytale/agent/nanopi/-/issues/919))
+- Baseten GLM-5.2, GLM-5.3, and GLM-5.3-Fast are listed as text-only and use their supported thinking levels ([#913](https://cnb.cool/shinytale/agent/nanopi/-/issues/913))
+- Context estimates count literal tokenizer markers such as `<|endoftext|>` as text instead of throwing ([#992](https://cnb.cool/shinytale/agent/nanopi/-/issues/992))
+- Devin Connect validates stream frames, stops waiting on abort, and preserves reported usage and tool errors ([#72](https://github.com/TheAperLab/nanopi/pull/72) by [@NikoSnowCat](https://github.com/NikoSnowCat))
+- Devin Connect rejects unsupported tool choices instead of silently treating them as `auto` ([#988](https://cnb.cool/shinytale/agent/nanopi/-/issues/988))
+- Devin Connect reports unrecognized upstream error codes instead of a generic rejection, without echoing the upstream message ([#996](https://cnb.cool/shinytale/agent/nanopi/-/issues/996))
+- Fixed Devin Free sign-in leaving no selectable models. Discovery uses the Devin CLI catalog and lists enabled reasoning levels such as SWE-2 Flash Medium. A response without any selectors does not replace the cached catalog.
+- Fixed Codex image generation by using standard Responses for the hosted image tool and decoding SSE responses even when `Content-Type` is missing ([#1017](https://cnb.cool/shinytale/agent/nanopi/-/issues/1017))
+- Copilot Free and Student accounts keep the Auto model picker when the upstream catalog hides all individual models. Login no longer enables hidden model policies for those accounts ([#1005](https://cnb.cool/shinytale/agent/nanopi/-/issues/1005))
+- Bedrock returns an explicit error when a caller supplies an unsupported custom `fetch` ([#1046](https://cnb.cool/shinytale/agent/nanopi/-/issues/1046))
+- Bedrock includes cache reads and writes in its fallback token total. OpenRouter image responses count cache reads and writes separately.
+- Anthropic streams preserve previously reported cache counters when later usage updates omit fields. Anthropic-compatible and OpenAI-compatible gateways can report cache writes while the read count stays unknown.
+- `onErrorResponse` reports the last failure for each HTTP status even when a provider's retry wait exceeds the configured limit or is cancelled.
+
+## [20261128]
+
+### Added
+
+- Added `Usage.imageOutput`, the image output tokens as a subset of `output` reported by OpenRouter. `openrouter-images` sets it from `completion_tokens_details.image_tokens`, alongside `reasoning` from `completion_tokens_details.reasoning_tokens` (upstream `a512c3fe2`, `d02145c49`)
+- Added `cost.imageOutput`, the image output rate for models that generate images. The OpenRouter catalog reads it from `image_output`, and `calculateCost()` prices image tokens at that rate while pricing the rest of output (text and reasoning) at `output`. Without the provider's split, all output uses the image rate; without the image rate, all output keeps the text rate (upstream `ccda1f74b`)
+- Added `aspectRatio` and `size` to `ImagesOptions`; `openrouter-images` forwards them to OpenRouter's `image_config` (upstream `c863bdf19`)
+- Added `Usage.pricing` (`UsagePricing`): `calculateCost()` freezes a deep-copied snapshot of the provider, model, rate revision hash, and `ModelCost` rates (including tiers) on each costed response so historical spend stays explainable across catalog updates (issue [#803](https://cnb.cool/shinytale/agent/nanopi/-/issues/803))
+
+### Changed
+
+- Qwen Token Plan Individual now lists `qwen4-max` instead of the retired `qwen4-max-preview` (upstream `22f5f2995`)
+- Together drops reasoning-effort overrides for models deprecated in the upstream catalog; every listed Together reasoning model takes the Together thinking toggle (upstream `e459be65a`)
+- GitHub Copilot Claude and GPT-6 models keep the prompt cache across thinking-level and tool changes: Claude uses mid-conversation effort and tool changes, GPT-6 uses `configuration_update` items, and Claude models declare Anthropic's 5-minute and 1-hour cache lifetimes for warming (upstream `d5b453814`)
+- Context token estimation (`estimateTextTokens`, `estimateTextAndImageContentTokens`, `estimateMessageTokens`) now uses `gpt-tokenizer`'s `o200k_base` encoding via `countTextTokens()` / `countTokenFragments()` instead of dividing characters by 3.5, and excludes opaque `thinkingSignature` payloads from local counts (issue [#763](https://cnb.cool/shinytale/agent/nanopi/-/issues/763))
+
+### Removed
+
+- Removed Qoder entirely: the `qoder` / `qoder-cn` providers, the signed chat API, model-list refresh, daily check-in, and the `./qoder` package export. The browser OAuth login was already gone; now no Qoder code path ships. The token-rotation-only `AuthorizationUpdate` / `storeAuthorizationUpdate` interface and the QODER-specific credential env writes went with it (issue [#855](https://cnb.cool/shinytale/agent/nanopi/-/issues/855))
+
+### Fixed
+
+- Fixed OpenRouter image models billing image tokens at the text rate or not at all. `openrouter-images` now uses `calculateCost()` with the catalog's `image_output` rate, so a pure image model with a zero text rate gets a non-zero cost and a Gemini image response splits image tokens from text/reasoning output (upstream `ccda1f74b`)
+- Fixed GitHub Copilot models on the `openai-completions` API losing their reasoning state between turns: Copilot's `reasoning_opaque` is now stored on the thinking block and sent back with `reasoning_text`, including when it arrives without reasoning text (upstream `ede8bdca0`)
+- Fixed OpenRouter image generation ignoring choice errors and non-stop `finish_reason`, and now applies provider-reported `usage.cost` like chat completions (upstream `596540d43`)
+- Sign in with ChatGPT accepts the single `.onboarding_entrypoint=life_sciences` suffix OpenAI appends to the OAuth callback `state` for some accounts. Other suffixes and repeated suffixes still fail with `OAuth state mismatch`, and the authorization request is unchanged (issue [#854](https://cnb.cool/shinytale/agent/nanopi/-/issues/854))
+- Antigravity `/login` now matches the official `agy` client's captured authorization URL: PKCE S256 `code_challenge`, a `state` nonce validated on both the loopback callback and a pasted redirect URL, and the `cloud-platform` / `userinfo.email` / `aicode` scopes. The `loadCodeAssist` / `onboardUser` calls made during login now carry the same client identity headers as inference requests instead of a bare `antigravity` User-Agent (issue [#825](https://cnb.cool/shinytale/nanopi/-/issues/825))
+- Failed provider responses now report through a dedicated `onErrorResponse` hook: each HTTP status produces one report with its latest failure (e.g. `403, 403, 429` reports the last 403 and the 429), and repeated statuses no longer produce duplicate entries (issue [#815](https://cnb.cool/shinytale/nanopi/-/issues/815))
+- Error codes like `my_plugin_request_too_large_flag` are no longer treated as context overflow; only the standalone `request_too_large` code and HTTP 413 are (upstream `32c7f6d7b`)
+- A completed retry backoff now removes its abort listener, so repeated retries no longer accumulate listeners on a caller-owned signal (upstream `51ba3ab5b`)
+- `createProvider` merges a fetched model catalog once per published refresh instead of on every `getModels()`/`getModel()`, removing the quadratic lookup cost with large catalogs (upstream `073b0bae8`)
+
+- Provider errors that only say "Connection closed.", report a bare Node socket code (`ECONNRESET`, `EPIPE`, `ETIMEDOUT`, ...), or mention "connection reset by peer" now enter the retry classifier instead of ending the turn. Codes inside longer identifiers stay non-retryable (upstream `9b88b94e2`, `4699b5b26`)
+- `openai-completions` now sends reasoning-model system messages with the `developer` role only on `api.openai.com`; every other OpenAI-compatible host gets `system`, which Groq's Qwen template and other chat templates require instead of returning 400. The generator was changed alongside the runtime so regenerating catalogs does not undo it (upstream `b82477b7b`)
+- Strict tool schemas fall back to non-strict when a node has no type, such as `items: {}`, `Type.Unknown()` or a bare `const`; OpenAI rejected those with 400. Enum-only nodes stay strict (upstream `406e719a6`)
+- Non-strict Anthropic tool schemas keep a root `additionalProperties`, so Claude still knows when extra arguments are forbidden (upstream `aa47cedce`)
+
+- A CRLF shell frame split across two SSE chunks no longer drops the event: the line reader treated a trailing `\r` as a complete line break, so the frame that followed it lost its `event:` field. A bare `\r` is now held until the next chunk (or the final drain) proves it is not the first half of `\r\n`
+- A failed OAuth token exchange names the missing or invalid fields instead of echoing the response body, which carried the access and refresh tokens the call had just refused to parse
+- Fixed `openai-completions` streamed tool-argument merging (`mergeStreamingArgumentObject`) guarding `__proto__`, `constructor`, and `prototype` keys with `Object.defineProperty` instead of assigning onto the object prototype chain (issue [#796](https://cnb.cool/shinytale/agent/nanopi/-/issues/796))
+- Endpoint provider detection (`detectCompat`, `detectSessionAffinityFormat`, `getAnthropicCompat`, `isOpenRouterModel`) now matches exact domains/subdomains via `matchesHostname` instead of `baseUrl.includes(...)`, preventing untrusted hosts or query parameters from inheriting another vendor's request shape or accounting (issue [#743](https://cnb.cool/shinytale/agent/nanopi/-/issues/743))
+- Anthropic OAuth authorization URLs now include `prompt=login` so browsers offer an account picker instead of silently reusing an active `claude.ai` session, and Anthropic stream `Connection error.` failures append `deepestCause(error)` (issue [#743](https://cnb.cool/shinytale/agent/nanopi/-/issues/743))
+- Added five retryable transport error patterns (`request to \S+ failed, reason:`, `upstream_request_failed`, `upstream_stream_read_error`, `stream was interrupted`, `http2 stream failed`) to the provider retry classifier (issue [#743](https://cnb.cool/shinytale/agent/nanopi/-/issues/743))
+- Azure catalog clones now preserve OpenAI long-context pricing `tiers` (above 272k input tokens), and `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, and `gpt-6.1-sol` on Azure receive their 1.05M `contextWindow` (issue [#750](https://cnb.cool/shinytale/agent/nanopi/-/issues/750))
+- Kimi K3 `cacheWrite` pricing now uses Moonshot's 5-minute rate ($3/MTok) instead of `0`, correcting cache-warming and cache-stats cost estimates (issue [#743](https://cnb.cool/shinytale/agent/nanopi/-/issues/743))
+- Google `mapStopReason` now maps the four `@google/genai` 3.3.0 `FinishReason` values (`MISSING_THOUGHT_SIGNATURE`, `ESCALATION`, `PUP_LIMITED_DISABLED`, `MODEL_ARMOR`) to `"error"` (issue [#723](https://cnb.cool/shinytale/agent/nanopi/-/issues/723))
+- Google's discrete thinking control is chosen from the model's `thinkingLevelMap` instead of an id pattern, so `gemini-4-*` reaches it: `gemini-4-hydrogen` no longer throws `Unsupported Google thinking level mapping` when `xhigh` (or `max`, clamped to it) is selected, and `gemini-4-argon` / `gemini-4-carbon` send their declared `low`/`medium`/`high` instead of a silent `thinkingBudget: -1`. `xhigh` maps to the SDK's `XHIGH`, which `@google/genai` 3.3.0 added; `max` still clamps to `xhigh` because Google has no such value (issue [#731](https://cnb.cool/shinytale/nanopi/-/issues/731))
+
+## [20261114]
+
 ### Changed
 
 - A Qoder check-in counts every campaign the server listed, including an entry without a `campaignId`, which `parseCampaigns` used to drop: the count is the evidence that separates "nothing was issued" from "the site withheld the entry", so undercounting it made the diagnosis worse. Such an entry stays unclaimable (issue [#710](https://cnb.cool/shinytale/nanopi/-/issues/710))
 - A Qoder check-in reports what it looked for, not just the count: `checkinQoder` now returns whether the request carried a captured device identity, which of its fields, and the campaigns the server listed as `ACTION/STATUS` (plus a trimmed raw body). A `no_campaign` answer otherwise reads as "nothing was issued" and "the site did not recognize this installation" at once, and the diagnosis needs both the identity and the list
 - The Qoder check-in device identity covers a full official-client capture: `QoderDeviceIdentity` gained `machineId`, `machineCode`, `version`, `clientType`, `hostname` and `machineOs`, and `qoderCheckinHeaders` sends the whole set (`cosy-version`, `cosy-machineid`, `cosy-machinecode`, `cosy-machinehostname`, `cosy-machineos`) whenever a `machineToken` is present. A capture the desktop client recorded carries those headers; sending only the token left the request looking unlike the client it claims to be
 - The Qoder check-in reports the client id that belongs to its identity: `cosy-clienttype` / `cosy-version` now always travel, `10` for a `1.x` capture (the agent build that issues the daily entry) and `5` for anything older, and the no-capture default is `5` + `0.4.4` — the pair the signed calls already present (`qoderDeviceHeaders`). Hardcoding `10` for both left one account looking like two different clients depending on the endpoint it talked to, and paired a `0.4.x` version with a client id that never carries that version (issue [#710](https://cnb.cool/shinytale/nanopi/-/issues/710))
+- `OAuthAuth` gained an optional `notice` — a statement about the account, not about a login step — that the login dialog shows under its title and `nanopi auth login` prints before its first question. The Qoder check-in needs a captured device identity, and that requirement used to live only in an issue, so the user met it as a failed check-in after finishing the login ([#710](https://cnb.cool/shinytale/nanopi/-/issues/710))
 
 ### Fixed
 
@@ -20,6 +137,8 @@
 - A stream cut short mid-reply is retried instead of ending the turn: `cut short after the reply had begun` and Anthropic's `Request ended prematurely` matched no retryable pattern, so a dropped stream left the user to re-send by hand (issue [#634](https://cnb.cool/shinytale/nanopi/-/issues/634))
 - Codex SSE retry backoff no longer leaks an abort listener per attempt: the local `sleep()` in `openai-codex-responses.ts` registered an anonymous `abort` handler that the timer never detached, so three 429s left three listeners on the caller's signal. The retry loop now uses the shared `utils/sleep.ts` implementation, which detaches on resolve (issue [#640](https://cnb.cool/shinytale/nanopi/-/issues/640))
 - The Moonshot AI preset in the webui provider settings now defaults to `https://api.moonshot.ai/v1`, the endpoint the built-in `moonshotai` catalog uses. It defaulted to the China host (`https://api.moonshot.cn/v1`), so a Chinese key and a global key were told to use different hosts for the same catalog; the China endpoint stays a `models.json` `baseUrl` override (issue [#597](https://cnb.cool/shinytale/nanopi/-/issues/597))
+- The Qoder job-token exchange carries the three `cosy-machine*` headers and keeps the base64 padding of its body: the endpoint answers 401 without the device headers, and the padding is part of the string whose thirds get rotated, so dropping the `=` before the rotation shifted every padded body and the 185-byte exchange was read as a malformed payload ([#712](https://cnb.cool/shinytale/nanopi/-/issues/712))
+- `providerSets.all` and `presets` no longer name `moonshotai-cn`: the model generator emits one Moonshot catalog, so the sets asked a `full` build for a provider no run produces (`--providers names providers without a built-in catalog`). The China endpoint stays a `models.json` `baseUrl` override ([#597](https://cnb.cool/shinytale/nanopi/-/issues/597))
 
 ## [20261107]
 

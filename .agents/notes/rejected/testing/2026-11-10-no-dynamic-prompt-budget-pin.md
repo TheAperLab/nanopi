@@ -1,15 +1,22 @@
 # Agent Note: SKU 预算钉值不改成动态
 
-Status: rejected — 动态钉（跨平台取最大、对 `HEAD~` 计算、跟 `estimateTextTokens`
-一起浮动）都会把「涨了要付账」这条唯一的机制换成一条自动跟着涨的线，而它要防的
-`+1` 本来就已经不红。见 shinytale/nanopi#680。
+Status: rejected — 动态钉会把「涨了要付账」这条唯一的机制换成一条自动跟着涨的线，而它要防的 `+1` 本来就已经不红。见 shinytale/nanopi#680。
 
 ## Problem
 
-`packages/coding-agent/test/sku-prompt-budget.test.ts` 里 `PINNED = { minimal: 405, base: 1540 }`
-是 58768f055 当天在源码树上的读数，写死成字面量。shinytale/nanopi#680 里问了能不能改成动态的：
+`packages/coding-agent/test/sku-prompt-budget.test.ts` 里 `PINNED` 是写下它当天在源码树上的读数，写死成字面量（本篇写作时为
+`{ minimal: 405, base: 1540 }`；2026-11-16 估算器从 chars/3.5 换成 o200k 原生计数后，
+读数更新为 `{ minimal: 318, base: 1226 }`，原因见
+[原生 token 计数](../../implemented/feature/2026-11-16-native-token-counting.md)，
+这次是估值器换代而非 prompt/schema 涨价）。shinytale/nanopi#680 里问了能不能改成动态的：
 钉住的数字会漂（#681 就是 `find`/`ls` 的 `limit` 描述各加一句让 base 从 1540 变 1554），
 每次都要人肉改常量。
+
+## Proposal
+
+（被否决的原方案，保留以便对照。）把 `PINNED = { minimal: 405, base: 1540 }` 换成运行时算出来的
+基线：`baseline = measure(SKU).total`、或与 `HEAD~` 的读数比较、或按 `estimateTextTokens` 与
+宿主平台浮动。这样工具声明涨价时不必人肉改常量，测试也不会因为 1540 变 1554 而红。
 
 ## 为什么动态钉留不住这条语义
 
@@ -42,7 +49,7 @@ prompt 或 schema」这件事本身，值不值得付账由看 diff 的人判断
 ## Decision
 
 钉值保持字面量，涨价靠改常量时在提交里说明。#681 已经这么走过一遍：改的是描述
-（`find`/`ls` 回到不含 `values below 1 mean 1` 的写法），常量没动，`test/tools.test.ts`
+（`find`/`ls` 回到不含 `values below 1 mean 1` 的写法），常量没动，`packages/coding-agent/test/tools.test.ts`
 里那两条 `limit below 1` 的回归测试继续守着行为。
 
 涨了要不要付账仍由人定。想让那条语义留在模型视野里，就把 `PINNED.base` 改成 1554 并在

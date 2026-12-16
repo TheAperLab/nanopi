@@ -69,8 +69,8 @@ export interface EditorComponent extends Component {
 	/** Set horizontal padding */
 	setPaddingX?(padding: number): void;
 
-	/** Set the composer prompt prefix (editors in composer style only). */
-	setPrompt?(prompt: string): void;
+	/** Set the text and optional color of the composer prompt (composer style only). */
+	setPrompt?(prompt: string, color?: (text: string) => string): void;
 
 	/** Set the placeholder shown while the editor is empty. */
 	setPlaceholder?(text: string): void;

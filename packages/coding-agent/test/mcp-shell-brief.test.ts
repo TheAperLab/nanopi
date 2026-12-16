@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mcpBrief } from "../src/extras/mcp-lite/src/index.ts";
+import { mcpBrief } from "../src/modules/mcp-lite/src/index.ts";
 
 /**
  * The `mcp` shell exists to hand one call to a subagent, so the brief is the
@@ -29,6 +29,12 @@ describe("mcp shell brief", () => {
 	it("asks for the output verbatim instead of a summary", () => {
 		expect(brief).toContain("the tool's textual output verbatim, with nothing before or after it");
 		expect(brief).toContain("Do not summarize");
+	});
+
+	it("keeps the brief to the MCP call without file instructions", () => {
+		expect(brief).not.toContain("working tree");
+		expect(brief).not.toContain("read files");
+		expect(brief).not.toContain("shell");
 	});
 
 	it("stops instead of guessing when the server or tool is missing", () => {

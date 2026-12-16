@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from "node:util";
+import type { TUI } from "@nanopi/pi-tui";
 import { spawnSync } from "child_process";
 import { applyPatch } from "diff";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
@@ -27,6 +29,8 @@ import {
 	createReadTool,
 	createWriteTool,
 } from "../src/index.ts";
+import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import * as shellModule from "../src/utils/shell.ts";
 import * as toolsManager from "../src/utils/tools-manager.ts";
 
@@ -179,7 +183,8 @@ describe("Coding Agent Tools", () => {
 			expect(output).toContain("Line 1");
 			expect(output).toContain("Line 10");
 			expect(output).not.toContain("Line 11");
-			expect(output).toContain("[90 more lines in file. Use offset=11 to continue.]");
+			// A `limit` read stops at the page, so the remaining lines are never counted.
+			expect(output).toContain("[Stopped after 10 line(s) at the requested limit. Use offset=11 to continue.]");
 		});
 
 		it("should handle offset + limit together", async () => {
@@ -198,7 +203,7 @@ describe("Coding Agent Tools", () => {
 			expect(output).toContain("Line 41");
 			expect(output).toContain("Line 60");
 			expect(output).not.toContain("Line 61");
-			expect(output).toContain("[40 more lines in file. Use offset=61 to continue.]");
+			expect(output).toContain("[Stopped after 20 line(s) at the requested limit. Use offset=61 to continue.]");
 		});
 
 		it("should show error when offset is beyond file length", async () => {
@@ -252,6 +257,41 @@ describe("Coding Agent Tools", () => {
 				mimeType: "image/png",
 				note: getTextOutput(result),
 			});
+		});
+
+		it("keeps a text-only model's image warning out of what the model gets", async () => {
+			const png1x1Base64 =
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg==";
+			const testFile = join(testDir, "text-model.png");
+			writeFileSync(testFile, Buffer.from(png1x1Base64, "base64"));
+			const ctx = { cwd: testDir, model: { id: "text-only", input: ["text"] } } as unknown as ModuleToolContext;
+
+			const result = await createReadToolDefinition(testDir).execute(
+				"test-call-img-text-model",
+				{ path: testFile },
+				undefined,
+				undefined,
+				ctx,
+			);
+
+			expect(getTextOutput(result)).toBe("Read image file [image/png]");
+			expect(result.content.some((c) => c.type === "image")).toBe(true);
+
+			initTheme();
+			const component = new ToolExecutionComponent(
+				"read",
+				"test-call-img-text-model",
+				{ path: testFile },
+				{},
+				createReadToolDefinition(testDir),
+				{ requestRender() {} } as TUI,
+				testDir,
+			);
+			component.updateResult({ ...result, isError: false });
+			const warning = "[text-only does not support images; it saw a placeholder instead]";
+			expect(stripVTControlCharacters(component.render(120).join("\n"))).toContain(warning);
+			component.setExpanded(true);
+			expect(stripVTControlCharacters(component.render(120).join("\n"))).toContain(warning);
 		});
 
 		it("should read BMP files from disk as PNG image attachments", async () => {
@@ -947,6 +987,33 @@ describe("Coding Agent Tools", () => {
 	});
 
 	describe("grep tool", () => {
+		it("should reject when the run is aborted before ripgrep is spawned", async () => {
+			const testFile = join(testDir, "abort.txt");
+			writeFileSync(testFile, "match line\n");
+			const controller = new AbortController();
+			const grep = createGrepToolDefinition(testDir, {
+				operations: {
+					// Abort lands while the search is still checking the path, before any child exists.
+					isDirectory: async () => {
+						await new Promise((resolve) => setTimeout(resolve, 50));
+						return false;
+					},
+					readFile: () => "",
+				},
+			});
+
+			const pending = grep.execute(
+				"test-call-grep-abort",
+				{ pattern: "match", path: testFile },
+				controller.signal,
+				undefined,
+				fakeCtx(testDir),
+			);
+			controller.abort("the user interrupted the run");
+
+			await expect(pending).rejects.toThrow(/Operation aborted/);
+		});
+
 		it("should include filename when searching a single file", async () => {
 			const testFile = join(testDir, "example.txt");
 			writeFileSync(testFile, "first line\nmatch line\nlast line");
@@ -1001,6 +1068,9 @@ describe("Coding Agent Tools", () => {
 			]);
 		});
 
+		// #747: the child used to be killed the moment the limit filled, before the match
+		// proving the walk was cut short had left the pipe. That assertion then passed or
+		// failed on scheduling luck, so it is also the regression test for the race.
 		it("should mention individual files when the global match limit stops the walk", async () => {
 			for (let i = 0; i < 5; i++) {
 				writeFileSync(join(testDir, `f${i}.txt`), "match\n");
@@ -1120,6 +1190,38 @@ describe("Coding Agent Tools", () => {
 			// \r is stripped from context lines; the point is the line number, not the CR.
 			expect(output).toContain("cr.txt-1- ab line1line2 CRLF");
 			expect(output).toContain("cr.txt-3- world");
+		});
+
+		// #763 (tier 2): a hit inside a file with NUL bytes was printed as an ordinary source row.
+		// The row is still reported - it is a real match - but the answer now says the content is
+		// binary data, so a minified bundle or a `git show` dump is not read as code.
+		it("should mark matches inside binary content", async () => {
+			const binaryFile = join(testDir, "bundle.min.js");
+			writeFileSync(binaryFile, 'var a = 1;\u0000\u0000var target = "needle";\n');
+			writeFileSync(join(testDir, "plain.txt"), "nothing here\n");
+
+			const result = await grepTool.execute("test-call-grep-binary-match", {
+				pattern: "needle",
+				path: binaryFile,
+			});
+			const output = getTextOutput(result);
+
+			expect(output).toContain("needle");
+			expect(output).toContain("inside binary content (NUL bytes), not source text");
+			expect(result.details?.binaryMatches).toBe(1);
+		});
+
+		it("should not mark a match in a text file as binary", async () => {
+			const textFile = join(testDir, "plain-source.ts");
+			writeFileSync(textFile, "const needle = 1;\n");
+
+			const result = await grepTool.execute("test-call-grep-binary-text", {
+				pattern: "needle",
+				path: textFile,
+			});
+
+			expect(getTextOutput(result)).not.toContain("binary content");
+			expect(result.details?.binaryMatches).toBeUndefined();
 		});
 
 		// Ported from earendil-works/pi#11203: RIPGREP_CONFIG_PATH options such as

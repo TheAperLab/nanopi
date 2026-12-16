@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamSimple as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { streamSimple as streamAzureOpenAIResponses } from "../src/api/azure-openai-responses.ts";
+import { streamSimple as streamBedrock } from "../src/api/bedrock-converse-stream.ts";
 import { streamSimple as streamGoogleGenerativeAI } from "../src/api/google-generative-ai.ts";
 import { streamSimple as streamGoogleVertex } from "../src/api/google-vertex.ts";
 import { streamSimple as streamNanoPiMessages } from "../src/api/nanopi-messages.ts";
@@ -151,6 +152,19 @@ describe("fetch stream option", () => {
 		expect(ambient).toHaveBeenCalledOnce();
 		expect(result.errorMessage).not.toContain("Custom fetch is not supported");
 		expect(globalThis.fetch).toBe(ambient);
+	});
+
+	// #12746: the AWS SDK has no fetch hook, so a custom fetch must not be dropped silently.
+	it("rejects a custom fetch for Amazon Bedrock", async () => {
+		const { custom, fallback } = mockFetches();
+		const result = await streamBedrock(createModel("bedrock-converse-stream"), context, {
+			fetch: custom,
+			maxRetries: 0,
+		}).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("Custom fetch is not supported by the Amazon Bedrock adapter");
+		expect(custom).not.toHaveBeenCalled();
+		expect(fallback).not.toHaveBeenCalled();
 	});
 
 	it("uses fetch for image generation", async () => {

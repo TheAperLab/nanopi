@@ -561,6 +561,14 @@ describe("decodePrintableKey", () => {
 		assert.strictEqual(decodePrintableKey("\x1b[27;2;13~"), undefined);
 		assert.strictEqual(decodePrintableKey("\x1b[27;6;69~"), undefined);
 	});
+
+	it("should not decode DEL and C1 control characters", () => {
+		// Shift+Backspace reports DEL (0x7f) and CSI-u can report C1 (0x80-0x9f); neither is text.
+		assert.strictEqual(decodePrintableKey("\x1b[127;2u"), undefined);
+		assert.strictEqual(decodePrintableKey("\x1b[27;2;127~"), undefined);
+		assert.strictEqual(decodePrintableKey("\x1b[27;2;128~"), undefined);
+		assert.strictEqual(decodePrintableKey("\x1b[27;2;159~"), undefined);
+	});
 });
 
 describe("parseKey", () => {

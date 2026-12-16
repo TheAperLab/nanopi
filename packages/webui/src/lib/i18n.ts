@@ -97,6 +97,10 @@ const EN: Record<string, string> = {
 	"当前会话的工作目录。切换后新会话会使用新的目录。": "Working directory for this chat. New chats use the new directory.",
 	"当前使用": "In use",
 	"当前工作区配置的 MCP 服务器。工具仍由 agent 在会话中调用。": "MCP servers configured for this workspace. Tools are still called by the agent during a chat.",
+	"当前工作区未加载 MCP": "MCP is not loaded in this workspace",
+	"检查 settings.json 中的 modules.disabled 和启动参数 --modules。": "Check modules.disabled in settings.json and the --modules launch option.",
+	"当前构建不含 MCP": "MCP is unavailable in this build",
+	"此构建剔除了 mcp-lite，配置了 MCP 服务器也不会被加载。": "This build omits mcp-lite, so configured MCP servers are unavailable.",
 	"当前浏览器不支持通知": "This browser does not support notifications",
 	"当前目录": "Current directory",
 	"当前选择": "Selected",
@@ -130,6 +134,10 @@ const EN: Record<string, string> = {
 	"标准": "Standard",
 	"标准模式允许全部工具；计划模式只读；最小模式只开放 shell 工具。": "Standard allows every tool; Plan is read-only; Minimal exposes only shell tools.",
 	"模型": "Models",
+	"订阅模型": "Subscription models",
+	"自定义模型": "Custom models",
+	"没有订阅模型，先登录一个服务商": "No subscription models; sign in to a provider first",
+	"没有自定义模型，在设置里添加一个": "No custom models; add one in settings",
 	"模型 ID": "Model ID",
 	"模型显示名": "Model display name",
 	"正在思考": "Thinking",
@@ -221,14 +229,20 @@ const EN: Record<string, string> = {
 	"默认": "Default",
 	"步骤": "steps",
 	"验证": "verify",
-	"展开步骤": "Show steps",
-	"收起步骤": "Hide steps",
 	"只允许这一次": "Allow once",
+	"批准更改": "Approve change",
+	"新文件": "New file",
+	"在编辑器中查看": "Open in editor",
+	"改动过长，只显示了前面一部分": "The change is long; only the start is shown",
+	"文件还没有改动：批准后才写入。拒绝和批准更改都只针对这一次调用。":
+		"The file is unchanged: nothing is written until you approve. Deny and Approve change apply to this call only.",
 	"拒绝和只允许这一次都只针对这一次调用；本次会话允许会记住这个工具；让 AI 决定则由模型裁决这一类调用。":
 		"Reject and Allow once apply to this call only; Allow this session remembers the tool; Let the AI decide rules on this kind of call.",
 	"解释这次调用": "Explain what this does",
 	"解释如下，读完后在这里决定：只允许这一次、本次会话允许，或拒绝。":
 		"Explanation above. Decide here once you have read it: allow once, allow this session, or reject.",
+	"解释如下，读完后在这里决定：批准更改、本次会话允许，或拒绝。":
+		"Explanation above. Decide here once you have read it: approve the change, allow this session, or reject.",
 	"添加附件": "Add attachment",
 	"添加图片或文档": "Add image or document",
 	"附件": "Attachments",
@@ -252,6 +266,13 @@ const EN: Record<string, string> = {
 	"输入": "input",
 	"输出": "output",
 	"上下文": "context",
+	"上下文使用率": "context usage",
+	"上下文估算暂不可用": "Context estimate is not available yet",
+	"消息数": "messages",
+	"自动压缩阈值": "auto-compact threshold",
+	"供应商输入": "provider input",
+	"Cache 命中率": "cache hit rate",
+	"Cache 读取": "cache read",
 	"缓存": "cache",
 	"tokens": "tokens",
 	"本轮": "Turn",
@@ -268,6 +289,8 @@ const EN: Record<string, string> = {
 	"个模型": "models",
 	"上下文压缩过，会话累计无法从记录重建":
 		"The context was compacted, so the session total cannot be rebuilt from the transcript",
+	"子代理": "Agents",
+	"个任务成功": "jobs succeeded",
 };
 
 export function t(zh: string): string {

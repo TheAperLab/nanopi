@@ -1,6 +1,6 @@
 import type { WriteStream } from "node:fs";
-import { readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { finished } from "node:stream/promises";
 import { createOutputFileStream } from "../../utils/output-files.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateTail } from "./truncate.ts";
 
@@ -14,8 +14,6 @@ export interface OutputSnapshot {
 	content: string;
 	truncation: TruncationResult;
 	fullOutputPath?: string;
-	/** The complete output. Only populated by `snapshot({ fullText: true })`, and only after `finish()`. */
-	fullText?: string;
 }
 
 export interface FullOutput {
@@ -56,6 +54,7 @@ export class OutputAccumulator {
 
 	private tempFilePath: string | undefined;
 	private tempFileStream: WriteStream | undefined;
+	private tempFileCompletion: Promise<void> | undefined;
 
 	constructor(options: OutputAccumulatorOptions = {}) {
 		this.maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
@@ -91,14 +90,13 @@ export class OutputAccumulator {
 		}
 	}
 
-	snapshot(options: { persistIfTruncated?: boolean; fullText?: boolean } = {}): OutputSnapshot {
-		const tailTruncation = truncateTail(this.getSnapshotText(), {
-			maxLines: this.maxLines,
-			maxBytes: this.maxBytes,
-		});
-		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > this.maxBytes;
+	snapshot(options: { persistIfTruncated?: boolean; maxBytes?: number } = {}): OutputSnapshot {
+		// A final consumer may want a shorter preview than the streaming/failed-command tail.
+		const maxBytes = Math.min(this.maxBytes, options.maxBytes ?? this.maxBytes);
+		const tailTruncation = truncateTail(this.getSnapshotText(), { maxLines: this.maxLines, maxBytes });
+		const truncated = this.totalLines > this.maxLines || this.totalDecodedBytes > maxBytes;
 		const truncatedBy = truncated
-			? (tailTruncation.truncatedBy ?? (this.totalDecodedBytes > this.maxBytes ? "bytes" : "lines"))
+			? (tailTruncation.truncatedBy ?? (this.totalDecodedBytes > maxBytes ? "bytes" : "lines"))
 			: null;
 		const truncation: TruncationResult = {
 			...tailTruncation,
@@ -107,7 +105,7 @@ export class OutputAccumulator {
 			totalLines: this.totalLines,
 			totalBytes: this.totalDecodedBytes,
 			maxLines: this.maxLines,
-			maxBytes: this.maxBytes,
+			maxBytes,
 		};
 
 		if (options.persistIfTruncated && truncation.truncated) {
@@ -118,7 +116,6 @@ export class OutputAccumulator {
 			content: truncation.content,
 			truncation,
 			fullOutputPath: this.tempFilePath,
-			...(options.fullText && this.finished ? { fullText: this.getFullText() } : {}),
 		};
 	}
 
@@ -130,19 +127,10 @@ export class OutputAccumulator {
 		const stream = this.tempFileStream;
 		this.tempFileStream = undefined;
 
-		await new Promise<void>((resolve, reject) => {
-			const onError = (error: Error) => {
-				stream.off("finish", onFinish);
-				reject(error);
-			};
-			const onFinish = () => {
-				stream.off("error", onError);
-				resolve();
-			};
-			stream.once("error", onError);
-			stream.once("finish", onFinish);
-			stream.end();
-		});
+		// `finished` is observed from the moment the stream exists, so a write failure during
+		// collection is reported here instead of surfacing as an unhandled error event.
+		stream.end();
+		await this.tempFileCompletion;
 	}
 
 	/**
@@ -231,22 +219,6 @@ export class OutputAccumulator {
 		this.tailBytes = byteLength(this.tailText);
 	}
 
-	/**
-	 * The complete decoded output, for callers that scan all of it. `readFullOutput()` needs an
-	 * await and a file read; a build-time caller that only greps for failure lines can use this,
-	 * at the cost of holding the whole output in memory.
-	 */
-	private getFullText(): string {
-		if (!this.tempFilePath) {
-			return this.tailText;
-		}
-		try {
-			return readFileSync(this.tempFilePath, "utf8");
-		} catch {
-			return this.tailText;
-		}
-	}
-
 	private getSnapshotText(): string {
 		if (this.tailStartsAtLineBoundary) {
 			return this.tailText;
@@ -269,6 +241,9 @@ export class OutputAccumulator {
 		const { path, stream } = createOutputFileStream(this.tempFilePrefix, ".log");
 		this.tempFilePath = path;
 		this.tempFileStream = stream;
+		this.tempFileCompletion = finished(stream);
+		// Errors can arrive while the producer is still running; closeTempFile() reports them.
+		void this.tempFileCompletion.catch(() => undefined);
 		for (const chunk of this.rawChunks) {
 			this.tempFileStream.write(chunk);
 		}

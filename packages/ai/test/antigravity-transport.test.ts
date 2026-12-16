@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { antigravityFetch } from "../src/api/antigravity.ts";
-import { buildEnvelope, stableSessionId } from "../src/api/antigravity-request.ts";
+import { ANTIGRAVITY_VERSION, buildEnvelope, stableSessionId } from "../src/api/antigravity-request.ts";
 import type { Model, TranscriptContext } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
@@ -117,8 +117,8 @@ describe("Antigravity fetch rewrite", () => {
 		expect(call.headers.get("user-agent")).toContain("antigravity/hub/");
 		expect(call.headers.get("x-goog-api-key")).toBeNull();
 		expect(call.headers.get("x-client-name")).toBe("antigravity");
-		expect(call.headers.get("x-client-version")).toBe("2.23.1");
-		expect(call.headers.get("x-goog-api-client")).toContain("antigravity/2.23.1");
+		expect(call.headers.get("x-client-version")).toBe(ANTIGRAVITY_VERSION);
+		expect(call.headers.get("x-goog-api-client")).toContain(`antigravity/${ANTIGRAVITY_VERSION}`);
 		expect(call.body).toMatchObject({ project: "project-42", requestType: "agent", model: "claude-sonnet-4-6" });
 	});
 

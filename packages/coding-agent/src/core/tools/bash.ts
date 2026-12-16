@@ -14,15 +14,20 @@ import {
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
-import { digestFailures, type FailureLine, formatFailureDigest } from "./failure-digest.ts";
+import { digestFailures, digestFailuresFromFile, type FailureLine, formatFailureDigest } from "./failure-digest.ts";
 import { OutputAccumulator } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
+import { formatSize, resolveTruncationLimits, type TruncationLimits, type TruncationResult } from "./truncate.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
-/** Output limit of `structuredContent.output`, which programmatic callers such as codemode scripts receive. */
+/** Output limit of `structuredContent.output`, which programmatic callers receive. */
 const STRUCTURED_OUTPUT_MAX_BYTES = 1024 * 1024;
+const SUCCESSFUL_BUILD_PREVIEW_BYTES = 8 * 1024;
+// Only simple invocations of known build/test runners qualify. A compound command may
+// print file contents or diagnostics after the build, and must keep the regular tail.
+const BUILD_OR_TEST_COMMAND =
+	/^(?:(?:npm|pnpm|yarn|bun)[ \t]+(?:run[ \t]+)?(?:build|test)|(?:cargo|go)[ \t]+(?:build|test)|vitest[ \t]+run|pytest|tsc)(?:[ \t]+[\w./@:=,+%-]+)*$/;
 const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
 
 /**
@@ -82,8 +87,9 @@ export const bashToolSystemPromptContribution = {
 export type BashToolInput = Static<typeof bashSchema>;
 
 /**
- * Result for programmatic callers such as codemode scripts. A non-zero exit code is an error result for the model, but scripts still resolve to this value.
- * `output` is not limited like the model-facing output: callers decide how much of it reaches the model.
+ * Structured result for programmatic callers. A non-zero exit code is an error result for the
+ * model, but the structured result is still available. `output` is not limited like the
+ * model-facing output: callers decide how much of it reaches the model.
  */
 const bashOutputSchema = Type.Object({
 	output: Type.String({ description: "Combined stdout and stderr, possibly truncated" }),
@@ -245,12 +251,10 @@ function resolveSpawnContext(
 	exposeSessionEnvironment: boolean,
 	ctx: ModuleContext | undefined,
 ): BashSpawnContext {
+	// `getShellEnv()` already drops this session's own variables, so the ones
+	// re-added below are the only copies a command sees, and only when the tool
+	// exposes them.
 	const env = { ...getShellEnv() };
-	delete env.NANOPI_SESSION_ID;
-	delete env.NANOPI_SESSION_FILE;
-	delete env.NANOPI_PROVIDER;
-	delete env.NANOPI_MODEL;
-	delete env.NANOPI_REASONING_LEVEL;
 	if (exposeSessionEnvironment && ctx) {
 		const model = ctx.model;
 		env.NANOPI_SESSION_ID = ctx.sessionManager.getSessionId();
@@ -281,6 +285,8 @@ export interface BashToolOptions {
 	commandPrefix?: string;
 	/** Optional explicit shell path from settings */
 	shellPath?: string;
+	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
+	limits?: Partial<TruncationLimits>;
 	/** Expose current nanopi session metadata as NANOPI_* environment variables. Default: true */
 	exposeSessionEnvironment?: boolean;
 	/** Hook to adjust command, cwd, or env before execution */
@@ -344,6 +350,7 @@ export function createShellToolDefinition(
 	const commandPrefix = options?.commandPrefix;
 	const exposeSessionEnvironment = options?.exposeSessionEnvironment ?? true;
 	const spawnHook = options?.spawnHook;
+	const limits = resolveTruncationLimits(options?.limits);
 	return {
 		name: config.name,
 		label: config.label,
@@ -351,7 +358,7 @@ export function createShellToolDefinition(
 		// a shell-only build, which has no tool list in the system prompt. Keep it
 		// to what the call has to know: where it runs, what comes back, and how the
 		// output is bounded.
-		description: `Run a ${config.shellName} command in the cwd. Returns stdout and stderr, truncated to the last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB; the full output is saved to a temp file.`,
+		description: `Run a ${config.shellName} command in the cwd. Returns stdout and stderr, truncated to the last ${limits.maxLines} lines or ${limits.maxBytes / 1024}KB; the full output is saved to a temp file.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
@@ -373,7 +380,7 @@ export function createShellToolDefinition(
 				ctx,
 			);
 			const ops = resolveShellOperations(options);
-			const output = new OutputAccumulator({ tempFilePrefix: config.tempFilePrefix });
+			const output = new OutputAccumulator({ tempFilePrefix: config.tempFilePrefix, ...limits });
 			let acceptingOutput = true;
 			let updateTimer: NodeJS.Timeout | undefined;
 			let updateDirty = false;
@@ -425,12 +432,16 @@ export function createShellToolDefinition(
 				scheduleOutputUpdate();
 			};
 
-			const finishOutput = async () => {
+			const finishOutput = async (exitCode?: number | null) => {
 				acceptingOutput = false;
 				output.finish();
 				clearUpdateTimer();
 				emitOutputUpdate();
-				const snapshot = output.snapshot({ persistIfTruncated: true, fullText: true });
+				const shortPreview =
+					exitCode === 0 && config.name === "bash" && BUILD_OR_TEST_COMMAND.test(spawnContext.command.trim());
+				const maxBytes = shortPreview ? SUCCESSFUL_BUILD_PREVIEW_BYTES : undefined;
+				const snapshot = output.snapshot({ persistIfTruncated: true, maxBytes });
+				// The failure scan and structured output read from disk only after all writes finish.
 				await output.closeTempFile();
 				return snapshot;
 			};
@@ -450,7 +461,7 @@ export function createShellToolDefinition(
 					} else if (truncation.truncatedBy === "lines") {
 						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}. Full output: ${snapshot.fullOutputPath}]`;
 					} else {
-						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Full output: ${snapshot.fullOutputPath}]`;
+						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(truncation.maxBytes)} limit). Full output: ${snapshot.fullOutputPath}]`;
 					}
 				}
 				return { text, notice, details };
@@ -469,12 +480,13 @@ export function createShellToolDefinition(
 			 * it. A command that matched no rule keeps its log tail instead: there the log is all the
 			 * model has.
 			 */
-			const formatFailure = (snapshot: Awaited<ReturnType<typeof finishOutput>>, status: string) => {
+			const formatFailure = async (snapshot: Awaited<ReturnType<typeof finishOutput>>, status: string) => {
 				const { notice, details } = formatOutput(snapshot);
-				const digest = digestFailures(snapshot.fullText ?? "");
-				const block = digest
-					? formatFailureDigest(digest, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES })
-					: undefined;
+				// A scan failure must not hide the preview or the command's original status.
+				const digest = snapshot.fullOutputPath
+					? await digestFailuresFromFile(snapshot.fullOutputPath).catch(() => digestFailures(snapshot.content))
+					: digestFailures(snapshot.content);
+				const block = digest ? formatFailureDigest(digest, limits) : undefined;
 				const body = block ? undefined : snapshot.content;
 				return {
 					text: [body, notice, status, block?.text].filter(Boolean).join("\n\n"),
@@ -498,7 +510,7 @@ export function createShellToolDefinition(
 				} catch (err) {
 					const snapshot = await finishOutput();
 					if (err instanceof Error && err.message === "aborted") {
-						const { text } = formatFailure(snapshot, describeAbort(signal, "Command"));
+						const { text } = await formatFailure(snapshot, describeAbort(signal, "Command"));
 						throw new Error(text);
 					}
 					if (err instanceof Error && err.message.startsWith("timeout:")) {
@@ -508,22 +520,25 @@ export function createShellToolDefinition(
 							exitCode === null
 								? `Command timed out after ${timeoutSecs} seconds`
 								: `Command timed out after ${timeoutSecs} seconds and exited with code ${exitCode}`;
-						const { text } = formatFailure(snapshot, status);
+						const { text } = await formatFailure(snapshot, status);
 						throw new Error(text);
 					}
 					throw err;
 				}
 
-				const snapshot = await finishOutput();
+				const snapshot = await finishOutput(exitCode);
 				const wallTimeSeconds = Math.round((performance.now() - startedAt) / 100) / 10;
 				const executedOn = (ops as { backend?: string }).backend;
 				const fullOutput = await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);
 				if (exitCode === null) {
-					const { text } = formatFailure(snapshot, "Command terminated without an exit code");
+					const { text } = await formatFailure(snapshot, "Command terminated without an exit code");
 					throw new Error(text);
 				}
 				if (exitCode !== 0) {
-					const { text, details, failures } = formatFailure(snapshot, `Command exited with code ${exitCode}`);
+					const { text, details, failures } = await formatFailure(
+						snapshot,
+						`Command exited with code ${exitCode}`,
+					);
 					return {
 						content: [{ type: "text", text }],
 						details,

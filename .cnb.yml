@@ -14,22 +14,40 @@
 # .github/workflows/sync-to-cnb.yml。为避免互相覆盖，两侧都不用 force push。
 # GH_KEY 由密钥仓库 shinytale/keys 的 env.yml 注入。
 
-# 每个 job 的 endStages 都用这一段（锚点在 YAML 里必须先定义后引用）。
+# 除 check 流水线之外的 job，endStages 都用这一段（锚点在 YAML 里必须先定义后引用）。
+# check 有自己的作者通知钩子，见 x-notify-pr-author。
 # allowFailure：钩子自己出错不能把构建状态改成失败，更不能盖掉原来的失败信息。
 #
-# 镜像里没有 node（默认构建镜像是 alpine，见 check-merge-result 那一段的注释），
-# 也没有 cnb：脚本要用 cnb 读构建状态、写 Issue，所以先装。
+# 脚本要用 cnb 读构建状态、写 Issue，所以先装 cnb；node 由 node:24 镜像自带
+# （见本段 image 处的注释）。
 # CNB_TOKEN 在 endStages 里默认只有构建详情只读，写 Issue 要显式加 scope。
 x-notify-failure: &notify-failure
   - name: report-failure
     allowFailure: true
+    # 镜像自带 node，不再 apt 装：默认构建镜像里没有 node，而 apt 装的又是
+    # Debian 的 nodejs（trixie 是 20.19.2，低于本仓库的 >=24），且每次都要赌
+    # 一次镜像源。cnb-knt-1k7c8jnjn 就是这么红的：Debian 源对
+    # node-cjs-module-lexer 返回 404，node 没装成，脚本以 127 结束。
+    image: node:24
     env:
       CNB_TOKEN_SCOPE: repo-issue:rw,repo-notes:rw,repo-cnb-history:r
     script: |
-      set -uo pipefail
-      apt-get update && apt-get install nodejs -y
-      corepack enable npm && npm install -g pnpm @cnbcool/cnb-cli
+      # node:24 的 /bin/sh 是 dash，没有 pipefail；这里也没有管道。
+      set -eu
+      npm install -g @cnbcool/cnb-cli
       node scripts/report-failed-check.mjs
+
+# PR 的 check 流水线失败时 @ 作者（带工作模式）来修，挂在 check 自己的 endStages。
+# 不可信事件 pull_request 的 CNB_TOKEN 默认带 repo-notes:rw（读写评论），写 PR 评论
+# 不需要额外 scope；判定用 endStages 给的 CNB_PIPELINE_STATUS，不读构建历史。
+x-notify-pr-author: &notify-pr-author
+  - name: notify-pr-failure
+    allowFailure: true
+    image: node:24
+    script: |
+      set -eu
+      npm install -g @cnbcool/cnb-cli
+      node scripts/ci-failure-notify.mjs
 
 # nightly 的 bundle 发 AtomGit 只在 GitHub Actions 里跑（.github/workflows/nightly.yml），
 # CNB 上曾经留过一条同时间的 crontab 兜底，已去掉（#497）：它每次都要在 CNB 上重新
@@ -43,6 +61,13 @@ main:
       runner:
         tags: cnb:arch:amd64
         cpus: 2
+      # 默认构建镜像里没有 node，此前靠每个 stage 各自 apt 装一次：装到的是 Debian
+      # 的 nodejs 20（低于本仓库的 >=24），还要赌镜像源，装不上就是
+      # `sh: node: command not found`（127）。整条流水线直接指 node:24，stage 里
+      # 只管跑脚本；顺带省掉每次三次 apt-get update 的时间。
+      # node:24 的 /bin/sh 是 dash，脚本里不要写 pipefail。
+      docker:
+        image: node:24
       imports:
         - https://cnb.cool/shinytale/keys/-/blob/main/env.yml
       endStages: *notify-failure
@@ -51,8 +76,8 @@ main:
         # Change-Id 只能在 CI 里检查，补不了；这里只报告不拦截。
         - name: check-commit-trailers
           script: |
-            set -euo pipefail
-            apt-get update && apt-get install nodejs -y && corepack enable npm && npm install -g pnpm
+            set -eu
+            # 整个流水线跑在 node:24 里（见下面的 docker.image），脚本只读 git。
             node scripts/check-commit-trailers.mjs "$CNB_BEFORE_SHA" "$CNB_COMMIT"
 
         # main 与 tag 各跑一次镜像。判定在 scripts/mirror-main.mjs 与
@@ -63,9 +88,11 @@ main:
         # 内联 bash 分不清。凭据由入口自己落进一个进程私有的 credential store：
         # 远端 URL 不带 token，token 也不经过这里的 shell 与 ~/.git-credentials。
         - name: mirror main and tags
+          env:
+            MIRROR_SOURCE_REMOTE: https://cnb.cool/$CNB_REPO_SLUG.git
           script: |
-            set -euo pipefail
-            remote=https://github.com/NekoSekaiMoe/nanopi.git
+            set -eu
+            remote=https://github.com/TheAperLab/nanopi.git
             node scripts/mirror.mjs main --remote "$remote" --token-user x-access-token --token-env GH_KEY
             node scripts/mirror.mjs tags --remote "$remote" --token-user x-access-token --token-env GH_KEY
 
@@ -86,34 +113,149 @@ main:
       runner:
         tags: cnb:arch:amd64
         cpus: 2
+      # 同上：默认构建镜像没有 node，这里只装得起 Debian 的 node 20，还要赌镜像源。
+      docker:
+        image: node:24
       endStages: *notify-failure
       stages:
         - name: check-merge-result
           # fetch PR 分支、合并、比对都在 scripts/check-merge-result-cnb.mjs 里。
           # 退出码：0 通过，1 这次合并会丢 main 上已有的文件，2 base 缺失。
           script: |
-            set -euo pipefail
-            # 默认构建镜像里没有 node（cnb-4u8-1k5s1gkfc 报 sh: node: command not found）。
-            apt-get update && apt-get install nodejs -y
+            set -eu
             node scripts/check-merge-result-cnb.mjs
 
-        # 笔记提醒，不是门禁：脚本退出码恒为 0，这一步永远不会红。它只回答
-        # 「diff 够大又一行笔记没碰，要不要回去过一遍四问」，判定仍归 SKILL §4。
-        # 和 check-merge-result 放在同一条流水线里，是因为两者都要 origin/main
-        # 当基线，而这条流水线的 runner 已经装过了 node。
-        - name: remind-agent-notes
+        # 笔记门禁（#728）：tree / format / archived 三条校验脚本会红，四问那条
+        # 提醒仍然恒 0。入口是 scripts/verify-agent-notes.mjs，与 GitHub 侧
+        # `.github/workflows/checks.yml` 调的是同一个文件，命令不写两遍。
+        #
+        # 跑在上一阶段的合并结果上（任务间共享 CNB_BUILD_WORKSPACE），所以冲突残留、
+        # 合并后变成死链的笔记链接都会被抓到，不只是源分支自洽。
+        #
+        # 基线用 CNB_PULL_REQUEST_TARGET_SHA（目标分支最新提交）：归档 manifest 的
+        # append-only 要拿「改动前」比，用 HEAD 等于没查。这跟 check-merge-result 取
+        # 合并基线是同一件事，只是那边要自己 fetch 源分支。
+        #
+        # 三条校验脚本是 .ts，需要会剥类型的 node（process.features.typescript）：
+        # Debian 的 nodejs 包没有这个能力，走 ts-import.mjs 又得先装 esbuild。
+        # 流水线已经整体是 node:24，这一条不再单独指镜像；node:24 自带 git
+        # （verify-archived 要用 git show 读基线 manifest）。
+        - name: verify-agent-notes
+          # `set -o pipefail` 在这条 Stage 里会当场退出：node:24 的 /bin/sh 是 dash，
+          # dash 没有 pipefail，脚本以 `Illegal option -o pipefail` 结束，门禁从未真正
+          # 跑过。这里没有管道，`set -eu` 就是全部需要的语义。
           script: |
-            set -euo pipefail
-            apt-get update && apt-get install nodejs -y
-            node scripts/check-agent-notes.mjs --base origin/main
+            set -eu
+            # 任务换了容器，工作区文件的所有者可能与当前用户不一致，git 会以
+            # "dubious ownership" 拒绝执行——而 verify-archived 读不到 git 时会
+            # 静默跳过 append-only，正好跳过这道门禁唯一的增量部分。
+            git config --global --add safe.directory "${CNB_BUILD_WORKSPACE:-/workspace}"
+            node scripts/verify-agent-notes.mjs --base "$CNB_PULL_REQUEST_TARGET_SHA"
 
 # 兜底：没被上面的 main 规则接住的事件（新分支的 push、手动触发）也要有钩子。
 # `$` 的匹配是在 glob 之后，两类规则不会互相顶掉。
 $:
   push:
     - endStages: *notify-failure
-  pull_request.target:
-    - endStages: *notify-failure
+
+  # PR 自动循环审查（#1012）：PR 创建或源分支 push 后跑一次审查，结论以 CNB 评审
+  # 落到 PR 上。作者推新提交会再触发一轮，直到 approve；这就是循环，不需要计数器。
+  #
+  # 选 pull_request 而不是 pull_request.comment@npc：后者要人每次 @ 一次，且默认跑在
+  # 目标分支上，装不了本仓库的 hooks。选 pull_request 而不是 pull_request.update：
+  # 后者连改标题、描述都会触发，徒增会话。配置挂在 `$` 下，所有目标分支都生效。
+  #
+  # 这是非评论事件，提示词由 userPrompt 提供（role / systemPrompt 在这里不管用）。
+  # 审查口径全写在 .agents/prompts/pr-cnb.md 一处，改审查规则不动这份配置。
+  pull_request:
+    - runner:
+        tags: cnb:arch:amd64
+        cpus: 2
+      endStages: *notify-failure
+      docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: install git hooks
+          script: |
+            # 工作区文件所有者可能与当前用户不一致，git 会以 "dubious ownership" 拒绝。
+            git config --global --add safe.directory "${CNB_BUILD_WORKSPACE:-/workspace}"
+            pnpm install --frozen-lockfile --ignore-scripts
+            pnpm prepare
+        - name: review pr
+          # pull_request 是不可信事件，CNB_TOKEN 默认只有 repo-pr:r；提交评审
+          # (post-pull-review) 要写 PR，必须显式申请 repo-pr:rw。
+          env:
+            CNB_TOKEN_SCOPE: repo-pr:rw
+          type: npc:go
+          options:
+            # 单次上限，防止反复 push 或卡住的会话把积分烧穿；按优惠前积分计。
+            # 100 不够：平台默认模型换成 deepseek-v4.1-flash 后，2026-12-15 走完 10 步流程的
+            # 12 轮审查实测 20.9~126.9 积分（`cnb build get-build-ai-audit` 的
+            # original_milli_credit）；撞 100 的会话（cnb-mq6-1k9si2kiu、cnb-6sl-1k9shjmln、
+            # cnb-d86-1k9shnvn0 等 8 轮）都停在 100.0~102.4 积分，在 submit-review 前一步被
+            # 中止，评审结论一条没落。上限不是保证：cnb-1hd-1k9sg46sb 在 150 上限下跑到
+            # 154.23 积分才被中止。中止的会话照样计费，设低了不是省钱。取 200 覆盖实测
+            # 上限并留余量。
+            maxCredits: 200
+            userPrompt: |
+              按 .agents/prompts/pr-cnb.md 的完整流程审查当前 PR。
+              PR 编号：${CNB_PULL_REQUEST_IID}
+              源分支：${CNB_PULL_REQUEST_BRANCH}
+              源提交：${CNB_PULL_REQUEST_SHA}
+              目标分支：${CNB_BRANCH}
+              目标提交：${CNB_PULL_REQUEST_TARGET_SHA}
+              作者：${CNB_PULL_REQUEST_PROPOSER}
+              仓库：${CNB_REPO_SLUG}
+              评审结论必须用 cnb pulls submit-review 提交；仅发评论不算完成。
+    # PR 的构建/检查/测试（#1065）。与上面的自动审查同属 pull_request 事件，
+    # 两条流水线并行跑在同一个构建号下；check 红了由它自己 endStages 里的
+    # notify-pr-failure @ 作者（带工作模式）。判定放在 check 自己的 endStages，
+    # 读到的 CNB_PIPELINE_STATUS 已是终态，不会像 pull_request.target 普通 stage
+    # 那样在 check 还 pending 时抢跑判定。不在通知脚本里停 review：stop-build
+    # 只接受 --sn，停的是整个构建号，会把失败的 check 一起取消成 cancel，抹掉
+    # error 红信号。
+    # 4c8g：runner.cpus: 4（内存 = 核数 × 2 GiB）。这里不能沿用 NPC 事件的 2c4g：
+    # 整条 `pnpm run check` 在本机峰值约 3.8 GiB，CNB 的 2c4g 容器跑到 typecheck 时
+    # 被 OOM kill（退出码 137，见 #1074）；4c8g 给出必要余量，同时显式写默认架构，
+    # 防止退回 8c16g 白付核时。
+    - name: check
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      endStages: *notify-pr-author
+      docker:
+        image: node:24
+      stages:
+        # 后面无论分流到哪种检查都要装依赖：yaml 语法检查用 yaml 包、workflow lint
+        # 用 actionlint/shellcheck-wasm、js/mjs 用 biome、ts 的 build/check/test 更不用说。
+        # node:24 镜像没有 pnpm，也不读仓库的 packageManager 字段；不先 npm install -g
+        # 的话 pnpm install 以 127 结束（Issue #1070）。版本与 GitHub checks.yml 一致。
+        # 系统依赖只在 ts 分支的 check/test 里真的需要，但留在这里让分流脚本保持只读。
+        - name: setup pnpm
+          script: |
+            set -eu
+            npm install -g pnpm@12.29.0
+        - name: install system dependencies
+          script: |
+            set -eu
+            apt-get update
+            apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep debhelper
+            ln -s "$(command -v fdfind)" /usr/local/bin/fd
+        - name: install dependencies
+          script: |
+            set -eu
+            pnpm install --frozen-lockfile --ignore-scripts
+        # 按改动文件分流（#1073）：yaml/json 走语法与 workflow lint，js/mjs 走
+        # biome，只有 ts 改动才跑完整 build/check/test。改动文件用 PR 的源提交与
+        # 目标提交取三点 diff，与 check-merge-result 的基线口径一致；脚本内部
+        # 缺哪个 ref 会直接报错，不会静默退化成「全量跑」。
+        - name: route checks by changed files
+          env:
+            PR_BASE_REF: ${CNB_PULL_REQUEST_TARGET_SHA}
+            PR_HEAD_REF: ${CNB_PULL_REQUEST_SHA}
+          script: |
+            set -eu
+            node scripts/check-pr-changes.mjs
   pull_request.merged:
     - endStages: *notify-failure
 
@@ -155,9 +297,17 @@ $:
         - name: install git hooks
           script: |
             set -euo pipefail
-            pnpm install --frozen-lockfile
+            pnpm install --frozen-lockfile --ignore-scripts
             pnpm prepare
         - name: npc go
+          # Issue 里的「替我上班」要推分支/提交，CNB_TOKEN 需要代码写权限。
+          env:
+            CNB_TOKEN_SCOPE: repo-code:rw
+          # 密钥仓库的 PAT（CCNB_TOKEN）只在这个 stage 用，按「密钥就近」放在这里，
+          # 不给 install git hooks 等无关 stage 注入。CCNB_TOKEN 与内置 CNB_TOKEN 不同名，
+          # 不会被 Job 级 env 覆盖。
+          imports:
+            - https://cnb.cool/shinytale/keys/-/blob/main/env.yml
           type: npc:go
   pull_request.comment@npc:
     - runner:
@@ -170,7 +320,13 @@ $:
         - name: install git hooks
           script: |
             set -euo pipefail
-            pnpm install --frozen-lockfile
+            pnpm install --frozen-lockfile --ignore-scripts
             pnpm prepare
         - name: npc go
+          # 评审意见改代码要推源分支，CNB_TOKEN 需要代码写权限。
+          env:
+            CNB_TOKEN_SCOPE: repo-code:rw
+          # 同 issue.comment@npc：密钥仓库的 PAT（CCNB_TOKEN）只在这个 stage 用。
+          imports:
+            - https://cnb.cool/shinytale/keys/-/blob/main/env.yml
           type: npc:go

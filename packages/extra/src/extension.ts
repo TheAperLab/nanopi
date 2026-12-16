@@ -8,7 +8,6 @@
  * module, this factory never registers.
  */
 
-import type { JudgeModelRegistry } from "./ai-judge.ts";
 import { judgeWithModel } from "./ai-judge.ts";
 import { modeBadgeText, shellLabel } from "./badges.ts";
 import { extraBridge } from "./bridge.ts";
@@ -23,6 +22,7 @@ import type {
 	ExtraToolCallResult,
 } from "./extension-api.ts";
 import { analyzeShellCommand, gitGuardNotice, listWorktrees } from "./git-guard.ts";
+import { formatIdeContext, IDE_CONTEXT_SECTION, pullIdeContext } from "./ide-context.ts";
 import { isMcpToolName, MCP_MAIN_AGENT_BLOCK_REASON, MCP_SUBAGENT_ONLY_GUIDELINE } from "./mcp-policy.ts";
 import { modeEngine } from "./mode-engine.ts";
 import type {
@@ -41,6 +41,7 @@ import {
 	resolveSandboxHome,
 	type SandboxAvailability,
 	type SandboxConfig,
+	sandboxIsUnattended,
 } from "./sandbox.ts";
 import {
 	type GuardKey,
@@ -57,8 +58,29 @@ import { analyzeFileInspection, shellGuardNotice } from "./shell-guard.ts";
 import { type RunMode, SUBSYSTEM_KEYS, type SubsystemKey, type SubsystemStatus } from "./types.ts";
 
 const SHELL_TOOL_NAMES = new Set(["bash", "powershell"]);
-/** Tools that prompt for permission when not in yolo or plan mode. */
-const GATED_TOOL_NAMES = new Set(["edit", "write", "bash", "powershell"]);
+/**
+ * Tools that prompt for permission when not in yolo or plan mode.
+ *
+ * `generate_image` is here because one call is a paid provider request the model
+ * can issue on its own: the guideline lets it draw unprompted when the task's
+ * output is an image, so the user is the one who decides whether that spend
+ * happens.
+ *
+ * `subagent` is here because a child runs headless (`--output json -p`), where
+ * the gate cannot ask anyone. Delegation is the only point where a user can
+ * approve the work the child will do, so the card shows the brief and tool list
+ * before the process is spawned.
+ */
+const GATED_TOOL_NAMES = new Set(["edit", "write", "bash", "powershell", "generate_image", "subagent"]);
+
+/**
+ * `lsp_edit` writes workspace-wide only with `apply: true`; a preview changes
+ * nothing and stays outside the gate, like the other read-only LSP tools.
+ */
+function needsPermission(event: ExtraToolCallEvent): boolean {
+	if (GATED_TOOL_NAMES.has(event.toolName)) return true;
+	return event.toolName === "lsp_edit" && (event.input as Record<string, unknown>)?.apply === true;
+}
 
 const PLAN_GUIDELINE = `You are in PLAN MODE: exploration and planning only. Investigate, resolve ambiguity, and return a plan another engineer can execute without asking you anything. The repository is read-only here: edits, writes, and every shell command that is not on the read-only list are refused, and the refusal names the boundary.
 
@@ -295,12 +317,15 @@ function makeDialogExplanationPrompter(ctx: ExtraExtensionContext): PermissionEx
  * type "继续" into: the explanation lands as an assistant message, and the user
  * answers the still-pending card (allow once / allow this session / reject).
  */
-function makeWebuiPrompter(onExplain: (info: PermissionCallInfo) => void): PermissionPrompter {
-	return async (info) => {
-		const choice = await extraBridge.permissions.prompter(info);
+function makeWebuiPrompter(
+	prompt: PermissionPrompter,
+	onExplain: (info: PermissionCallInfo) => void,
+): PermissionPrompter {
+	return async (info, signal) => {
+		const choice = await prompt(info, signal);
 		// The card asked for an explanation: the gate pauses the call on this
 		// answer, queues the next turn, and asks again for the real one.
-		if (choice === "explain") onExplain(info);
+		if (choice === "explain" && !signal?.aborted) onExplain(info);
 		return choice;
 	};
 }
@@ -473,6 +498,13 @@ const PLAN_APPROVED_MESSAGE =
 	"Plan approved. Execute the plan above. Track its steps with todo (the draft you made is the starting point), follow it unless you find a reason not to, and say so when you deviate. Verify with the plan's test steps before reporting done.";
 
 /**
+ * The two answers to the plan exit prompt, shared by the TUI dialog and the
+ * webui card so the labels stay identical across frontends.
+ */
+const PLAN_EXIT_OPTIONS = ["Exit plan mode and execute", "Keep planning (type what to change)"] as const;
+const PLAN_STILL_PLANNING = "Still in plan mode (read-only). Type what to change and the next turn revises the plan.";
+
+/**
  * How many plan-mode turns may end in a question before the exit prompt appears
  * anyway. A model that keeps asking is not converging, and the exit prompt is the
  * only way out of plan mode besides `/minimal`; without a bound, a question-shaped
@@ -510,6 +542,9 @@ function assistantMessageAskedUser(content: unknown): boolean {
 export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	const engine = modeEngine;
 	let sessionCtx: ExtraExtensionContext | undefined;
+	let webuiSessionId: string | undefined;
+	let unsubscribeModeChange: (() => void) | undefined;
+	let unbindBridge: (() => void) | undefined;
 	let gate: PermissionGate | undefined;
 	/** /plan runs settle into the exit-confirmation flow. */
 	let planIntroActive = false;
@@ -594,12 +629,13 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		const shellMode = sessionCtx.ui.getEditorText().trimStart().startsWith("!");
 		sessionCtx.ui.setStatus("mode", shellMode ? shellLabel(theme) : modeBadgeText(engine, theme));
 	}
-	engine.subscribe(() => onModeChange());
 
 	// --- Shell sandbox (registered as a bash backend, inert until activated) ---
 	const SANDBOX_BACKEND_ID = "sandbox";
 	let sandboxConfig: SandboxConfig | undefined;
 	let sandboxAvailability: SandboxAvailability | undefined;
+	/** Set when an unattended session must refuse shell calls because the configured sandbox cannot start. */
+	let sandboxUnavailable = false;
 
 	/**
 	 * Build the sandbox backend from the current settings and hand it to the
@@ -611,6 +647,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		if (!configured) {
 			sandboxConfig = undefined;
 			sandboxAvailability = undefined;
+			sandboxUnavailable = false;
 			nanopi.registerBashOperations?.(SANDBOX_BACKEND_ID, undefined);
 			nanopi.setActiveBashOperations?.(undefined);
 			return;
@@ -618,11 +655,27 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		sandboxConfig = { ...DEFAULT_SANDBOX_CONFIG, ...configured };
 		sandboxAvailability = detectSandbox(sandboxConfig);
 		if (!sandboxAvailability.available) {
-			// Leave shell execution local instead of failing every command, and say
-			// so: without the notice the only trace of a configured sandbox was a
-			// `/sandbox` the user had no reason to type, so commands they believed
-			// were contained ran unsandboxed. Notifying throws nowhere, so a session
-			// without a UI (`notify` is a no-op there) still ends up local.
+			const unattended = sandboxIsUnattended(sessionCtx?.mode, sessionCtx?.hasUI);
+			if (unattended) {
+				// Print/rpc/json sessions have nobody to read a warning: fail closed
+				// with a backend that reports the error on every shell call instead
+				// of silently running commands without the configured containment.
+				sandboxUnavailable = true;
+				const reason = sandboxAvailability.reason;
+				nanopi.registerBashOperations?.(SANDBOX_BACKEND_ID, {
+					exec: async (_command, _cwd, call) => {
+						call.onData(Buffer.from(`sandbox unavailable: ${reason}\n`));
+						return { exitCode: 1 };
+					},
+				});
+				nanopi.setActiveBashOperations?.(SANDBOX_BACKEND_ID);
+				return;
+			}
+			// Interactive sessions keep local execution with a visible warning:
+			// otherwise a missing launcher turns every command into an error for
+			// a user who can still fix it. Without the notice they would believe
+			// commands were contained when they were not.
+			sandboxUnavailable = false;
 			nanopi.registerBashOperations?.(SANDBOX_BACKEND_ID, undefined);
 			nanopi.setActiveBashOperations?.(undefined);
 			sessionCtx?.ui.notify(
@@ -631,12 +684,14 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			);
 			return;
 		}
+		sandboxUnavailable = false;
 		nanopi.registerBashOperations?.(
 			SANDBOX_BACKEND_ID,
 			createSandboxedBashOperations({
 				config: sandboxConfig,
 				availability: sandboxAvailability,
-				exec: (command, execCwd, options) => execInLocalShell(command, execCwd, options.onData, options.signal),
+				exec: (command, execCwd, options) =>
+					execInLocalShell(command, execCwd, options.onData, options.signal, options.env),
 				home: resolveSandboxHome(sandboxConfig),
 			}),
 		);
@@ -647,7 +702,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	function sandboxStatusLine(): string {
 		if (!sandboxConfig) return "off (shell commands run unsandboxed)";
 		if (!sandboxAvailability?.available) {
-			return `off: ${sandboxAvailability?.reason ?? "launcher unavailable"}`;
+			return `${sandboxUnavailable ? "blocked" : "off"}: ${sandboxAvailability?.reason ?? "launcher unavailable"}`;
 		}
 		const network = sandboxConfig.allowNetwork ? "network on" : "network off";
 		return `${sandboxAvailability.kind} (${network})`;
@@ -1094,6 +1149,9 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	// --- Session lifecycle ---
 	nanopi.on("session_start", (event, ctx) => {
 		sessionCtx = ctx;
+		// Pre-trust factories can run without ever binding a runtime. Only a live
+		// session may react to process-wide changes by calling tool or UI actions.
+		unsubscribeModeChange ??= engine.subscribe(onModeChange);
 		engine.setYolo(nanopi.getFlag("yolo") === true);
 		if (event.reason !== "reload") {
 			// New sessions pick up the configured default mode. The webui is the
@@ -1146,23 +1204,18 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// and every subagent (its own `-p` child) could not edit or write a single
 		// file. `gated` carries that fact to the tool_call handler, which is where
 		// the decision belongs; the gate keeps prompting an interactive session.
-		gated = ctx.mode === "webui" || ctx.hasUI;
-		const prompter: PermissionPrompter | undefined =
-			ctx.mode === "webui"
-				? makeWebuiPrompter((info) => explainCall(info, nanopi))
-				: ctx.hasUI
-					? makeDialogPrompter(ctx)
-					: undefined;
-		// The pause needs a second prompt to settle it: without one the gate would
-		// re-ask with the same dialog, and Explain would never resolve.
-		const explanationPrompter: PermissionExplanationPrompter | undefined =
-			ctx.mode === "webui"
-				? extraBridge.permissions.explanationPrompter
-				: ctx.hasUI
-					? makeDialogExplanationPrompter(ctx)
-					: undefined;
-		const judge = (info: PermissionCallInfo) =>
-			judgeWithModel(info, ctx.model, ctx.modelRegistry as unknown as JudgeModelRegistry, { cwd: ctx.cwd });
+		webuiSessionId = ctx.mode === "webui" ? ctx.sessionManager.getSessionId() : undefined;
+		const broker = webuiSessionId ? extraBridge.promptsForSession(webuiSessionId).permissions : undefined;
+		gated = broker !== undefined || ctx.hasUI;
+		const prompter = broker
+			? makeWebuiPrompter(broker.prompter, (info) => explainCall(info, nanopi))
+			: ctx.hasUI
+				? makeDialogPrompter(ctx)
+				: undefined;
+		// The pause must stay with the same request in the same session as the ordinary prompt.
+		const explanationPrompter =
+			broker?.explanationPrompter ?? (ctx.hasUI ? makeDialogExplanationPrompter(ctx) : undefined);
+		const judge = (info: PermissionCallInfo) => judgeWithModel(info, ctx.model, ctx.modelRegistry, { cwd: ctx.cwd });
 		gate = new PermissionGate(
 			prompter ?? (async () => undefined),
 			judge,
@@ -1174,7 +1227,8 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		if (ctx.mode === "tui") {
 			applyModeStatus();
 		}
-		extraBridge.bindSession(
+		unbindBridge?.();
+		unbindBridge = extraBridge.bindSession(
 			{
 				subsystemStatus: () => subsystemStatus(),
 				applySubsystem: (key, enabled) => applySubsystem(key, enabled),
@@ -1185,15 +1239,21 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			ctx.cwd,
 			{
 				model: ctx.model,
-				registry: ctx.modelRegistry as unknown as JudgeModelRegistry,
+				registry: ctx.modelRegistry,
 				cwd: ctx.cwd,
 			},
 		);
 	});
 
 	nanopi.on("session_shutdown", () => {
-		extraBridge.permissions.cancelAll();
+		unsubscribeModeChange?.();
+		unsubscribeModeChange = undefined;
+		unbindBridge?.();
+		unbindBridge = undefined;
+		if (webuiSessionId) extraBridge.clearSessionPrompts(webuiSessionId);
+		webuiSessionId = undefined;
 		forgetExplainedCalls();
+		sessionCtx = undefined;
 		planIntroActive = false;
 	});
 
@@ -1221,29 +1281,49 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		}
 		questionTurns = 0;
 		const ctx = sessionCtx;
-		if (!ctx?.hasUI) return;
+		if (!ctx) return;
+		// The webui has no dialog UI, but it has the structured-input card used
+		// by `ask_user_question`. Asking through that bridge keeps the exit
+		// prompt alive in a session where `hasUI` is false.
+		if (webuiSessionId) {
+			const { asks } = extraBridge.promptsForSession(webuiSessionId);
+			void (async () => {
+				const resolution = await asks.ask([
+					{
+						header: "Plan ready",
+						question: "Execute it, or keep refining?",
+						mode: "single",
+						options: PLAN_EXIT_OPTIONS.map((label) => ({ label })),
+						custom: false,
+					},
+				]);
+				const answer = resolution?.type === "single" ? resolution.answer : resolution?.answers[0];
+				if (!answer || answer.declined || answer.selected[0] !== PLAN_EXIT_OPTIONS[0]) {
+					ctx.ui.notify(PLAN_STILL_PLANNING, "info");
+					return;
+				}
+				engine.setMode("standard", "plan approved");
+				nanopi.sendUserMessage(PLAN_APPROVED_MESSAGE);
+			})();
+			return;
+		}
+		if (!ctx.hasUI) return;
 		void (async () => {
 			// Naming the alternative is what makes the second answer usable: a plan
 			// that is close but wrong is the common case, and "keep planning" used to
 			// drop the user back into a mode with no sentence to type.
-			const choice = await ctx.ui.select("Plan ready. Execute it, or keep refining?", [
-				"Exit plan mode and execute",
-				"Keep planning (type what to change)",
-			]);
-			if (choice === "Exit plan mode and execute") {
+			const choice = await ctx.ui.select("Plan ready. Execute it, or keep refining?", [...PLAN_EXIT_OPTIONS]);
+			if (choice === PLAN_EXIT_OPTIONS[0]) {
 				engine.setMode("standard", "plan approved");
 				nanopi.sendUserMessage(PLAN_APPROVED_MESSAGE);
 			} else {
-				ctx.ui.notify(
-					"Still in plan mode (read-only). Type what to change and the next turn revises the plan.",
-					"info",
-				);
+				ctx.ui.notify(PLAN_STILL_PLANNING, "info");
 			}
 		})();
 	});
 
 	// --- System prompt injection (only while active) ---
-	nanopi.on("before_agent_start", (event) => {
+	nanopi.on("before_agent_start", async (event) => {
 		if (initMd !== undefined && event.systemPromptOptions.customPrompt === undefined) {
 			event.systemPromptOptions.customPrompt = initMd;
 		}
@@ -1255,6 +1335,19 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		if (engine.mode === "plan") sections.push(PLAN_GUIDELINE);
 		else if (engine.mode === "minimal") guidelines.push(MINIMAL_GUIDELINE);
 		event.systemPromptOptions.guidelineSections = sections;
+		// What the user has open in the embedded editor shell that started this
+		// session: pulled once per run, because the shell computes it on demand and
+		// a session started by hand has no editor at all. The snapshot is the
+		// editor's, not the session's, so it rides the prompt the way the mode
+		// paragraph does, and dropping it when the pull says "no editor" is how the
+		// section leaves again.
+		const ide = await pullIdeContext();
+		if (ide) {
+			event.systemPromptOptions.sections = {
+				...(event.systemPromptOptions.sections ?? {}),
+				[IDE_CONTEXT_SECTION]: formatIdeContext(ide),
+			};
+		}
 		const all = nanopi.getAllTools().map((tool) => tool.name);
 		// Both halves have to exist for the guideline to be true: servers registered
 		// (`mcp__*`) and the shell (`mcp`) that reaches them. The shell needs the
@@ -1272,7 +1365,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	});
 
 	// --- Tool call interception: mode whitelist + permission gate ---
-	nanopi.on("tool_call", async (event: ExtraToolCallEvent): Promise<ExtraToolCallResult | undefined> => {
+	nanopi.on("tool_call", async (event: ExtraToolCallEvent, ctx): Promise<ExtraToolCallResult | undefined> => {
 		// MCP is subagent-only in the main agent, in every mode.
 		if (isMcpToolName(event.toolName)) {
 			return { block: true, reason: MCP_MAIN_AGENT_BLOCK_REASON };
@@ -1297,7 +1390,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		}
 
 		const sandboxNote = sandboxConfig ? describeSandboxCall(sandboxConfig, event.toolName) : undefined;
-		if (engine.yolo || gate === undefined || !gated || !GATED_TOOL_NAMES.has(event.toolName)) {
+		if (engine.yolo || gate === undefined || !gated || !needsPermission(event)) {
 			if (sandboxNote) sessionCtx?.ui.notify(sandboxNote, "info");
 			return undefined;
 		}
@@ -1317,7 +1410,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		// The prompt carries every answer, "explain" included: `check()` pauses the
 		// call on that answer and asks again once the user has read the
 		// explanation, so this is one `check()` from the model's point of view.
-		const outcome = await gate.check(info);
+		const outcome = await gate.check(info, webuiSessionId ? ctx.signal : undefined);
 		if (outcome.action === "deny") {
 			// The model has to learn the rule from the refusal itself: prompt text
 			// alone is what let this happen in the first place.

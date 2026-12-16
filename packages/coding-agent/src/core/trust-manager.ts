@@ -1,10 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import lockfile from "proper-lockfile";
+import { isBuildComponentEnabled } from "../build-components.ts";
 import { CONFIG_DIR_NAME } from "../config.ts";
+import { hasProjectMcpFiles } from "../modules/mcp-lite/src/config.ts";
 import { canonicalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { hasProjectResourceDirs } from "./agents-dirs.ts";
+import type { DefaultResourceLoaderOptions } from "./resource-loader.ts";
+import type { Settings } from "./settings-manager.ts";
 
 type ProjectTrustDecision = boolean | null;
 
@@ -176,20 +181,35 @@ function withTrustFileLock<T>(path: string, fn: () => T): T {
 
 /**
  * Returns true when cwd has project-local resources that must be gated by
- * project trust: trust-requiring entries under cwd/.nanopi, or skills and
- * prompts under .agents in cwd or one of its ancestors. Returns false when no
- * such project resources exist. The user's own ~/.agents directory is always
- * treated as a trusted user resource and is ignored here, even when cwd is $HOME.
+ * project trust: entries under cwd/.nanopi, discoverable project MCP files,
+ * or skills and prompts under .agents in cwd or one of its ancestors. Skills
+ * and prompts in the user's own ~/.agents directory are user resources.
  */
-export function hasTrustRequiringProjectResources(cwd: string): boolean {
+export function hasTrustRequiringProjectResources(cwd: string, agentDir: string, mcpEnabled = true): boolean {
 	const currentDir = canonicalizePath(resolvePath(cwd));
 
 	const configDir = join(currentDir, CONFIG_DIR_NAME);
 	if (TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some((entry) => existsSync(join(configDir, entry)))) {
 		return true;
 	}
+	return (
+		hasProjectResourceDirs(currentDir) ||
+		(mcpEnabled &&
+			isBuildComponentEnabled("module/mcp-lite") &&
+			hasProjectMcpFiles(currentDir, agentDir, canonicalizePath(homedir())))
+	);
+}
 
-	return hasProjectResourceDirs(currentDir);
+/** Static module eligibility from host selection and the settings available to the caller. */
+export function isMcpModuleConfigured(
+	loaderOptions: Pick<DefaultResourceLoaderOptions, "modules" | "disabledModules"> | undefined,
+	settings: Settings,
+): boolean {
+	return (
+		loaderOptions?.modules?.some((module) => module.name === "mcp-lite") === true &&
+		!loaderOptions.disabledModules?.includes("mcp-lite") &&
+		!settings.modules?.disabled?.includes("mcp-lite")
+	);
 }
 
 export class ProjectTrustStore {

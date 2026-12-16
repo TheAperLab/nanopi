@@ -28,6 +28,8 @@ interface BodyBlock {
 	spacer: Component | undefined;
 }
 
+type AssistantMessageBody = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">;
+
 /**
  * Component that renders a complete assistant message
  */
@@ -38,7 +40,7 @@ export class AssistantMessageComponent extends Container {
 	private hiddenThinkingLabel: string;
 	private outputPad: number;
 	private markdownTransformers: readonly MarkdownTransformer[];
-	private lastMessage?: AssistantMessage;
+	private lastMessage?: AssistantMessage | AssistantMessageBody;
 	private hasToolCalls = false;
 	private isStreaming = false;
 	private thinkingVisibilityOverrides = new Map<number, boolean>();
@@ -168,7 +170,7 @@ export class AssistantMessageComponent extends Container {
 		this.tailRows = [];
 	}
 
-	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
+	updateContent(message: AssistantMessage | AssistantMessageBody, isStreaming = this.isStreaming): void {
 		this.lastMessage = message;
 		this.isStreaming = isStreaming;
 
@@ -178,7 +180,7 @@ export class AssistantMessageComponent extends Container {
 		this.bodyBlocks = [];
 		this.tailRows = [];
 		let leadingRows: Component[] = [];
-		if (this.renderers.length > 0) {
+		if (this.renderers.length > 0 && "role" in message) {
 			const drawn = this.renderWithModules(message, isStreaming);
 			if (drawn) {
 				leadingRows = drawn.leading;
@@ -293,7 +295,7 @@ export class AssistantMessageComponent extends Container {
 	}
 
 	/** The body rows the default renderer puts before the first block. */
-	private renderDefault(message: AssistantMessage, isStreaming: boolean): Component[] {
+	private renderDefault(message: AssistantMessageBody, isStreaming: boolean): Component[] {
 		const leading: Component[] = [];
 		const hasVisibleContent = message.content.some(
 			(c) => (c.type === "text" && c.text.trim()) || (c.type === "thinking" && c.thinking.trim()),

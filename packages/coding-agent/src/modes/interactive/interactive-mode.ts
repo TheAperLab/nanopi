@@ -10,6 +10,7 @@ import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@nanopi/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@nanopi/pi-ai";
 import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@nanopi/pi-ai/compat";
+import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
 import { extraBridge } from "@nanopi/pi-extra";
 import type {
 	AutocompleteItem,
@@ -58,16 +59,18 @@ import {
 	type AgentSessionEvent,
 	parseSkillBlock,
 	type RuntimeReloadCallbacks,
+	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
 import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import { BUILD_VERSION } from "../../core/build-version.ts";
 import {
-	CACHE_TTL_MS,
-	type CacheMiss,
-	collectCacheMisses,
+	CacheStatsIndex,
 	computeCacheWaste,
-	detectCacheMiss,
+	type DiagnosedCacheMiss,
+	estimateCacheMiss,
+	formatCacheWasteCost,
+	getWarmHitRate,
 } from "../../core/cache-stats.ts";
 import { formatCacheWarmingStatus, formatCacheWarmingUsage } from "../../core/cache-warmer.ts";
 import { getInContextCompactionOutcome } from "../../core/compaction/index.ts";
@@ -80,6 +83,7 @@ import {
 	writeDiagnosticBundle,
 } from "../../core/diagnostic-bundle.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
+import { getHostname } from "../../core/hostname.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import {
@@ -106,8 +110,10 @@ import type {
 	ModuleUIDialogOptions,
 	ModuleWidgetOptions,
 	ProjectTrustContext,
+	TerminalInputHandler,
 	WorkingIndicatorOptions,
 } from "../../core/modules/index.ts";
+import { createNewSessionWorktree, type NewWorktree } from "../../core/new-worktree.ts";
 import { formatDisplayPath, getDisplaySourceInfo, getShortPath } from "../../core/resource-listing.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
@@ -131,11 +137,16 @@ import { builtinSlashCommands } from "../../core/slash-commands.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
-import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
-import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
+import {
+	hasTrustRequiringProjectResources,
+	isMcpModuleConfigured,
+	ProjectTrustStore,
+} from "../../core/trust-manager.ts";
+import { getKnownPromptTokens, getUsageCostBreakdown } from "../../core/usage-totals.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
+import { flushStdout } from "../../utils/flush-stdout.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensurePngTranscoder } from "../../utils/image-convert.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
@@ -146,7 +157,7 @@ import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
-import { CustomEditor } from "./components/custom-editor.ts";
+import { type CustomEditor, createInteractiveComposer, updateComposerPrompt } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
@@ -240,7 +251,10 @@ type CompactionCostNotice = {
 function describeInContextOutcome(details: unknown): string | undefined {
 	const outcome = getInContextCompactionOutcome(details);
 	if (!outcome) return undefined;
-	if (outcome.status === "used") return "in-context";
+	if (outcome.status === "used") {
+		if (outcome.prefixMatch === false) return "in-context, prefix changed";
+		return outcome.cache === "prefix_mismatch" ? "in-context, no cache reads" : "in-context";
+	}
 	if (outcome.status === "skipped") return `standalone: ${outcome.reason}`;
 	return `standalone after in-context ${outcome.stage} failure`;
 }
@@ -465,6 +479,7 @@ export class InteractiveMode {
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
 	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
 	private streamingMessage: AssistantMessage | undefined = undefined;
+	private cacheStatsIndex?: CacheStatsIndex;
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
@@ -492,6 +507,7 @@ export class InteractiveMode {
 
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
+	private unsubscribeMode?: () => void;
 	/** Turn the transcript is currently drawing, for message run renderers. */
 	private turnIndex = 0;
 	// Abort controller for the in-flight next-prompt suggestion request
@@ -534,7 +550,7 @@ export class InteractiveMode {
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
 	private extensionTerminalInputSubscriptions = new Set<{
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
+		handler: TerminalInputHandler;
 		unsubscribe: () => void;
 	}>();
 
@@ -584,6 +600,8 @@ export class InteractiveMode {
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			this.resetExtensionUI();
+			// The index holds strong references to the outgoing session's entries.
+			this.cacheStatsIndex = undefined;
 		});
 		this.runtimeHost.setRebindSession(async () => {
 			await this.rebindCurrentSession({ renderBeforeBind: true });
@@ -611,16 +629,7 @@ export class InteractiveMode {
 		this.widgetContainerBelow = new Container();
 		this.keybindings = KeybindingsManager.create();
 		setKeybindings(this.keybindings);
-		const editorPaddingX = this.settingsManager.getEditorPaddingX();
-		const autocompleteMaxVisible = this.settingsManager.getAutocompleteMaxVisible();
-		this.defaultEditor = new CustomEditor(this.ui, getEditorTheme(), this.keybindings, {
-			paddingX: editorPaddingX,
-			autocompleteMaxVisible,
-			autocompleteDirection: "above",
-			embedWorkingStatus: true,
-			style: "composer",
-			placeholder: "Type anything...",
-		});
+		this.defaultEditor = createInteractiveComposer(this.ui, this.keybindings, this.settingsManager);
 		this.editor = this.defaultEditor;
 		this.editorContainer = new Container();
 		this.editorContainer.addChild(this.editor as Component);
@@ -854,6 +863,8 @@ export class InteractiveMode {
 
 	private mountInteractiveTui(tui: TuiMainScreen, components: readonly Component[]): void {
 		for (const component of components) tui.addChild(component);
+		// An external SIGTSTP (kill -TSTP) restores the terminal like Ctrl+Z (#12272).
+		tui.setSuspendSignalHandler(() => this.handleCtrlZ());
 	}
 
 	private stopInteractiveTui(): void {
@@ -935,6 +946,7 @@ export class InteractiveMode {
 						process.env.HOME || process.env.USERPROFILE,
 					),
 					branch: this.footerDataProvider.getGitBranch() ?? undefined,
+					hostname: getHostname(),
 				};
 			});
 			this.builtInHeader = header;
@@ -964,6 +976,9 @@ export class InteractiveMode {
 		this.setupEditorSubmitHandler();
 		this.ui.requestRender();
 
+		if (extraBridge.available) {
+			this.unsubscribeMode = extraBridge.engine.subscribe(() => this.updateEditorBorderColor());
+		}
 		// Initialize extensions first so resources are shown before messages
 		await this.rebindCurrentSession();
 
@@ -1105,14 +1120,15 @@ export class InteractiveMode {
 			}
 		}
 
+		const keybindingsError = this.keybindings.getLoadError();
+		if (keybindingsError) {
+			this.showWarning(keybindingsError);
+		}
+
 		if (migratedProviders && migratedProviders.length > 0) {
 			this.showWarning(`Migrated credentials to auth.json: ${migratedProviders.join(", ")}`);
 		}
 
-		const modelsJsonError = this.session.modelRuntime.getError();
-		if (modelsJsonError) {
-			this.showError(`models.json error: ${modelsJsonError}`);
-		}
 		const modelsJsonWarning = this.session.modelRuntime.getWarnings();
 		if (modelsJsonWarning) {
 			this.showWarning(`models.json warning: ${modelsJsonWarning}`);
@@ -1815,6 +1831,7 @@ export class InteractiveMode {
 
 	private showStatusIndicator(indicator: StatusIndicator): void {
 		this.activeStatusIndicator?.dispose();
+		indicator.setRowRenderer(this.session.moduleRegistry.getWorkingIndicatorRenderer(indicator.kind));
 		this.activeStatusIndicator = indicator;
 		this.activeWorkingIndicatorEmbedded = false;
 		this.statusContainer.clear();
@@ -1853,8 +1870,6 @@ export class InteractiveMode {
 			this.workingIndicatorOptions,
 			colorFn,
 		);
-		// A module row replaces the spinner-plus-message pair for the whole turn.
-		indicator.setRowRenderer(this.session.moduleRegistry.getWorkingIndicatorRenderer());
 		this.showStatusIndicator(indicator);
 	}
 
@@ -2089,10 +2104,13 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private addExtensionTerminalInputListener(
-		handler: (data: string) => { consume?: boolean; data?: string } | undefined,
-	): () => void {
-		const subscription = { handler, unsubscribe: this.ui.addInputListener(handler) };
+	private addExtensionTerminalInputListener(handler: TerminalInputHandler): () => void {
+		const subscription = {
+			handler,
+			unsubscribe: this.ui.addInputListener((data) =>
+				handler(data, { isEditorFocused: () => this.renderer.getFocusedComponent() === this.editor }),
+			),
+		};
 		this.extensionTerminalInputSubscriptions.add(subscription);
 		return () => {
 			subscription.unsubscribe();
@@ -2127,7 +2145,7 @@ export class InteractiveMode {
 		return {
 			// The registry wraps this context with its channel host, so a direct
 			// call is only reachable in tests that bypass setUIContext().
-			channel: () => ({ update: () => {}, transform: () => () => {} }),
+			channel: () => ({ update: () => {}, transform: () => () => {}, subscribe: () => () => {} }),
 			select: (title, options, opts) =>
 				this.extensionDialogQueue(() => this.showExtensionSelector(title, options, opts)),
 			confirm: (title, message, opts) =>
@@ -2438,7 +2456,7 @@ export class InteractiveMode {
 			}
 		}
 		this.ui.setFocus(this.editor as Component);
-		this.ui.requestRender();
+		this.updateEditorBorderColor();
 	}
 
 	/**
@@ -2481,14 +2499,14 @@ export class InteractiveMode {
 
 		return new Promise((resolve, reject) => {
 			let component: Component & { dispose?(): void };
+			let overlayHandle: OverlayHandle | undefined;
 			let closed = false;
 
 			const close = (result: T) => {
 				if (closed) return;
 				closed = true;
-				if (isOverlay) this.ui.hideOverlay();
+				if (isOverlay) overlayHandle?.hide();
 				else restoreEditor();
-				// Note: both branches above already call requestRender
 				resolve(result);
 				try {
 					component?.dispose?.();
@@ -2515,9 +2533,11 @@ export class InteractiveMode {
 							const w = (component as { width?: number }).width;
 							return w ? { width: w } : undefined;
 						};
-						const handle = this.ui.showOverlay(component, resolveOptions());
-						// Expose handle to caller for visibility control
-						options?.onHandle?.(handle);
+						const overlayOptions = resolveOptions();
+						if (closed) return;
+						overlayHandle = this.ui.showOverlay(component, overlayOptions);
+						if (closed) overlayHandle.hide();
+						else options?.onHandle?.(overlayHandle);
 					} else {
 						this.disposeActiveSelector();
 						this.editorContainer.clear();
@@ -2790,6 +2810,11 @@ export class InteractiveMode {
 				await this.handleClearCommand();
 				return;
 			}
+			if (text === "/newtree") {
+				this.editor.setText("");
+				await this.handleNewTreeCommand();
+				return;
+			}
 			if (text === "/retry") {
 				this.editor.setText("");
 				await this.handleRetryCommand();
@@ -2833,7 +2858,9 @@ export class InteractiveMode {
 				const command = isExcluded ? text.slice(2).trim() : text.slice(1).trim();
 				if (command) {
 					if (this.session.isBashRunning) {
-						this.showWarning("A bash command is already running. Press Esc to cancel it first.");
+						this.showWarning(
+							`A bash command is already running. Press ${keyText("app.interrupt")} to cancel it first.`,
+						);
 						this.editor.setText(text);
 						return;
 					}
@@ -3085,7 +3112,7 @@ export class InteractiveMode {
 				break;
 
 			case "tool_execution_start": {
-				// Nested calls (from codemode scripts) are shown inside their parent's row.
+				// Nested calls are shown inside their parent's row.
 				if (event.parentToolCallId) break;
 				let component = this.pendingTools.get(event.toolCallId);
 				if (!component) {
@@ -3488,6 +3515,11 @@ export class InteractiveMode {
 				// Tool results are rendered inline with tool calls, handled separately
 				break;
 			}
+			case "recalledContext": {
+				// Recalled history is transcript-only: it was already shown when it first
+				// happened, and repeating it here would double a long block on screen.
+				break;
+			}
 			default: {
 				const _exhaustive: never = message;
 			}
@@ -3500,12 +3532,6 @@ export class InteractiveMode {
 	): void {
 		this.pendingTools.clear();
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
-		// Cache misses are not persisted, unlike successful cache-warming usage.
-		// Re-derive them and inject them after the assistant messages that paid for them.
-		const cacheMisses = this.settingsManager.getShowCacheMissNotices()
-			? collectCacheMisses(this.sessionManager.getEntries(), this.session.modelRuntime)
-			: new Map<AssistantMessage, CacheMiss>();
-
 		if (options.updateFooter) {
 			this.footer.invalidate();
 			this.updateEditorBorderColor();
@@ -3566,10 +3592,8 @@ export class InteractiveMode {
 						}
 					}
 				}
-				if (message.stopReason !== "aborted" && message.stopReason !== "error") {
-					const miss = cacheMisses.get(message);
-					if (miss) this.addCacheMissNotice(miss);
-				}
+				if (message.stopReason !== "aborted" && message.stopReason !== "error")
+					this.maybeShowCacheMissNotice(message);
 			} else if (message.role === "toolResult") {
 				// Match tool results to pending tool components
 				const component = renderedPendingTools.get(message.toolCallId);
@@ -3683,32 +3707,25 @@ export class InteractiveMode {
 		);
 	}
 
-	/**
-	 * Show a transcript notice when a completed assistant message paid for a
-	 * significant cache miss. Only states observable facts: the miss itself,
-	 * a model switch, or an idle gap past the cache TTL.
-	 */
+	/** Only diagnosed, unexpected, client-controlled misses can produce a transcript notice. */
 	private maybeShowCacheMissNotice(message: AssistantMessage): void {
 		if (!this.settingsManager.getShowCacheMissNotices()) return;
-
-		// Entries don't contain `message` yet: message_end fires before persistence.
-		const miss = detectCacheMiss(this.sessionManager.getEntries(), message, this.session.modelRuntime);
+		const previousId = message.usage.cache?.previousEntryId;
+		if (!previousId) return;
+		const entry = this.sessionManager.getEntry(previousId);
+		const previous =
+			entry?.type === "message" && entry.message.role === "assistant" ? entry.message.usage : undefined;
+		const miss = estimateCacheMiss(message.usage, previous);
 		if (miss) this.addCacheMissNotice(miss);
 	}
 
-	private addCacheMissNotice(miss: CacheMiss): void {
+	private addCacheMissNotice(miss: DiagnosedCacheMiss): void {
 		if (miss.missedTokens < 20_000 && miss.missedCost < 0.1) return;
 
 		const cost = miss.missedCost >= 0.01 ? ` (~$${miss.missedCost.toFixed(2)})` : "";
-		const reBilled = `${formatTokens(miss.missedTokens)} tokens re-billed${cost}`;
-		let label = "Cache miss";
-		if (miss.modelChanged) {
-			label = "Cache miss after model switch";
-		} else if (miss.idleMs >= CACHE_TTL_MS) {
-			label = `Cache miss after ${Math.round(miss.idleMs / 60_000)}m idle`;
-		}
+		const text = `Cache miss (${miss.reason}): ${formatTokens(miss.missedTokens)} tokens estimated re-billed${cost}`;
 		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `${label}: ${reBilled}`), 1, 0));
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", text), 1, 0));
 	}
 
 	renderInitialMessages(): void {
@@ -3728,8 +3745,14 @@ export class InteractiveMode {
 		}
 	}
 
+	private hasTrustRequiringResources(): boolean {
+		const { agentDir, resourceLoaderOptions } = this.runtimeHost.services;
+		const mcpEnabled = isMcpModuleConfigured(resourceLoaderOptions, this.settingsManager.getGlobalSettings());
+		return hasTrustRequiringProjectResources(this.sessionManager.getCwd(), agentDir, mcpEnabled);
+	}
+
 	private renderProjectTrustWarningIfNeeded(): void {
-		if (this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(this.sessionManager.getCwd())) {
+		if (this.settingsManager.isProjectTrusted() || !this.hasTrustRequiringResources()) {
 			return;
 		}
 
@@ -3841,6 +3864,7 @@ export class InteractiveMode {
 			this.themeController.dispose();
 			await this.ui.terminal.drainInput(1000);
 			this.stop();
+			await flushStdout();
 			process.exit(0);
 		}
 
@@ -3866,6 +3890,7 @@ export class InteractiveMode {
 		const bundle = await this.writeDiagnosticBundle("exit");
 		if (bundle) process.stdout.write(`${chalk.dim("Diagnostic bundle:")} ${bundle.directory}\n`);
 
+		await flushStdout();
 		process.exit(0);
 	}
 
@@ -4089,13 +4114,9 @@ export class InteractiveMode {
 	}
 
 	private updateEditorBorderColor(): void {
-		// The composer chrome (prompt glyph, scroll indicators) always follows the thinking
-		// level; shell mode swaps the glyph to "$" and hides the typed "!" instead of
-		// recoloring anything — the yellow "shell" label in the footer marks the mode.
 		const level = this.session.thinkingLevel || "off";
 		this.editor.borderColor = theme.getThinkingBorderColor(level);
-		this.editor.setPrompt?.(this.isBashMode ? "$ " : "› ");
-		this.editor.setShellMode?.(this.isBashMode);
+		updateComposerPrompt(this.editor, this.isBashMode, extraBridge.available && extraBridge.engine.mode === "plan");
 		this.footer.setShellMode(this.isBashMode);
 		this.activeStatusIndicator?.invalidate();
 		this.ui.requestRender();
@@ -4470,7 +4491,7 @@ export class InteractiveMode {
 					nextPromptSuggestions: this.settingsManager.getNextPromptSuggestions(),
 					mermaidRenderingMode: this.settingsManager.getMermaidRenderingMode(),
 					collapseChangelog: this.settingsManager.getCollapseChangelog(),
-					enableInstallTelemetry: this.settingsManager.getEnableInstallTelemetry(),
+					enableProviderAttribution: this.settingsManager.getEnableProviderAttribution(),
 					doubleEscapeAction: this.settingsManager.getDoubleEscapeAction(),
 					treeFilterMode: this.settingsManager.getTreeFilterMode(),
 					showHardwareCursor: this.settingsManager.getShowHardwareCursor(),
@@ -4579,8 +4600,8 @@ export class InteractiveMode {
 					onCollapseChangelogChange: (collapsed) => {
 						this.settingsManager.setCollapseChangelog(collapsed);
 					},
-					onEnableInstallTelemetryChange: (enabled) => {
-						this.settingsManager.setEnableInstallTelemetry(enabled);
+					onEnableProviderAttributionChange: (enabled) => {
+						this.settingsManager.setEnableProviderAttribution(enabled);
 					},
 					onQuietStartupChange: (quiet) => {
 						this.settingsManager.setQuietStartup(quiet);
@@ -4827,7 +4848,7 @@ export class InteractiveMode {
 		if (this.autoTrustOnReloadCwd !== cwd) {
 			return false;
 		}
-		if (!this.settingsManager.isProjectTrusted() || !hasTrustRequiringProjectResources(cwd)) {
+		if (!this.settingsManager.isProjectTrusted() || !this.hasTrustRequiringResources()) {
 			return false;
 		}
 
@@ -5107,8 +5128,14 @@ export class InteractiveMode {
 				realLeafId,
 				this.ui.terminal.rows,
 				async (entryId) => {
-					// Selecting the current leaf is a no-op (already there)
-					if (entryId === this.sessionManager.getLeafId()) {
+					// Selecting the current leaf is a no-op (already there), unless it is a user or custom
+					// message, which moves the leaf to its parent.
+					const entry = this.sessionManager.getEntry(entryId);
+					if (
+						entryId === this.sessionManager.getLeafId() &&
+						entry &&
+						resolveTreeNavigationTarget(entry).newLeafId === entryId
+					) {
 						done();
 						this.showStatus("Already at this point");
 						return;
@@ -5355,7 +5382,12 @@ export class InteractiveMode {
 				});
 			}
 		}
-		return options.sort((a, b) => a.name.localeCompare(b.name));
+		options.sort((a, b) => a.name.localeCompare(b.name));
+		// The two OpenAI OAuth flows are separate credentials and protocols, but the login
+		// list is one entry: Sign in with ChatGPT. Legacy stays reachable only if that
+		// flow is the only OpenAI option this build ships.
+		const preferred = options.find((option) => option.id === "openai" && option.authType === "oauth");
+		return collapseOpenAILoginProviders(options, (option) => option.id, preferred && openAILoginDisplay(preferred));
 	}
 
 	private async getLogoutProviderOptions(): Promise<AuthSelectorProvider[]> {
@@ -5956,9 +5988,13 @@ export class InteractiveMode {
 				this.showLoadedResources();
 				const savedImplicitProjectTrust = this.maybeSaveImplicitProjectTrustAfterReload();
 				const modelsJsonError = this.session.modelRuntime.getError();
-				if (modelsJsonError) this.showError(`models.json error: ${modelsJsonError}`);
+				if (modelsJsonError) this.showWarning(`models.json error: ${modelsJsonError}`);
 				const modelsJsonWarning = this.session.modelRuntime.getWarnings();
 				if (modelsJsonWarning) this.showWarning(`models.json warning: ${modelsJsonWarning}`);
+				const keybindingsError = this.keybindings.getLoadError();
+				if (keybindingsError) {
+					this.showWarning(keybindingsError);
+				}
 				this.showStatus(
 					savedImplicitProjectTrust
 						? "Reloaded keybindings, extensions, skills, prompts, and context files; saved project trust"
@@ -6163,7 +6199,16 @@ export class InteractiveMode {
 		const stats = this.session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
 		const entries = this.sessionManager.getEntries();
-		const cacheWaste = computeCacheWaste(entries, this.session.modelRuntime);
+		this.cacheStatsIndex ??= new CacheStatsIndex();
+		const cache = this.cacheStatsIndex.refresh(entries);
+		const knownPrompt = getKnownPromptTokens(cache);
+		const warmHit = getWarmHitRate(cache);
+		const reasons = Object.entries(cache.perReason).sort((a, b) => b[1].turns - a[1].turns);
+		// Keep the old heuristic available for sessions without request observations; it is not client attribution.
+		const legacyWaste =
+			cache.observedRequests > 0 && cache.reasonCounts.legacy_unattributed === cache.observedRequests
+				? computeCacheWaste(entries, this.session.modelRuntime)
+				: undefined;
 
 		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`
 		// resolves to a concrete responseModel). Usage without model attribution is
@@ -6188,22 +6233,42 @@ export class InteractiveMode {
 			info += `${theme.fg("dim", "Assistant:")} ${stats.assistantMessages}\n`;
 			info += `${theme.fg("dim", "Tools:")} ${stats.toolCalls} calls, ${stats.toolResults} results\n\n`;
 			info += `${theme.bold("Tokens")}\n`;
-			// "Input" is the full prompt volume. With cache activity, split it into
-			// cached (served from cache) vs uncached (everything else) - the only
-			// provider-independent split. Cache writes, where reported, are a detail
-			// of the uncached portion.
+			// "Input" includes all billed prompt tokens; the cache split excludes unreported input.
 			const { input, cacheRead, cacheWrite } = stats.tokens;
 			const promptTokens = input + cacheRead + cacheWrite;
 			info += `${theme.fg("dim", "Input:")} ${promptTokens.toLocaleString()}\n`;
-			if (promptTokens > 0 && (cacheRead > 0 || cacheWrite > 0)) {
-				const hitRate = theme.fg("dim", `(${((cacheRead / promptTokens) * 100).toFixed(1)}%)`);
+			if (knownPrompt > 0) {
+				const hitRate = theme.fg("dim", `(${((cacheRead / knownPrompt) * 100).toFixed(1)}%)`);
 				info += `  ${theme.fg("dim", "Cached:")} ${cacheRead.toLocaleString()} ${hitRate}\n`;
 				const written =
 					cacheWrite > 0 ? ` ${theme.fg("dim", `(${cacheWrite.toLocaleString()} written to cache)`)}` : "";
-				info += `  ${theme.fg("dim", "Uncached:")} ${(input + cacheWrite).toLocaleString()}${written}\n`;
+				info += `  ${theme.fg("dim", "Uncached:")} ${(knownPrompt - cacheRead).toLocaleString()}${written}\n`;
+			}
+			if (cache.cacheUnknown > 0) {
+				info += `  ${theme.fg("dim", "Cache not reported:")} ${cache.cacheUnknown.toLocaleString()}\n`;
 			}
 			info += `${theme.fg("dim", "Output:")} ${stats.tokens.output.toLocaleString()}\n`;
 			info += `${theme.fg("dim", "Total:")} ${stats.tokens.total.toLocaleString()}\n`;
+
+			if (cache.observedRequests > 0 || cache.compactions > 0) {
+				info += `\n${theme.bold("Cache diagnostics")}\n`;
+				if (warmHit !== undefined)
+					info += `${theme.fg("dim", "Warm hit:")} ${(warmHit * 100).toFixed(1)}% (after cold start)\n`;
+				if (cache.observedRequests > (cache.reasonCounts.legacy_unattributed ?? 0)) {
+					info += `${theme.fg("dim", "Estimated client waste:")} ${formatTokens(cache.missedTokens)} tokens / ${formatCacheWasteCost(cache)}\n`;
+				}
+				info += `${theme.fg("dim", "Prefix changes:")} ${cache.prefixChanges} · ${cache.compactions} compactions\n`;
+				if (cache.summaryCost > 0) info += `${theme.fg("dim", "Summary cost:")} $${cache.summaryCost.toFixed(3)}\n`;
+				for (const [reason, value] of reasons) {
+					const count = `${value.turns} ${value.turns === 1 ? "request" : "requests"}`;
+					const expected = value.expectedTurns > 0 ? `, ${value.expectedTurns} expected` : "";
+					const loss =
+						value.missedTokens > 0
+							? ` · ${formatTokens(value.missedTokens)} tokens / ${formatCacheWasteCost(value)}`
+							: "";
+					info += `  ${theme.fg("dim", reason)} ${count}${expected}${loss}\n`;
+				}
+			}
 
 			info += `\n${theme.bold("Cache Warming")}\n`;
 			info += `${theme.fg("dim", "Mode:")} ${cacheWarmingMode}\n`;
@@ -6214,7 +6279,7 @@ export class InteractiveMode {
 				info += `${theme.fg("dim", "Refresh cost:")} $${decision.warmCost.toFixed(3)}\n`;
 			}
 
-			if (stats.cost > 0 || cacheWaste.missedTokens > 0) {
+			if (stats.cost > 0 || (legacyWaste?.missedTokens ?? 0) > 0) {
 				info += `\n${theme.bold("Cost")}\n`;
 				info += `${theme.fg("dim", "Total:")} $${stats.cost.toFixed(3)}`;
 				// A single entry repeats the total, unless it names a model other than the selected one.
@@ -6223,13 +6288,8 @@ export class InteractiveMode {
 						info += `\n  ${theme.fg("dim", `${entry.key}:`)} $${entry.cost.toFixed(3)} ${theme.fg("dim", `(${formatTokens(entry.tokens)} tokens)`)}`;
 					}
 				}
-				if (cacheWaste.missedTokens > 0) {
-					const missLabel = cacheWaste.missCount === 1 ? "1 miss" : `${cacheWaste.missCount} misses`;
-					const detail = `${cacheWaste.missedTokens.toLocaleString()} tokens, ${missLabel}`;
-					info +=
-						cacheWaste.missedCost >= 0.0001
-							? `\n${theme.fg("dim", "Cache Re-billed:")} $${cacheWaste.missedCost.toFixed(3)} ${theme.fg("dim", `(${detail})`)}`
-							: `\n${theme.fg("dim", "Cache Re-billed:")} ${detail}`;
+				if (legacyWaste && legacyWaste.missedTokens > 0) {
+					info += `\n${theme.fg("dim", "Cache Re-billed (legacy estimate):")} ${formatTokens(legacyWaste.missedTokens)} tokens / $${legacyWaste.missedCost.toFixed(3)}`;
 				}
 			}
 			return info;
@@ -6280,6 +6340,7 @@ export class InteractiveMode {
 		const yankPop = this.getEditorKeyDisplay("tui.editor.yankPop");
 		const undo = this.getEditorKeyDisplay("tui.editor.undo");
 		const tab = this.getEditorKeyDisplay("tui.input.tab");
+		const cancelAutocomplete = this.getEditorKeyDisplay("tui.select.cancel");
 
 		// App keybindings
 		const interrupt = this.getAppKeyDisplay("app.interrupt");
@@ -6328,7 +6389,8 @@ export class InteractiveMode {
 | Key | Action |
 |-----|--------|
 | \`${tab}\` | Path completion / accept autocomplete |
-| \`${interrupt}\` | Cancel autocomplete / abort streaming |
+| \`${cancelAutocomplete}\` | Cancel autocomplete |
+| \`${interrupt}\` | Abort streaming or running bash command |
 | \`${clear}\` | Clear editor (first) / exit (second) |
 | \`${exit}\` | Exit (when editor is empty) |
 | \`${suspend}\` | Suspend to background |
@@ -6374,17 +6436,42 @@ export class InteractiveMode {
 	}
 
 	private async handleClearCommand(): Promise<void> {
+		await this.startNewSession();
+	}
+
+	private async handleNewTreeCommand(): Promise<void> {
+		let worktree: NewWorktree;
+		try {
+			worktree = createNewSessionWorktree(this.runtimeHost.cwd);
+		} catch (error: unknown) {
+			this.showError(`Failed to create worktree: ${error instanceof Error ? error.message : String(error)}`);
+			return;
+		}
+		try {
+			const started = await this.startNewSession({ cwdOverride: worktree.path, fatalOnError: false });
+			if (!started) return;
+			this.showStatus(`New session in ${worktree.path} (${worktree.branch})`);
+		} catch (error: unknown) {
+			this.showError(
+				`New worktree is at ${worktree.path}; session switch failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+
+	private async startNewSession(options?: { cwdOverride?: string; fatalOnError?: boolean }): Promise<boolean> {
+		const { cwdOverride, fatalOnError = true } = options ?? {};
 		this.clearStatusIndicator();
 		try {
-			const result = await this.runtimeHost.newSession();
-			if (result.cancelled) {
-				return;
-			}
+			const result = await this.runtimeHost.newSession({ cwdOverride });
+			if (result.cancelled) return false;
 			this.chatContainer.addChild(new Spacer(1));
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("accent", "✓ New session started"), 1, 1));
 			this.ui.requestRender();
+			return true;
 		} catch (error: unknown) {
+			if (!fatalOnError) throw error;
 			await this.handleFatalRuntimeError("Failed to create session", error);
+			return false;
 		}
 	}
 
@@ -6511,6 +6598,8 @@ export class InteractiveMode {
 		this.clearExtensionTerminalInputListeners();
 		this.footer.dispose();
 		this.footerDataProvider.dispose();
+		this.unsubscribeMode?.();
+		this.unsubscribeMode = undefined;
 		if (this.unsubscribe) {
 			this.unsubscribe();
 		}

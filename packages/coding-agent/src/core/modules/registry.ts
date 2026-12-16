@@ -103,6 +103,7 @@ import type {
 	ToolRowRendererResolver,
 	ToolRowRenderers,
 	TurnEndEvent,
+	WorkingIndicatorKind,
 	WorkingIndicatorRenderer,
 } from "./types.ts";
 import { WidgetChannelHost } from "./widget-channels.ts";
@@ -154,7 +155,9 @@ export type BeforeAgentStartTrigger =
 	| Pick<BeforeAgentStartUserEvent, "messageType" | "prompt" | "images">
 	| Pick<BeforeAgentStartCustomEvent, "messageType" | "message">
 	/** A replay of the last turn, which adds no message of its own. */
-	| { messageType: "continue" };
+	| { messageType: "continue" }
+	/** A `/retry` past an exhausted auto-retry, which repeats the request without the response. */
+	| { messageType: "retry" };
 
 /** Combined result from all before_agent_start handlers. */
 interface BeforeAgentStartCombinedResult {
@@ -286,7 +289,7 @@ export async function emitProjectTrustEvent(
 }
 
 const noOpUIContext: ModuleUIContext = {
-	channel: () => ({ update: () => {}, transform: () => () => {} }),
+	channel: () => ({ update: () => {}, transform: () => () => {}, subscribe: () => () => {} }),
 	select: async () => undefined,
 	confirm: async () => false,
 	input: async () => undefined,
@@ -330,6 +333,7 @@ export class ModuleRegistry {
 	private modules: RegisteredModule[];
 	private runtime: ModuleRuntime;
 	private uiContext: ModuleUIContext;
+	private hasInteractiveUI = false;
 	private widgetChannels = new WidgetChannelHost();
 	private mode: ModuleMode = "print";
 	private cwd: string;
@@ -536,7 +540,10 @@ export class ModuleRegistry {
 	}
 
 	setUIContext(uiContext?: ModuleUIContext, mode: ModuleMode = "print"): void {
-		this.uiContext = uiContext ? this.widgetChannels.forContext(uiContext) : noOpUIContext;
+		this.hasInteractiveUI = uiContext !== undefined;
+		// WebUI consumes channel data while dialog and terminal callbacks stay headless.
+		this.uiContext =
+			uiContext || mode === "webui" ? this.widgetChannels.forContext(uiContext ?? noOpUIContext) : noOpUIContext;
 		this.runtime.widgetDraws ??= new Map();
 		this.widgetChannels.useDrawRecords(this.runtime.widgetDraws);
 		this.widgetChannels.bind(uiContext);
@@ -548,7 +555,7 @@ export class ModuleRegistry {
 	}
 
 	hasUI(): boolean {
-		return this.uiContext !== noOpUIContext;
+		return this.hasInteractiveUI;
 	}
 
 	getModuleNames(): string[] {
@@ -876,11 +883,12 @@ export class ModuleRegistry {
 		return removed;
 	}
 
-	/** Last registered working-indicator renderer, or undefined when none is registered. */
-	getWorkingIndicatorRenderer(): WorkingIndicatorRenderer | undefined {
+	/** Last registered renderer for a status row, or undefined when none is registered. */
+	getWorkingIndicatorRenderer(kind: WorkingIndicatorKind = "working"): WorkingIndicatorRenderer | undefined {
 		let renderer: WorkingIndicatorRenderer | undefined;
 		for (const ext of this.modules) {
-			if (ext.workingIndicatorRenderer) renderer = ext.workingIndicatorRenderer;
+			const candidate = ext.workingIndicatorRenderers?.get(kind);
+			if (candidate) renderer = candidate;
 		}
 		return renderer;
 	}
@@ -1834,12 +1842,19 @@ function createModuleApi(
 			});
 		},
 
-		registerWorkingIndicator(renderer: WorkingIndicatorRenderer): void {
-			const previous = module.workingIndicatorRenderer;
-			module.workingIndicatorRenderer = renderer;
+		registerWorkingIndicator(renderer: WorkingIndicatorRenderer, kinds?: readonly WorkingIndicatorKind[]): void {
+			const registeredKinds = kinds ?? ["working"];
+			module.workingIndicatorRenderers ??= new Map();
+			const previous = new Map(
+				registeredKinds.map((kind) => [kind, module.workingIndicatorRenderers?.get(kind)] as const),
+			);
+			for (const kind of registeredKinds) module.workingIndicatorRenderers.set(kind, renderer);
 			undo(() => {
-				if (module.workingIndicatorRenderer !== renderer) return;
-				module.workingIndicatorRenderer = previous;
+				for (const [kind, prior] of previous) {
+					if (module.workingIndicatorRenderers?.get(kind) !== renderer) continue;
+					if (prior) module.workingIndicatorRenderers.set(kind, prior);
+					else module.workingIndicatorRenderers?.delete(kind);
+				}
 			});
 		},
 
@@ -1862,8 +1877,8 @@ function createModuleApi(
 			runtime.sendUserMessage(content, options);
 		},
 
-		appendEntry(customType: string, data?: unknown): void {
-			runtime.appendEntry(customType, data);
+		appendEntry(customType, data, options): void {
+			runtime.appendEntry(customType, data, options);
 		},
 
 		setSessionName(name: string): void {

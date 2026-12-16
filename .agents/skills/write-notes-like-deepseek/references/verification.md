@@ -6,6 +6,7 @@
 
 1. **`verify-agent-note-tree`**（`scripts/agent-note-tree.ts` + `scripts/verify-agent-note-tree.ts`）
    - 校验 lifecycle 封闭集 `proposed/implemented/rejected` + `archived`、class 封闭集 6 个、路径深度 `{lifecycle}/{class}/file.md`、文件名 `yyyy-mm-dd-topic.md`、禁止 `INDEX.md`、活跃笔记内部相对 Markdown 链接有效性。
+   - 测试路径归属：散文里出现裸 `test/foo.test.ts` 且前面没有 `packages/<pkg>/` 时报错，并给出 `packages/<pkg>/test/foo.test.ts` 建议（`packages/*/test` 下唯一命中才给包名，否则提示补 `<pkg>`）。带命令上下文（`pnpm`/`npx`/`vitest`/`cd packages/<pkg>`）的行和代码块不查，见 `note-format.md` 的两个例外。
 
 2. **`verify-agent-note-format`**（`scripts/verify-agent-note-format.ts`）
    - 头部：第 1 行 `# Agent Note:` 标题（半角/全角冒号都收，中文输入法常打出全角）、第 2/4 行空行、第 3 行 `Status:` 与 lifecycle 一致且全篇唯一。
@@ -25,7 +26,7 @@
 ## 接入建议
 
 - 轻量（个人/无 git）：前两个脚本即可，归档封印在第一次归档后自然生效。
-- 完整（团队）：`npm run verify-notes` 三线串进 CI，失败即红（本 Skill 的 `templates/verify-notes.yml` 可作模板，复制到宿主根目录 `.github/workflows/` 并核对脚本路径后启用）。
+- 完整（团队）：三条串进 CI，失败即红。本仓库的入口是 `scripts/verify-agent-notes.mjs`（`pnpm run verify:agent-notes`），GitHub 的 `checks.yml` 与 CNB 的 `.cnb.yml` 都只调它，命令不写两遍。基线 ref 两边各自传：GH 是 `pull_request.base.sha || github.event.before`，CNB 是 `CNB_PULL_REQUEST_TARGET_SHA`；不传时归档只做哈希自校验。
 
 三个校验脚本方法上来自 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，按通用中文单语宿主裁过：无双语三件套、无 DSH 迁仓豁免。锚点体检是可选软报告，不是 DSH 门禁。
 

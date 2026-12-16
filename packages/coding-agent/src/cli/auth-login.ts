@@ -48,18 +48,18 @@ function ask(prompt: AuthLoginPrompt): Promise<string> {
 		const hint = prompt.placeholder ? chalk.dim(` (${prompt.placeholder})`) : "";
 		process.stdout.write(`${prompt.message}${hint}\n`);
 	}
-	return new Promise((done) => {
+	return new Promise((resolve, reject) => {
 		const rl = createInterface({ input: process.stdin, output: process.stdout });
-		rl.on("SIGINT", () => {
-			rl.close();
-			done("\u0003");
-		});
-		rl.on("close", () => done(""));
+		const cancel = () => reject(new AuthCommandError("Login cancelled"));
+		rl.once("SIGINT", () => rl.close());
+		rl.once("close", cancel);
 		rl.question("> ", (answer) => {
+			// readline emits close synchronously; an answered prompt is not a cancellation.
+			rl.off("close", cancel);
 			rl.close();
 			const trimmed = answer.trim();
 			const picked = /^\d+$/u.test(trimmed) ? prompt.options?.[Number(trimmed) - 1]?.id : undefined;
-			done(picked ?? trimmed);
+			resolve(picked ?? trimmed);
 		});
 	});
 }

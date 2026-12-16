@@ -61,6 +61,7 @@ export type KnownApi =
 	| "openai-codex-responses"
 	| "anthropic-messages"
 	| "bedrock-converse-stream"
+	| "devin-connect"
 	| "google-generative-ai"
 	| "google-vertex"
 	| "antigravity"
@@ -68,7 +69,7 @@ export type KnownApi =
 
 export type Api = KnownApi | (string & {});
 
-export type KnownImageApi = "openrouter-images";
+export type KnownImageApi = "openrouter-images" | "openai-codex-images";
 
 export type ImageApi = KnownImageApi | (string & {});
 
@@ -80,6 +81,7 @@ export type KnownProvider =
 	| "amazon-bedrock"
 	| "antigravity"
 	| "anthropic"
+	| "devin"
 	| "google"
 	| "google-vertex"
 	| "openai"
@@ -88,7 +90,6 @@ export type KnownProvider =
 	| "typesafe"
 	| "nvidia"
 	| "deepseek"
-	| "github-copilot"
 	| "xai"
 	| "groq"
 	| "cerebras"
@@ -97,6 +98,8 @@ export type KnownProvider =
 	| "zai"
 	| "zai-coding-cn"
 	| "zhipuai"
+	| "minimax"
+	| "minimax-cn"
 	| "moonshotai"
 	| "huggingface"
 	| "fireworks"
@@ -121,8 +124,6 @@ export type KnownProvider =
 	| "qwen-token-plan"
 	| "qwen-token-plan-cn"
 	| "qwen-token-plan-individual"
-	| "qoder"
-	| "qoder-cn"
 	| "xiaomi"
 	| "xiaomi-token-plan-cn"
 	| "xiaomi-token-plan-ams"
@@ -181,6 +182,11 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 */
 	onResponse?: (response: ProviderResponse, model: TModel) => void | Promise<void>;
 	/**
+	 * Optional callback invoked after a failed HTTP response. Failed retries with
+	 * the same status collapse into one report; different statuses report each run.
+	 */
+	onErrorResponse?: (response: ProviderResponse, model: TModel) => void | Promise<void>;
+	/**
 	 * Optional custom HTTP headers to include in API requests.
 	 * Merged with provider defaults; caller values override default headers.
 	 * On AWS Bedrock these are injected via a Smithy `build`-step middleware so
@@ -199,15 +205,6 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 * For example, OpenAI and Anthropic SDK clients default to 2.
 	 */
 	maxRetries?: number;
-	/**
-	 * Store tokens the provider renewed while serving the response, the ones it
-	 * also reports on `message.authorizationUpdate`. Called at most once per
-	 * response, when the rotation happens rather than at the end: a rotation the
-	 * upstream already retired cannot be recovered from a failed turn, so the
-	 * caller has to be able to persist it before the rest of the turn runs.
-	 * Providers that never rotate credentials never call it.
-	 */
-	onAuthorizationUpdate?: (update: AuthorizationUpdate) => void | Promise<void>;
 	/**
 	 * Maximum delay in milliseconds to wait for a retry when the server requests a long wait.
 	 * If the server's requested delay exceeds this value, the request fails immediately
@@ -298,6 +295,7 @@ export interface ApiOptionsMap {
 	"google-vertex": GoogleVertexOptions;
 	antigravity: GoogleOptions;
 	"bedrock-converse-stream": BedrockOptions;
+	"devin-connect": SimpleStreamOptions;
 	"nanopi-messages": NanoPiMessagesOptions;
 }
 
@@ -366,6 +364,21 @@ export interface ClassifierOptions extends ProviderRequestOptions<ClassifierMode
 
 export interface ImagesOptions extends ProviderRequestOptions<ImageModel<ImageApi>> {
 	/**
+	 * Chat model whose provider request carries a hosted image tool, when the image API needs one.
+	 * Codex's hosted `image_generation` tool runs under a chat model ID, not an image catalog ID.
+	 * Providers that do not need a carrier ignore it.
+	 */
+	carrierModel?: { provider: string; id: string };
+	/**
+	 * Codex session identity used for the `session-id` / `thread-id` headers on hosted image requests.
+	 * Providers that do not use Codex session headers ignore it; Codex generates one when absent.
+	 */
+	codexRequestIdentity?: { sessionId: string; threadId: string };
+	/** Desired aspect ratio, e.g. `"1:1"`, `"16:9"`, `"4:3"`, `"9:16"`. Sent to the provider unchanged; supported values depend on the model. */
+	aspectRatio?: string;
+	/** Desired resolution, e.g. `"1K"`, `"2K"`, `"4K"`. Sent to the provider unchanged; supported values depend on the model. */
+	size?: string;
+	/**
 	 * Optional metadata to include in API requests.
 	 * Providers extract the fields they understand and ignore the rest.
 	 */
@@ -376,6 +389,8 @@ export type ProviderImagesOptions = ImagesOptions & Record<string, unknown>;
 
 // Unified options with reasoning passed to streamSimple() and completeSimple()
 export interface SimpleStreamOptions extends StreamOptions {
+	/** Anthropic OAuth only. Overrides the provider's Claude Code tool naming setting for this request. */
+	claudeCodeToolNames?: boolean;
 	/** Provider-neutral tool selection for simple requests. When omitted, adapters use provider-specific behavior. */
 	toolChoice?: ToolChoice;
 	reasoning?: ThinkingLevel;
@@ -457,6 +472,72 @@ export interface ToolCall {
 	argumentsError?: string;
 }
 
+/**
+ * Pricing snapshot frozen when a response was costed. A later catalog edit
+ * changes the rates but never rewrites this record, so historical spend stays
+ * explainable: provider + model + the exact rate set that produced the cost.
+ */
+export interface UsagePricing {
+	provider: string;
+	model: string;
+	/** Hash of provider, model, and the exact rate set. A catalog price edit yields a new revision. */
+	revision: string;
+	/** Rates in USD per million tokens, copied at request time (including any tiers). */
+	rates: ModelCost;
+}
+
+export type CacheChangeReason =
+	| "cold_start"
+	| "unknown_split"
+	| "context_reset"
+	| "system_changed"
+	| "tools_changed"
+	| "body_rewrite"
+	| "model_changed"
+	| "thinking_changed"
+	| "retention_changed"
+	| "cache_expired"
+	| "provider_unattributed"
+	| "legacy_unattributed"
+	| "none";
+
+/** Host-side cache diagnostics for a single request. Not part of the provider protocol. */
+export interface CacheTelemetry {
+	version: 1;
+	prefixHash: string;
+	systemHash: string;
+	toolsHash: string;
+	toolSchemaTokens: number;
+
+	bodyHash: string;
+	/** Body length at request time; with bodyHash this can verify an append after resume. */
+	bodyMessages?: number;
+	carriedMessages: number;
+	bodyChanged: boolean;
+	firstChangedMessage?: number;
+	bodyChange?: "context_edit" | "rewind" | "body_unreported";
+
+	modelKey: string;
+	thinkingLevel?: string;
+	cacheRetention?: CacheRetention;
+	/** Hash of request routing and cache policy, not of credentials or request content. */
+	scopeHash?: string;
+	/** Persisted predecessor in the same request lane; absent when no comparison is safe. */
+	previousEntryId?: string;
+	requestStartedAt?: number;
+
+	reasons: CacheChangeReason[];
+	primaryReason: CacheChangeReason;
+	/** Whether the change was expected, e.g. a cold start, compaction, or user action. */
+	expected: boolean;
+
+	coldStart: boolean;
+	modelChanged: boolean;
+	idleMs?: number;
+	cacheReported: boolean;
+	cacheUnknownTokens?: number;
+}
+
 export interface Usage {
 	input: number;
 	output: number;
@@ -464,12 +545,28 @@ export interface Usage {
 	cacheWrite: number;
 	/** Subset of `cacheWrite` written with 1h retention. Only Anthropic reports this split. */
 	cacheWrite1h?: number;
+	/** Subset of `input` with no cache split. Still counted and billed as input, but excluded from cache hit rates. */
+	cacheUnknown?: number;
+	/**
+	 * Whether a reported cache split is available in this usage, even if the counts were zero. For combined
+	 * usage, true only if every part had a split. A partial split can still contain `cacheUnknown` tokens.
+	 * Undefined when the reporting status was not recorded (e.g. legacy usage).
+	 */
+	cacheReported?: boolean;
+	/** Optional diagnostics for this request; absent on combined usage. */
+	cache?: CacheTelemetry;
 	/**
 	 * Reasoning/thinking tokens, when the provider reports them. This is a subset of
 	 * `output`: `output` already includes these tokens. Set to a number (possibly 0) by
 	 * providers that expose a reasoning breakdown; left undefined by providers that don't.
 	 */
 	reasoning?: number;
+	/**
+	 * Image output tokens, when the provider reports them. This is a subset of `output`,
+	 * like `reasoning`; the rest of `output` is text and reasoning. Left undefined by
+	 * providers that don't report the split.
+	 */
+	imageOutput?: number;
 	totalTokens: number;
 	cost: {
 		/** Catalog-derived input cost. */
@@ -482,7 +579,11 @@ export interface Usage {
 		cacheWrite: number;
 		/** Best available total: provider-reported billed cost when supported, otherwise the catalog estimate. */
 		total: number;
+		/** Whether `total` came from provider billing data rather than the catalog estimate. */
+		totalFromProvider?: boolean;
 	};
+	/** Pricing snapshot used for the catalog estimate. Written by calculateCost; absent on legacy or provider-billed-only usage. */
+	pricing?: UsagePricing;
 }
 
 export type StopReason = "pending" | "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";
@@ -601,6 +702,12 @@ export interface AssistantMessage {
 	stopReason: StopReason;
 	deferred?: DeferredHandle;
 	errorMessage?: string;
+	/**
+	 * Server-requested retry delay in milliseconds, read from a rate-limit response (`retry-after`
+	 * / `retry-after-ms`). Present only on failed turns. The agent retry backoff takes the larger of
+	 * this hint and its exponential delay, so a short wait never retries before the server allowed.
+	 */
+	retryAfterMs?: number;
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.
@@ -615,29 +722,9 @@ export interface AssistantMessage {
 	 * for deferred results fetched later.
 	 */
 	durationMs?: number;
-	/**
-	 * Tokens the provider renewed while serving this response and that the caller
-	 * must store, e.g. Qoder's device token renewed after upstream reported the
-	 * login expired. Absent when the request changed no credentials.
-	 */
-	authorizationUpdate?: AuthorizationUpdate;
 }
 
-/** A credential pair a provider rotated mid-response; storing it keeps later turns signed in. */
-export interface AuthorizationUpdate {
-	/** Replacement access token: the string a request authenticates with. */
-	token: string;
-	/** Replacement refresh token, when the rotation issued one. */
-	refreshToken?: string;
-	/**
-	 * `token` continues the credential the request started from, so storing it
-	 * cannot clobber a login or refresh that replaced that credential meanwhile.
-	 * True for a token the provider renewed itself during this response.
-	 */
-	continues?: boolean;
-}
-
-/** A tool call that another tool made while it ran, for example from a codemode script. */
+/** A tool call that another tool made while it ran. */
 export interface NestedToolCallRecord {
 	id: string;
 	name: string;

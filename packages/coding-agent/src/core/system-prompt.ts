@@ -43,6 +43,8 @@ export interface BuildSystemPromptOptions {
 	contextFiles?: Array<{ path: string; content: string }>;
 	/** Pre-loaded skills. */
 	skills?: Skill[];
+	/** Character budget for the visible skill catalog; defaults to min(2% of context window, 5k). */
+	skillsBudgetChars?: number;
 }
 
 export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {
@@ -84,6 +86,7 @@ export function normalizeBuildSystemPromptOptions(input: BuildSystemPromptOption
 		cwd: input.cwd,
 		contextFiles: (input.contextFiles ?? []).map((file) => ({ ...file })),
 		skills: (input.skills ?? []).map((skill) => ({ ...skill })),
+		skillsBudgetChars: input.skillsBudgetChars,
 	};
 }
 
@@ -166,6 +169,7 @@ function buildSystemPromptSections(input: BuildSystemPromptOptions): SystemPromp
 		cwd,
 		contextFiles,
 		skills,
+		skillsBudgetChars,
 	} = options;
 
 	for (const name of Object.keys(customSections)) {
@@ -215,7 +219,7 @@ function buildSystemPromptSections(input: BuildSystemPromptOptions): SystemPromp
 		readers.find((tool) => declaredTools.includes(tool)) ??
 		(readers.some((tool) => selectedTools.includes(tool)) ? "indirect" : undefined);
 	if (skillFileReadTool && skills.length > 0) {
-		const skillsPrompt = formatSkillsForPrompt(skills, skillFileReadTool).trim();
+		const skillsPrompt = formatSkillsForPrompt(skills, skillFileReadTool, skillsBudgetChars).trim();
 		if (skillsPrompt) promptSections.skills = skillsPrompt;
 	}
 	promptSections.cwd = cwd.replace(/\\/g, "/");

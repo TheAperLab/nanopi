@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, ChevronDown, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Children, useEffect, useState, type ReactNode } from "react";
 import type { ApprovalMode, ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -52,6 +52,14 @@ function effortChoices(model: ModelInfo | undefined): string[] {
 	return EFFORT_LADDER.filter((level) => level !== "off");
 }
 
+/** Split the picker rows by origin: subscription logins first, models.json second. */
+export function groupModels(models: readonly ModelInfo[]): { subscription: ModelInfo[]; custom: ModelInfo[] } {
+	return {
+		subscription: models.filter((model) => !model.is_custom),
+		custom: models.filter((model) => model.is_custom),
+	};
+}
+
 /**
  * Model + thinking effort, as one bottom sheet.
  *
@@ -59,8 +67,9 @@ function effortChoices(model: ModelInfo | undefined): string[] {
  * composer-model-menu.vue), not in a dropdown anchored above the input: the
  * list is long, half of it would fall off a phone screen, and on the welcome
  * page the dropdown covered the greeting. The sheet is edge-to-edge on mobile,
- * a centered card above the bottom edge on desktop, and lists a `模型` section
- * and a `思考强度` section in one scroll — picking either closes it.
+ * a centered card above the bottom edge on desktop, and lists `订阅模型` and
+ * `自定义模型` (collapsible) followed by `思考强度` and `运行模式` in one
+ * scroll — picking a row closes it.
  *
  * `思考强度` is a flat list of rows, one level each, checkmark on the current
  * one, the way Memoh draws its reasoning submenu. The chip row it replaced
@@ -99,6 +108,11 @@ export function ModelSheet({
 	const current = models.find((model) => model.provider === provider) ?? models[0];
 	const activeEffort = effort ?? current?.reasoning_effort ?? null;
 	const levels = onEffort && canThink(current) ? effortChoices(current) : [];
+	const { subscription, custom } = groupModels(models);
+	// The current model must stay visible when the sheet opens; folding either
+	// group is remembered for the rest of the session.
+	const [subscriptionOpen, setSubscriptionOpen] = useState(!current?.is_custom);
+	const [customOpen, setCustomOpen] = useState(true);
 	const [mounted, setMounted] = useState(false);
 
 	// Two frames: the sheet has to exist with its closed transform before the
@@ -169,7 +183,6 @@ export function ModelSheet({
 				</header>
 
 				<div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
-					<SheetLabel>{t("模型")}</SheetLabel>
 					{models.length === 0 ? (
 						<div className="px-2 py-6 text-center">
 							<p className="text-label text-muted-foreground">{t("还没有配置模型")}</p>
@@ -185,36 +198,36 @@ export function ModelSheet({
 							</button>
 						</div>
 					) : (
-						models.map((model) => {
-							const active = model.provider === current?.provider;
-							return (
-								<button
-									key={model.provider}
-									type="button"
-									disabled={!model.available}
-									title={model.available ? undefined : t("未配置凭证，补上 API Key 后可用")}
-									onClick={() => {
-										onProvider(model.provider);
+						<>
+							<ModelGroup
+								label={t("订阅模型")}
+								open={subscriptionOpen}
+								onToggle={() => setSubscriptionOpen((open) => !open)}
+								empty={t("没有订阅模型，先登录一个服务商")}
+							>
+								{subscription.map((model) =>
+									modelRow(model, current, (provider) => {
+										onProvider(provider);
 										onClose();
-									}}
-									className={cn(
-										"flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors max-md:min-h-11",
-										model.available ? "hover:bg-overlay-hover" : "opacity-45",
-									)}
+									}),
+								)}
+							</ModelGroup>
+							<div className="pt-1">
+								<ModelGroup
+									label={t("自定义模型")}
+									open={customOpen}
+									onToggle={() => setCustomOpen((open) => !open)}
+									empty={t("没有自定义模型，在设置里添加一个")}
 								>
-									<span className="mt-0.5 grid size-4 shrink-0 place-items-center">
-										{active ? <Check className="size-3.5 text-brand" strokeWidth={2.25} /> : null}
-									</span>
-									<span className="min-w-0 flex-1">
-										<span className="block truncate text-control text-foreground">{model.model}</span>
-										<span className="block truncate text-caption text-muted-foreground">
-											{model.provider}
-											{model.available ? "" : ` · ${t("未配置凭证")}`}
-										</span>
-									</span>
-								</button>
-							);
-						})
+									{custom.map((model) =>
+										modelRow(model, current, (provider) => {
+											onProvider(provider);
+											onClose();
+										}),
+									)}
+								</ModelGroup>
+							</div>
+						</>
 					)}
 
 					{takesImages ? null : (
@@ -295,8 +308,79 @@ export function ModelSheet({
 	);
 }
 
+/** One selectable model row, shared by both groups. */
+function modelRow(
+	model: ModelInfo,
+	current: ModelInfo | undefined,
+	onPick: (provider: string) => void,
+) {
+	const active = model.provider === current?.provider;
+	return (
+		<button
+			key={model.provider}
+			type="button"
+			disabled={!model.available}
+			title={model.available ? undefined : t("未配置凭证，补上 API Key 后可用")}
+			onClick={() => onPick(model.provider)}
+			className={cn(
+				"flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors max-md:min-h-11",
+				model.available ? "hover:bg-overlay-hover" : "opacity-45",
+			)}
+		>
+			<span className="mt-0.5 grid size-4 shrink-0 place-items-center">
+				{active ? <Check className="size-3.5 text-brand" strokeWidth={2.25} /> : null}
+			</span>
+			<span className="min-w-0 flex-1">
+				<span className="block truncate text-control text-foreground">{model.model}</span>
+				<span className="block truncate text-caption text-muted-foreground">
+					{model.provider}
+					{model.available ? "" : ` · ${t("未配置凭证")}`}
+				</span>
+			</span>
+		</button>
+	);
+}
+
+/** Collapsible section for one origin of models. */
+function ModelGroup({
+	label,
+	open,
+	onToggle,
+	empty,
+	children,
+}: {
+	label: string;
+	open: boolean;
+	onToggle: () => void;
+	empty: string;
+	children: ReactNode;
+}) {
+	return (
+		<section>
+			<button
+				type="button"
+				aria-expanded={open}
+				onClick={onToggle}
+				className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-caption font-[550] tracking-[-0.02em] text-muted-foreground/80 transition-colors hover:text-foreground max-md:min-h-11"
+			>
+				<ChevronDown className={cn("size-3.5 transition-transform", open ? "" : "-rotate-90")} strokeWidth={2} />
+				<span className="min-w-0 flex-1 truncate">{label}</span>
+			</button>
+			{open ? (
+				<div className="py-0.5">
+					{Children.count(children) === 0 ? (
+						<p className="px-2.5 py-1.5 text-caption text-muted-foreground">{empty}</p>
+					) : (
+						children
+					)}
+				</div>
+			) : null}
+		</section>
+	);
+}
+
 /** Group label inside the sheet: same rung as the sidebar's section labels. */
-function SheetLabel({ children }: { children: React.ReactNode }) {
+function SheetLabel({ children }: { children: ReactNode }) {
 	return (
 		<p className="select-none px-2.5 pb-1 pt-2 text-caption font-[550] tracking-[-0.02em] text-muted-foreground/80">
 			{children}

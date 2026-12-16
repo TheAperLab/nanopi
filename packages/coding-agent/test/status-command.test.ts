@@ -1,9 +1,17 @@
 import { visibleWidth } from "@nanopi/pi-tui";
 import { describe, expect, it } from "vitest";
+import { createCacheStats } from "../src/core/cache-stats.ts";
+import type { SessionEntry } from "../src/core/session-store.ts";
 import type { ModuleCommandContext } from "../src/index.ts";
 import { initTheme } from "../src/index.ts";
 import { renderWelcomeBox, renderWelcomeTip, WelcomeHeader } from "../src/modes/interactive/components/welcome-box.ts";
-import { collectStatusRows, collectStatusSections } from "../src/modules/builtin-commands/status.ts";
+import {
+	collectPeriodUsage,
+	collectStatusRows,
+	collectStatusSections,
+	formatPeriodUsage,
+	periodStart,
+} from "../src/modules/builtin-commands/status.ts";
 import { wrapStatusText } from "../src/modules/builtin-commands/status-dialog.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
@@ -41,6 +49,7 @@ describe("welcome box", () => {
 				thinkingLevel: "high",
 				showThinking: true,
 				cwd: "~",
+				hostname: "mini",
 			},
 			80,
 		).map(stripAnsi);
@@ -63,6 +72,7 @@ describe("welcome box", () => {
 				thinkingLevel: "high",
 				showThinking: true,
 				cwd: "~",
+				hostname: "mini",
 			},
 			80,
 		)
@@ -79,6 +89,7 @@ describe("welcome box", () => {
 			thinkingLevel: "high",
 			showThinking: true,
 			cwd: "~",
+			hostname: "mini",
 		}));
 		expect(header.render(80).map(stripAnsi).join("\n")).toContain("π NanoPi v0.99.0");
 	});
@@ -92,6 +103,7 @@ describe("welcome box", () => {
 				thinkingLevel: "high",
 				showThinking: true,
 				cwd: "~/project",
+				hostname: "mini",
 				branch: "main",
 			},
 			80,
@@ -110,6 +122,7 @@ describe("welcome box", () => {
 				thinkingLevel: "high",
 				showThinking: true,
 				cwd: "~/project",
+				hostname: "mini",
 			},
 			80,
 		)
@@ -129,6 +142,7 @@ describe("welcome box", () => {
 				thinkingLevel: "high",
 				showThinking: true,
 				cwd: longCwd,
+				hostname: "mini",
 				branch: "main",
 			},
 			60,
@@ -160,6 +174,7 @@ describe("welcome box", () => {
 				thinkingLevel: "high",
 				showThinking: true,
 				cwd: longCwd,
+				hostname: "mini",
 			},
 			60,
 		)
@@ -181,6 +196,7 @@ describe("welcome box", () => {
 				thinkingLevel: "high",
 				showThinking: true,
 				cwd: "~/project",
+				hostname: "mini",
 			},
 			80,
 		)
@@ -188,6 +204,26 @@ describe("welcome box", () => {
 			.find((line) => line.includes("directory:"));
 		expect(shortRow).toContain("directory: ~/project");
 		expect(shortRow).not.toContain("…");
+	});
+
+	it("shows the hostname below the directory row", () => {
+		const lines = renderWelcomeBox(
+			{
+				version: "v20261114.0.0",
+				modelId: "gpt-test",
+				provider: "github-copilot",
+				thinkingLevel: "max",
+				showThinking: true,
+				cwd: "~/repo/nanopi",
+				branch: "main",
+				hostname: "mini",
+			},
+			80,
+		).map(stripAnsi);
+		const directoryIndex = lines.findIndex((line) => line.includes("directory:"));
+		const hostnameRow = lines.find((line) => line.includes("hostname:"));
+		expect(hostnameRow).toContain("hostname: mini");
+		expect(lines.indexOf(hostnameRow ?? "")).toBe(directoryIndex + 1);
 	});
 });
 
@@ -199,9 +235,11 @@ describe("collectStatusRows", () => {
 			"Model:",
 			"Model provider:",
 			"Directory:",
+			"Hostname:",
 			"Session:",
 			"Thinking:",
 			"Token usage:",
+			"Efficiency:",
 			"Context:",
 			"Usage totals:",
 			"Memory:",
@@ -209,12 +247,44 @@ describe("collectStatusRows", () => {
 		const byLabel = new Map(rows.map((row) => [row.label, row.value]));
 		expect(byLabel.get("Model:")).toBe("gpt-test");
 		expect(byLabel.get("Model provider:")).toBe("openai");
+		expect(byLabel.get("Hostname:")).toBeTruthy();
 		expect(byLabel.get("Thinking:")).toBe("high");
 		expect(byLabel.get("Token usage:")).toContain("150 total");
+		expect(byLabel.get("Efficiency:")).toContain("input/request");
 		expect(byLabel.get("Context:")).toContain("12.3k / 200k");
 		expect(byLabel.get("Usage totals:")).toBe("indexing...");
 		expect(byLabel.get("Memory:")).toContain("rss ");
 		expect(labels.some((label) => label.toLowerCase().includes("visit"))).toBe(false);
+	});
+});
+
+describe("/status cache diagnostics", () => {
+	it("separates the all-time hit rate and coverage from this month's estimates", () => {
+		const ctx = {
+			...createStatusCtx(),
+			sessionManager: { ...createStatusCtx().sessionManager, getEntries: () => [] },
+			getLoadedResources: () => ({ contextFiles: [], skills: [], prompts: [], extensions: [] }),
+		} as ModuleCommandContext;
+		const cache = { ...createCacheStats(), input: 150, cacheRead: 300, cacheUnknown: 50 };
+		const ledger = {
+			updatedAt: null,
+			files: 1,
+			cache,
+			totals: { ...cache, models: 1, responses: 3, reportedCacheFiles: 1 },
+			monthCache: {
+				...createCacheStats(),
+				observedRequests: 3,
+				missedTokens: 8000,
+				missedCost: 0.034,
+				reasonCounts: { tools_changed: 2, provider_unattributed: 1 },
+			},
+		};
+		const rows = collectStatusRows(ctx, [], ledger);
+		expect(rows).toContainEqual({ label: "Prompt cache:", value: "75.0% hit · 88.9% known" });
+		expect(rows.find(({ label }) => label === "Cache waste:")?.value).toContain("$0.034 this month");
+		expect(collectStatusSections(ctx, ledger)).toEqual([
+			{ title: "Cache reasons this month", items: ["tools_changed 67%", "provider_unattributed 33%"] },
+		]);
 	});
 });
 
@@ -230,7 +300,9 @@ describe("collectStatusSections", () => {
 	it("lists context files, skills, prompts, and extensions from getLoadedResources", () => {
 		const ctx = {
 			...createStatusCtx(),
+			sessionManager: { ...createStatusCtx().sessionManager, getEntries: () => [] },
 			cwd: "/repo",
+			hostname: "mini",
 			getLoadedResources: () => ({
 				contextFiles: [{ path: "/repo/.nanopi/SYSTEM.md" }, { path: "/repo/AGENTS.md" }],
 				skills: [{ name: "zeta", path: "/repo/.nanopi/skills/zeta/SKILL.md" }],
@@ -261,10 +333,81 @@ describe("collectStatusSections", () => {
 	it("omits empty sections", () => {
 		const ctx = {
 			...createStatusCtx(),
+			sessionManager: { ...createStatusCtx().sessionManager, getEntries: () => [] },
 			cwd: "/repo",
+			hostname: "mini",
 			getLoadedResources: () => ({ contextFiles: [], skills: [], prompts: [], extensions: [] }),
 		} as unknown as ModuleCommandContext;
 
+		expect(collectStatusSections(ctx)).toEqual([]);
+	});
+});
+
+describe("status usage sections", () => {
+	function usageEntry(timestamp: string, input: number, output: number, cost: number) {
+		return {
+			type: "message",
+			id: timestamp,
+			parentId: null,
+			timestamp,
+			message: {
+				role: "assistant",
+				provider: "openai",
+				model: "gpt-test",
+				timestamp: Date.parse(timestamp),
+				usage: {
+					input,
+					output,
+					cacheRead: 0,
+					cacheWrite: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+				},
+			},
+		};
+	}
+
+	it("buckets current-session usage by local calendar period", () => {
+		const now = new Date(2026, 11, 15, 12, 0);
+		const entries = [
+			usageEntry(new Date(2025, 5, 1).toISOString(), 1_000, 100, 1),
+			usageEntry(new Date(2026, 0, 5).toISOString(), 200, 20, 0.2),
+			usageEntry(new Date(2026, 11, 1, 9, 0).toISOString(), 30, 3, 0.03),
+			usageEntry(new Date(2026, 11, 14, 9, 0).toISOString(), 4, 1, 0.01),
+			usageEntry(new Date(2026, 11, 15, 9, 0).toISOString(), 1, 1, 0.005),
+		] as unknown as SessionEntry[];
+		const periods = new Map(collectPeriodUsage(entries, now).map(({ period, totals }) => [period, totals]));
+		expect(periods.get("today")?.input).toBe(1);
+		expect(periods.get("week")?.input).toBe(5);
+		expect(periods.get("month")?.input).toBe(35);
+		expect(periods.get("year")?.input).toBe(235);
+		expect(periods.get("all")?.input).toBe(1_235);
+		expect(new Date(periodStart("today", now)).getHours()).toBe(0);
+		expect(new Date(periodStart("month", now)).getDate()).toBe(1);
+		expect(formatPeriodUsage(periods.get("today")!)).toBe("2 tokens (in 1, out 1), $0.01");
+	});
+
+	it("lists the period and model sections in /status", () => {
+		const now = new Date();
+		const ctx = {
+			...createStatusCtx(),
+			sessionManager: {
+				...createStatusCtx().sessionManager,
+				getEntries: () => [usageEntry(now.toISOString(), 1_500, 500, 0.25)],
+			},
+			getLoadedResources: () => ({ contextFiles: [], skills: [], prompts: [], extensions: [] }),
+		} as unknown as ModuleCommandContext;
+		const sections = collectStatusSections(ctx);
+		expect(sections[0]?.title).toBe("Usage by period");
+		expect(sections[0]?.items[0]).toBe("today: 2.0k tokens (in 1.5k, out 500), $0.25");
+		expect(sections[1]).toEqual({ title: "Usage by model", items: ["openai/gpt-test: 2.0k / $0.25"] });
+	});
+
+	it("omits both sections when the current session has no usage", () => {
+		const ctx = {
+			...createStatusCtx(),
+			sessionManager: { ...createStatusCtx().sessionManager, getEntries: () => [] },
+			getLoadedResources: () => ({ contextFiles: [], skills: [], prompts: [], extensions: [] }),
+		} as unknown as ModuleCommandContext;
 		expect(collectStatusSections(ctx)).toEqual([]);
 	});
 });

@@ -68,6 +68,10 @@ vi.mock("@google/genai", () => {
 			LANGUAGE: "LANGUAGE",
 			MALFORMED_FUNCTION_CALL: "MALFORMED_FUNCTION_CALL",
 			MALFORMED_RESPONSE: "MALFORMED_RESPONSE",
+			MISSING_THOUGHT_SIGNATURE: "MISSING_THOUGHT_SIGNATURE",
+			ESCALATION: "ESCALATION",
+			PUP_LIMITED_DISABLED: "PUP_LIMITED_DISABLED",
+			MODEL_ARMOR: "MODEL_ARMOR",
 			UNEXPECTED_TOOL_CALL: "UNEXPECTED_TOOL_CALL",
 			NO_IMAGE: "NO_IMAGE",
 		},
@@ -192,18 +196,31 @@ describe("Google raw stop reasons", () => {
 		expect(message.content.some((block) => block.type === "toolCall")).toBe(true);
 	});
 
-	// @google/genai 3.0.0 added MALFORMED_RESPONSE to FinishReason; mapStopReason's exhaustive
-	// check is what broke the build when the SDK bumped, so the new value needs its own case.
-	it.each(adapters)("maps MALFORMED_RESPONSE to error for $name", async ({ createStream }) => {
-		googleGenAiMock.finishReason = "MALFORMED_RESPONSE";
-		googleGenAiMock.includeFunctionCall = false;
+	// Each SDK bump that adds a FinishReason value breaks mapStopReason's exhaustive check,
+	// so every new value needs its own case and its own row here. 3.0.0 added
+	// MALFORMED_RESPONSE; 3.3.0 added MISSING_THOUGHT_SIGNATURE, ESCALATION,
+	// PUP_LIMITED_DISABLED and MODEL_ARMOR.
+	const newFinishReasons = [
+		"MALFORMED_RESPONSE",
+		"MISSING_THOUGHT_SIGNATURE",
+		"ESCALATION",
+		"PUP_LIMITED_DISABLED",
+		"MODEL_ARMOR",
+	];
 
-		const message = await createStream().result();
+	it.each(adapters.flatMap((adapter) => newFinishReasons.map((reason) => ({ ...adapter, reason }))))(
+		"maps $reason to error for $name",
+		async ({ createStream, reason }) => {
+			googleGenAiMock.finishReason = reason;
+			googleGenAiMock.includeFunctionCall = false;
 
-		expect(message.stopReason).toBe("error");
-		expect(message.rawStopReason).toBe("MALFORMED_RESPONSE");
-		expect(message.errorMessage).toBe("Provider stopped with: MALFORMED_RESPONSE");
-	});
+			const message = await createStream().result();
+
+			expect(message.stopReason).toBe("error");
+			expect(message.rawStopReason).toBe(reason);
+			expect(message.errorMessage).toBe(`Provider stopped with: ${reason}`);
+		},
+	);
 });
 
 describe("Google provider stream events", () => {
@@ -259,6 +276,52 @@ describe("Google provider stream events", () => {
 			expect(result.stopReason).toBe("stop");
 			expect(result.responseId).toBe("resp_google");
 			expect(result.content).toEqual([{ type: "text", text: "hello" }]);
+		},
+	);
+
+	const cacheCases = [
+		{ counts: "a positive count", cached: 6, input: 14, cacheUnknown: 0, cacheReported: true },
+		{ counts: "an omitted count", cached: undefined, input: 20, cacheUnknown: 20, cacheReported: false },
+		{ counts: "a null count", cached: null, input: 20, cacheUnknown: 20, cacheReported: false },
+		{ counts: "an explicit zero", cached: 0, input: 20, cacheUnknown: 0, cacheReported: true },
+		{ counts: "a count exceeding prompt tokens", cached: 25, input: -5, cacheUnknown: 0, cacheReported: true },
+	];
+
+	it.each(adapters.flatMap((adapter) => cacheCases.map((testCase) => ({ ...adapter, ...testCase }))))(
+		"reports cache usage for $name with $counts",
+		async ({ model, createStream, cached, input, cacheUnknown, cacheReported }) => {
+			googleGenAiMock.streamChunks = [
+				{
+					candidates: [{ finishReason: "STOP" }],
+					usageMetadata: {
+						promptTokenCount: 20,
+						candidatesTokenCount: 7,
+						thoughtsTokenCount: 2,
+						totalTokenCount: 29,
+						...(cached === undefined ? {} : { cachedContentTokenCount: cached }),
+					},
+				},
+			];
+
+			const result = await createStream(undefined).result();
+
+			const cacheRead = cached ?? 0;
+			expect(result.stopReason).toBe("stop");
+			expect(result.usage).toMatchObject({
+				input,
+				output: 9,
+				cacheRead,
+				cacheWrite: 0,
+				cacheReported,
+				cacheUnknown,
+				reasoning: 2,
+				totalTokens: 29,
+			});
+			const rates = model.cost;
+			expect(result.usage.cost.total).toBeCloseTo(
+				(input * rates.input + 9 * rates.output + cacheRead * rates.cacheRead) / 1_000_000,
+				12,
+			);
 		},
 	);
 });

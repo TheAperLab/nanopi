@@ -2,11 +2,21 @@
  * List available models with optional fuzzy search
  */
 
-import type { Api, Model } from "@nanopi/pi-ai";
+import type { Api, DevinModelQuota, Model } from "@nanopi/pi-ai";
 import { fuzzyFilter } from "@nanopi/pi-tui";
 import chalk from "chalk";
 import { formatNoModelsAvailableMessage } from "../core/auth-guidance.ts";
 import type { ModelRuntime } from "../core/model-runtime.ts";
+
+/** Compact per-model quota from a subscription provider, shown only when known. */
+function formatQuota(model: Model<Api>): string {
+	const quota = (model as Model<Api> & { quota?: DevinModelQuota }).quota;
+	if (!quota) return "-";
+	const parts: string[] = [];
+	if (quota.plan) parts.push(quota.plan);
+	if (quota.creditRate !== undefined) parts.push(`${quota.creditRate} credits`);
+	return parts.join(" ") || "-";
+}
 
 /**
  * Format a number as human-readable (e.g., 200000 -> "200K", 1000000 -> "1M")
@@ -55,10 +65,6 @@ export async function listModels(
 		}
 	}
 
-	const loadError = modelRuntime.getError();
-	if (loadError) {
-		console.error(chalk.yellow(`Warning: errors loading models.json:\n${loadError}`));
-	}
 	const loadWarning = modelRuntime.getWarnings();
 	if (loadWarning) {
 		console.error(chalk.yellow(`Warning: models.json entries skipped by this build:\n${loadWarning}`));
@@ -97,6 +103,7 @@ export async function listModels(
 		maxOut: formatTokenCount(m.maxTokens),
 		thinking: m.reasoning ? "yes" : "no",
 		images: m.input.includes("image") ? "yes" : "no",
+		quota: formatQuota(m),
 	}));
 
 	const headers = {
@@ -106,6 +113,7 @@ export async function listModels(
 		maxOut: "max-out",
 		thinking: "thinking",
 		images: "images",
+		quota: "quota",
 	};
 
 	const widths = {
@@ -115,6 +123,7 @@ export async function listModels(
 		maxOut: Math.max(headers.maxOut.length, ...rows.map((r) => r.maxOut.length)),
 		thinking: Math.max(headers.thinking.length, ...rows.map((r) => r.thinking.length)),
 		images: Math.max(headers.images.length, ...rows.map((r) => r.images.length)),
+		quota: Math.max(headers.quota.length, ...rows.map((r) => r.quota.length)),
 	};
 
 	// Print header
@@ -125,6 +134,7 @@ export async function listModels(
 		headers.maxOut.padEnd(widths.maxOut),
 		headers.thinking.padEnd(widths.thinking),
 		headers.images.padEnd(widths.images),
+		headers.quota.padEnd(widths.quota),
 	].join("  ");
 	console.log(headerLine);
 
@@ -137,6 +147,7 @@ export async function listModels(
 			row.maxOut.padEnd(widths.maxOut),
 			row.thinking.padEnd(widths.thinking),
 			row.images.padEnd(widths.images),
+			row.quota.padEnd(widths.quota),
 		].join("  ");
 		console.log(line);
 	}

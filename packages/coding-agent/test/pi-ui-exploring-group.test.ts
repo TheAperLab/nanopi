@@ -1,13 +1,14 @@
 import { describe, expect, test } from "vitest";
 import type { CustomMessage } from "../src/core/messages.ts";
+import type { Theme } from "../src/modes/interactive/theme/theme.ts";
 import {
 	EXPLORING_MESSAGE_TYPE,
 	exploringHeader,
 	exploringHistoryRenderer,
 	exploringRows,
-} from "../src/extras/pi-ui/src/subagent-widget.ts";
-import { exploreCallFor, exploringCalls } from "../src/extras/pi-ui/src/tools.ts";
-import type { Theme } from "../src/modes/interactive/theme/theme.ts";
+	installExploringBlock,
+} from "../src/modules/pi-ui/src/subagent-widget.ts";
+import { exploreCallFor, exploringCalls } from "../src/modules/pi-ui/src/tools.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 /** Plain theme: no ANSI wrapping, so the output is the visible text. */
@@ -71,6 +72,45 @@ describe("pi-ui exploring group", () => {
 			{ action: "Read", detail: "src/index.ts" },
 			{ action: "Search", detail: "spawn" },
 		]);
+	});
+
+	test("finished exploration calls produce no next-turn replay rows", () => {
+		// Regression for #931: `deliverAs: "nextTurn"` replayed finished exploration at
+		// the start of the next prompt, so these rows landed between the user's new
+		// message and the agent's answer — the purple `List /tmp` lines. Inline tool
+		// rows drawn at call time are the only transcript record now.
+		const handlers: Record<string, (event: unknown, ctx: unknown) => unknown> = {};
+		const delivered: unknown[] = [];
+		const pi = {
+			on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+				handlers[event] = handler;
+				return () => {};
+			},
+			sendMessage: (message: unknown, options: unknown) => {
+				delivered.push({ message, options });
+			},
+		};
+		installExploringBlock(pi as never);
+		const ctx = { ui: { theme } } as never;
+		const toolResult = (toolName: string, input: Record<string, unknown>, isError = false) => ({
+			toolName,
+			input,
+			content: [],
+			details: undefined,
+			isError,
+		});
+
+		// No exploration tool registers a tool_result replay handler any more.
+		expect(handlers.tool_result).toBeUndefined();
+		for (const [name, input] of [
+			["read", { path: "src/index.ts" }],
+			["read", { file_path: "SKILL.md" }],
+			["ls", { path: "/tmp" }],
+			["grep", { pattern: "spawn", path: "src" }],
+		] as const) {
+			handlers.tool_result?.(toolResult(name, input), ctx);
+		}
+		expect(delivered).toEqual([]);
 	});
 
 	test("history rows render as flat rows, not the labeled [pi-ui-exploring] panel", () => {

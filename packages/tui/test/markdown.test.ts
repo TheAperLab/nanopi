@@ -3,7 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Chalk } from "chalk";
 import { Marked, type Token } from "marked";
-import { Markdown, type MarkdownTheme } from "../src/components/markdown.ts";
+import { Markdown, type MarkdownTheme, stripHtmlComments } from "../src/components/markdown.ts";
 import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.ts";
 import type { Component, TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
@@ -389,6 +389,36 @@ describe("Markdown component", () => {
 			const lines = markdown.render(24).map((line) => stripAnsi(line).trimEnd());
 
 			assert.deepStrictEqual(lines, ["- │ alpha beta gamma", "  │ delta epsilon zeta"]);
+		});
+
+		it("should keep the quote color after list bullets inside blockquotes", async () => {
+			const quoteColor = 0x123456;
+			const theme: MarkdownTheme = {
+				...defaultMarkdownTheme,
+				// Basic wrappers that do not reopen the outer color after nested resets.
+				quote: (text) => `\x1b[38;2;18;52;86m${text}\x1b[39m`,
+				listBullet: (text) => `\x1b[38;2;129;162;190m${text}\x1b[39m`,
+			};
+
+			setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+			const terminal = new VirtualTerminal(30, 10);
+			const tui: TUI = new TuiMainScreen(terminal);
+			tui.addChild(new Markdown("> - alpha beta gamma delta epsilon\n> 1. one two", 0, 0, theme));
+			tui.start();
+
+			try {
+				await terminal.waitForRender();
+				const viewport = terminal.getViewport();
+				for (const word of ["alpha", "delta", "one"]) {
+					const row = viewport.findIndex((line) => line.includes(word));
+					assert.notStrictEqual(row, -1, `Missing ${word}: ${JSON.stringify(viewport)}`);
+					const col = viewport[row].indexOf(word);
+					assert.strictEqual(getCell(terminal, row, col).getFgColor(), quoteColor, `Wrong color for ${word}`);
+				}
+			} finally {
+				tui.stop();
+				resetCapabilitiesCache();
+			}
 		});
 
 		it("should render and wrap code blocks inside list items", () => {
@@ -992,6 +1022,21 @@ A=
 			assert.deepStrictEqual(shellLines, [shellVariables]);
 		});
 
+		it("keeps Markdown after an unclosed currency dollar sign", () => {
+			const cases = [
+				["Costs +$50 for **this** option.", ["Costs +$50 for this option."]],
+				["**A:** costs +$50 (once).\n**B:** next.", ["A: costs +$50 (once).", "B: next."]],
+				["**A:** costs $x + y\n**B:** next.", ["A: costs $x + y", "B: next."]],
+			] as const;
+
+			for (const [source, expected] of cases) {
+				const lines = new Markdown(source, 0, 0, defaultMarkdownTheme)
+					.render(80)
+					.map((line) => stripAnsi(line).trimEnd());
+				assert.deepStrictEqual(lines, expected);
+			}
+		});
+
 		it("preserves unsupported and incomplete LaTeX exactly", () => {
 			const cases = [String.raw`Unknown $x + \unknown{y}$ after`, String.raw`Streaming $\mathbb{C}^3`];
 
@@ -1468,6 +1513,25 @@ bar`,
 			assert.ok(!barLine?.includes("\x1b[35m"), `bar line should NOT have magenta color: ${barLine}`);
 		});
 
+		it("should not apply the default message color to HTML and LaTeX blocks inside blockquotes", () => {
+			const markdown = new Markdown(
+				"> <div>html</div>\n\n> $$\n> latex\n> $$",
+				0,
+				0,
+				defaultMarkdownTheme,
+				{ color: (text) => chalk.magenta(text) },
+				{ renderLatex: false },
+			);
+
+			const lines = markdown.render(80);
+			for (const word of ["html", "latex"]) {
+				const line = lines.find((candidate) => candidate.includes(word));
+				assert.ok(line, `Missing ${word} line: ${JSON.stringify(lines)}`);
+				assert.ok(line.includes("\x1b[3m"), `${word} line should have the quote italic: ${line}`);
+				assert.ok(!line.includes("\x1b[35m"), `${word} line should NOT have magenta color: ${line}`);
+			}
+		});
+
 		it("should apply consistent styling to explicit multiline blockquote", () => {
 			const markdown = new Markdown(
 				`>Foo
@@ -1747,6 +1811,17 @@ bar`,
 			resetCapabilitiesCache();
 		});
 
+		it("should not hyperlink a bare URL that runs into a very long line", () => {
+			// A bare URL ends only at whitespace, so it can swallow a long base64 line. Wrapping re-opens
+			// a hyperlink on every line with the full URL, which made the output quadratic in its length.
+			setCapabilities({ images: null, trueColor: false, hyperlinks: true });
+			const url = `https://example.com/path,data:${"x".repeat(20_000)}`;
+			const output = new Markdown(url, 0, 0, defaultMarkdownTheme).render(80).join("");
+			assert.ok(!output.includes("\x1b]8;"));
+			assert.ok(output.length < 3 * url.length);
+			assert.strictEqual(stripAnsi(output).replace(/\s/g, ""), url);
+		});
+
 		it("should not duplicate URL for autolinked emails", () => {
 			// Hyperlinks capability does not affect the mailto: display check.
 			setCapabilities({ images: null, trueColor: false, hyperlinks: false });
@@ -1887,6 +1962,18 @@ bar`,
 			assert.ok(plain.includes("after"), plain);
 			assert.ok(!plain.includes("TODO"), plain);
 			assert.ok(!plain.includes("trailing note"), plain);
+		});
+
+		it("strips HTML comments from a long token of unclosed openers in linear time", () => {
+			// CodeQL #41: `/<!--[\s\S]*?-->/g` rescanned to the end of the token for every
+			// opener, so 32k openers took ~1.5 s; the index scan finishes immediately.
+			// Called directly: marked's own lexer is quadratic on the same input, which is not
+			// what this asserts.
+			const raw = `before <!--${"<!--".repeat(32_000)}after`;
+			const started = Date.now();
+			assert.strictEqual(stripHtmlComments(raw), raw);
+			assert.strictEqual(stripHtmlComments("a <!--x--> b <!--y--> c"), "a  b  c");
+			assert.ok(Date.now() - started < 1000);
 		});
 
 		it("should leave an unterminated HTML comment visible", () => {

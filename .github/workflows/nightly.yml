@@ -1,10 +1,7 @@
 name: Nightly
 
-# 每天从 main 构建一次：npm 包以 nightly dist-tag 发到 GitHub Packages，镜像以
-# nightly tag 发到 GHCR，三个口味的 bundle 以 nightly 这个 tag 发到 AtomGit 的
-# 发行仓库（国内下载走那条路，见 .agents/notes 里的 atomgit-release-assets 记录）。
-# 不建 GitHub Release、不打 git tag —— 日期 tag 属于正式版本，nightly 的可变引用
-# 只有 registry 上的 dist-tag、镜像 tag 和发行仓库里的 nightly tag。
+# 每天从 main 构建一次。镜像发到 GHCR，三个口味的 bundle 和 Debian 包发到
+# AtomGit 的发行仓库，两处都更新 nightly tag。
 #
 # cron 走 UTC：0:00 UTC 是北京时间 08:00，要北京时间 0:00 就写 '0 16 * * *'。
 #
@@ -12,7 +9,7 @@ name: Nightly
 # GitHub 的 schedule 停掉时 nightly 就是停掉，不会再有第二条流水线补发。
 #
 # 这里的 schedule 用 ATOMGIT_KEY，所以只在「仓库自己的 schedule 还跑得动」时发
-# AtomGit：fork、手动触发、key 没配都会跳过这一步，但 nightly 的包与镜像照发。
+# AtomGit：有 key 时发 bundle，无论是否配置 key 都发 GHCR 镜像。
 
 on:
   schedule:
@@ -54,8 +51,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,23 +58,30 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        run: npm install -g pnpm@12.15.0
+        run: npm install -g pnpm@12.29.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.2'
+          node-version: '24.24.0'
 
-      # nightly 版本号 = 当前包版本 + 日期，registry 上每天唯一，semver 上仍排在
-      # 对应的正式版本之下。同一天重跑会因为已存在而跳过发布。
+      # 镜像标签和 Debian 版本号使用同一个 UTC 日期。
       - name: Resolve nightly version
         id: version
         run: |
           set -euo pipefail
           date="$(date -u +%Y%m%d)"
           base="$(node -p "require('./packages/coding-agent/package.json').version")"
-          echo "date=$date" >> "$GITHUB_OUTPUT"
-          echo "version=$base-nightly.$date" >> "$GITHUB_OUTPUT"
+          {
+            echo "date=$date"
+            echo "version=$base-nightly.$date"
+            echo "deb_version=$base+nightly.$date"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Debian packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends debhelper
 
       - name: Generate release model data
         run: pnpm run generate:models
@@ -92,46 +94,13 @@ jobs:
       # 三个口味共用这一次 install/build，只有 bundle 那一步看
       # NANOPI_BUILD_FLAVOR；构建与冒烟都在 scripts/publish-atomgit.mjs 之外，
       # 脚本只管「发什么、怎么命名、校验和对不对得上、推到哪里」。
-      #
-      # base/minimal 的 sidecar tgz 是同一份（名字只带 TUI 版本），所以先丢
-      # full 在 packages/coding-agent/binaries 里产出的那个，免得 release-assets
-      # 里出现两份同名文件。
       - name: Build smaller flavors
         run: |
           set -euo pipefail
-          rm -f packages/coding-agent/binaries/nanopi-sidecars-*.tgz
           for flavor in base minimal; do
             NANOPI_BUILD_FLAVOR="${flavor}" node scripts/build-coding-agent-single-file.mjs --out "release-assets/nanopi-${flavor}.js"
           done
 
-      # full 不再内嵌原生 sidecar，安装时下载的就是这份 tgz。它由
-      # build-coding-agent-single-file.mjs 写在 packages/coding-agent/binaries/
-      # 里（bundle 的 sidecar manifest 按同名拼 URL），搬进 release-assets 才能
-      # 随 artifact 一起发出去——AtomGit 那份镜像靠它。
-      #
-      # 路径不能改回 release-assets/：那份 tgz 的名字里是 TUI 的版本号，不带
-      # flavor，所以「紧挨着 --out」意味着三个 bundle 各写一份同名文件，而这里
-      # 的「恰好一个」检查数到的永远是 0。同名的多份也正是 cp 会互相覆盖的地方。
-      - name: Collect TUI native prebuilds
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          sidecars=(packages/coding-agent/binaries/nanopi-sidecars-*.tgz)
-          if [[ ${#sidecars[@]} -ne 1 ]]; then
-            ls -l packages/coding-agent/binaries/ release-assets/ || true
-            echo "::error::expected exactly one sidecar tarball in packages/coding-agent/binaries, found ${#sidecars[@]}"
-            exit 1
-          fi
-          mv "${sidecars[0]}" release-assets/
-          tar -tzf "release-assets/$(basename "${sidecars[0]}")" | grep -q '\.node$' || {
-            echo "::error::sidecar tarball carries no prebuilt .node file"
-            exit 1
-          }
-
-      # 每个 bundle 都跑一次：sidecar 的下载优先级和备用镜像地址是编译进产物
-      # 里的，只有真跑一遍才知道 full 能不能拿到原生剪贴板、base/minimal 有没有
-      # 被这一步弄坏。HOME 指到临时目录，装好的 sidecar 不会留在 runner 上影响
-      # 下一个 bundle。
       - name: Smoke-test bundle
         run: |
           set -euo pipefail
@@ -141,6 +110,32 @@ jobs:
             HOME="${home}" node "release-assets/${bundle}.js" --help > /dev/null
             rm -rf "${home}"
           done
+
+      - name: Build Debian package
+        env:
+          DEB_VERSION: ${{ steps.version.outputs.deb_version }}
+        run: |
+          set -euo pipefail
+          node scripts/build-deb.mjs \
+            --bundle release-assets/nanopi.js \
+            --version "$DEB_VERSION" \
+            --out release-assets
+
+      - name: Smoke-test Debian package
+        env:
+          DEB_VERSION: ${{ steps.version.outputs.deb_version }}
+        run: |
+          set -euo pipefail
+          deb="release-assets/nanopi_${DEB_VERSION}_all.deb"
+          test -f "$deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb"
+          extract_dir="$(mktemp -d)"
+          home="$(mktemp -d)"
+          trap 'rm -rf "$extract_dir" "$home"' EXIT
+          dpkg-deb -x "$deb" "$extract_dir"
+          HOME="$home" "$extract_dir/usr/bin/nanopi" --version
+          HOME="$home" "$extract_dir/usr/bin/nanopi" --help > /dev/null
 
       # 下游是独立的 job，只能通过 artifact 拿到产物。
       - name: Upload bundles
@@ -191,9 +186,6 @@ jobs:
   # nightly 也要发过去。tag 就是 `nightly`：它表示「当前最新一份」，当天重跑、
   # CNB 那条兜底 cron 都落在同一个 tag 上（脚本里 tag 是 force 更新的）。
   #
-  # 发的不只是三个 bundle：TUI 原生 prebuild 的 tgz 也在这一批里。full 从
-  # #534 起不再内嵌 sidecar，安装后要下载的就是它，而 bundle 里的备用地址正
-  # 是这个仓库的 raw 文件——不发等于那条备用路径永远 404。
   publish-atomgit:
     name: Publish nightly bundle to AtomGit
     runs-on: ubuntu-latest
@@ -211,9 +203,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.2'
+          node-version: '24.24.0'
 
       - name: Download bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -235,15 +227,14 @@ jobs:
             --token-env ATOMGIT_KEY \
             --push
 
-  publish-npm:
-    name: Publish nightly npm package
+  # 插件与 bundle 不同源：它只打包 dist/extension.cjs，不下载模型数据，
+  # 所以独立跑一次 install/build/package。和 push/PR 那条产线一样，VSIX
+  # 只作为 artifact 留下，不随 nightly 发到 GHCR 或 AtomGit。
+  build-vsix:
+    name: Build VSIX
     runs-on: ubuntu-latest
-    needs: build
     permissions:
       contents: read
-      packages: write
-    env:
-      PACKAGE_NAME: "@nekosekaimoe/nanopi"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -251,39 +242,26 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        run: npm install -g pnpm@12.15.0
+        run: npm install -g pnpm@12.29.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.2'
-          registry-url: 'https://npm.pkg.github.com'
+          node-version: '24.24.0'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Generate release model data
-        run: pnpm run generate:models
+      - name: Build extension
+        run: pnpm --filter nanopi-vscode run build
 
-      - name: Build packages
-        run: pnpm run build
+      - name: Package VSIX
+        run: pnpm --filter nanopi-vscode run package
 
-      - name: Repack under the GitHub Packages name
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: node scripts/make-github-package.mjs --out "$RUNNER_TEMP/github-package" --version "$VERSION"
-
-      - name: Publish package
-        working-directory: ${{ runner.temp }}/github-package
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          set -euo pipefail
-
-          if npm view "$PACKAGE_NAME@$VERSION" version >/dev/null 2>&1; then
-            echo "$PACKAGE_NAME@$VERSION is already published; skipping."
-            exit 0
-          fi
-          # nightly 只动 nightly dist-tag，latest 留给正式发布。
-          npm publish --ignore-scripts --tag nightly
+      - name: Upload VSIX
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nanopi-vsix-nightly
+          path: plugins/vsc/*.vsix
+          if-no-files-found: error
+          retention-days: 7

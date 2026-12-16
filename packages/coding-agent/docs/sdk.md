@@ -120,6 +120,15 @@ for the shell-tools-only flavor, and the module list itself as `BUILTIN_MODULES`
 `enabledModules()` and `isBashOnlyBuild()` describe the running build, so guard
 code that assumes a tool or module is present.
 
+Two full-flavor features carry their own component: `cloud` (the `nanopi cloud`
+subcommand and its `auth login --cloud` sign-in) and `inline-completion` (the
+`src/inline-completion/` source behind the webui server's `POST /completions`
+route, used by the VS Code extension). Both
+are on in `full` and off in `base` and `minimal`; a build without them answers
+"not included in this build" instead of shipping the cloud chat, its relay and
+gRPC clients, and the GitHub credential readers. Ask
+`isBuildComponentEnabled("cloud")` before offering a cloud entry point.
+
 <a id="modules"></a>
 
 ### Modules
@@ -148,7 +157,7 @@ const { session } = await createAgentSession({ modules: [myModule] });
 ```
 
 - The factory receives `ModuleApi`: `on()` over the documented events, plus `registerTool`, `registerCommand`, `registerFlag`, `registerProvider`, `registerVirtualModel`, `sendMessage`, `exec`, `getSettings`, `setModel`, and the rest of the session surface. `ModuleApi` is composed from eight surfaces, so a module can declare the ones it uses (`SessionModule<ModuleCommandsSurface>`) instead of taking all of them; see [Declare the surfaces a module uses](modules.md#declare-the-surfaces-a-module-uses).
-- To extend the CLI itself rather than an embedding app, put the module in `.agents/extensions/` or `.nanopi/extensions/` (both load at startup when the project is trusted, no build step; see [Modules from disk](modules.md#modules-from-disk)) or import it from `src/modules/index.ts` to compile it in; see [Repo-local modules](configuration.md#repo-local-modules). The bundled module list is `BUILTIN_MODULES` from `@nanopi/pi-coding-agent`.
+- To extend the CLI itself rather than an embedding app, put the module in `.agents/extensions/` or `.nanopi/extensions/` (both load at startup when the project is trusted, no build step; see [Modules from disk](modules.md#modules-from-disk)) or import it from `src/modules/registry.ts` to compile it in; see [Repo-local modules](configuration.md#repo-local-modules). The bundled module list is `BUILTIN_MODULES` from `@nanopi/pi-coding-agent`.
 - The full guide - what a module can register, the event set, and what it cannot do - is [Modules](modules.md).
 - Import what a module needs from the two narrow subpaths, not the package root: `@nanopi/pi-coding-agent/modules` for the contracts (`SessionModule`, `ModuleApi`, events, `isToolCallEventType`, tool types) and `@nanopi/pi-coding-agent/ui` for rendering (`Theme`, `getMarkdownTheme`, components). See [Which entry point to import](modules.md#which-entry-point-to-import).
 - `--modules a,b` narrows the compiled-in list for one run; it cannot add a module the binary does not carry.

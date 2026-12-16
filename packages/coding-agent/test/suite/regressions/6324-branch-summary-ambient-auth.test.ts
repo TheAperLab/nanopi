@@ -58,5 +58,10 @@ describe("issue #6324 branch summary ambient auth", () => {
 		expect(result.summaryEntry?.type).toBe("branch_summary");
 		expect(result.summaryEntry?.summary).toContain("branch summary text");
 		expect(result.summaryEntry?.usage?.cost.total).toBe(0.25);
+		expect(result.summaryEntry?.usage?.cache).toMatchObject({
+			cacheRetention: "none",
+			expected: true,
+			reasons: ["unknown_split", "context_reset"],
+		});
 	});
 });

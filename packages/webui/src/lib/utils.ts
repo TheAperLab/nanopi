@@ -78,6 +78,12 @@ export function formatCost(usd: number): string {
 	return `$${usd.toFixed(2)}`;
 }
 
+/** Width of each context segment in the meter, as a percentage of the whole bar. */
+export function contextSegmentWidths(segments: readonly { tokens: number }[]): number[] {
+	const total = segments.reduce((sum, segment) => sum + Math.max(0, segment.tokens), 0);
+	return segments.map((segment) => (total > 0 ? (Math.max(0, segment.tokens) / total) * 100 : 0));
+}
+
 /**
  * Share of the prompt a cache served. Cache writes are not hits: they are the
  * part that had to be written before it could be read again.

@@ -578,6 +578,30 @@ export function generateUnifiedPatch(path: string, oldContent: string, newConten
 }
 
 /**
+ * `generateUnifiedPatch` with a ceiling on the diff's work: gives up and returns
+ * undefined once the edit distance would pass `maxEditLength`.
+ *
+ * Myers diff is O(ND), so a whole-file rewrite can take seconds
+ * (`headerOptions`/`context` only bound the patch it returns, not the work).
+ * That is fine in the edit tool, which just applied the change; it is not fine
+ * for a caller running synchronously on a shared event loop, like the webui
+ * change preview, which shows the arguments instead when this gives up.
+ */
+export function generateBoundedUnifiedPatch(
+	path: string,
+	oldContent: string,
+	newContent: string,
+	maxEditLength: number,
+	contextLines = 4,
+): string | undefined {
+	return Diff.createTwoFilesPatch(path, path, oldContent, newContent, undefined, undefined, {
+		context: contextLines,
+		headerOptions: Diff.FILE_HEADERS_ONLY,
+		maxEditLength,
+	});
+}
+
+/**
  * Generate a display-oriented diff string with line numbers and context.
  * Returns both the diff string and the first changed line number (in the new file).
  */

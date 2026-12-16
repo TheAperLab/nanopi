@@ -23,6 +23,12 @@ system nanopi does not have), and the PGY remote-access phone button.
   calls `modelRuntime.refresh({ allowNetwork: false })` so the new models
   appear without a restart. API keys are written to models.json's documented
   `apiKey` field and never returned to the page.
+- Account and model mutations hold the file lock from the read through the
+  write. A complete private temporary file replaces the old file in one rename.
+  Parallel saves therefore merge against the latest document, and a catalog
+  refresh sees a complete document even if another tab is saving. The lock
+  covers cooperating writers. An editor writing directly to disk can still
+  race an update.
 - `/providers/discover-models` lists models from the endpoint itself
   (`GET {base}/models`, or `/v1/models` with `x-api-key` for
   anthropic-compatible), so the discovery button works for gateways and local
@@ -59,3 +65,5 @@ documented the stubs this note partially fills in.
   users must pick distinct ids to keep both. Deleting an account removes its
   models.json entry wholesale. The catalogs are hardcoded; new vendors need a
   server edit.
+- `packages/coding-agent/test/webui-provider-account-add.test.ts` submits two
+  creates concurrently, then checks both accounts in the on-disk file.

@@ -28,6 +28,7 @@ const azureMock = vi.hoisted(() => ({
 
 vi.mock("openai", () => {
 	class AzureOpenAI {
+		private readonly config: CapturedAzureClientOptions;
 		responses = {
 			create: (params: CapturedAzureResponsesPayload) => {
 				azureMock.lastParams = params;
@@ -45,7 +46,16 @@ vi.mock("openai", () => {
 		};
 
 		constructor(config: CapturedAzureClientOptions) {
+			this.config = config;
 			azureMock.constructorCalls.push(config);
+		}
+
+		async buildRequest() {
+			const { apiKey, baseURL, defaultHeaders } = this.config;
+			return {
+				req: { headers: new Headers({ "api-key": apiKey, ...defaultHeaders }) },
+				url: `${baseURL}/responses`,
+			};
 		}
 	}
 

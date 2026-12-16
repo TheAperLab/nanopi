@@ -71,10 +71,6 @@ function hasVertexAdcCredentials(env?: ProviderEnv): boolean {
 }
 
 function getApiKeyEnvVars(provider: string): readonly string[] | undefined {
-	if (provider === "github-copilot") {
-		return ["COPILOT_GITHUB_TOKEN"];
-	}
-
 	// ANTHROPIC_AUTH_TOKEN participates in env discovery/status, but
 	// getEnvApiKey() skips it because requests must pass it as Authorization: Bearer.
 	if (provider === "anthropic") {
@@ -109,6 +105,8 @@ function getApiKeyEnvVars(provider: string): readonly string[] | undefined {
 		siliconflow: "SILICONFLOW_API_KEY",
 		"siliconflow-cn": "SILICONFLOW_CN_API_KEY",
 		"ollama-cloud-token-plan": "OLLAMA_CLOUD_TOKEN_PLAN_API_KEY",
+		minimax: "MINIMAX_API_KEY",
+		"minimax-cn": "MINIMAX_CN_API_KEY",
 		moonshotai: "MOONSHOT_API_KEY",
 		huggingface: "HF_TOKEN",
 		fireworks: "FIREWORKS_API_KEY",

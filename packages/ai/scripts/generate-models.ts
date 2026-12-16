@@ -15,6 +15,19 @@ import {
 	resolveBuildFlavor,
 	providerSetRecord,
 } from "../../../scripts/buildconfig.mjs";
+import { fetchJsonWithRetry as fetchJsonWithRetryCore } from "./fetch-with-retry.ts";
+
+/** Catalog fetch with a visible retry notice; strict failures still propagate. */
+function fetchJsonWithRetry<T>(url: string): Promise<T> {
+	return fetchJsonWithRetryCore<T>(url, {
+		onRetry: (error, attempt, attempts, delay) => {
+			console.warn(
+				`Transient fetch error for ${url} (attempt ${attempt}/${attempts}); retrying in ${delay}ms:`,
+				error,
+			);
+		},
+	});
+}
 import {
 	CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL,
 	CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL,
@@ -22,7 +35,8 @@ import {
 	CLOUDFLARE_WORKERS_AI_BASE_URL,
 	CLOUDFLARE_WORKERS_AI_REST_BASE_URL,
 } from "../src/api/cloudflare.ts";
-import { isSelfHostedEndpoint } from "../src/utils/endpoint.ts";
+import { DEVIN_CONNECT_URL } from "../src/devin/endpoint.ts";
+import { isSelfHostedEndpoint, matchesHostname } from "../src/utils/endpoint.ts";
 import type {
 	AnthropicMessagesCompat,
 	AnyModel,
@@ -224,25 +238,166 @@ function recordFullProviderSet(providerIds: readonly string[]): void {
 function antigravityModels(): Model<"antigravity">[] {
 	const cost: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 	const baseUrl = "https://daily-cloudcode-pa.googleapis.com";
-	const entries: { id: string; name: string; contextWindow: number; maxTokens: number }[] = [
-		{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro (Antigravity)", contextWindow: 1048576, maxTokens: 65536 },
-		{ id: "gemini-3.1-flash", name: "Gemini 3.1 Flash (Antigravity)", contextWindow: 1048576, maxTokens: 65536 },
-		{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Antigravity)", contextWindow: 262144, maxTokens: 64000 },
+	// The backend serves these models to the Antigravity CLI, so the catalog tracks that
+	// CLI's own model list rather than models.dev. Ids are the CLI's, without the
+	// `-<thinking level>` suffix the CLI also accepts; that suffix selects a level of the
+	// same model, which nanopi expresses through `thinkingLevelMap` instead
+	// (`pi-antigravity-bridge`'s `aggregateAcpModels`).
+	//
+	// `efforts` are the thinking levels the model accepts, as the CLI reports them. The
+	// CLI names no `minimal` or `off` level for any of them, so both map to null: nanopi
+	// never asks for a level the backend has no selector value for (Gemini 4 Neon stops at
+	// `xhigh`, Carbon at `high`, and the GPT-OSS model has no reasoning selector at all).
+	// `contextWindow` is the CLI's native checkpointer watermark where it is lower than the
+	// advertised window, which is what the backend will actually replay.
+	const entries: {
+		id: string;
+		name: string;
+		contextWindow: number;
+		maxTokens: number;
+		efforts?: readonly ("low" | "medium" | "high" | "xhigh")[];
+	}[] = [
 		{
-			id: "claude-opus-4-5-thinking",
-			name: "Claude Opus 4.5 Thinking (Antigravity)",
+			id: "gemini-4-neon",
+			name: "Gemini 4 Neon (Antigravity)",
+			contextWindow: 512000,
+			maxTokens: 65536,
+			efforts: ["low", "medium", "high", "xhigh"],
+		},
+		{
+			id: "gemini-4-carbon",
+			name: "Gemini 4 Carbon (Antigravity)",
+			contextWindow: 512000,
+			maxTokens: 65536,
+			efforts: ["low", "medium", "high"],
+		},
+		{
+			id: "gemini-3.8-flash",
+			name: "Gemini 3.8 Flash (Antigravity)",
+			contextWindow: 1048576,
+			maxTokens: 65536,
+			efforts: ["low", "medium", "high"],
+		},
+		{
+			id: "gemini-3.1-pro",
+			name: "Gemini 3.1 Pro (Antigravity)",
+			contextWindow: 1048576,
+			maxTokens: 65536,
+			efforts: ["low", "medium", "high"],
+		},
+		{
+			id: "gemini-3.1-flash",
+			name: "Gemini 3.1 Flash (Antigravity)",
+			contextWindow: 1048576,
+			maxTokens: 65536,
+			efforts: ["low", "medium", "high"],
+		},
+		{
+			id: "claude-sonnet-5-5",
+			name: "Claude Sonnet 5.5 (Antigravity)",
+			contextWindow: 1000000,
+			maxTokens: 64000,
+			efforts: ["low", "medium", "high"],
+		},
+		{
+			id: "claude-opus-5-5",
+			name: "Claude Opus 5.5 (Antigravity)",
+			contextWindow: 1000000,
+			maxTokens: 64000,
+			efforts: ["low", "medium", "high"],
+		},
+		{
+			id: "claude-sonnet-4-6",
+			name: "Claude Sonnet 4.6 (Antigravity)",
 			contextWindow: 262144,
 			maxTokens: 64000,
+			efforts: ["low", "medium", "high"],
 		},
-		{ id: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Antigravity)", contextWindow: 131072, maxTokens: 32768 },
+		{
+			id: "claude-opus-4-5",
+			name: "Claude Opus 4.5 (Antigravity)",
+			contextWindow: 262144,
+			maxTokens: 64000,
+			efforts: ["low", "medium", "high"],
+		},
+		{ id: "gpt-oss-120b", name: "GPT-OSS 120B (Antigravity)", contextWindow: 131072, maxTokens: 16384 },
 	];
 	return entries.map((entry) => ({
 		...entry,
-		api: "antigravity",
+		api: "antigravity" as const,
 		provider: "antigravity",
 		baseUrl,
+		// A model with no selector still reasons; it just has no level to choose.
 		reasoning: true,
-		input: ["text", "image"],
+		...(entry.efforts ? { thinkingLevelMap: antigravityThinkingLevelMap(entry.efforts) } : {}),
+		input: (entry.id.startsWith("gpt-oss") ? ["text"] : ["text", "image"]) as ("text" | "image")[],
+		cost,
+	}));
+}
+
+/**
+ * The thinking levels an Antigravity model accepts, as nanopi's `thinkingLevelMap`.
+ *
+ * The CLI's per-model selector lists every level the backend has a value for, so a level
+ * it does not list is null rather than inherited from the model's family. `off` is null
+ * too: no entry the CLI publishes selects a non-thinking mode, and the existing catalog
+ * left that mode unselectable as well.
+ */
+function antigravityThinkingLevelMap(
+	efforts: readonly ("low" | "medium" | "high" | "xhigh")[],
+): NonNullable<Model<Api>["thinkingLevelMap"]> {
+	const supported = new Set<string>(efforts);
+	return {
+		off: null,
+		minimal: null,
+		low: supported.has("low") ? "low" : null,
+		medium: supported.has("medium") ? "medium" : null,
+		high: supported.has("high") ? "high" : null,
+		xhigh: supported.has("xhigh") ? "xhigh" : null,
+		max: supported.has("max") ? "max" : null,
+	};
+}
+
+/** Devin's model ids map to native Connect selectors, not gateway aliases on the wire. */
+function devinModels(): Model<"devin-connect">[] {
+	const cost: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+	const entries: readonly {
+		id: string;
+		name: string;
+		selector: string;
+		variants?: Model<Api>["thinkingLevelMap"];
+		vision?: boolean;
+		contextWindow?: number;
+		maxTokens?: number;
+	}[] = [
+		{ id: "swe-2", name: "SWE-2", selector: "swe-2-medium", variants: { high: "swe-2-high", max: "swe-2-max" } },
+		{ id: "swe-2-flash", name: "SWE-2 Flash", selector: "swe-2-flash-medium", variants: { high: "swe-2-flash-high", max: "swe-2-flash-max" } },
+		{ id: "swe-1.7", name: "SWE-1.7", selector: "swe-1-7", vision: true },
+		{ id: "swe-1-7-medium", name: "SWE-1.7 Medium", selector: "swe-1-7-medium", vision: true },
+		{ id: "swe-1.6", name: "SWE-1.6", selector: "swe-1-6" },
+		{ id: "claude-opus-5", name: "Claude Opus 5", selector: "claude-opus-5-medium", vision: true },
+		{ id: "claude-opus-4.6", name: "Claude Opus 4.6", selector: "claude-opus-4-6-thinking", vision: true },
+		{ id: "claude-sonnet-5", name: "Claude Sonnet 5", selector: "claude-sonnet-5-medium", vision: true },
+		{ id: "claude-sonnet-4.6", name: "Claude Sonnet 4.6", selector: "claude-sonnet-4-6-thinking", vision: true },
+		{ id: "gpt-6-luna", name: "GPT-6 Luna", selector: "gpt-6-luna-medium" },
+		{ id: "gpt-5.6-luna", name: "GPT-5.6 Luna", selector: "gpt-5-6-luna-medium" },
+		{ id: "gemini-4-neon", name: "Gemini 4 Neon", selector: "gemini-4-neon-medium", vision: true, contextWindow: 512000, maxTokens: 65536 },
+		{ id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", selector: "gemini-3-8-flash-medium", vision: true, contextWindow: 1048576, maxTokens: 65536 },
+		{ id: "kimi-k3", name: "Kimi K3", selector: "kimi-k3-high" },
+		{ id: "glm-5.2", name: "GLM-5.2", selector: "glm-5-2" },
+		{ id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", selector: "deepseek-v4-pro-high" },
+	];
+	return entries.map((entry) => ({
+		id: entry.id,
+		name: entry.name,
+		api: "devin-connect",
+		provider: "devin",
+		baseUrl: DEVIN_CONNECT_URL,
+		reasoning: true,
+		thinkingLevelMap: { off: null, minimal: null, low: null, medium: entry.selector, high: null, xhigh: null, max: null, ...entry.variants },
+		input: entry.vision ? ["text", "image"] : ["text"],
+		contextWindow: entry.contextWindow ?? 200000,
+		maxTokens: entry.maxTokens ?? 64000,
 		cost,
 	}));
 }
@@ -408,13 +563,6 @@ interface AiGatewayModel {
 	pricing?: AiGatewayPricing;
 }
 
-const COPILOT_STATIC_HEADERS = {
-	"User-Agent": "GitHubCopilotChat/0.35.0",
-	"Editor-Version": "vscode/1.107.0",
-	"Editor-Plugin-Version": "copilot-chat/0.35.0",
-	"Copilot-Integration-Id": "vscode-chat",
-} as const;
-
 const TOGETHER_BASE_URL = "https://api.together.ai/v1";
 const TOGETHER_BASE_COMPAT: OpenAICompletionsCompat = {
 	supportsStore: false,
@@ -428,37 +576,15 @@ const TOGETHER_TOGGLE_REASONING_COMPAT: OpenAICompletionsCompat = {
 	...TOGETHER_BASE_COMPAT,
 	thinkingFormat: "together",
 };
-const TOGETHER_REASONING_EFFORT_COMPAT: OpenAICompletionsCompat = {
-	...TOGETHER_BASE_COMPAT,
-	supportsReasoningEffort: true,
-	thinkingFormat: "openai",
-};
-const TOGETHER_TOGGLE_REASONING_EFFORT_COMPAT: OpenAICompletionsCompat = {
-	...TOGETHER_TOGGLE_REASONING_COMPAT,
-	supportsReasoningEffort: true,
-};
 const TOGETHER_REASONING_ONLY_MODELS = new Set([
 	"deepseek-ai/DeepSeek-R1",
 	"MiniMaxAI/MiniMax-M2.7",
 ]);
-const TOGETHER_REASONING_EFFORT_MODELS = new Set(["openai/gpt-oss-20b", "openai/gpt-oss-120b"]);
-const TOGETHER_TOGGLE_REASONING_EFFORT_MODELS = new Set(["deepseek-ai/DeepSeek-V4-Pro-0813"]);
 const TOGETHER_FIXED_REASONING_LEVEL_MAP = {
 	off: null,
 	minimal: null,
 	low: null,
 	medium: null,
-} as const;
-const TOGETHER_REASONING_EFFORT_LEVEL_MAP = {
-	off: null,
-	minimal: null,
-} as const;
-const TOGETHER_DEEPSEEK_V4_THINKING_LEVEL_MAP = {
-	minimal: null,
-	low: null,
-	medium: null,
-	high: "high",
-	xhigh: null,
 } as const;
 const TOGETHER_TOGGLE_REASONING_LEVEL_MAP = {
 	minimal: null,
@@ -503,7 +629,6 @@ const EXPLICIT_MODELS_DEV_PROVIDERS = new Set([
 	"cloudflare-workers-ai",
 	"deepseek",
 	"fireworks-ai",
-	"github-copilot",
 	"google",
 	"google-vertex",
 	"groq",
@@ -533,9 +658,10 @@ const EXPLICIT_MODELS_DEV_PROVIDERS = new Set([
 // models.dev lists multiple keys over the same endpoint. Keep the first one so the
 // catalog does not publish duplicate providers with overlapping model ids.
 const DUPLICATE_MODELS_DEV_PROVIDERS = new Set(["zai", "siliconflow-cn", "alibaba-token-plan"]);
-// models.dev endpoints that are local servers or need build-time interpolation.
+// models.dev endpoints that are local, require interpolation, or are outside the local model catalog.
 const UNSUPPORTED_MODELS_DEV_PROVIDERS = new Set([
 	"atomic-chat",
+	"github-copilot",
 	"lmstudio",
 	"lynkr",
 	"privatemode-ai",
@@ -596,11 +722,6 @@ const OPENCODE_GO_GLM52_THINKING_LEVEL_MAP = {
 	high: "high",
 	max: "max",
 } as const;
-const EAGER_TOOL_INPUT_STREAMING_UNSUPPORTED_ANTHROPIC_MODELS = new Set([
-	"github-copilot:claude-haiku-4.5",
-	"github-copilot:claude-sonnet-4",
-	"github-copilot:claude-sonnet-4.5",
-]);
 const ANTHROPIC_ALLOWED_FALLBACK_MODELS = {
 	"claude-fable-5": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-opus-5": ["claude-opus-4-8"],
@@ -645,14 +766,14 @@ const QWEN_TOKEN_PLAN_FALLBACK_THINKING_LEVEL_MAP = {
 	max: "max",
 } as const;
 const QWEN_TOKEN_PLAN_REASONING_EFFORT_FALLBACK_MODEL_IDS = new Set(["glm-5", "glm-5.1"]);
-// Retired preview id — models.dev may still list it after GA ships.
-const QWEN_TOKEN_PLAN_EXCLUDED_MODEL_IDS = new Set(["qwen3.8-max-preview"]);
+// Retired preview ids — models.dev may still list them after GA ships.
+const QWEN_TOKEN_PLAN_EXCLUDED_MODEL_IDS = new Set(["qwen3.8-max-preview", "qwen4-max-preview"]);
 const QWEN_TOKEN_PLAN_PROVIDER_IDS = new Set<string>([
 	"qwen-token-plan",
 	"qwen-token-plan-cn",
 	"qwen-token-plan-individual",
 ]);
-// QwenCloud Token Plan Individual text-model allowlist, verified 2026-09-03.
+// QwenCloud Token Plan Individual text-model allowlist, verified 2026-11-25.
 // Retired models remain excluded above even if the public catalog lags.
 // https://docs.qwencloud.com/token-plan/personal/token-plan-personal-overview
 const QWEN_TOKEN_PLAN_INDIVIDUAL_MODEL_IDS = new Set<string>([
@@ -665,14 +786,17 @@ const QWEN_TOKEN_PLAN_INDIVIDUAL_MODEL_IDS = new Set<string>([
 	"qwen3.7-plus",
 	"qwen3.8-flash",
 	"qwen3.8-max",
+	"qwen4-max",
 ]);
 
 const KIMI_K3_MAX_TOKENS = 131072;
+// Official Moonshot pricing for Kimi K3: $3 input / $15 output / $0.3 cache read /
+// $3 cache write (5m TTL). Source: https://platform.kimi.ai/docs/pricing/chat
 const KIMI_K3_COST = {
 	input: 3,
 	output: 15,
 	cacheRead: 0.3,
-	cacheWrite: 0,
+	cacheWrite: 3,
 } as const;
 // Kimi Coding is subscription-backed, so models.dev reports zero cost. Use the
 // equivalent Moonshot API rates to estimate the value of subscription usage.
@@ -838,39 +962,8 @@ const XAI_RESPONSES_COMPAT: OpenAIResponsesCompat = {
 const OPENCODE_OPENAI_COMPLETIONS_LONG_CACHE_RETENTION_UNSUPPORTED_MODELS = new Set([
 	"opencode:deepseek-v4.1-flash",
 	"opencode:deepseek-v4-pro",
-	"opencode:kimi-k2.5",
-	"opencode:kimi-k2.6",
 	"opencode:minimax-m2.7",
-	"opencode-go:kimi-k2.6",
 ]);
-
-// GitHub's "Models with extended capabilities" table lists these Copilot models as supporting
-// the extended 1 million token context window.
-const GITHUB_COPILOT_EXTENDED_CONTEXT_MODELS = new Set([
-	"claude-fable-5",
-	"claude-opus-4.6",
-	"claude-opus-4.7",
-	"claude-opus-4.8",
-	"claude-opus-5",
-	"claude-opus-5.5",
-	"claude-sonnet-4.6",
-	"claude-sonnet-5",
-	"gpt-5.3-codex",
-	"gpt-5.4",
-	"gpt-5.5",
-	"gpt-6-astra",
-	"gpt-6-luna",
-	"gpt-6-sol",
-]);
-
-// Checked manually against the authenticated GitHub Copilot /models endpoint on 2026-06-15.
-// Keep this to narrow corrections over models.dev metadata instead of snapshotting Copilot's catalog.
-const GITHUB_COPILOT_THINKING_LEVEL_OVERRIDES = {
-	"claude-opus-4.7": { minimal: "low" },
-	"claude-opus-4.8": { minimal: "low" },
-	"claude-opus-5": { minimal: "low" },
-	"claude-sonnet-4.6": { minimal: "low", max: "max" },
-} satisfies Record<string, NonNullable<Model<Api>["thinkingLevelMap"]>>;
 
 function mergeThinkingLevelMap(model: Model<any>, map: NonNullable<Model<any>["thinkingLevelMap"]>): void {
 	model.thinkingLevelMap = { ...model.thinkingLevelMap, ...map };
@@ -915,8 +1008,8 @@ function applyModelsDevReasoningOptionMetadata(model: Model<Api>): void {
 
 function getTogetherCompat(modelId: string, reasoning: boolean): OpenAICompletionsCompat {
 	if (!reasoning) return TOGETHER_BASE_COMPAT;
-	if (TOGETHER_REASONING_EFFORT_MODELS.has(modelId)) return TOGETHER_REASONING_EFFORT_COMPAT;
-	if (TOGETHER_TOGGLE_REASONING_EFFORT_MODELS.has(modelId)) return TOGETHER_TOGGLE_REASONING_EFFORT_COMPAT;
+	// Every reasoning model Together lists takes its thinking toggle. The effort-controlled
+	// models (gpt-oss and DeepSeek V4 Pro 0813) are deprecated upstream and skipped.
 	if (TOGETHER_REASONING_ONLY_MODELS.has(modelId)) return TOGETHER_BASE_COMPAT;
 	return TOGETHER_TOGGLE_REASONING_COMPAT;
 }
@@ -926,8 +1019,6 @@ function getTogetherThinkingLevelMap(
 	reasoning: boolean,
 ): NonNullable<Model<any>["thinkingLevelMap"]> | undefined {
 	if (!reasoning) return undefined;
-	if (TOGETHER_REASONING_EFFORT_MODELS.has(modelId)) return { ...TOGETHER_REASONING_EFFORT_LEVEL_MAP };
-	if (TOGETHER_TOGGLE_REASONING_EFFORT_MODELS.has(modelId)) return { ...TOGETHER_DEEPSEEK_V4_THINKING_LEVEL_MAP };
 	if (TOGETHER_REASONING_ONLY_MODELS.has(modelId)) return { ...TOGETHER_FIXED_REASONING_LEVEL_MAP };
 	return { ...TOGETHER_TOGGLE_REASONING_LEVEL_MAP };
 }
@@ -964,7 +1055,7 @@ function supportsAnthropicMidConvoEffort(modelId: string): boolean {
 	return (
 		/^claude-opus-(?:5|5[.-]5)(?:-\d{8})?$/.test(id) ||
 		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:fable|mythos)-5(?:[.-]1)(?:-\d{8})?$/.test(id)
+		/^claude-(?:fable|mythos)-5(?:[.-][12])(?:-\d{8})?$/.test(id)
 	);
 }
 
@@ -972,7 +1063,7 @@ function supportsAnthropicMidConvoSystemMessages(modelId: string): boolean {
 	return (
 		/^claude-opus-(?:4[.-]8|5(?:[.-]5)?)(?:-\d{8})?$/.test(modelId) ||
 		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:fable|mythos)-5(?:[.-]1)?(?:-\d{8})?$/.test(modelId)
+		/^claude-(?:fable|mythos)-5(?:[.-][12])?(?:-\d{8})?$/.test(modelId)
 	);
 }
 
@@ -1057,21 +1148,30 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 	const provider = model.provider;
 	const baseUrl = model.baseUrl;
 
+	// Host checks go through `matchesHostname`: `baseUrl.includes("<host>")` also matched a
+	// path or query (`https://proxy/?to=api.openai.com`) and a lookalike host
+	// (`https://api.openai.com.evil.tld`), which would bake another provider's compat options
+	// into the generated catalog.
 	const isZai =
 		provider === "zai" ||
 		provider === "zai-coding-cn" ||
-		baseUrl.includes("api.z.ai") ||
-		baseUrl.includes("open.bigmodel.cn");
+		matchesHostname(baseUrl, "z.ai") ||
+		matchesHostname(baseUrl, "bigmodel.cn");
 	const isTogether =
-		provider === "together" || baseUrl.includes("api.together.ai") || baseUrl.includes("api.together.xyz");
-	const isMoonshot = provider === "moonshotai" || baseUrl.includes("api.moonshot.");
-	const isOpenRouter = provider === "openrouter" || baseUrl.includes("openrouter.ai");
-	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || baseUrl.includes("api.cloudflare.com");
-	const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
-	const isNvidia = provider === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
-	const isCerebras = provider === "cerebras" || baseUrl.includes("cerebras.ai");
+		provider === "together" || matchesHostname(baseUrl, "together.ai") || matchesHostname(baseUrl, "together.xyz");
+	const isMoonshot =
+		provider === "moonshotai" ||
+		matchesHostname(baseUrl, "moonshot.cn") ||
+		matchesHostname(baseUrl, "moonshot.ai");
+	const isOpenRouter = provider === "openrouter" || matchesHostname(baseUrl, "openrouter.ai");
+	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || matchesHostname(baseUrl, "cloudflare.com");
+	const isCloudflareAiGateway =
+		provider === "cloudflare-ai-gateway" || matchesHostname(baseUrl, "gateway.ai.cloudflare.com");
+	const isNvidia = provider === "nvidia" || matchesHostname(baseUrl, "integrate.api.nvidia.com");
+	const isCerebras = provider === "cerebras" || matchesHostname(baseUrl, "cerebras.ai");
+	const isGroq = provider === "groq" || matchesHostname(baseUrl, "api.groq.com");
 	const isTogetherReasoningOnly = isTogether && TOGETHER_REASONING_ONLY_MODELS.has(model.id);
-	const isDeepSeek = provider === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
+	const isDeepSeek = provider === "deepseek" || matchesHostname(baseUrl, "deepseek.com");
 
 	const isSelfHosted = isSelfHostedEndpoint(baseUrl);
 
@@ -1079,20 +1179,20 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 		isNvidia ||
 		isCerebras ||
 		provider === "xai" ||
-		baseUrl.includes("api.x.ai") ||
+		matchesHostname(baseUrl, "x.ai") ||
 		isTogether ||
-		baseUrl.includes("chutes.ai") ||
+		matchesHostname(baseUrl, "chutes.ai") ||
 		isDeepSeek ||
 		isZai ||
 		isMoonshot ||
 		provider === "opencode" ||
-		baseUrl.includes("opencode.ai") ||
+		matchesHostname(baseUrl, "opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
 		isSelfHosted;
 
 	const useMaxTokens =
-		baseUrl.includes("chutes.ai") ||
+		matchesHostname(baseUrl, "chutes.ai") ||
 		isDeepSeek ||
 		isMoonshot ||
 		isCloudflareAiGateway ||
@@ -1101,15 +1201,16 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 		isZai ||
 		isSelfHosted;
 
-	const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
-	const isOpenRouterDeveloperRoleModel =
-		isOpenRouter && (model.id.startsWith("anthropic/") || model.id.startsWith("openai/"));
+	const isGrok = provider === "xai" || matchesHostname(baseUrl, "x.ai");
+	// The developer role is OpenAI's. Other hosts' chat templates often reject it (#10741),
+	// so only api.openai.com gets developer by default; every other host uses system.
+	const isOpenAI = provider === "openai" || matchesHostname(baseUrl, "api.openai.com");
 	const cacheControlFormat =
 		provider === "openrouter" && /^~?anthropic\//.test(model.id) ? "anthropic" : undefined;
 
 	return {
 		supportsStore: !isNonStandard,
-		supportsDeveloperRole: isOpenRouterDeveloperRoleModel || (!isNonStandard && !isOpenRouter),
+		supportsDeveloperRole: isOpenAI,
 		supportsReasoningEffort:
 			!isGrok &&
 			!isZai &&
@@ -1141,7 +1242,9 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 		chatTemplateArgs: {},
 		zaiToolStream: false,
 		// Preserve built-in behavior as explicit metadata against the conservative runtime default.
-		supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isCerebras,
+		// Groq applies strict schemas to `response_format` only, not to tool calls: it validates the generated
+		// arguments without constraining them, so `strict` tools turn omitted optional arguments into 400s.
+		supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isCerebras && !isGroq,
 		supportsOpenAIGrammarTools: false,
 		supportsMidConvoSystemMessages: false,
 		supportsMidConvoToolAdditions: false,
@@ -1230,7 +1333,7 @@ function applyStrictToolCompatMetadata(model: Model<Api>): void {
 	}
 }
 
-// Responses endpoints verified (OpenAI, ChatGPT Codex backend, GitHub Copilot,
+// Responses endpoints verified (OpenAI, ChatGPT Codex backend,
 // opencode zen) or documented (Azure OpenAI, Cloudflare AI Gateway) to pass
 // OpenAI custom grammar tools through. OpenAI rejects `type: "custom"` tools
 // for pre-GPT-5 models (gpt-4.x, gpt-4o, o-series).
@@ -1238,7 +1341,6 @@ const OPENAI_GRAMMAR_TOOL_PROVIDERS = new Set([
 	"openai",
 	"openai-codex",
 	"azure",
-	"github-copilot",
 	"opencode",
 	"cloudflare-ai-gateway",
 ]);
@@ -1271,9 +1373,8 @@ function applyOpenAIToolSearchMetadata(model: Model<Api>): void {
 
 // Moonshot Kimi K2.6/K2.7 accept system text after the conversation starts but reject
 // tool-bearing system messages. Kimi K3 accepts both forms; Fireworks and OpenCode pass
-// its tool-bearing form through. GitHub Copilot forwards K3 text but silently drops its
-// tool-bearing message. DeepSeek V4 Pro and OpenAI models behind OpenRouter also accept
-// plain system text in place.
+// its tool-bearing form through. DeepSeek V4 Pro and OpenAI models behind OpenRouter also
+// accept plain system text in place.
 function applyOpenAICompletionsTranscriptMetadata(model: Model<Api>): void {
 	if (model.api !== "openai-completions") return;
 	const isKimiK3 =
@@ -1285,7 +1386,6 @@ function applyOpenAICompletionsTranscriptMetadata(model: Model<Api>): void {
 		(model.id === "kimi-k2.6" || model.id === "kimi-k2.7-code" || model.id === "kimi-k2.7-code-highspeed");
 	const isTextOnly =
 		isMoonshotKimiK2 ||
-		(model.provider === "github-copilot" && model.id === "kimi-k3") ||
 		(model.provider === "deepseek" && model.id === "deepseek-v4-pro") ||
 		(model.provider === "openrouter" &&
 			model.id.startsWith("openai/") &&
@@ -1299,10 +1399,10 @@ function applyOpenAICompletionsTranscriptMetadata(model: Model<Api>): void {
 }
 
 // Newer OpenAI Responses models accept developer messages after the conversation has started.
-// OpenCode Zen, OpenCode Go, and GitHub Copilot pass both those messages and
+// OpenCode Zen and OpenCode Go pass those messages and
 // `additional_tools` items through to OpenAI unchanged; tool search is not verified
 // through those proxies.
-const OPENAI_RESPONSES_PROXY_PROVIDERS = new Set(["opencode", "opencode-go", "github-copilot"]);
+const OPENAI_RESPONSES_PROXY_PROVIDERS = new Set(["opencode", "opencode-go"]);
 
 function applyOpenAIResponsesTranscriptMetadata(model: Model<Api>): void {
 	const isOpenAIResponses = model.provider === "openai" && model.api === "openai-responses";
@@ -1388,13 +1488,12 @@ function applyInContextCompactionMetadata(model: Model<Api>): void {
 }
 
 // Anthropic ephemeral entries have a hard five-minute lifetime; `ttl: "1h"`
-// extends it to one hour. Only direct Anthropic is annotated so cache warming
-// does not assume equivalent behavior through proxies.
+// extends it to one hour.
 // https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching
 const ANTHROPIC_PROMPT_CACHE: ModelPromptCache = { short: 300, long: 3600 };
 
 function applyPromptCacheMetadata(model: Model<Api>): void {
-	if (model.provider === "anthropic" && model.api === "anthropic-messages") {
+	if (model.api === "anthropic-messages" && model.provider === "anthropic") {
 		model.promptCache = ANTHROPIC_PROMPT_CACHE;
 	}
 	// Do not add OpenAI lifetimes yet. Before enabling warming for explicit
@@ -1473,9 +1572,6 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 			max: "max",
 		});
 	}
-	if (model.provider === "github-copilot" && model.id.startsWith("gpt-5")) {
-		mergeThinkingLevelMap(model, { minimal: "low" });
-	}
 	if (
 		model.api === "openai-responses" &&
 		model.provider === "openai" &&
@@ -1551,7 +1647,7 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 						: DEEPSEEK_V4_THINKING_LEVEL_MAP,
 		);
 	}
-	if (model.provider === "groq" && model.id === "qwen/qwen3.6-27b") {
+	if (model.provider === "groq" && model.id === "qwen/qwen3.8-27b") {
 		mergeThinkingLevelMap(model, { minimal: null, low: null, medium: null, high: "default" });
 	}
 	if (model.provider === "openai-codex" && supportsOpenAiXhigh(model.id)) {
@@ -1615,12 +1711,6 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 		// OpenCode Zen Grok Build reasons by default but rejects explicit reasoningEffort.
 		mergeThinkingLevelMap(model, { off: null, minimal: null, low: null, medium: null });
 	}
-	if (model.provider === "github-copilot") {
-		const override = GITHUB_COPILOT_THINKING_LEVEL_OVERRIDES[model.id];
-		if (override) {
-			mergeThinkingLevelMap(model, override);
-		}
-	}
 }
 
 function getAnthropicMessagesCompat(provider: string, modelId: string): AnthropicMessagesCompat | undefined {
@@ -1636,13 +1726,8 @@ function getAnthropicMessagesCompat(provider: string, modelId: string): Anthropi
 		compat.supportsMidConvoSystemMessages = true;
 		compat.supportsMidConvoToolChanges = true;
 	}
-	// OpenCode Zen and GitHub Copilot forward mid-conversation system messages but reject
-	// `tool_addition`/`tool_removal` blocks, so tool changes stay top-level there.
-	if ((provider === "opencode" || provider === "github-copilot") && supportsAnthropicMidConvoSystemMessages(modelId)) {
+	if (provider === "opencode" && supportsAnthropicMidConvoSystemMessages(modelId)) {
 		compat.supportsMidConvoSystemMessages = true;
-	}
-	if (EAGER_TOOL_INPUT_STREAMING_UNSUPPORTED_ANTHROPIC_MODELS.has(`${provider}:${modelId}`)) {
-		compat.supportsEagerToolInputStreaming = false;
 	}
 	if (provider === "xiaomi" || provider.startsWith("xiaomi-token-plan-")) {
 		compat.allowEmptySignature = true;
@@ -1825,9 +1910,7 @@ function getModelsDevCost(cost: ModelsDevModel["cost"]): ModelCost {
 async function fetchNvidiaNimModelIds(): Promise<Map<string, string>> {
 	try {
 		console.log("Fetching models from NVIDIA NIM API...");
-		const response = await fetch(`${NVIDIA_BASE_URL}/models`);
-		if (!response.ok) throw new Error(`NVIDIA NIM API returned ${response.status}`);
-		const data = (await response.json()) as { data?: NvidiaNimModelListItem[] };
+		const data = await fetchJsonWithRetry<{ data?: NvidiaNimModelListItem[] }>(`${NVIDIA_BASE_URL}/models`);
 		const modelIds = new Map<string, string>();
 
 		for (const model of data.data ?? []) {
@@ -1845,9 +1928,9 @@ async function fetchNvidiaNimModelIds(): Promise<Map<string, string>> {
 }
 
 async function fetchOpenRouterList(query: string): Promise<OpenRouterModelListItem[]> {
-	const response = await fetch(`https://openrouter.ai/api/v1/models${query}`);
-	if (!response.ok) throw new Error(`OpenRouter API returned ${response.status}`);
-	const data = (await response.json()) as { data?: OpenRouterModelListItem[] };
+	const data = await fetchJsonWithRetry<{ data?: OpenRouterModelListItem[] }>(
+		`https://openrouter.ai/api/v1/models${query}`,
+	);
 	return data.data ?? [];
 }
 
@@ -1881,9 +1964,7 @@ async function fetchAiGatewayModels(): Promise<{
 }> {
 	try {
 		console.log("Fetching models from Vercel AI Gateway API...");
-		const response = await fetch(`${AI_GATEWAY_MODELS_URL}/models`);
-		if (!response.ok) throw new Error(`Vercel AI Gateway API returned ${response.status}`);
-		const data = await response.json();
+		const data = await fetchJsonWithRetry<{ data?: AiGatewayModel[] }>(`${AI_GATEWAY_MODELS_URL}/models`);
 		const models: Model<any>[] = [];
 		const classifiers: ClassifierModel<"typesafe-system-one">[] = [];
 
@@ -1895,7 +1976,7 @@ async function fetchAiGatewayModels(): Promise<{
 			return Number.isFinite(parsed) ? parsed : 0;
 		};
 
-		const items = Array.isArray(data.data) ? (data.data as AiGatewayModel[]) : [];
+		const items = Array.isArray(data.data) ? data.data : [];
 		for (const model of items) {
 			// Evaluation models such as TypeSafe's Jev are served through the
 			// TypeSafe-compatible System One endpoint.
@@ -2065,9 +2146,9 @@ function processBasetenModels(provider: ModelsDevProvider | undefined): Model<Ap
 
 		const reasoning = model.reasoning === true;
 		const reasoningOptions = model.reasoning_options ?? [];
-		const isGlm52 = modelId === "zai-org/GLM-5.2" || modelId === "zai-org/GLM-5.2-Fast";
-		const supportsToggle = reasoningOptions.some((option) => option.type === "toggle") || isGlm52;
-		const supportsEffort = reasoningOptions.some((option) => option.type === "effort") || isGlm52;
+		const isTextOnlyGlm = modelId === "zai-org/GLM-5.2" || modelId === "zai-org/GLM-5.3" || modelId === "zai-org/GLM-5.3-Fast";
+		const supportsToggle = isTextOnlyGlm || reasoningOptions.some((option) => option.type === "toggle");
+		const supportsEffort = isTextOnlyGlm || reasoningOptions.some((option) => option.type === "effort");
 		const compat =
 			supportsToggle && supportsEffort
 				? toggleReasoningEffortCompat
@@ -2076,13 +2157,13 @@ function processBasetenModels(provider: ModelsDevProvider | undefined): Model<Ap
 					: supportsEffort
 						? reasoningEffortCompat
 						: baseCompat;
-		const thinkingLevelMap = isGlm52
+		const thinkingLevelMap = isTextOnlyGlm
 			? glm52ThinkingLevelMap
 			: supportsToggle
 				? toggleThinkingLevelMap
 				: getEffortThinkingLevelMap(reasoningOptions);
-		// Baseten's GLM-5.2 endpoints are text-only despite models.dev reporting image input.
-		const supportsImageInput = !isGlm52 && model.modalities?.input?.includes("image");
+		// Baseten's GLM endpoints are text-only despite models.dev reporting image input.
+		const supportsImageInput = !isTextOnlyGlm && model.modalities?.input?.includes("image");
 
 		models.push({
 			id: modelId,
@@ -2373,9 +2454,7 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 		// dropping its endpoint APIs (`apiSets.endpoint`), and models.dev publishes
 		// the Bedrock entries under that id.
 		console.log("Fetching models from models.dev API...");
-		const response = await fetch("https://models.dev/api.json");
-		if (!response.ok) throw new Error(`models.dev API returned ${response.status}`);
-		const data = (await response.json()) as ModelsDevCatalog;
+		const data = await fetchJsonWithRetry<ModelsDevCatalog>("https://models.dev/api.json");
 
 		const models: Model<any>[] = [];
 		const nvidiaNimModelIds = data.nvidia?.models ? await fetchNvidiaNimModelIds() : new Map<string, string>();
@@ -2632,6 +2711,36 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 		}
 
 		models.push(...processZaiModels(data));
+
+		// Process MiniMax models
+		const minimaxVariants = [
+			{ key: "minimax", provider: "minimax", baseUrl: "https://api.minimax.io/anthropic" },
+			{ key: "minimax-cn", provider: "minimax-cn", baseUrl: "https://api.minimaxi.com/anthropic" },
+		] as const;
+
+		for (const { key, provider, baseUrl } of minimaxVariants) {
+			if (data[key]?.models) {
+				for (const [modelId, model] of Object.entries(data[key].models)) {
+					const m = model as ModelsDevModel;
+					if (m.tool_call !== true) continue;
+
+					models.push({
+						id: modelId,
+						name: m.name || modelId,
+						api: "anthropic-messages",
+						provider,
+						// MiniMax's Anthropic-compatible API - SDK appends /v1/messages
+						baseUrl,
+						reasoning: m.reasoning === true,
+						input: m.modalities?.input?.includes("image") ? ["text", "image"] : ["text"],
+						cost: getModelsDevCost(m.cost),
+						contextWindow: m.limit?.context || 4096,
+						maxTokens: m.limit?.output || 4096,
+					});
+					recordModelsDevReasoningOptions(provider, modelId, m);
+				}
+			}
+		}
 
 		// Process Hugging Face models
 		if (data.huggingface?.models) {
@@ -2949,60 +3058,6 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 			}
 		}
 
-		// Process GitHub Copilot models
-		if (data["github-copilot"]?.models) {
-			for (const [modelId, model] of Object.entries(data["github-copilot"].models)) {
-				const m = model as ModelsDevModel;
-				if (m.tool_call !== true) continue;
-				if (m.status === "deprecated") continue;
-
-				// Claude 4.x and 5.x models route to Anthropic Messages API
-				const isCopilotClaude = /^claude-(haiku|sonnet|opus|fable)-[45]([.\-]|$)/.test(modelId);
-				// GPT, Grok, OSWE, and MAI-Code models are only served through
-				// the Copilot /responses endpoint.
-				const needsResponsesApi =
-					modelId.startsWith("gpt-") ||
-					modelId.startsWith("grok-") ||
-					modelId.startsWith("oswe") ||
-					modelId.startsWith("mai-");
-
-				const api: Api = isCopilotClaude
-					? "anthropic-messages"
-					: needsResponsesApi
-						? "openai-responses"
-						: "openai-completions";
-
-				const anthropicCompat =
-					api === "anthropic-messages" ? getAnthropicMessagesCompat("github-copilot", modelId) : undefined;
-
-				const copilotModel: Model<any> = {
-					id: modelId,
-					name: m.name || modelId,
-					api,
-					provider: "github-copilot",
-					baseUrl: "https://api.individual.githubcopilot.com",
-					reasoning: m.reasoning === true,
-					input: m.modalities?.input?.includes("image") ? ["text", "image"] : ["text"],
-					cost: getModelsDevCost(m.cost),
-					contextWindow: m.limit?.context || 128000,
-					maxTokens: m.limit?.output || 8192,
-					headers: { ...COPILOT_STATIC_HEADERS },
-					...(anthropicCompat ? { compat: anthropicCompat } : {}),
-					// compat only applies to openai-completions
-					...(api === "openai-completions" ? {
-						compat: {
-							supportsStore: false,
-							supportsDeveloperRole: false,
-							supportsReasoningEffort: false,
-						},
-					} : {}),
-				};
-
-				models.push(copilotModel);
-				recordModelsDevReasoningOptions("github-copilot", modelId, m);
-			}
-		}
-
 		// Process Kimi For Coding models
 		if (data["kimi-code-plan-global"]?.models) {
 			const kimiModels = data["kimi-code-plan-global"].models as Record<string, ModelsDevModel>;
@@ -3090,7 +3145,6 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 					baseUrl,
 					reasoning: isKimiK3 || m.reasoning === true,
 					input: m.modalities?.input?.includes("image") ? ["text", "image"] : ["text"],
-					// Moonshot does not bill cache writes; models.dev lists the input rate as cache_write for Kimi K3.
 					cost: isKimiK3
 						? { ...KIMI_K3_COST }
 						: {
@@ -3334,9 +3388,9 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 async function loadModelsDevClassifierModels(): Promise<ClassifierModel<"typesafe-system-one">[]> {
 	try {
 		console.log("Fetching classifier models from models.dev API...");
-		const response = await fetch("https://models.dev/models.json?type=decision");
-		if (!response.ok) throw new Error(`models.dev classifier API returned ${response.status}`);
-		const data = (await response.json()) as Record<string, ModelsDevMetadata>;
+		const data = await fetchJsonWithRetry<Record<string, ModelsDevMetadata>>(
+			"https://models.dev/models.json?type=decision",
+		);
 		const metadata = data["typesafe/jev-latest"];
 		if (!metadata || metadata.type !== "decision") {
 			throw new Error("models.dev did not return decision model typesafe/jev-latest");
@@ -3673,64 +3727,14 @@ async function generateModels() {
 			!((model.provider === "opencode" || model.provider === "opencode-go") && model.id === "gpt-5.3-codex-spark"),
 	);
 
-	// The authenticated Copilot catalog advertised these models on 2026-09-22,
-	// but models.dev did not include them yet.
-	const missingCopilotModels: Model<Api>[] = [
-		{
-			id: "claude-opus-5.5",
-			name: "Claude Opus 5.5",
-			api: "anthropic-messages",
-			provider: "github-copilot",
-			baseUrl: "https://api.individual.githubcopilot.com",
-			reasoning: true,
-			thinkingLevelMap: {
-				off: null,
-				minimal: null,
-				low: "low",
-				medium: "medium",
-				high: "high",
-				xhigh: "xhigh",
-				max: "max",
-			},
-			input: ["text", "image"],
-			cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-			contextWindow: 1000000,
-			maxTokens: 128000,
-			headers: { ...COPILOT_STATIC_HEADERS },
-		},
-		...(["gpt-6-sol", "gpt-6-luna"] as const).map((id) => ({
-			id,
-			name: id === "gpt-6-sol" ? "GPT-6 Sol" : "GPT-6 Luna",
-			api: "openai-responses" as const,
-			provider: "github-copilot" as const,
-			baseUrl: "https://api.individual.githubcopilot.com",
-			reasoning: true,
-			input: ["text", "image"] as ("text" | "image")[],
-			cost: withOpenAiLongContextPricing(OPENAI_STANDARD_COSTS[id]),
-			contextWindow: 1000000,
-			maxTokens: 128000,
-			headers: { ...COPILOT_STATIC_HEADERS },
-		})),
-	];
-	for (const model of missingCopilotModels) {
-		if (!allModels.some((candidate) => candidate.provider === model.provider && candidate.id === model.id)) {
-			allModels.push(model);
-		}
-	}
-
 	// Temporary overrides until upstream model metadata is corrected.
 	for (const candidate of allModels) {
-		if (candidate.provider === "github-copilot" && GITHUB_COPILOT_EXTENDED_CONTEXT_MODELS.has(candidate.id)) {
-			candidate.contextWindow = 1000000;
-		}
-
 		// models.dev may list Opus 5.5, Sonnet 5.5, and Haiku 5.5 before their effort metadata is complete.
 		if (
-			(candidate.provider === "anthropic" &&
-				(candidate.id === "claude-opus-5-5" ||
-					candidate.id === "claude-sonnet-5-5" ||
-					candidate.id === "claude-haiku-5-5")) ||
-			(candidate.provider === "github-copilot" && candidate.id === "claude-opus-5.5")
+			candidate.provider === "anthropic" &&
+			(candidate.id === "claude-opus-5-5" ||
+				candidate.id === "claude-sonnet-5-5" ||
+				candidate.id === "claude-haiku-5-5")
 		) {
 			mergeThinkingLevelMap(candidate, {
 				off: null,
@@ -3816,6 +3820,55 @@ async function generateModels() {
 
 	// Add missing gpt models
 	const missingOpenAiModels: Model<"openai-responses">[] = [
+		// Keep the retired GPT-5 IDs recognizable for callers that still reference them.
+		{
+			id: "gpt-5",
+			name: "GPT-5",
+			api: "openai-responses",
+			baseUrl: "https://api.openai.com/v1",
+			provider: "openai",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0 },
+			contextWindow: 400000,
+			maxTokens: 128000,
+		},
+		{
+			id: "gpt-5-mini",
+			name: "GPT-5 Mini",
+			api: "openai-responses",
+			baseUrl: "https://api.openai.com/v1",
+			provider: "openai",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 0.25, output: 2, cacheRead: 0.025, cacheWrite: 0 },
+			contextWindow: 400000,
+			maxTokens: 128000,
+		},
+		{
+			id: "gpt-5-nano",
+			name: "GPT-5 Nano",
+			api: "openai-responses",
+			baseUrl: "https://api.openai.com/v1",
+			provider: "openai",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 0.05, output: 0.4, cacheRead: 0.005, cacheWrite: 0 },
+			contextWindow: 400000,
+			maxTokens: 128000,
+		},
+		{
+			id: "gpt-5-pro",
+			name: "GPT-5 Pro",
+			api: "openai-responses",
+			baseUrl: "https://api.openai.com/v1",
+			provider: "openai",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 15, output: 120, cacheRead: 1.5, cacheWrite: 0 },
+			contextWindow: 400000,
+			maxTokens: 128000,
+		},
 		{
 			id: "gpt-6.1-sol",
 			name: "GPT-6.1 Sol",
@@ -3990,6 +4043,18 @@ async function generateModels() {
 		}
 	}
 
+	const minimaxDirectSupportedIds = new Set(["MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M3"]);
+
+	for (let i = allModels.length - 1; i >= 0; i--) {
+		const candidate = allModels[i];
+		if (
+			(candidate.provider === "minimax" || candidate.provider === "minimax-cn") &&
+			!minimaxDirectSupportedIds.has(candidate.id)
+		) {
+			allModels.splice(i, 1);
+		}
+	}
+
 	// OpenAI Codex (ChatGPT OAuth) models
 	// NOTE: These are not fetched from models.dev; we keep a small, explicit list to avoid aliases.
 	// Older model limits are based on observed server behavior; GPT-5.6 and GPT-6 use Codex's 272k default catalog limit.
@@ -4110,9 +4175,28 @@ async function generateModels() {
 	];
 	allModels.push(...codexModels);
 
+	// Codex hosted image generation. One logical image model shares the
+	// subscription with the chat catalog but uses the hosted `image_generation`
+	// Responses tool; it is an image entry only, never a chat entry.
+	const codexImageModels: ImageModel<"openai-codex-images">[] = [
+		{
+			type: "image",
+			id: "gpt-image-1",
+			name: "GPT Image 1 (Codex)",
+			api: "openai-codex-images",
+			provider: "openai-codex",
+			baseUrl: CODEX_BASE_URL,
+			input: ["text", "image"],
+			output: ["image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		},
+	];
+
 	allModels.push(...antigravityModels());
 
 	allModels.push(...kiroModels());
+
+	allModels.push(...devinModels());
 
 	// Add "auto" alias for openrouter/auto
 	if (!allModels.some(m => m.provider === "openrouter" && m.id === "auto")) {
@@ -4164,13 +4248,19 @@ async function generateModels() {
 	}
 
 	// Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
-	// See models-sold-directly-by-azure docs.
+	// See models-sold-directly-by-azure docs. models.dev lists the same long-context tiers for the
+	// Azure entries as for the OpenAI ones, so the clone keeps them: a wider window without the tier
+	// bills 272k..1.05M input at the short-context rate.
 	const AZURE_CONTEXT_WINDOW_OVERRIDES: Record<string, number> = {
 		"gpt-5.4": 1050000,
 		"gpt-5.5": 1050000,
 		"gpt-5.6-luna": 1050000,
 		"gpt-5.6-sol": 1050000,
 		"gpt-5.6-terra": 1050000,
+		"gpt-6-astra": 1050000,
+		"gpt-6-sol": 1050000,
+		"gpt-6-luna": 1050000,
+		"gpt-6.1-sol": 1050000,
 	};
 	const azureOpenAiModels: Model<Api>[] = allModels
 		.filter((model) => model.provider === "openai" && model.api === "openai-responses")
@@ -4179,12 +4269,6 @@ async function generateModels() {
 			api: "azure-openai-responses",
 			provider: "azure",
 			baseUrl: "",
-			cost: {
-				input: model.cost.input,
-				output: model.cost.output,
-				cacheRead: model.cost.cacheRead,
-				cacheWrite: model.cost.cacheWrite,
-			},
 			contextWindow: AZURE_CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
 		}));
 	allModels.push(...azureOpenAiModels);
@@ -4246,6 +4330,10 @@ async function generateModels() {
 		providers[model.provider] ??= { chat: {}, image: {}, classifier: {} };
 		providers[model.provider].image[model.id] ??= model;
 	}
+	for (const model of codexImageModels) {
+		providers[model.provider] ??= { chat: {}, image: {}, classifier: {} };
+		providers[model.provider].image[model.id] ??= model;
+	}
 	const classifierModels: ClassifierModel<ClassifierApi>[] = [
 		...modelsDevClassifierModels,
 		...openRouterCatalog.classifiers,
@@ -4259,13 +4347,6 @@ async function generateModels() {
 		providers[model.provider].classifier[model.id] ??= model;
 	}
 
-	// Qoder keeps no packaged catalog (its models come from the account's list
-	// endpoint), but its provider set names it, so it still gets an empty data
-	// artifact; the ids are added before the flavor filter so a trimmed build
-	// that ships Qoder keeps them.
-	for (const providerId of ["qoder", "qoder-cn"]) {
-		providers[providerId] ??= { chat: {}, image: {}, classifier: {} };
-	}
 	// A flavored run can name a provider the data directory has not recorded yet:
 	// `base` ships `amazon-bedrock` (providerSets.core) while dropping its
 	// endpoint APIs (apiSets.endpoint), and on a clean checkout the "known" list
@@ -4291,35 +4372,22 @@ async function generateModels() {
 	const jsonImageProviders: Record<string, Record<string, ImageModel<ImageApi>>> = {};
 	const jsonClassifierProviders: Record<string, Record<string, ClassifierModel<ClassifierApi>>> = {};
 	const jsonAllProviders: Record<string, AnyModel[]> = {};
-	// Qoder's catalog is empty on purpose (the account's list endpoint is the
-	// source). Its data file still carries one empty group, because the validator
-	// rejects a file without an API group and a real group would need a model.
-	const emptyApiGroup = (providerId: string): Record<string, Record<string, never>> =>
-		providerId === "qoder" || providerId === "qoder-cn" ? { "openai-completions": {} } : {};
 	for (const providerId of sortedProviderIds) {
 		const chatEntries = Object.fromEntries(
 			Object.entries(catalogProviders[providerId].chat).sort(([left], [right]) => left.localeCompare(right)),
 		);
-		// Qoder's file shape carries one empty API group; every other provider's
-		// catalog map is empty when it ships no model.
-		const noPackagedModels = Object.keys(chatEntries).length === 0;
-		jsonChatProviders[providerId] = noPackagedModels ? emptyApiGroup(providerId) : chatEntries;
+		jsonChatProviders[providerId] = chatEntries;
 		jsonImageProviders[providerId] = Object.fromEntries(
 			Object.entries(catalogProviders[providerId].image).sort(([left], [right]) => left.localeCompare(right)),
 		);
 		jsonClassifierProviders[providerId] = Object.fromEntries(
 			Object.entries(catalogProviders[providerId].classifier).sort(([left], [right]) => left.localeCompare(right)),
 		);
-		// The placeholder group is a file shape, not a model: the structure the
-		// data validator compares against must stay empty.
-		const placeholderGroup = Object.keys(emptyApiGroup(providerId)).length > 0;
-		jsonAllProviders[providerId] = noPackagedModels && placeholderGroup
-			? []
-			: [
-					...Object.values(jsonChatProviders[providerId]),
-					...Object.values(jsonImageProviders[providerId]),
-					...Object.values(jsonClassifierProviders[providerId]),
-				];
+		jsonAllProviders[providerId] = [
+			...Object.values(jsonChatProviders[providerId]),
+			...Object.values(jsonImageProviders[providerId]),
+			...Object.values(jsonClassifierProviders[providerId]),
+		];
 	}
 
 	const serializeJson = (value: unknown) => `${JSON.stringify(value, null, generatorOptions.pretty ? 2 : undefined)}\n`;

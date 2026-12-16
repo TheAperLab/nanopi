@@ -32,6 +32,8 @@ export interface OAuthCredentials {
 export interface OAuthCredential extends OAuthCredentials {
 	type: "oauth";
 	env?: ProviderEnv;
+	/** Non-secret account-scoped model catalog and quota snapshot, set by providers that support it. */
+	devinCatalog?: unknown;
 }
 
 /** One type-tagged credential per provider — the shape of today's auth.json. */
@@ -258,8 +260,8 @@ export interface OAuthAuth {
 
 	/**
 	 * Side-effect-free derivation of request auth from a valid credential.
-	 * Covers per-credential baseUrl (GitHub Copilot). Async so lazy wrappers
-	 * can load the implementation on first use.
+	 * Can supply a per-credential base URL. Async so lazy wrappers can load the
+	 * implementation on first use.
 	 */
 	toAuth(credential: OAuthCredential): Promise<ModelAuth>;
 

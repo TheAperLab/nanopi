@@ -67,6 +67,8 @@ export {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
 	formatSize,
+	resolveTruncationLimits,
+	type TruncationLimits,
 	type TruncationOptions,
 	type TruncationResult,
 	truncateHead,

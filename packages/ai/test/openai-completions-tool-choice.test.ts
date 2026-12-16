@@ -82,6 +82,16 @@ const localOpenAICompletionsModel = {
 	maxTokens: 8192,
 } satisfies Omit<Model<"openai-completions">, "id" | "name" | "compat">;
 
+const glm52CodingPlan: Model<"openai-completions"> = {
+	...localOpenAICompletionsModel,
+	id: "glm-5.2",
+	name: "GLM-5.2",
+	provider: "zai",
+	baseUrl: "https://api.z.ai/api/coding/paas/v4",
+	compat: { supportsReasoningEffort: true, thinkingFormat: "zai" },
+	thinkingLevelMap: { off: "none", minimal: null, low: null, medium: null, high: "high", xhigh: null, max: "max" },
+};
+
 type CapturedParams = {
 	chat_template_kwargs?: Record<string, unknown>;
 	thinking?: unknown;
@@ -268,8 +278,12 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("preserves strict tools for capable built-in Chat Completions models", async () => {
-		const model = getModel("groq", "openai/gpt-oss-20b")!;
-		expect(model.compat?.supportsStrictMode).toBe(true);
+		const model = {
+			...localOpenAICompletionsModel,
+			id: "strict-model",
+			name: "Strict Model",
+			compat: { supportsStrictMode: true },
+		} satisfies Model<"openai-completions">;
 		const tool: Tool = {
 			name: "ping",
 			description: "Ping tool",
@@ -304,7 +318,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("maps Groq Qwen reasoning levels to default reasoning_effort", async () => {
-		const model = getModel("groq", "qwen/qwen3.6-27b")!;
+		const model = getModel("groq", "qwen/qwen3.8-27b")!;
 		let payload: unknown;
 
 		await streamSimple(
@@ -360,7 +374,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("enables tool_stream for supported z.ai models with tools", async () => {
-		const model = getModel("zai", "glm-5.2")!;
+		const model = getModel("zai", "glm-5.3")!;
 		const tools: Tool[] = [
 			{
 				name: "ping",
@@ -397,27 +411,14 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("stores z.ai tool_stream support in model compat metadata", () => {
-		expect(getModel("zai", "glm-4.7")?.compat?.zaiToolStream).toBe(true);
-		expect(getModel("zai", "glm-4.7")?.compat?.zaiToolStream).toBe(true);
-		expect(getModel("zai", "glm-5-turbo")?.compat?.zaiToolStream).toBe(true);
-		expect(getModel("zai", "glm-5.2")?.compat?.zaiToolStream).toBe(true);
+		for (const provider of ["zai", "zai-coding-cn"] as const) {
+			for (const modelId of ["glm-5.3", "glm-5.4"] as const) {
+				expect(getModel(provider, modelId)?.compat?.zaiToolStream).toBe(true);
+			}
+		}
 	});
 
 	it("stores z.ai effort metadata", () => {
-		for (const modelId of ["glm-5.2", "glm-5.2-highspeed"] as const) {
-			const model = getModel("zai", modelId)!;
-			expect(model.compat?.supportsReasoningEffort).toBe(true);
-			expect(model.thinkingLevelMap).toEqual({
-				off: "none",
-				minimal: null,
-				low: null,
-				medium: null,
-				high: "high",
-				xhigh: null,
-				max: "max",
-			});
-		}
-
 		for (const provider of ["zai", "zai-coding-cn"] as const) {
 			const glm53 = getModel(provider, "glm-5.3")!;
 			expect(glm53.compat?.supportsReasoningEffort).toBe(true);
@@ -434,7 +435,6 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("maps z.ai GLM-5.2 thinking levels to reasoning_effort", async () => {
-		const model = getModel("zai", "glm-5.2")!;
 		const cases = [
 			{ reasoning: "low", effort: "high" },
 			{ reasoning: "medium", effort: "high" },
@@ -446,7 +446,7 @@ describe("openai-completions tool_choice", () => {
 			let payload: unknown;
 
 			await streamSimple(
-				model,
+				glm52CodingPlan,
 				{
 					messages: [
 						{
@@ -532,11 +532,10 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("omits z.ai GLM-5.2 reasoning_effort when thinking is off", async () => {
-		const model = getModel("zai", "glm-5.2")!;
 		let payload: unknown;
 
 		await streamSimple(
-			model,
+			glm52CodingPlan,
 			{
 				messages: [
 					{
@@ -1114,12 +1113,12 @@ describe("openai-completions tool_choice", () => {
 		]);
 
 		expect(response.content).toHaveLength(6);
-		expect(response.content[0]).toEqual({ type: "text", text: "answer 1 answer 2\n" });
-		expect(response.content[1]).toEqual({
+		expect(response.content[0]).toEqual({
 			type: "thinking",
 			thinking: "think 1 think 2",
 			thinkingSignature: "reasoning_content",
 		});
+		expect(response.content[1]).toEqual({ type: "text", text: "answer 1 answer 2\n" });
 		const readCall = response.content[2];
 		const grepCall = response.content[3];
 		const listCall = response.content[4];
@@ -1180,11 +1179,13 @@ describe("openai-completions tool_choice", () => {
 		expect(params.messages?.[0]?.role).toBe("system");
 	});
 
-	it("keeps developer messages for OpenAI and Anthropic OpenRouter batch instructions", async () => {
-		for (const model of [
+	it("uses system messages for other OpenAI-compatible hosts (#10741)", async () => {
+		const models = [
 			getModel("openrouter", "openai/gpt-5.2-codex"),
 			getModel("openrouter", "anthropic/claude-fable-5.1:batch"),
-		]) {
+			{ ...localOpenAICompletionsModel, id: "qwen3.8-27b", name: "Qwen3.8 27B" },
+		];
+		for (const model of models) {
 			expect(model).toBeDefined();
 			let payload: unknown;
 
@@ -1203,7 +1204,40 @@ describe("openai-completions tool_choice", () => {
 			).result();
 
 			const params = payload as { messages?: Array<{ role?: string }> };
-			expect(params.messages?.[0]?.role).toBe("developer");
+			expect(params.messages?.[0]?.role).toBe("system");
+		}
+	});
+
+	it("does not treat a base URL that only mentions api.openai.com as OpenAI", async () => {
+		// CodeQL #31: `baseUrl.includes("api.openai.com")` matched a path or query, so a proxy
+		// at `https://proxy.example/?to=api.openai.com` got the `developer` role that other
+		// hosts reject.
+		for (const baseUrl of ["https://proxy.example/?to=api.openai.com", "https://api.openai.com.evil.tld/v1"]) {
+			const model = {
+				...localOpenAICompletionsModel,
+				id: "qwen3.8-27b",
+				name: "Qwen3.8 27B",
+				baseUrl,
+				compat: undefined,
+			};
+			let payload: unknown;
+
+			await streamSimple(
+				model,
+				{
+					systemPrompt: "Follow instructions.",
+					messages: [{ role: "user", content: "Hi", timestamp: Date.now() }],
+				},
+				{
+					apiKey: "test",
+					onPayload: (params: unknown) => {
+						payload = params;
+					},
+				},
+			).result();
+
+			const params = payload as { messages?: Array<{ role?: string }> };
+			expect(params.messages?.[0]?.role).toBe("system");
 		}
 	});
 
@@ -1244,7 +1278,9 @@ describe("openai-completions tool_choice", () => {
 			expect(compat?.requiresReasoningContentOnAssistantMessages).toBe(true);
 			expect(compat?.thinkingFormat).toBe("deepseek");
 			expect(compat?.maxTokensField).toBeUndefined();
-			expect(compat?.supportsDeveloperRole).toBeUndefined();
+			// The runtime default is now system for non-OpenAI hosts; an explicit false
+			// from the generator is equivalent and harmless. (#10741)
+			expect(compat?.supportsDeveloperRole ?? false).toBe(false);
 		}
 	});
 
@@ -1432,8 +1468,8 @@ describe("openai-completions tool_choice", () => {
 		expect(messages[0]).not.toHaveProperty("reasoning");
 	});
 
-	it("sends thinking disabled for OpenCode Kimi K2.6 when thinking is off", async () => {
-		const model = getModel("opencode", "kimi-k2.6")!;
+	it("sends thinking disabled for Moonshot Kimi K3.1 Pro when thinking is off", async () => {
+		const model = getModel("moonshotai", "kimi-k3.1-pro")!;
 		let payload: unknown;
 
 		await streamSimple(
@@ -1454,8 +1490,8 @@ describe("openai-completions tool_choice", () => {
 		expect(params.reasoning_effort).toBeUndefined();
 	});
 
-	it("sends thinking enabled for OpenCode Kimi K2.6 when thinking is enabled", async () => {
-		const model = getModel("opencode", "kimi-k2.6")!;
+	it("sends thinking enabled for Moonshot Kimi K3.1 Pro when thinking is enabled", async () => {
+		const model = getModel("moonshotai", "kimi-k3.1-pro")!;
 		let payload: unknown;
 
 		await streamSimple(
@@ -1526,7 +1562,7 @@ describe("openai-completions tool_choice", () => {
 	});
 
 	it("sends max_tokens for OpenCode completions models", async () => {
-		const cases = [getModel("opencode-go", "kimi-k3")!, getModel("opencode", "kimi-k2.6")!] as const;
+		const cases = [getModel("opencode-go", "kimi-k3")!, getModel("opencode", "kimi-k3")!] as const;
 
 		for (const model of cases) {
 			let payload: unknown;

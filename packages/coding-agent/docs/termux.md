@@ -28,10 +28,6 @@ Install Termux from [GitHub or F-Droid](https://github.com/termux/termux-app#ins
    curl -fsSL https://raw.githubusercontent.com/NekoSekaiMoe/nanopi/main/install.js | node
    ```
 
-   The npm package lives in GitHub Packages, which needs a token with
-   `read:packages` in `~/.npmrc` (see [Quickstart](quickstart.md#1-install-nanopi));
-   the one-liner above needs no account.
-
 4. Verify the installation:
 
    ```bash
@@ -114,8 +110,8 @@ Run `termux-setup-storage`, approve the Android permission request, and retry th
 Open a new Termux shell and run:
 
 ```bash
-npm prefix -g
+ls ~/.local/bin/nanopi
 command -v nanopi
 ```
 
-Confirm that the global npm binary directory is on `PATH`, then reinstall nanopi if the package is missing.
+Add `~/.local/bin` to `PATH` if the launcher exists there. Rerun `install.js` if the launcher is missing.

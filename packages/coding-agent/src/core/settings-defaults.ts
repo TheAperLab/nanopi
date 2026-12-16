@@ -9,6 +9,9 @@ export const SETTINGS_DEFAULTS = {
 		enabled: true,
 		reserveTokens: 16384,
 		keepRecentTokens: 20000,
+		// Require the post-compaction tail to grow before auto-compaction can fire again.
+		// 0 restores the old threshold-only behavior.
+		growthGateTokens: 22_500,
 	},
 	branchSummary: {
 		reserveTokens: 16384,
@@ -29,8 +32,7 @@ export const SETTINGS_DEFAULTS = {
 	quietStartup: false,
 	defaultProjectTrust: "ask",
 	collapseChangelog: false,
-	enableInstallTelemetry: true,
-	enableAnalytics: false,
+	enableProviderAttribution: true,
 	enableSkillCommands: true,
 	terminal: {
 		showImages: true,
@@ -41,6 +43,11 @@ export const SETTINGS_DEFAULTS = {
 	images: {
 		autoResize: true,
 		blockImages: false,
+	},
+	completion: {
+		model: "auto",
+		maxTokens: 256,
+		temperature: 0,
 	},
 	doubleEscapeAction: "tree",
 	treeFilterMode: "default",
@@ -55,7 +62,12 @@ export const SETTINGS_DEFAULTS = {
 		anthropicExtraUsage: true,
 	},
 	cacheWarming: "streaming",
+	toolOutput: {
+		maxBytes: 50 * 1024,
+		maxLines: 2000,
+	},
 	modules: {
 		hotReload: false,
+		disabled: [],
 	},
 } as const;
