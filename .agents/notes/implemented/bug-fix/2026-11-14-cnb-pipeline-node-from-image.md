@@ -51,7 +51,7 @@ Finished, code: 127, duration: 35.5s
   这些脚本里没有管道，`set -eu` 就是全部需要的语义。
 
 `node:24` 的 tag 不 pin patch：它是 CI 运行时，不是产物输入，跟着 minor 走即可；
-`Dockerfile` 与 workflow 的 `24.22.2` 决定的是发布产物和 GitHub 侧验证面，不受影响。
+`Dockerfile` 与 workflow 的 `24.24.0` 决定的是发布产物和 GitHub 侧验证面，不受影响。
 
 镜像换了但 git 不受影响：CNB 的 git 凭据来自 `/etc/gitconfig` 里的
 `credential.helper=store --file=/workspace/.git/.git-credentials`，
@@ -71,7 +71,7 @@ Finished, code: 127, duration: 35.5s
 Dockerfile 才重建，确实更快，但为装一个 CLI 维护一份镜像（还要接到制品库）不划算；
 `node:24` 是官方镜像，拉取本来就有节点缓存。
 
-**把 `node:24` pin 成 `node:24.22.2`。** 与 `Dockerfile`、workflow 的 `node-version`
+**把 `node:24` pin 成 `node:24.24.0`。** 与 `Dockerfile`、workflow 的 `node-version`
 对齐看着整齐，但那三处的用途是「验证发布产物在声明的运行时上可用」，CI 的运行时
 跟着 patch 走反而能更早发现 patch 级回归。真要统一应该反过来改发布面，那是另一个决定。
 
