@@ -9,6 +9,7 @@ import {
 	changeTitle,
 	fetchFileChange,
 	OpenDiffs,
+	sendAcceptedContent,
 } from "../src/change-diff.ts";
 import { OPEN_DIFF_MESSAGE } from "../src/panel-html.ts";
 
@@ -211,4 +212,56 @@ test("either side of an opened diff finds the card it answers, and a removed one
 	diffs.remove(diff);
 	assert.equal(diffs.size, 0);
 	assert.equal(diffs.find(diff.rightKey), undefined);
+});
+
+// PR #1139 review: the accepted text was only recorded when a prompt answer
+// carried it. A call the gate lets through on its own (the tool was allowed for
+// the session, or the model judged the class) has no prompt to answer, so the
+// text was dropped and the model's version ran. The call's id travels with the
+// change, and the text goes in against it with no prompt involved.
+test("the change carries the call's id, and the text is filed against it", async () => {
+	const fetched = async (): Promise<Response> => Response.json({ ...CHANGE, call_id: "call-7" });
+	const change = await fetchFileChange(
+		SERVER,
+		{ sessionId: "s1", requestId: 7 },
+		{
+			fetch: fetched as unknown as typeof globalThis.fetch,
+		},
+	);
+	assert.equal(change?.callId, "call-7");
+
+	const calls: Array<{ url: string; init: RequestInit }> = [];
+	const fetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+		calls.push({ url: String(url), init: init ?? {} });
+		return Response.json({ success: true });
+	};
+	const stub = fetch as unknown as typeof globalThis.fetch;
+	assert.equal(await sendAcceptedContent(SERVER, "call-7", "alpha\ndelta\n", "s1", { fetch: stub }), true);
+	assert.equal(calls[0].url, "http://127.0.0.1:41001/chat/permission/content");
+	assert.equal(calls[0].init.method, "POST");
+	assert.equal(new Headers(calls[0].init.headers).get("authorization"), "Bearer abcdef0123");
+	assert.deepEqual(JSON.parse(String(calls[0].init.body)), {
+		session_id: "s1",
+		call_id: "call-7",
+		content: "alpha\ndelta\n",
+	});
+});
+
+test("the content route answers false for a session that is gone, not a throw", async () => {
+	const missing = async (): Promise<Response> => Response.json({ error: "no session has that id" }, { status: 404 });
+	const throwing = async (): Promise<Response> => {
+		throw new Error("daemon is gone");
+	};
+	assert.equal(
+		await sendAcceptedContent(SERVER, "call-7", "x", "s1", {
+			fetch: missing as unknown as typeof globalThis.fetch,
+		}),
+		false,
+	);
+	assert.equal(
+		await sendAcceptedContent(SERVER, "call-7", "x", "s1", {
+			fetch: throwing as unknown as typeof globalThis.fetch,
+		}),
+		false,
+	);
 });

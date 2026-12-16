@@ -492,6 +492,9 @@ describe("webui change preview in the permission card", () => {
 		expect(change.body).toMatchObject({ path: "note.txt", created: false });
 		expect(change.body.before).toBe("alpha\nbeta\n");
 		expect(change.body.after).toBe("alpha\ngamma\n");
+		// The call's id travels with the two sides: a correction is filed under it,
+		// so it reaches a call that has no prompt of its own to answer.
+		expect(change.body.call_id).toBe(prompt.call_id);
 
 		// An unknown card is a 404, and so is a call that changes no single file.
 		const missing = await api(`/chat/permission/change?session_id=${prompt.session_id}&request_id=999`);
@@ -581,6 +584,54 @@ describe("webui change preview in the permission card", () => {
 		expect(answered.body.success).toBe(true);
 		await turn.done;
 		expect(await readFile(join(cwd, "empty.txt"), "utf8")).toBe("");
+	}, 40_000);
+
+	// PR #1139 review: the accepted text used to be recorded only when a prompt
+	// was answered. A call the gate lets through on its own (the tool was allowed
+	// for the session, or the model judged its class) has no prompt to answer, so
+	// the text was dropped and the model's version ran. `/chat/permission/content`
+	// files the text under the call's id instead, and a call that never prompted
+	// reads it the same way.
+	it("files the accepted text under the call's id, with no prompt involved", async () => {
+		if (!faux) throw new Error("no faux provider");
+		await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+		faux.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const turn = await startTurn("rename beta");
+		const prompt = await waitFor(turn, "permission_request");
+		// The route answers a session it knows, and refuses one it does not.
+		const stored = await api("/chat/permission/content", {
+			method: "POST",
+			body: JSON.stringify({
+				session_id: prompt.session_id,
+				call_id: prompt.call_id,
+				content: "alpha\ncorrected\n",
+			}),
+		});
+		expect(stored.status).toBe(200);
+		expect(stored.body.success).toBe(true);
+		const unknown = await api("/chat/permission/content", {
+			method: "POST",
+			body: JSON.stringify({ session_id: "no-such-session", call_id: prompt.call_id, content: "x\n" }),
+		});
+		expect(unknown.status).toBe(404);
+		const missing = await api("/chat/permission/content", { method: "POST", body: JSON.stringify({}) });
+		expect(missing.status).toBe(400);
+
+		// The stored text is what the tool writes: the card still has a prompt up,
+		// and answering it with an allow picks up the text filed under the call.
+		const answered = await api("/chat/permission", {
+			method: "POST",
+			body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "allow_once" }),
+		});
+		expect(answered.body.success).toBe(true);
+		await turn.done;
+		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\ncorrected\n");
 	}, 40_000);
 
 	it("a write is answered with the accepted text as the whole body", async () => {

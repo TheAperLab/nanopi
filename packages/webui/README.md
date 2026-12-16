@@ -84,11 +84,14 @@ permission answers use the card's request ID, not `call_id`.
 
 `POST /chat/permission` also takes an optional `content` string, for a client
 that shows the pending change in a diff view and lets the user correct it before
-approving. Sent with `allow` or `allow_once`, it is stored under the call's id
-and the tool call handler substitutes it into the arguments before the tool
-runs: `write` takes the text verbatim, `edit` becomes one replacement whose
-`oldText` is the whole current file, so the write keeps going through the
-tool's own path. An empty string is a text, not an absent field: accepting an
+approving. `POST /chat/permission/content` takes the same text without answering
+a prompt — `{ session_id, call_id, content }` — for a call the gate lets through
+on its own (the tool was allowed for the session, or the model judged the class),
+which has no card and so no prompt answer to carry the correction. Either route
+stores the text under the call's id, and the tool call handler substitutes it
+into the arguments before the tool runs: `write` takes the text verbatim, `edit`
+becomes one replacement whose `oldText` is the whole current file, so the write
+keeps going through the tool's own path. An empty string is a text, not an absent field: accepting an
 empty right-hand side writes an empty file. A tool other than `write` or
 `edit`, an `edit` whose file is empty on disk, or an accepted text over
 1,000,000 characters refuses the accepted text rather than running the model's

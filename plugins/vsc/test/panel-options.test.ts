@@ -129,3 +129,15 @@ test("the accept keybinding is gated on the active tab being a change diff", () 
 	assert.match(source, /nanopi\.diff\.focused/);
 	assert.doesNotMatch(source, /setContext", "nanopi\.diff\.isVisible/);
 });
+
+// PR #1139 review: the channel outlived a replaced child. `closeSession` released
+// the child and left the channel in `ideChannels`; the child started afterwards
+// read that entry and published the dead listener's endpoint, so its permission
+// endpoints (the diff view's two sides and its answer) went to a port nothing
+// answered on. The channel is dropped with the last child in the folder.
+test("the editor channel is closed when the child it served is released", () => {
+	// The release and the channel teardown are in the same function, and the
+	// channel only goes when no child is left in that folder.
+	assert.match(source, /await servers\.release\(key, session\.owner\)/);
+	assert.match(source, /if \(servers\.peek\(key\) === undefined\) await closeIdeChannel\(key\)/);
+});

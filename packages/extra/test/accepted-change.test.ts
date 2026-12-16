@@ -94,6 +94,21 @@ describe("PermissionBroker accepted content", () => {
 		expect(broker.takeAcceptedContent("call-empty")).toBe("");
 	});
 
+	// PR #1139 review: the text was only recorded when a prompt was answered, so
+	// a call the gate lets through on its own (the tool was allowed for the
+	// session, or the model judged its class) had no prompt whose answer could
+	// carry the correction: it was dropped and the model's version ran. The text
+	// is keyed by the call's id and can be filed with no prompt involved.
+	test("a call that never prompts still takes the text the user accepted", async () => {
+		const broker = new PermissionBroker();
+		broker.acceptContent("call-5", "alpha\ncorrected\n");
+		expect(broker.takeAcceptedContent("call-5")).toBe("alpha\ncorrected\n");
+		expect(broker.takeAcceptedContent("call-5")).toBeUndefined();
+		// An empty text is a text here too: emptying a file is a change.
+		broker.acceptContent("call-6", "");
+		expect(broker.takeAcceptedContent("call-6")).toBe("");
+	});
+
 	test("a deny answer carries no text, and cancelling drops what was not taken", async () => {
 		const broker = new PermissionBroker();
 		const denied = broker.prompter({ callId: "call-2", toolName: "edit", summary: "edit", args: {} });

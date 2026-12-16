@@ -152,6 +152,13 @@ takes `ctrl+s` away from the editors that save real files.
   carry is a refusal, never a silent fallback to the model's version.
 - **Reject** sends `deny`.
 
+The accepted text is filed under the call's id, not on the prompt answer: a call
+the gate lets through on its own (`allow_session` for the tool already, or a
+class the model judged) has no card and no prompt answer, and the text would be
+dropped there. `GET /chat/permission/change` answers the call's `call_id` with
+the two sides, and `POST /chat/permission/content` takes the corrected text
+against it.
+
 Both commands drop the diff's documents afterwards, so the same tab cannot answer
 the card a second time; the context key falls at the same time, and the tab's
 buttons go with it.

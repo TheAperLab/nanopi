@@ -248,6 +248,12 @@ export class PermissionBroker {
 	 * answers. The approval and the corrected text travel together: the gate's
 	 * answer stays a plain decision, and the tool call handler applies this text
 	 * to the arguments before the tool runs.
+	 *
+	 * Keyed by `call_id`, so the text does not have to ride on a prompt's answer:
+	 * a call the gate lets through without prompting (`allow_session` for the tool
+	 * already, or a judged class) has no prompt to answer, and a diff view still
+	 * has to be able to hand over the text. `acceptContent()` is that path;
+	 * `answer()` writes the same map.
 	 */
 	private readonly acceptedContent = new Map<string, string>();
 	private nextRequestId = 1;
@@ -355,6 +361,19 @@ export class PermissionBroker {
 		this.settle(active, decision);
 		this.pump();
 		return true;
+	}
+
+	/**
+	 * Record the text the user accepted for one call, with no prompt involved.
+	 *
+	 * The gate does not always ask: `allow_session` on the tool, or a verdict the
+	 * model gave for the class, lets the next call through without a card. An
+	 * editor that opened the change from the card of an earlier call still lets the
+	 * user correct it, and the text has to reach the call it was written against
+	 * even though there is no prompt whose answer could carry it.
+	 */
+	acceptContent(callId: string, content: string): void {
+		this.acceptedContent.set(callId, content);
 	}
 
 	/**

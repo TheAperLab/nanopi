@@ -160,6 +160,20 @@ export class ExtraBridge {
 		return this.prompts.get(sessionId)?.permissions.takeAcceptedContent(callId);
 	}
 
+	/**
+	 * Record the text the user accepted for one call without answering a prompt.
+	 *
+	 * A call that never prompted (the tool was allowed for the session, or the
+	 * model judged its class) has no card to answer, but an editor's diff view can
+	 * still carry a correction for it. False when the session has no prompt state.
+	 */
+	acceptContent(sessionId: string, callId: string, content: string): boolean {
+		const prompts = this.prompts.get(sessionId);
+		if (!prompts) return false;
+		prompts.permissions.acceptContent(callId, content);
+		return true;
+	}
+
 	clearSessionPrompts(sessionId: string): void {
 		const prompts = this.prompts.get(sessionId);
 		if (!prompts) return;

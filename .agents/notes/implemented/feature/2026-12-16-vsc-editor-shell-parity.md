@@ -81,7 +81,14 @@ back empty.
 writable for the session
 (`workbench.action.files.setActiveEditorWriteableInSession`); when the user
 accepts, the text they left in that buffer travels with the approval as
-`content` on `POST /chat/permission`. The daemon does not write it itself:
+`content` on `POST /chat/permission`, and when no prompt is pending it goes in
+by the call's id on `POST /chat/permission/content` instead. The gate does not
+always prompt: `allow_session` on the tool, or a verdict the model gave for the
+class, lets the next call through without a card, and a text that rode only on
+the prompt's answer would be dropped there — the model's version would run after
+the user approved a different one. `GET /chat/permission/change` answers the
+call's `call_id` so the diff knows which call to file the text under. The daemon
+does not write it itself:
 `withAcceptedContent`
 (`packages/extra/src/accepted-change.ts`) rewrites the call's arguments — `write`
 takes the text as its body, `edit` becomes one replacement whose `oldText` is the
@@ -159,9 +166,15 @@ the model can open the same place with `read`.
 - A session started from a terminal in the window has the same editor state the
   panel's child has; one started from a shell elsewhere (an external terminal, a
   CI job) still has none.
-- `POST /chat/permission` accepts one more field, `content`. A client that does
-  not send it behaves exactly as before, so the webui card and the TUI dialog are
-  unchanged.
+- `POST /chat/permission` accepts one more field, `content`, and
+  `POST /chat/permission/content` takes the same text by the call's id without
+  answering a prompt. A client that sends neither behaves exactly as before, so
+  the webui card and the TUI dialog are unchanged.
+- The listener is dropped when the last child in a folder goes away, so the child
+  that replaces it starts its own instead of publishing the dead endpoint: a
+  side bar view replacing a panel in the same folder would otherwise run against
+  a port nothing listens on, and every diff it opens would report the change as
+  no longer pending.
 - The diff's right-hand side is writable and its buffer holds user edits until
   the answer; the file on disk is untouched until the tool runs, and only the
   `allow_once` / `deny` answers are ever sent by the commands.
@@ -188,8 +201,9 @@ the model can open the same place with `read`.
   the channel closes.
 - `plugins/vsc/test/change-diff.test.ts` — accept answers `allow_once`, cancel
   answers `deny`, an edited right side travels as `content` while an unedited one
-  does not, a stale card comes back false, and either side of an opened diff
-  finds its card.
+  does not, a stale card comes back false, the change carries the call's id and
+  the text goes in against it with no prompt pending, and either side of an
+  opened diff finds its card.
 - `plugins/vsc/test/panel-options.test.ts` — the serializer, the view provider,
   the log and diff commands, the `asExternalUri` check, the terminal environment
   collection, and the push fan-out are all registered.

@@ -28,6 +28,12 @@ export interface FileChangeText {
 	before: string;
 	after: string;
 	created: boolean;
+	/**
+	 * The id of the call this change belongs to. The accepted text is keyed by it,
+	 * so a correction reaches the call even when the gate let it through without
+	 * prompting, where there is no prompt answer to carry the text.
+	 */
+	callId?: string;
 }
 
 /** Who one opened diff belongs to: the card it was opened from. */
@@ -93,11 +99,23 @@ export async function fetchFileChange(
 			headers: { authorization: `Bearer ${token}` },
 		});
 		if (!response.ok) return undefined;
-		const data = (await response.json()) as { path?: unknown; before?: unknown; after?: unknown; created?: unknown };
+		const data = (await response.json()) as {
+			path?: unknown;
+			before?: unknown;
+			after?: unknown;
+			created?: unknown;
+			call_id?: unknown;
+		};
 		if (typeof data.path !== "string" || typeof data.before !== "string" || typeof data.after !== "string") {
 			return undefined;
 		}
-		return { path: data.path, before: data.before, after: data.after, created: data.created === true };
+		return {
+			path: data.path,
+			before: data.before,
+			after: data.after,
+			created: data.created === true,
+			...(typeof data.call_id === "string" ? { callId: data.call_id } : {}),
+		};
 	} catch {
 		return undefined;
 	}
@@ -177,6 +195,8 @@ export interface OpenDiff {
 	title: string;
 	/** The text the daemon proposed for the right-hand side, before the user edited it. */
 	proposed: string;
+	/** The call this change belongs to, from the daemon's answer: the key the accepted text is filed under. */
+	callId?: string;
 }
 
 /**
@@ -209,5 +229,39 @@ export class OpenDiffs {
 
 	get size(): number {
 		return this.#byDocument.size / 2;
+	}
+}
+
+/**
+ * Tell the daemon the text the user accepted for one call, without answering a
+ * prompt.
+ *
+ * The gate does not always prompt: a tool allowed for the session, or a class
+ * the model judged, lets the next call through without a card. An editor that
+ * still has the change open from an earlier card can be corrected, and this is
+ * how that text reaches the call — `answerPendingChange` would find no pending
+ * prompt and drop it. Keyed by the `call_id` the card named.
+ */
+export async function sendAcceptedContent(
+	server: Pick<WebuiServer, "url">,
+	callId: string,
+	content: string,
+	sessionId: string,
+	options: { fetch?: typeof globalThis.fetch } = {},
+): Promise<boolean> {
+	const launch = new URL(server.url);
+	const token = launch.searchParams.get("token") ?? "";
+	if (!token) return false;
+	try {
+		const response = await (options.fetch ?? globalThis.fetch)(`${launch.origin}/chat/permission/content`, {
+			method: "POST",
+			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+			body: JSON.stringify({ session_id: sessionId, call_id: callId, content }),
+		});
+		if (!response.ok) return false;
+		const data = (await response.json()) as { success?: unknown };
+		return data.success === true;
+	} catch {
+		return false;
 	}
 }

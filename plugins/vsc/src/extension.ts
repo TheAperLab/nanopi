@@ -9,6 +9,7 @@ import {
 	fetchFileChange,
 	type OpenDiff,
 	OpenDiffs,
+	sendAcceptedContent,
 } from "./change-diff.ts";
 import { promptAround, requestCompletion } from "./completion.ts";
 import { IDE_ENDPOINT_ENV, type IdeChannel, startIdeChannel } from "./ide-channel.ts";
@@ -169,7 +170,15 @@ async function closeIdeChannel(folderPath: string): Promise<void> {
 	await (await pending)?.close();
 }
 
-/** Start one CLI child, with the folder's editor channel in its environment. */
+/**
+ * Start one CLI child, with the folder's editor channel in its environment.
+ *
+ * The channel outlives the child, so a `nanopi` typed in an integrated terminal
+ * keeps its endpoint across a closed panel. It does not outlive a *replaced*
+ * child: `closeSession` drops it once no child is left in that folder, so the
+ * child that starts next gets a fresh listener instead of the dead port and
+ * token of the one that went away with its predecessor.
+ */
 async function startChild(cwd: string) {
 	const channel = await ideChannel(cwd);
 	const child = await startWebui({
@@ -254,6 +263,7 @@ async function openChangeDiff(key: string, identity: { sessionId: string; reques
 		identity,
 		title: changeTitle(change.path),
 		proposed: change.after,
+		...(change.callId === undefined ? {} : { callId: change.callId }),
 	};
 	// Registered before the tab opens: the tab events the open raises resolve the
 	// diff by its document keys, and a diff not yet in the map would look like a
@@ -283,7 +293,10 @@ async function openChangeDiff(key: string, identity: { sessionId: string; reques
  *
  * An accept carries the text the user left in the right-hand side when they
  * edited it: the daemon substitutes it into the call's arguments, so what the
- * user approved is what the tool runs.
+ * user approved is what the tool runs. A call the gate let through without a
+ * prompt has no card to answer, and the text goes in by its call id instead —
+ * otherwise an edited diff would be answered with a "no longer pending" notice
+ * and the model's version would run.
  */
 async function answerDiff(uri: vscode.Uri | undefined, decision: "allow_once" | "deny"): Promise<void> {
 	const documentKey =
@@ -300,7 +313,16 @@ async function answerDiff(uri: vscode.Uri | undefined, decision: "allow_once" | 
 		diff.identity,
 		content === undefined ? { decision } : { decision, content },
 	);
-	if (!answered) void vscode.window.showInformationMessage("NanoPi: this change is no longer pending.");
+	// No card is pending: the gate let the call through on its own (the tool was
+	// allowed for the session, or the model judged its class), so there is no
+	// prompt answer to carry the text. The call still has an id, and the daemon
+	// files the accepted text under it — dropping it here would run the model's
+	// version after the user approved a different one.
+	if (!answered && content !== undefined && diff.callId !== undefined) {
+		await sendAcceptedContent(server, diff.callId, content, diff.identity.sessionId);
+	} else if (!answered) {
+		void vscode.window.showInformationMessage("NanoPi: this change is no longer pending.");
+	}
 	openDiffs.remove(diff);
 	changedTexts.delete(diff.leftKey);
 	changedTexts.delete(diff.rightKey);
@@ -385,6 +407,12 @@ async function closeSession(key: string, surface?: Surface): Promise<void> {
 	sessions.delete(key);
 	session.surface.dispose();
 	await servers.release(key, session.owner);
+	// The channel was serving that child: once the child is gone, its endpoint
+	// names a dead port. Keep it only if something still needs the folder's
+	// channel — another owner, or a terminal that will be handed the endpoint
+	// again — and otherwise take it down, so the next child starts a listener of
+	// its own instead of inheriting a URL that no longer answers.
+	if (servers.peek(key) === undefined) await closeIdeChannel(key);
 }
 
 /**
