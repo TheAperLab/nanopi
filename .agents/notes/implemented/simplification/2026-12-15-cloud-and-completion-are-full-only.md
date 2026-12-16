@@ -17,7 +17,7 @@ Both reached every flavor, because nothing in `buildconfig.json` named them:
   `minimal` ship none of the services that code talks to, and the CLI has no
   cloud session to offer.
 - Editor inline completion is the webui server's `POST /completions` route
-  (`packages/coding-agent/src/core/inline-completion.ts`). The source also
+  (`packages/coding-agent/src/inline-completion/index.ts`). The source also
   imports `cloud/github-auth.ts` for the GitHub credential order, so the whole
   completion source and the cloud half's credential reader rode in every
   bundle that carries the webui server.
@@ -44,7 +44,7 @@ Both are read the way `export-markdown` and `jiti-modules` are:
 - `scripts/build-components.mjs` aliases the module to a stand-in beside it,
   the same resolve-time swap `syntax-highlight` and `export-markdown` use:
   `src/cli/cloud-command-disabled.ts` and
-  `src/core/inline-completion-disabled.ts`. The stand-ins keep the export
+  `src/inline-completion/index-disabled.ts`. The stand-ins keep the export
   names of their modules (`validateComponentStubExports` compares the two name
   sets and fails the build when the stub is missing one), so the importers
   compile and link unchanged, and the real module — and the cloud credential

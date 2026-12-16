@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCloudCommand } from "../src/cli/cloud-command-disabled.ts";
-import { completeInline, MAX_PREFIX_CHARS, trimPrompt } from "../src/core/inline-completion-disabled.ts";
+import { completeInline, MAX_PREFIX_CHARS, trimPrompt } from "../src/inline-completion/index-disabled.ts";
 import { main } from "../src/main.ts";
 
 // Issue #1120: `cloud` and `inline-completion` are full-flavor components. A

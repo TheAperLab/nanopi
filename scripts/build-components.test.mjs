@@ -22,7 +22,11 @@ function tempDir() {
 const JITI_LOADER_EXPORTS = "export function loadDiskModules(): Promise<void> {\n\treturn Promise.resolve();\n}\n";
 
 /** A coding-agent source + dist pair with each component module and its stand-in. */
-function fixture({ stubSource = "export function highlight(code: string): string { return code; }\n" } = {}) {
+function fixture({
+	stubSource = "export function highlight(code: string): string { return code; }\n",
+	completionModuleSource,
+	completionStubSource,
+} = {}) {
 	const dir = tempDir();
 	mkdirSync(join(dir, "src/utils"), { recursive: true });
 	mkdirSync(join(dir, "dist/utils"), { recursive: true });
@@ -59,11 +63,15 @@ function fixture({ stubSource = "export function highlight(code: string): string
 	writeFileSync(join(dir, "src/cli/cloud-command-disabled.ts"), cloudSource);
 	writeFileSync(join(dir, "dist/cli/cloud-command.js"), cloudSource);
 	writeFileSync(join(dir, "dist/cli/cloud-command-disabled.js"), cloudSource);
-	const completionSource = "export async function completeInline(): Promise<void> {}\n";
-	writeFileSync(join(dir, "src/core/inline-completion.ts"), completionSource);
-	writeFileSync(join(dir, "src/core/inline-completion-disabled.ts"), completionSource);
-	writeFileSync(join(dir, "dist/core/inline-completion.js"), completionSource);
-	writeFileSync(join(dir, "dist/core/inline-completion-disabled.js"), completionSource);
+	const completionSource =
+		completionModuleSource ?? "export async function completeInline(): Promise<void> {}\n";
+	const completionStub = completionStubSource ?? completionSource;
+	mkdirSync(join(dir, "src/inline-completion"), { recursive: true });
+	mkdirSync(join(dir, "dist/inline-completion"), { recursive: true });
+	writeFileSync(join(dir, "src/inline-completion/index.ts"), completionSource);
+	writeFileSync(join(dir, "src/inline-completion/index-disabled.ts"), completionStub);
+	writeFileSync(join(dir, "dist/inline-completion/index.js"), completionSource);
+	writeFileSync(join(dir, "dist/inline-completion/index-disabled.js"), completionSource);
 	return dir;
 }
 
@@ -92,6 +100,26 @@ describe("validateComponentStubExports", () => {
 		throws(
 			() => validateComponentStubExports(fixture({ stubSource: "export const other = 1;\n" })),
 			/missing exports/,
+		);
+	});
+
+	// Issue #1128: `inline-completion` became a directory whose `index.ts` is a
+	// barrel, so its surface is `export { ... } from` rather than declarations.
+	// The name scan has to read those blocks or a stub could lose an export
+	// without the build noticing.
+	it("counts the names a barrel module re-exports", () => {
+		const barrel =
+			'export { completeInline, trimPrompt } from "./prompt.ts";\nexport type { CompletionDeps } from "./types.ts";\n';
+		validateComponentStubExports(fixture({ completionModuleSource: barrel, completionStubSource: barrel }));
+		throws(
+			() =>
+				validateComponentStubExports(
+					fixture({
+						completionModuleSource: barrel,
+						completionStubSource: 'export { completeInline } from "./prompt.ts";\n',
+					}),
+				),
+			/missing exports.*trimPrompt/,
 		);
 	});
 });
@@ -154,8 +182,8 @@ describe("createComponentStubPlugin", () => {
 			join(dir, "dist/cli/cloud-command-disabled.js"),
 		);
 		strictEqual(
-			resolveWith(plugin, { path: "./inline-completion.js", resolveDir: join(dir, "dist/core") })?.path,
-			join(dir, "dist/core/inline-completion-disabled.js"),
+			resolveWith(plugin, { path: "./inline-completion/index.js", resolveDir: join(dir, "dist") })?.path,
+			join(dir, "dist/inline-completion/index-disabled.js"),
 		);
 	});
 });

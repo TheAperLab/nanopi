@@ -1,5 +1,5 @@
 /**
- * Stand-in for `inline-completion.ts` in a build whose flavor drops the
+ * Stand-in for `inline-completion/index.ts` in a build whose flavor drops the
  * `inline-completion` component (buildconfig.json).
  *
  * The editor completion endpoint (`POST /completions` in the webui server) is
@@ -7,14 +7,15 @@
  * it, so a flavor that ships neither the completion endpoint nor the cloud
  * chat swaps this file in at resolve time (scripts/build-components.mjs).
  *
- * The export names match `inline-completion.ts` via validateComponentStubExports,
- * and the signatures match via the `Same<typeof stub, typeof module>` assertions
- * in packages/coding-agent/test/component-stub-types.test.ts (both run under
+ * The export names match `inline-completion/index.ts` via
+ * validateComponentStubExports, and the signatures match via the
+ * `Same<typeof stub, typeof module>` assertions in
+ * packages/coding-agent/test/component-stub-types.test.ts (both run under
  * `pnpm run check`). Only `trimPrompt` keeps its real body; `completeInline`
  * reports the build flavor instead of answering.
  */
 
-import type { ModelRuntime } from "./model-runtime.ts";
+import type { ModelRuntime } from "../core/model-runtime.ts";
 
 export const MAX_PREFIX_CHARS = 6_000;
 export const MAX_SUFFIX_CHARS = 1_500;
