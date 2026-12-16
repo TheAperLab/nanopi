@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { ServerResponse } from "node:http";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { IDE_ENDPOINT_ENV, startIdeChannel } from "../src/ide-channel.ts";
 
 // Issue #1125: the channel is built by the shell when it starts the CLI child —
@@ -151,6 +153,39 @@ test("closing the channel ends the open streams", async () => {
 	const after = await reader.read();
 	assert.equal(after.done, true);
 	await closed;
+});
+
+test("a blocked subscriber receives only the latest queued snapshot after draining", async (t) => {
+	const write = ServerResponse.prototype.write;
+	let subscriber: ServerResponse | undefined;
+	const frames: unknown[] = [];
+	t.mock.method(ServerResponse.prototype, "write", function (this: ServerResponse, ...args: Parameters<typeof write>) {
+		const result = write.apply(this, args);
+		if (!this.req.url?.startsWith("/ide/context/events?")) return result;
+		frames.push(...parseFrames(String(args[0])));
+		if (subscriber) return result;
+		subscriber = this;
+		return false;
+	});
+	let file = "initial.ts";
+	const channel = await startIdeChannel({ snapshot: () => ({ files: [file] }) });
+	try {
+		const url = new URL(channel.endpoint);
+		url.pathname = "/ide/context/events";
+		const response = await fetch(url);
+		assert.ok(subscriber);
+		for (const name of ["one.ts", "two.ts", "latest.ts"]) {
+			file = name;
+			channel.notify();
+			await setImmediate();
+		}
+		assert.deepEqual(frames, [{ files: ["initial.ts"] }]);
+		subscriber.emit("drain");
+		assert.deepEqual(frames, [{ files: ["initial.ts"] }, { files: ["latest.ts"] }]);
+		await response.body?.cancel();
+	} finally {
+		await channel.close();
+	}
 });
 
 /** The `data:` payloads of every complete SSE frame in one chunk. */

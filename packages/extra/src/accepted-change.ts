@@ -1,5 +1,5 @@
 /**
- * What the user approved in an editor's diff view, applied to the call's arguments.
+ * Argument preparation for consumers of the standalone extra package.
  *
  * The approval gate answers an `edit`/`write` call twice over: the card's allow
  * button approves the call as the model wrote it, and an editor's diff view (the
@@ -30,6 +30,13 @@ import { isAbsolute, resolve } from "node:path";
 
 /** Past this the accepted text is refused: a diff view is not a bulk transfer path. */
 export const MAX_ACCEPTED_CHARS = 1_000_000;
+
+/** The server's exact snapshot, with null reserved for a file that did not exist. */
+export interface FileApproval {
+	path: string;
+	version: string | null;
+	content?: string;
+}
 
 /** Either the arguments to run with, or why the accepted text cannot be applied. */
 export type AcceptedChange = { ok: true; args: unknown } | { ok: false; reason: string };
@@ -76,6 +83,9 @@ function toLF(text: string): string {
  * the moment the change was drawn. The call is applied only if the file on disk
  * still holds that text — the tool would be writing over something nobody saw
  * otherwise.
+ *
+ * @deprecated The Web UI carries FileApproval into the executing tool so the
+ * target's exact version is verified within the file mutation queue.
  */
 export function withAcceptedContent(
 	toolName: string,

@@ -2,6 +2,9 @@
 
 Status: implemented
 
+The current approval snapshot and workspace lifetimes are described in
+[VS Code approval snapshots and workspace lifetimes](../bug-fix/2026-12-16-vsc-approval-and-lifecycle.md).
+
 Ref #1132
 
 ## Problem

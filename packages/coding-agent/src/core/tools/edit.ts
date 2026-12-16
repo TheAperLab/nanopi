@@ -1,4 +1,5 @@
 import type { AgentTool } from "@nanopi/pi-agent-core";
+import { extraBridge } from "@nanopi/pi-extra";
 import { constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile, stat as fsStat, writeFile as fsWriteFile } from "fs/promises";
 import { type Static, Type } from "typebox";
@@ -13,6 +14,7 @@ import {
 	generateUnifiedPatch,
 	normalizeToLF,
 } from "./edit-diff.ts";
+import { verifyFileApproval } from "./file-hash.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { clearReadViewsForPath, describeStaleRead, recordRead } from "./read-snapshot.ts";
@@ -153,6 +155,7 @@ export function createEditToolDefinition(
 		prepareArguments: prepareEditArguments,
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ModuleContext) {
 			const { path, edits } = validateEditInput(input);
+			const approval = extraBridge.available ? extraBridge.takeFileApproval(input) : undefined;
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
 
 			return withFileMutationQueue(absolutePath, async () => {
@@ -165,6 +168,7 @@ export function createEditToolDefinition(
 				};
 
 				throwIfAborted();
+				if (approval) verifyFileApproval(absolutePath, approval);
 
 				// Check if file exists.
 				try {
@@ -193,16 +197,20 @@ export function createEditToolDefinition(
 				// Strip BOM before matching. The model will not include an invisible BOM in oldText.
 				const { bom, text: content } = splitBom(rawContent);
 				const normalizedContent = normalizeToLF(content);
-				const { baseContent, newContent, replacementBaseContent, replacements } = applyEditsToNormalizedContent(
-					normalizedContent,
-					edits,
-					path,
-				);
+				const applied =
+					approval?.content === undefined
+						? applyEditsToNormalizedContent(normalizedContent, edits, path)
+						: undefined;
+				const baseContent = applied?.baseContent ?? rawContent;
+				const newContent = applied?.newContent ?? approval?.content ?? rawContent;
 				throwIfAborted();
 
 				// Write through the original text so lines the edits did not touch keep their own
 				// line endings, instead of the whole file being rewritten to the first one seen.
-				const finalContent = bom + applyReplacementsToOriginal(content, replacementBaseContent, replacements);
+				const finalContent = applied
+					? bom + applyReplacementsToOriginal(content, applied.replacementBaseContent, applied.replacements)
+					: newContent;
+				if (approval) verifyFileApproval(absolutePath, approval);
 				await ops.writeFile(absolutePath, finalContent);
 				throwIfAborted();
 				// The model now knows exactly what this file contains, so a later

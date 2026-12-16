@@ -82,29 +82,19 @@ SSE sends the same cards and jobs during a turn and replays them on `/chat/attac
 Both answer endpoints require the card's `session_id` and `request_id`;
 permission answers use the card's request ID, not `call_id`.
 
-`POST /chat/permission` also takes an optional `content` string, for a client
-that shows the pending change in a diff view and lets the user correct it before
-approving. `POST /chat/permission/content` takes the same text without answering
-a prompt — `{ session_id, call_id, content }` — for a call the gate lets through
-on its own (the tool was allowed for the session, or the model judged the class),
-which has no card and so no prompt answer to carry the correction. Either route
-stores the text under the call's id, and the tool call handler substitutes it
-into the arguments before the tool runs: `write` takes the text verbatim, `edit`
-becomes one replacement whose `oldText` is the whole current file, so the write
-keeps going through the tool's own path. An empty string is a text, not an absent field: accepting an
-empty right-hand side writes an empty file. A tool other than `write` or
-`edit`, an `edit` whose file is empty on disk, or an accepted text over
-1,000,000 characters refuses the accepted text rather than running the model's
-version.
+`GET /chat/permission/change` returns both sides of the snapshot used by the
+card. `HEAD` on the same URL returns 204 while the snapshot can still be
+approved and 404 after it settles. `POST /chat/permission` takes an optional
+`content` string for an approval with revised text. Clients can also stage
+revisions using `POST /chat/permission/content` with `{ session_id, call_id,
+content }` while the corresponding file card is pending. A stale approval
+returns `success: false` with `code: "STALE_PERMISSION"`.
 
-Both routes also take an optional `shown` string: the left side of the diff the
-user was looking at. The accepted text is applied only if the file on disk still
-holds that text — the model writing the same file again in the same turn, or
-another process editing it, would otherwise be overwritten with no sign. When the
-file has moved, the call is refused with the reason. A refusal decision carries
-`content` too: the call stays refused, but the text the user fixed is filed
-under its id instead of being dropped. The text is read once and dropped, so a
-second read finds nothing.
+The file tool checks the snapshot's resolved path and exact file version inside
+its mutation queue, including for approvals without revised text. `edit` and
+`write` apply approved `content` verbatim, including an empty string and the
+final newline. Input over 1,000,000 characters is refused. A rejection may
+include `content` for the client to recover from the response's `draft` field.
 
 The sidebar terminal is the one route outside that list: it upgrades to a
 WebSocket at `/terminal`, speaks one JSON frame per message, and the token

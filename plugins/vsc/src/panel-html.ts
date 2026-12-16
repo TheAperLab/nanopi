@@ -59,16 +59,22 @@ export const OPEN_DIFF_MESSAGE = "nanopi:open-diff";
  * it. Nothing else is forwarded, and a message from any other origin is dropped
  * without a reply.
  */
-function bridgeScript(webui: string, nonce: string): string {
+function scriptValue(value: string): string {
+	return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function bridgeScript(webui: string, nonce: string, folderUri?: string): string {
 	// `webui` is an origin built from a loopback URL and never carries a quote;
 	// it still goes through `JSON.stringify` so no value can end the token.
 	return `<script nonce="${nonce}">
 (() => {
 	const API = acquireVsCodeApi();
+	${folderUri === undefined ? "" : `API.setState({ folderUri: ${scriptValue(folderUri)} });`}
 	const ORIGIN = ${JSON.stringify(webui)};
 	const TYPE = ${JSON.stringify(OPEN_DIFF_MESSAGE)};
 	window.addEventListener("message", (event) => {
 		if (event.origin !== ORIGIN) return;
+		if (event.source !== document.getElementById("frame").contentWindow) return;
 		const data = event.data;
 		if (!data || typeof data !== "object" || data.type !== TYPE) return;
 		if (typeof data.sessionId !== "string" || typeof data.requestId !== "number") return;
@@ -79,7 +85,7 @@ function bridgeScript(webui: string, nonce: string): string {
 }
 
 /** The webview document that hosts the webui in an iframe. */
-export function buildPanelDocument(url: string, options?: { nonce?: string }): PanelDocument {
+export function buildPanelDocument(url: string, options?: { nonce?: string; folderUri?: string }): PanelDocument {
 	const nonce = options?.nonce ?? randomBytes(16).toString("base64url");
 	const origin = webuiOrigin(url);
 	const csp = [
@@ -89,15 +95,39 @@ export function buildPanelDocument(url: string, options?: { nonce?: string }): P
 		`script-src 'nonce-${nonce}'`,
 	].join("; ");
 	const body = `<iframe id="frame" src="${escapeAttribute(url)}" allow="clipboard-read; clipboard-write"></iframe>
-${bridgeScript(origin, nonce)}`;
+${bridgeScript(origin, nonce, options?.folderUri)}`;
 	return { html: documentShell(nonce, csp, body), nonce };
 }
 
 /** Shown while the child process is starting, before a URL exists. */
-export function loadingDocument(options?: { nonce?: string }): PanelDocument {
+export function loadingDocument(options?: { nonce?: string; folderUri?: string }): PanelDocument {
+	return statusDocument("Starting the NanoPi web UI…", options);
+}
+
+export function statusDocument(
+	message: string,
+	options?: { nonce?: string; folderUri?: string; retry?: boolean },
+): PanelDocument {
 	const nonce = options?.nonce ?? randomBytes(16).toString("base64url");
-	const csp = `default-src 'none'; style-src 'nonce-${nonce}'`;
-	return { html: documentShell(nonce, csp, `<p class="message">Starting the NanoPi web UI…</p>`), nonce };
+	const { folderUri, retry } = options ?? {};
+	const needsScript = folderUri !== undefined || retry;
+	const csp = `default-src 'none'; style-src 'nonce-${nonce}'${needsScript ? `; script-src 'nonce-${nonce}'` : ""}`;
+	const button = retry ? '<button id="retry" type="button">Retry</button>' : "";
+	const script = needsScript
+		? `<script nonce="${nonce}">
+		const api = acquireVsCodeApi();
+		${folderUri === undefined ? "" : `api.setState({ folderUri: ${scriptValue(folderUri)} });`}
+		document.getElementById("retry")?.addEventListener("click", () => api.postMessage({ type: "retry" }));
+	</script>`
+		: "";
+	return {
+		html: documentShell(
+			nonce,
+			csp,
+			`<div class="message"><p>${escapeAttribute(message)}</p>${button}</div>${script}`,
+		),
+		nonce,
+	};
 }
 
 function escapeAttribute(value: string): string {

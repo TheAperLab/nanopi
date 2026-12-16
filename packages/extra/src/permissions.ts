@@ -23,6 +23,7 @@
  * part of its class key: a model verdict on `bash::git` must not quietly cover it.
  */
 
+import type { FileApproval } from "./accepted-change.ts";
 import type { PermissionCallInfo, PermissionOutcome } from "./permission-types.ts";
 import type { PermissionDecision } from "./types.ts";
 
@@ -235,11 +236,10 @@ interface BrokerEntry {
 /** Answers a card can send: the decisions, or `"explain"` for a pause. */
 export type PermissionPromptAnswer = PermissionDecision | "explain";
 
-/** What a diff view sent back for one call: the corrected text and the left side it was drawn against. */
+/** A staged correction and the server's snapshot for the approved call. */
 export interface AcceptedText {
-	content: string;
-	/** The left side of the diff the user approved: the file's text when the change was shown. */
-	shown?: string;
+	content?: string;
+	file?: FileApproval;
 }
 
 /**
@@ -250,23 +250,7 @@ export class PermissionBroker {
 	private active: BrokerEntry | undefined;
 	private readonly listeners = new Set<(event: PermissionBrokerEvent) => void>();
 	private readonly explanationAnswers = new WeakMap<PermissionCallInfo, Promise<PermissionDecision | undefined>>();
-	/**
-	 * Content the user accepted in an editor's diff view, keyed by the call it
-	 * answers. The approval and the corrected text travel together: the gate's
-	 * answer stays a plain decision, and the tool call handler applies this text
-	 * to the arguments before the tool runs.
-	 *
-	 * Keyed by `call_id`, so the text does not have to ride on a prompt's answer:
-	 * a call the gate lets through without prompting (`allow_session` for the tool
-	 * already, or a judged class) has no prompt to answer, and a diff view still
-	 * has to be able to hand over the text. `acceptContent()` is that path;
-	 * `answer()` writes the same map.
-	 *
-	 * Each entry also remembers the left side of the diff the user was looking
-	 * at, when the editor sent it: the text the accepted change was checked
-	 * against. The file on disk has to still hold that text when the call runs,
-	 * or the accepted text would be laid over a version nobody saw.
-	 */
+	/** File snapshots and optional corrections waiting for their tool-call handler. */
 	private readonly acceptedContent = new Map<string, AcceptedText>();
 	private nextRequestId = 1;
 	private readonly allocateRequestId: () => number;
@@ -343,24 +327,20 @@ export class PermissionBroker {
 	 * the card into its explained state. The entry stays active for the real
 	 * answer.
 	 */
-	answer(requestId: number, decision: PermissionPromptAnswer, acceptedContent?: string | AcceptedText): boolean {
+	answer(
+		requestId: number,
+		decision: PermissionPromptAnswer,
+		acceptedContent?: string | AcceptedText,
+		file?: FileApproval,
+	): boolean {
 		const active = this.active;
 		if (!active || active.requestId !== requestId) return false;
-		// An empty string is a text, not the absence of one: the user emptying the
-		// right-hand side of a diff accepts an empty file. The extension only sends
-		// the field when it differs from what the model proposed.
-		//
-		// Not gated on the decision: a rejection carries corrections too. The user
-		// fixed the text in the diff and then declined the call, and the text is the
-		// one thing they wrote — dropping it because the call was refused loses work
-		// no later step repeats. The call is still refused, so the text is never
-		// applied to it; it is only handed back under the call's id like any other
-		// accepted text.
-		if (acceptedContent !== undefined) {
-			this.acceptedContent.set(
-				active.info.callId,
-				typeof acceptedContent === "string" ? { content: acceptedContent } : acceptedContent,
-			);
+		// An explicit empty string is an approved empty file. An approval without
+		// inline text can still carry a correction staged before the answer.
+		if (acceptedContent !== undefined || file !== undefined) {
+			const text = typeof acceptedContent === "string" ? { content: acceptedContent } : acceptedContent;
+			const saved = text ?? this.acceptedContent.get(active.info.callId);
+			this.acceptedContent.set(active.info.callId, file ? { ...saved, file } : (saved ?? {}));
 		}
 		if (decision === "explain") {
 			// One explanation per prompt: asking twice would stack two turns on the
@@ -385,17 +365,9 @@ export class PermissionBroker {
 		return true;
 	}
 
-	/**
-	 * Record the text the user accepted for one call, with no prompt involved.
-	 *
-	 * The gate does not always ask: `allow_session` on the tool, or a verdict the
-	 * model gave for the class, lets the next call through without a card. An
-	 * editor that opened the change from the card of an earlier call still lets the
-	 * user correct it, and the text has to reach the call it was written against
-	 * even though there is no prompt whose answer could carry it.
-	 */
-	acceptContent(callId: string, content: string, shown?: string): void {
-		this.acceptedContent.set(callId, shown === undefined ? { content } : { content, shown });
+	/** Save text independently of the final decision. The bridge verifies the card is still pending. */
+	acceptContent(callId: string, content: string): void {
+		this.acceptedContent.set(callId, { content });
 	}
 
 	/**

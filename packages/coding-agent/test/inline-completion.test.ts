@@ -69,13 +69,15 @@ describe("prompt and suggestion trimming", () => {
 	it("drops a suggestion that repeats the line after the cursor", () => {
 		expect(trimSuggestion("return a + b;\n  return a + b;", "  return a + b;\n}")).toBe("return a + b;");
 		expect(trimSuggestion("  const x = 1;\n", "")).toBe("  const x = 1;");
+		expect(trimSuggestion("make()", ")")).toBe("make()");
+		expect(trimSuggestion("make(\n  arg\n)", ")")).toBe("make(\n  arg\n)");
 	});
 
 	it("trims a long whitespace tail from a suggestion in linear time", () => {
 		// CodeQL #57: `/\s+$/u` rescanned the run from every position, so 32k spaces took ~1 s.
 		const started = Date.now();
 		expect(trimSuggestion(`const x = 1;${" ".repeat(32_000)}`, "")).toBe("const x = 1;");
-		expect(trimSuggestion(`const x = 1;${" ".repeat(32_000)}const x = 1;`, "const x = 1;\nrest")).toBe(
+		expect(trimSuggestion(`const x = 1;${" ".repeat(32_000)}\nconst x = 1;`, "const x = 1;\nrest")).toBe(
 			"const x = 1;",
 		);
 		expect(Date.now() - started).toBeLessThan(1000);

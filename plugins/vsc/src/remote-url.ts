@@ -30,19 +30,24 @@ function isLoopbackHostname(hostname: string): boolean {
 export function externalWebuiUrl(external: string, launch: string): string {
 	const forwarded = new URL(external);
 	const original = new URL(launch);
+	if (
+		(forwarded.protocol !== "http:" && forwarded.protocol !== "https:") ||
+		forwarded.username ||
+		forwarded.password
+	) {
+		throw new Error("VS Code returned an invalid forwarding URL.");
+	}
 	if (forwarded.hostname.startsWith("[")) {
-		throw new Error(`VS Code resolved the webui to ${external}, and a webview cannot load an IPv6 literal.`);
+		throw new Error("VS Code forwarded the Web UI to an IPv6 literal, which the webview cannot load.");
 	}
 	if (!isLoopbackHostname(forwarded.hostname)) {
-		throw new Error(
-			`VS Code resolved the webui to ${external}, which is not a forwarded loopback address; the launch token would leave this machine.`,
-		);
+		throw new Error("The address VS Code returned is not a forwarded loopback address.");
 	}
 	// The token is the only way into the daemon: the forwarded URL must carry
 	// the same one. `asExternalUri` keeps path and query, so a mismatch means a
 	// relay rewrote the URL.
 	if (forwarded.searchParams.get("token") !== original.searchParams.get("token")) {
-		throw new Error(`VS Code resolved the webui to ${external}, which dropped the launch token.`);
+		throw new Error("The forwarded address dropped the launch token.");
 	}
 	return external;
 }

@@ -1,8 +1,10 @@
 import type { AgentTool } from "@nanopi/pi-agent-core";
+import { extraBridge } from "@nanopi/pi-extra";
 import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
+import { verifyFileApproval } from "./file-hash.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { clearReadViewsForPath } from "./read-snapshot.ts";
@@ -55,13 +57,9 @@ export function createWriteToolDefinition(
 		promptGuidelines: [...writeToolSystemPromptContribution.guidelines],
 		parameters: writeSchema,
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
-		async execute(
-			_toolCallId,
-			{ path, content }: { path: string; content: string },
-			signal?: AbortSignal,
-			_onUpdate?,
-			ctx?: ModuleContext,
-		) {
+		async execute(_toolCallId, input: WriteToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ModuleContext) {
+			const { path, content } = input;
+			const approval = extraBridge.available ? extraBridge.takeFileApproval(input) : undefined;
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
 			const dir = dirname(absolutePath);
 			return withFileMutationQueue(absolutePath, async () => {
@@ -79,7 +77,8 @@ export function createWriteToolDefinition(
 				throwIfAborted();
 
 				// Write the file contents.
-				await ops.writeFile(absolutePath, content);
+				if (approval) verifyFileApproval(absolutePath, approval);
+				await ops.writeFile(absolutePath, approval?.content ?? content);
 				throwIfAborted();
 				clearReadViewsForPath(absolutePath);
 

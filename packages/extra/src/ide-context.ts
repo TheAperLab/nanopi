@@ -185,6 +185,7 @@ export async function pullIdeContext(
 
 /** The path of the push stream: the same snapshot, sent again on every change. */
 const EVENTS_PATH = "/ide/context/events";
+const IDE_DISCONNECT_GRACE_MS = 5_000;
 
 /**
  * One parsed SSE frame from the snapshot stream, or undefined when the chunk
@@ -235,6 +236,7 @@ export function watchIdeContext(
 	options: {
 		env?: NodeJS.ProcessEnv;
 		fetch?: typeof globalThis.fetch;
+		disconnectGraceMs?: number;
 		/** Test hook: called with the reader for scenarios that drive the stream. */
 		onSnapshot?: (snapshot: IdeContextSnapshot | undefined) => void;
 	} = {},
@@ -245,6 +247,7 @@ export function watchIdeContext(
 	let latest: IdeContextSnapshot | undefined;
 	/** Whether any event arrived; `latest === undefined` alone means "editor has nothing open". */
 	let received = false;
+	let disconnectedAt: number | undefined;
 	let stopped = false;
 	let controller: AbortController | undefined;
 	let retry: NodeJS.Timeout | undefined;
@@ -253,6 +256,8 @@ export function watchIdeContext(
 	const loop = async (): Promise<void> => {
 		if (stopped) return;
 		controller = new AbortController();
+		const connectTimeout = setTimeout(() => controller?.abort(), IDE_PULL_TIMEOUT_MS);
+		connectTimeout.unref();
 		try {
 			const url = new URL(endpoint);
 			url.pathname = EVENTS_PATH;
@@ -261,7 +266,6 @@ export function watchIdeContext(
 				headers: { accept: "text/event-stream" },
 			});
 			if (!response.ok || response.body === null) throw new Error(`editor channel answered ${response.status}`);
-			backoffMs = 500;
 			const reader = response.body.getReader();
 			const decoder = new TextDecoder();
 			let buffer = "";
@@ -278,14 +282,19 @@ export function watchIdeContext(
 					// snapshot came of it.
 					if (frame.snapshot === undefined) continue;
 					latest = normalizeIdeContext(frame.snapshot);
+					clearTimeout(connectTimeout);
+					disconnectedAt = undefined;
+					backoffMs = 500;
 					received = true;
 					options.onSnapshot?.(latest);
 				}
 			}
 		} catch {
-			// A closed stream or a refused port: the editor may be restarting. Try
-			// again later with backoff; `latest` keeps answering meanwhile.
+			// Brief interruptions preserve the last snapshot while the watcher reconnects.
+		} finally {
+			clearTimeout(connectTimeout);
 		}
+		disconnectedAt ??= Date.now();
 		if (stopped) return;
 		retry = setTimeout(() => {
 			void loop();
@@ -294,9 +303,14 @@ export function watchIdeContext(
 		backoffMs = Math.min(backoffMs * 2, 30_000);
 	};
 	void loop();
+	const ready = () =>
+		!stopped &&
+		received &&
+		(disconnectedAt === undefined ||
+			Date.now() - disconnectedAt < (options.disconnectGraceMs ?? IDE_DISCONNECT_GRACE_MS));
 	return {
-		ready: () => received,
-		current: () => latest,
+		ready,
+		current: () => (ready() ? latest : undefined),
 		stop: () => {
 			stopped = true;
 			if (retry !== undefined) clearTimeout(retry);

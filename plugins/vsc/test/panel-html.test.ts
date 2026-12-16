@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPanelDocument, loadingDocument, webuiOrigin } from "../src/panel-html.ts";
+import { buildPanelDocument, loadingDocument, statusDocument, webuiOrigin } from "../src/panel-html.ts";
 
 // The webview document is the only place the extension writes HTML, and its
 // CSP is what decides whether the iframe can load the webui at all. VS Code
@@ -62,6 +62,20 @@ test("the loading document has no iframe and no frame-src", () => {
 	assert.doesNotMatch(html, /<iframe/);
 	assert.doesNotMatch(html, /frame-src/);
 	assert.match(html, /Starting the NanoPi web UI/);
+});
+
+test("restoration persists the folder identity on loading, ready and retry pages", () => {
+	const options = { nonce: "test", folderUri: "file:///work/repo" };
+	for (const { html } of [
+		loadingDocument(options),
+		buildPanelDocument(URL, options),
+		statusDocument("Forwarding failed", { ...options, retry: true }),
+	]) {
+		assert.match(html, /setState\(\{ folderUri: "file:\/\/\/work\/repo"/);
+	}
+	const { html } = statusDocument("Forwarding failed", { ...options, retry: true });
+	assert.doesNotMatch(html, /<iframe|token=/);
+	assert.match(html, /postMessage\(\{ type: "retry" \}\)/);
 });
 
 test("a URL with a quote cannot break out of the src attribute", () => {

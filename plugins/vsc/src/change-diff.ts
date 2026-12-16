@@ -9,13 +9,7 @@
 // 900 px) pick two columns when the column is wide enough and the inline view
 // when it is not. The shell overrides neither setting.
 //
-// Both sides are virtual documents, so nothing is written to disk and the
-// approval gate keeps holding the change. The right-hand side is made writable
-// for the session, so the user can correct the change before accepting it; the
-// text they leave in that buffer is what `nanopi.diff.accept` sends back, and
-// the daemon substitutes it into the call's arguments — the same answer the
-// card's own buttons send, with the approved text attached. `nanopi.diff.cancel`
-// sends the rejection.
+// The left side is a snapshot and the right side is an editable draft.
 
 import type { WebuiServer } from "./supervisor.ts";
 
@@ -28,11 +22,7 @@ export interface FileChangeText {
 	before: string;
 	after: string;
 	created: boolean;
-	/**
-	 * The id of the call this change belongs to. The accepted text is keyed by it,
-	 * so a correction reaches the call even when the gate let it through without
-	 * prompting, where there is no prompt answer to carry the text.
-	 */
+	/** Call id for clients that stage a correction before answering. */
 	callId?: string;
 }
 
@@ -52,22 +42,20 @@ export function changeTitle(path: string): string {
  * The left and right side of one change, as the path and query a document URI
  * is built from.
  *
- * The request id is in the query, so two cards for the same file cannot
- * overwrite each other's documents while both are open. The path keeps its
- * directory and extension, so the editor picks the file's language for syntax
- * highlighting.
+ * The preview id isolates documents across server processes. The basename lets
+ * VS Code pick the file's language for highlighting.
  */
 export function changeSides(
 	change: FileChangeText,
-	requestId: number,
+	diffId: string,
 ): {
 	left: { path: string; query: string };
 	right: { path: string; query: string };
 } {
-	const path = change.path.startsWith("/") ? change.path : `/${change.path}`;
+	const name = change.path.split(/[\\/]/u).at(-1) || "change.txt";
 	return {
-		left: { path, query: `before/${requestId}` },
-		right: { path, query: `after/${requestId}` },
+		left: { path: `/${diffId}/before/${name}`, query: "" },
+		right: { path: `/${diffId}/after/${name}`, query: "" },
 	};
 }
 
@@ -79,11 +67,7 @@ export function changeDocumentKey(path: string, query: string): string {
 	return `${query}\u0000${path}`;
 }
 
-/**
- * Ask the daemon for both sides of one card's change. Never throws: an editor
- * that cannot reach the daemon (it went away, the card was answered) leaves the
- * diff unopened rather than showing a broken tab.
- */
+/** Fetch the card's snapshot. A settled card returns undefined. Transport errors propagate. */
 export async function fetchFileChange(
 	server: Pick<WebuiServer, "url">,
 	identity: ChangeIdentity,
@@ -97,8 +81,10 @@ export async function fetchFileChange(
 	try {
 		const response = await requestFetch(`${launch.origin}/chat/permission/change?${query}`, {
 			headers: { authorization: `Bearer ${token}` },
+			signal: AbortSignal.timeout(5_000),
 		});
-		if (!response.ok) return undefined;
+		if (response.status === 404) return undefined;
+		if (!response.ok) throw new Error(`could not load the preview (${response.status})`);
 		const data = (await response.json()) as {
 			path?: unknown;
 			before?: unknown;
@@ -116,9 +102,20 @@ export async function fetchFileChange(
 			created: data.created === true,
 			...(typeof data.call_id === "string" ? { callId: data.call_id } : {}),
 		};
-	} catch {
-		return undefined;
+	} catch (error) {
+		throw new Error("could not load the preview from NanoPi", { cause: error });
 	}
+}
+
+export async function changeStillPending(server: Pick<WebuiServer, "url">, identity: ChangeIdentity): Promise<boolean> {
+	const launch = new URL(server.url);
+	const query = new URLSearchParams({ session_id: identity.sessionId, request_id: String(identity.requestId) });
+	const response = await fetch(`${launch.origin}/chat/permission/change?${query}`, {
+		method: "HEAD",
+		headers: { authorization: `Bearer ${launch.searchParams.get("token")}` },
+		signal: AbortSignal.timeout(5_000),
+	});
+	return response.status !== 404;
 }
 
 /** The answer the diff editor sends back for a pending card. */
@@ -127,20 +124,8 @@ export type ChangeAnswerDecision = "allow_once" | "deny";
 /** The answer itself: accept or reject, plus the text the user accepted. */
 export interface ChangeAnswer {
 	decision: ChangeAnswerDecision;
-	/**
-	 * The right-hand text as the user left it, when they edited it. The tool runs
-	 * on this text instead of the model's; absent means "what the model wrote".
-	 *
-	 * A reject carries it too: the call is refused either way, but the text the
-	 * user fixed is filed under the call's id rather than discarded.
-	 */
+	/** The draft's text, when the user approved a correction. */
 	content?: string;
-	/**
-	 * The left side of the diff the user approved: the file's text when the
-	 * change was shown. The daemon refuses the accepted text if the file has
-	 * changed since, instead of laying it over a version nobody saw.
-	 */
-	shown?: string;
 }
 
 /**
@@ -151,82 +136,53 @@ export function acceptedContent(proposed: string, edited: string): string | unde
 	return edited === proposed ? undefined : edited;
 }
 
-/**
- * Answer the pending card a diff view belongs to.
- *
- * `allow_once` for accept: the change is approved for this call alone, because
- * the user approved the file in front of them, not the tool for the rest of the
- * session. `deny` for cancel; a corrected text rides along with either answer
- * and is filed under the call's id, which for a refusal means the call stays
- * refused and only the text is kept. Never throws: a card that is no longer
- * pending means the webview already answered it, and the diff is stale either
- * way.
- */
+/** An answered card and a settled card are distinct from a failed request. */
 export async function answerPendingChange(
 	server: Pick<WebuiServer, "url">,
 	identity: ChangeIdentity,
 	answer: ChangeAnswer,
 	options: { fetch?: typeof globalThis.fetch } = {},
-): Promise<boolean> {
+): Promise<"answered" | "stale"> {
 	const launch = new URL(server.url);
 	const token = launch.searchParams.get("token") ?? "";
-	if (!token) return false;
+	if (!token) throw new Error("the Web UI server has no session token");
 	const body: Record<string, unknown> = {
 		session_id: identity.sessionId,
 		request_id: identity.requestId,
 		decision: answer.decision,
 	};
 	if (answer.content !== undefined) body.content = answer.content;
-	if (answer.shown !== undefined) body.shown = answer.shown;
-	try {
-		const response = await (options.fetch ?? globalThis.fetch)(`${launch.origin}/chat/permission`, {
-			method: "POST",
-			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-			body: JSON.stringify(body),
-		});
-		if (!response.ok) return false;
-		const data = (await response.json()) as { success?: unknown };
-		return data.success === true;
-	} catch {
-		return false;
-	}
+	const response = await (options.fetch ?? globalThis.fetch)(`${launch.origin}/chat/permission`, {
+		method: "POST",
+		headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(5_000),
+	});
+	const data = (await response.json()) as { success?: unknown; code?: unknown; error?: unknown };
+	if (response.ok && data.success === true) return "answered";
+	if (data.code === "STALE_PERMISSION") return "stale";
+	throw new Error(typeof data.error === "string" ? data.error : `the Web UI rejected the answer (${response.status})`);
 }
 
 /** One opened diff: the document URIs the tab shows, and the card it answers. */
 export interface OpenDiff {
 	leftKey: string;
 	rightKey: string;
-	/**
-	 * The right-hand document's path and query, kept as they were built: the
-	 * provider's key joins them with a NUL, so reopening the document from the
-	 * key would need a split whose order is easy to get wrong.
-	 */
+	left: { path: string; query: string };
+	/** The right-hand draft's URI parts. */
 	right: { path: string; query: string };
 	/** Workspace folder whose daemon serves the card, for the answer to go back to. */
 	folder: string;
+	server: WebuiServer;
 	identity: ChangeIdentity;
 	title: string;
 	/** The text the daemon proposed for the right-hand side, before the user edited it. */
-	proposed: string;
-	/**
-	 * The left side of the diff: the file's text when the change was drawn. Sent
-	 * back with the accepted text so the daemon can refuse it if the file on disk
-	 * has moved since; absent means the daemon skips that check.
-	 */
-	before: string;
-	/** The call this change belongs to, from the daemon's answer: the key the accepted text is filed under. */
-	callId?: string;
+	initialText: string;
+	/** A UTF-8 BOM may be consumed by VS Code when it opens the file. */
+	bom: string;
 }
 
-/**
- * The opened diff views, keyed by the document keys of both sides so either
- * side's URI finds the tab.
- *
- * Entries are dropped when the diff is answered or the URIs are forgotten;
- * a tab the user closes by hand stays here until the next answer, which is
- * harmless: answering a card that the webview already answered is a no-op the
- * daemon reports as `success: false`.
- */
+/** Live approvals indexed by both diff documents for editor commands. */
 export class OpenDiffs {
 	readonly #byDocument = new Map<string, OpenDiff>();
 
@@ -246,27 +202,24 @@ export class OpenDiffs {
 		this.#byDocument.delete(diff.rightKey);
 	}
 
+	*values(): IterableIterator<OpenDiff> {
+		for (const [key, diff] of this.#byDocument) {
+			if (key === diff.rightKey) yield diff;
+		}
+	}
+
 	get size(): number {
 		return this.#byDocument.size / 2;
 	}
 }
 
-/**
- * Tell the daemon the text the user accepted for one call, without answering a
- * prompt.
- *
- * The gate does not always prompt: a tool allowed for the session, or a class
- * the model judged, lets the next call through without a card. An editor that
- * still has the change open from an earlier card can be corrected, and this is
- * how that text reaches the call — `answerPendingChange` would find no pending
- * prompt and drop it. Keyed by the `call_id` the card named.
- */
+/** Stage text for the pending call without settling its card. */
 export async function sendAcceptedContent(
 	server: Pick<WebuiServer, "url">,
 	callId: string,
 	content: string,
 	sessionId: string,
-	options: { fetch?: typeof globalThis.fetch; shown?: string } = {},
+	options: { fetch?: typeof globalThis.fetch } = {},
 ): Promise<boolean> {
 	const launch = new URL(server.url);
 	const token = launch.searchParams.get("token") ?? "";
@@ -279,7 +232,6 @@ export async function sendAcceptedContent(
 				session_id: sessionId,
 				call_id: callId,
 				content,
-				...(options.shown === undefined ? {} : { shown: options.shown }),
 			}),
 		});
 		if (!response.ok) return false;

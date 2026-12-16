@@ -5,13 +5,22 @@ import { WorkspaceServers } from "../src/workspace-servers.ts";
 
 // One CLI child per workspace folder, shared by the panel and inline completion.
 
-function fakeServer(): WebuiServer & { stopped: boolean } {
+function fakeServer(): WebuiServer & { stopped: boolean; exit(): void } {
+	const exited = Promise.withResolvers<void>();
 	const server = {
 		url: "http://127.0.0.1:41001/?token=abcdef0123",
 		pid: 1,
 		stopped: false,
-		async stop() {
+		get running() {
+			return !server.stopped;
+		},
+		exited: exited.promise,
+		exit() {
 			server.stopped = true;
+			exited.resolve();
+		},
+		async stop() {
+			server.exit();
 		},
 	};
 	return server;
@@ -32,6 +41,28 @@ test("two owners share one child, and the last release stops it", async () => {
 	assert.equal(server.stopped, false);
 	await servers.release("/w", "panel");
 	assert.equal(server.stopped, true);
+});
+
+test("a sidebar can acquire the live child before the editor releases it", async () => {
+	const child = fakeServer();
+	const servers = new WorkspaceServers(async () => child);
+	await servers.acquire("/w", "editor");
+	const sidebar = servers.acquire("/w", "sidebar");
+	await servers.release("/w", "editor");
+	assert.equal(await sidebar, child);
+	assert.equal(child.running, true);
+	await servers.stopAll();
+});
+
+test("an exited child is replaced even when completion was an owner", async () => {
+	const children = [fakeServer(), fakeServer()];
+	let index = 0;
+	const servers = new WorkspaceServers(async () => children[index++]);
+	await servers.acquire("/w", "completion");
+	children[0].exit();
+	assert.equal(servers.peek("/w"), undefined);
+	assert.equal(await servers.acquire("/w", "panel"), children[1]);
+	await servers.stopAll();
 });
 
 test("a failed start is not cached", async () => {
