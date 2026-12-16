@@ -226,3 +226,42 @@ jobs:
             --work "${RUNNER_TEMP}/atomgit-assets" \
             --token-env ATOMGIT_KEY \
             --push
+
+  # 插件与 bundle 不同源：它只打包 dist/extension.cjs，不下载模型数据，
+  # 所以独立跑一次 install/build/package。和 push/PR 那条产线一样，VSIX
+  # 只作为 artifact 留下，不随 nightly 发到 GHCR 或 AtomGit。
+  build-vsix:
+    name: Build VSIX
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        run: npm install -g pnpm@12.15.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.2'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build extension
+        run: pnpm --filter nanopi-vscode run build
+
+      - name: Package VSIX
+        run: pnpm --filter nanopi-vscode run package
+
+      - name: Upload VSIX
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nanopi-vsix-nightly
+          path: plugins/vsc/*.vsix
+          if-no-files-found: error
+          retention-days: 7
