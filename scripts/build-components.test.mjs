@@ -63,8 +63,7 @@ function fixture({
 	writeFileSync(join(dir, "src/cli/cloud-command-disabled.ts"), cloudSource);
 	writeFileSync(join(dir, "dist/cli/cloud-command.js"), cloudSource);
 	writeFileSync(join(dir, "dist/cli/cloud-command-disabled.js"), cloudSource);
-	const completionSource =
-		completionModuleSource ?? "export async function completeInline(): Promise<void> {}\n";
+	const completionSource = completionModuleSource ?? "export async function completeInline(): Promise<void> {}\n";
 	const completionStub = completionStubSource ?? completionSource;
 	mkdirSync(join(dir, "src/inline-completion"), { recursive: true });
 	mkdirSync(join(dir, "dist/inline-completion"), { recursive: true });
