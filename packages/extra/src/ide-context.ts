@@ -190,21 +190,24 @@ const EVENTS_PATH = "/ide/context/events";
  * One parsed SSE frame from the snapshot stream, or undefined when the chunk
  * holds no complete frame yet. `data:` lines of one frame are joined with a
  * newline, the way the SSE spec reads them.
+ *
+ * A chunk can end mid-frame, so nothing is consumed unless the frame is
+ * complete: the rest of a split frame stays in `rest` for the next read.
  */
 export function readSseSnapshot(buffer: string): { snapshot: unknown; rest: string } | undefined {
-	const split = buffer.split("\n\n");
-	const frame = split.shift();
-	const rest = split.join("\n\n");
-	if (frame === undefined) return undefined;
+	const breakIndex = buffer.indexOf("\n\n");
+	if (breakIndex === -1) return undefined;
+	const frame = buffer.slice(0, breakIndex);
+	const rest = buffer.slice(breakIndex + 2);
 	const data = frame
 		.split("\n")
 		.filter((line) => line.startsWith("data:"))
 		.map((line) => line.slice("data:".length).replace(/^ /, ""));
-	if (data.length === 0) return undefined;
+	if (data.length === 0) return { snapshot: undefined, rest };
 	try {
 		return { snapshot: JSON.parse(data.join("\n")), rest };
 	} catch {
-		return undefined;
+		return { snapshot: undefined, rest };
 	}
 }
 
@@ -270,6 +273,10 @@ export function watchIdeContext(
 					const frame = readSseSnapshot(buffer);
 					if (frame === undefined) break;
 					buffer = frame.rest;
+					// A frame that carries no `data:` line, or a `data:` line that is
+					// not JSON, is dropped whole: the buffer has moved past it and no
+					// snapshot came of it.
+					if (frame.snapshot === undefined) continue;
 					latest = normalizeIdeContext(frame.snapshot);
 					received = true;
 					options.onSnapshot?.(latest);

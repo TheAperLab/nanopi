@@ -229,8 +229,9 @@ the model can open the same place with `read`.
   keeps the corrected text; the broker hands the accepted text over once and
   drops it on a session shutdown.
 - `packages/extra/test/ide-context.test.ts` — the cursor and selection normalize
-  and render, the SSE parser splits frames, and the watch keeps the latest
-  snapshot and stops on demand.
+  and render, the SSE parser splits frames, a chunk that ends mid-frame is left
+  in the buffer rather than consumed, and the watch keeps the latest snapshot
+  and stops on demand.
 - `packages/coding-agent/test/webui-ide-context.test.ts` — a real webui server: a
   pushed snapshot reaches the next turn's prompt (files, caret, selection), a
   closed tab drops the section, an accepted `edit` writes the accepted text, an

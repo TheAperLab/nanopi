@@ -256,8 +256,20 @@ describe("ide snapshot stream", () => {
 		const frame = readSseSnapshot('data: {"files":["a.ts"]}\n\ndata: {"files":');
 		expect(frame?.snapshot).toEqual({ files: ["a.ts"] });
 		expect(frame?.rest).toBe('data: {"files":');
-		expect(readSseSnapshot("data: not json\n\n")).toBeUndefined();
-		expect(readSseSnapshot(": keep-alive\n\n")).toBeUndefined();
+		// A frame with no data line, or a data line that is not JSON, is consumed
+		// without producing a snapshot: the next frame is still parsed.
+		expect(readSseSnapshot("data: not json\n\n")).toEqual({ snapshot: undefined, rest: "" });
+		expect(readSseSnapshot(": keep-alive\n\n")).toEqual({ snapshot: undefined, rest: "" });
+	});
+
+	test("leaves a chunk that ends mid-frame in the buffer", () => {
+		// A network chunk can split a frame anywhere. Nothing is consumed until
+		// the terminating blank line arrived, so the frame is not lost.
+		expect(readSseSnapshot('data: {"files":["a.')).toBeUndefined();
+		expect(readSseSnapshot('data: {"files":["a.ts"]}\n\ndata: {"files":["b')).toEqual({
+			snapshot: { files: ["a.ts"] },
+			rest: 'data: {"files":["b',
+		});
 	});
 
 	test("keeps the latest snapshot pushed by the stream, and stops on demand", async () => {
@@ -284,6 +296,30 @@ describe("ide snapshot stream", () => {
 		await vi.waitFor(() => expect(watch.current()).toEqual({ files: ["b.ts"], active: "b.ts" }));
 		controller?.enqueue(encoder.encode('data: {"files":[]}\n\n'));
 		await vi.waitFor(() => expect(watch.current()).toBeUndefined());
+		watch.stop();
+	});
+
+	test("a frame split across chunks still reaches the reader", async () => {
+		const encoder = new TextEncoder();
+		let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+		const body = new ReadableStream<Uint8Array>({
+			start(streamController) {
+				controller = streamController;
+			},
+		});
+		const fetch = async (): Promise<Response> => new Response(body, { status: 200 });
+		const watch = watchIdeContext({
+			env: { [IDE_ENDPOINT_ENV]: ENDPOINT },
+			fetch: fetch as unknown as typeof globalThis.fetch,
+		});
+		// The first chunk ends mid-frame: the snapshot must not be dropped.
+		controller?.enqueue(encoder.encode('data: {"files":["a.ts"],"act'));
+		controller?.enqueue(encoder.encode('ive":"a.ts"}\n\n'));
+		await vi.waitFor(() => expect(watch.current()).toEqual({ files: ["a.ts"], active: "a.ts" }));
+		expect(watch.ready()).toBe(true);
+		// A junk frame between two good ones does not swallow the frame after it.
+		controller?.enqueue(encoder.encode('data: not json\n\ndata: {"files":["b.ts"]}\n\n'));
+		await vi.waitFor(() => expect(watch.current()).toEqual({ files: ["b.ts"] }));
 		watch.stop();
 	});
 
