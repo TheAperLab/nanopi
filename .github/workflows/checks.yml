@@ -65,12 +65,12 @@ jobs:
       # 门禁唯一变慢的地方（原来几百毫秒，现在要先装完依赖），换来的是「装依赖能过、
       # 这个步骤就能过」，与外部网络无关。
       - name: Setup pnpm
-        run: npm install -g pnpm@12.15.0
+        run: npm install -g pnpm@12.29.0
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.2
+          node-version: 24.24.0
 
       - name: Install system dependencies
         run: |

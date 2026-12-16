@@ -18,7 +18,7 @@ Issue #1065 要求 `.cnb.yml` 的 PR 事件补一条 check 流水线，跑构建
 ## Decision
 
 在 `$` 下给 `pull_request` 事件加第二条流水线 `check`：`runner.cpus: 4`（4c8g），
-`docker.image: node:24`，stages 依次 `npm install -g pnpm@12.15.0`、装系统依赖、
+`docker.image: node:24`，stages 依次 `npm install -g pnpm@12.29.0`、装系统依赖、
 `pnpm install --frozen-lockfile --ignore-scripts`、`pnpm run build`、`pnpm run check`、
 `node ./test.mjs`。步骤顺序与 GitHub 的 `.github/workflows/checks.yml` 对齐，但不跑 GitHub
 专属的 workflow lint。pnpm setup 不能省：`node:24` 只有 npm，没有 pnpm（见
