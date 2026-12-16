@@ -32,6 +32,18 @@ test("rejects a versioned biomejs.dev $schema URL", async (t) => {
 	assert.match(result.stderr, /必须是 \.\/node_modules\/@biomejs\/biome\/configuration_schema\.json/);
 });
 
+// a9deb83b5 tagged the only biome.json as a nested config, so biome dropped the
+// whole file (indent, line width, includes) and `biome check --write .` reset
+// every source file to the defaults.
+test('rejects "root": false', async (t) => {
+	const result = await check(t, {
+		root: false,
+		$schema: "./node_modules/@biomejs/biome/configuration_schema.json",
+	});
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /"root": false/);
+});
+
 test("rejects a missing $schema", async (t) => {
 	const result = await check(t, { linter: { enabled: true } });
 	assert.equal(result.status, 1);

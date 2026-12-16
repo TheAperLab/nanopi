@@ -14,14 +14,23 @@
 // 指向 ./node_modules/@biomejs/biome/configuration_schema.json 之后版本号只剩一处：
 // lockfile 里装的是哪个版本，校验按的就是哪个版本，没有第二份要同步的事实。biome
 // 官方文档的 $schema 一节把这种写法列在第一位。
+//
+// 同一份配置也不能标 `"root": false`。仓库里只有这一份 biome.json，标成嵌套配置
+// 之后 biome 就不把它当根，整份配置（缩进、行宽、files.includes）全被忽略、退回
+// 默认值：`biome check --write .` 会按 2 空格 80 列重排所有文件，把插件里那几个读
+// 源码文本的断言测试一起改红（a9deb83b5 的 `"root": false` 就是这么红的）。
 
 import { readFileSync } from "node:fs";
 
 const LOCAL_SCHEMA = "./node_modules/@biomejs/biome/configuration_schema.json";
 
-const { $schema } = JSON.parse(readFileSync("biome.json", "utf8"));
-if ($schema !== LOCAL_SCHEMA) {
-	console.error(`biome.json: $schema 必须是 ${LOCAL_SCHEMA}，当前是 ${JSON.stringify($schema)}`);
+const config = JSON.parse(readFileSync("biome.json", "utf8"));
+if (config.$schema !== LOCAL_SCHEMA) {
+	console.error(`biome.json: $schema 必须是 ${LOCAL_SCHEMA}，当前是 ${JSON.stringify(config.$schema)}`);
 	console.error("带版本号的 URL 会与 @biomejs/biome 的实际版本各自漂移，改成本地路径即可。");
+	process.exit(1);
+}
+if (config.root === false) {
+	console.error('biome.json: 不能写 "root": false。这是仓库唯一的配置，标成嵌套配置会让 biome 忽略整份配置。');
 	process.exit(1);
 }

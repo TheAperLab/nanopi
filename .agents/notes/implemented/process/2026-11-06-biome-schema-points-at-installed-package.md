@@ -61,6 +61,11 @@ lock 升了、`$schema` 没升，正是 #561 看到的现象。
 - `scripts/check-biome-schema.mjs` 从「比对两个版本号」简化成「断言 `$schema` 就是这个
   常量」，并加 `scripts/check-biome-schema.test.mjs` 覆盖三种输入（本地路径通过、
   带版本号 URL 红、字段缺失红）。
+- 同一份脚本再断言没有 `"root": false`。这是仓库唯一的 biome 配置，标成嵌套配置后
+  biome 不把它当根，整份配置（缩进、行宽、`files.includes`）全被忽略、退回默认值，
+  `biome check --write .` 会按默认风格重排源码，把插件里那几个读源码文本的断言测试
+  一起改红（`a9deb83b5` 加的 `"root": false` 就是这么红的）。断言把这条从「CI 跑
+  一次格式化才发现」变成 `pnpm run check:biome-schema` 当场报出。
 - 新增 `biome.json` 时本该跑 `biome migrate --write` 的场景一并消失：实测把
   `$schema` 指向本地包后，2.6.6 的 `biome migrate` 对这份配置报 `no migration needed`。
 
@@ -102,7 +107,8 @@ lock 升了、`$schema` 没升，正是 #561 看到的现象。
 - `PATH=node_modules/.bin:$PATH node scripts/check-biome-schema.mjs` 在当前树上退出码 0；
   `$schema` 换成 `https://biomejs.dev/schemas/2.6.6/schema.json` 后退出码 1 并报出常量
   与当前值；删掉字段后退出码 1。
-- `node --test scripts/check-biome-schema.test.mjs` 三个用例全绿。
+- `node --test scripts/check-biome-schema.test.mjs` 四个用例全绿（第四个是
+  `"root": false` 红）。
 - `biome check --error-on-warnings .` 全仓 1196 个文件 0 error（2.6.5 的 CLI，`$schema`
   指向本地包）。
 - 用 2.6.6 的 CLI 对改后的配置跑 `biome migrate --write`：`no migration needed`，
