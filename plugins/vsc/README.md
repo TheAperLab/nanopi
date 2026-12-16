@@ -137,13 +137,15 @@ The shell overrides neither setting.
 
 The diff tab answers the card from its title bar: `NanoPi: Accept Change`
 (`ctrl+s` / `cmd+s`) and `NanoPi: Reject Change`. Both buttons and the keybinding
-are gated by `nanopi.diff.focused`, raised from the active tab: it is true only
-while the tab in front is a change diff, so a closed or hidden diff tab never
-takes `ctrl+s` away from the editors that save real files.
+appear when the active diff is backed by a CLI that supports approval
+snapshots. Older CLIs can open editable previews and the Web UI can still
+answer their cards.
 
 - **Accept** sends `allow_once` for the pending call. The server receives draft
-  text only when it differs from the editor's initial buffer. Both `edit` and
-  `write` write the accepted draft verbatim.
+  text only when it differs from the editor's initial buffer. The built-in
+  `edit` and `write` tools write the accepted draft as UTF-8 and preserve the
+  proposed file's BOM state. A custom tool without revision support refuses
+  an edited approval before it runs.
 - **Reject** sends `deny`. If the draft was edited, NanoPi opens a separate
   untitled editor so it can be copied or saved.
 

@@ -3165,6 +3165,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 404, { error: "permissions are not included in this build" });
 				return;
 			}
+			// Advertise snapshot approvals on both live and settled card responses.
+			res.setHeader("X-NanoPi-Snapshot-Approval", "1");
 			const sessionId = url.searchParams.get("session_id");
 			const requestId = Number(url.searchParams.get("request_id"));
 			const pending = sessionId ? extraBridge.findSessionPrompts(sessionId)?.permissions.pending : undefined;

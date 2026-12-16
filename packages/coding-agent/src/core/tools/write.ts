@@ -9,7 +9,7 @@ import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { clearReadViewsForPath } from "./read-snapshot.ts";
 import { writeRenderers } from "./renderers/write.ts";
-import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import { registerFileApprovalConsumer, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
 const writeSchema = Type.Object({
 	path: Type.String({ description: "Path to the file to write (relative or absolute)" }),
@@ -49,7 +49,7 @@ export function createWriteToolDefinition(
 	options?: WriteToolOptions,
 ): ToolDefinition<typeof writeSchema, undefined> {
 	const ops = options?.operations ?? defaultWriteOperations;
-	return {
+	const definition: ToolDefinition<typeof writeSchema, undefined> = {
 		name: "write",
 		label: "write",
 		description: "Write content to a file, creating parent directories; overwrites an existing file.",
@@ -90,6 +90,7 @@ export function createWriteToolDefinition(
 		},
 		...writeRenderers,
 	};
+	return registerFileApprovalConsumer(definition);
 }
 
 export function createWriteTool(cwd: string, options?: WriteToolOptions): AgentTool<typeof writeSchema> {

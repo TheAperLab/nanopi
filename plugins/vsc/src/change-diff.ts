@@ -15,6 +15,8 @@ import type { WebuiServer } from "./supervisor.ts";
 
 /** The scheme of the virtual documents a change is diffed through. */
 export const CHANGE_SCHEME = "nanopi-change";
+const SNAPSHOT_APPROVAL_HEADER = "X-NanoPi-Snapshot-Approval";
+export const UPDATE_FOR_SNAPSHOT_APPROVAL = "Update the NanoPi CLI to approve changes from VS Code.";
 
 /** What the daemon answers for one pending change card. */
 export interface FileChangeText {
@@ -22,6 +24,7 @@ export interface FileChangeText {
 	before: string;
 	after: string;
 	created: boolean;
+	snapshotApproval: boolean;
 	/** Call id for clients that stage a correction before answering. */
 	callId?: string;
 }
@@ -30,6 +33,10 @@ export interface FileChangeText {
 export interface ChangeIdentity {
 	sessionId: string;
 	requestId: number;
+}
+
+interface ChangeApproval extends ChangeIdentity {
+	snapshotApproval: boolean;
 }
 
 /** The name the two sides are shown under: the file's own name, so the tab reads like the file. */
@@ -100,6 +107,7 @@ export async function fetchFileChange(
 			before: data.before,
 			after: data.after,
 			created: data.created === true,
+			snapshotApproval: response.headers.get(SNAPSHOT_APPROVAL_HEADER) === "1",
 			...(typeof data.call_id === "string" ? { callId: data.call_id } : {}),
 		};
 	} catch (error) {
@@ -107,15 +115,19 @@ export async function fetchFileChange(
 	}
 }
 
-export async function changeStillPending(server: Pick<WebuiServer, "url">, identity: ChangeIdentity): Promise<boolean> {
+export async function changeStillPending(
+	server: Pick<WebuiServer, "url">,
+	identity: ChangeIdentity,
+	options: { fetch?: typeof globalThis.fetch } = {},
+): Promise<boolean> {
 	const launch = new URL(server.url);
 	const query = new URLSearchParams({ session_id: identity.sessionId, request_id: String(identity.requestId) });
-	const response = await fetch(`${launch.origin}/chat/permission/change?${query}`, {
+	const response = await (options.fetch ?? globalThis.fetch)(`${launch.origin}/chat/permission/change?${query}`, {
 		method: "HEAD",
 		headers: { authorization: `Bearer ${launch.searchParams.get("token")}` },
 		signal: AbortSignal.timeout(5_000),
 	});
-	return response.status !== 404;
+	return response.status !== 404 || response.headers.get(SNAPSHOT_APPROVAL_HEADER) !== "1";
 }
 
 /** The answer the diff editor sends back for a pending card. */
@@ -132,17 +144,18 @@ export interface ChangeAnswer {
  * The text to send back with an approval, or undefined when the user left the
  * proposed text alone: an unchanged diff approves the model's own call.
  */
-export function acceptedContent(proposed: string, edited: string): string | undefined {
-	return edited === proposed ? undefined : edited;
+export function acceptedContent(proposed: string, edited: string, bom: string): string | undefined {
+	return edited === proposed ? undefined : bom + edited;
 }
 
 /** An answered card and a settled card are distinct from a failed request. */
 export async function answerPendingChange(
 	server: Pick<WebuiServer, "url">,
-	identity: ChangeIdentity,
+	identity: ChangeApproval,
 	answer: ChangeAnswer,
 	options: { fetch?: typeof globalThis.fetch } = {},
 ): Promise<"answered" | "stale"> {
+	if (!identity.snapshotApproval) throw new Error(UPDATE_FOR_SNAPSHOT_APPROVAL);
 	const launch = new URL(server.url);
 	const token = launch.searchParams.get("token") ?? "";
 	if (!token) throw new Error("the Web UI server has no session token");
@@ -174,11 +187,11 @@ export interface OpenDiff {
 	/** Workspace folder whose daemon serves the card, for the answer to go back to. */
 	folder: string;
 	server: WebuiServer;
-	identity: ChangeIdentity;
+	identity: ChangeApproval;
 	title: string;
 	/** The text the daemon proposed for the right-hand side, before the user edited it. */
 	initialText: string;
-	/** A UTF-8 BOM may be consumed by VS Code when it opens the file. */
+	/** The proposed file's BOM, independent of the in-memory document's encoding marker. */
 	bom: string;
 }
 

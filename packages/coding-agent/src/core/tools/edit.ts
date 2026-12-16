@@ -19,7 +19,7 @@ import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { clearReadViewsForPath, describeStaleRead, recordRead } from "./read-snapshot.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
-import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import { registerFileApprovalConsumer, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
 const replaceEditSchema = Type.Object(
 	{
@@ -142,7 +142,7 @@ export function createEditToolDefinition(
 	options?: EditToolOptions,
 ): ToolDefinition<typeof editSchema, EditToolDetails | undefined, EditRenderState> {
 	const ops = options?.operations ?? defaultEditOperations;
-	return {
+	const definition: ToolDefinition<typeof editSchema, EditToolDetails | undefined, EditRenderState> = {
 		name: "edit",
 		label: "edit",
 		description:
@@ -239,6 +239,7 @@ export function createEditToolDefinition(
 		},
 		...editRenderers,
 	};
+	return registerFileApprovalConsumer(definition);
 }
 
 export function createEditTool(cwd: string, options?: EditToolOptions): AgentTool<typeof editSchema> {

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { encodeChangeDocument, normalizeChangeDocumentBytes } from "./change-document-encoding.ts";
 
 interface ChangeDocument {
 	bytes: Uint8Array;
@@ -13,7 +14,7 @@ export class ChangeDocuments implements vscode.FileSystemProvider, vscode.Dispos
 	readonly onDidChangeFile = this.#changes.event;
 
 	add(uri: vscode.Uri, text: string, readonly: boolean): void {
-		this.#files.set(uri.toString(), { bytes: Buffer.from(text, "utf8"), readonly, mtime: Date.now() });
+		this.#files.set(uri.toString(), { bytes: encodeChangeDocument(text), readonly, mtime: Date.now() });
 	}
 
 	remove(uri: vscode.Uri): void {
@@ -44,7 +45,11 @@ export class ChangeDocuments implements vscode.FileSystemProvider, vscode.Dispos
 	writeFile(uri: vscode.Uri, bytes: Uint8Array): void {
 		const file = this.#file(uri);
 		if (file.readonly) throw vscode.FileSystemError.NoPermissions(uri);
-		file.bytes = bytes;
+		const draft = normalizeChangeDocumentBytes(bytes);
+		if (!draft) {
+			throw vscode.FileSystemError.NoPermissions("NanoPi drafts must be saved as UTF-8.");
+		}
+		file.bytes = draft;
 		file.mtime = Math.max(Date.now(), file.mtime + 1);
 		this.#changes.fire([{ type: vscode.FileChangeType.Changed, uri }]);
 	}

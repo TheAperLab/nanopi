@@ -12,7 +12,9 @@ import {
 	fetchFileChange,
 	type OpenDiff,
 	OpenDiffs,
+	UPDATE_FOR_SNAPSHOT_APPROVAL,
 } from "./change-diff.ts";
+import { UTF8_BOM } from "./change-document-encoding.ts";
 import { ChangeDocuments } from "./change-documents.ts";
 import { promptAround, requestCompletion } from "./completion.ts";
 import { IDE_ENDPOINT_ENV, type IdeChannel, startIdeChannel } from "./ide-channel.ts";
@@ -261,10 +263,10 @@ async function openChangeDiff(key: string, server: WebuiServer, identity: Change
 		right,
 		folder: key,
 		server,
-		identity,
+		identity: { ...identity, snapshotApproval: change.snapshotApproval },
 		title: changeTitle(change.path),
 		initialText: "",
-		bom: "",
+		bom: change.after.startsWith(UTF8_BOM) ? UTF8_BOM : "",
 	};
 	// Registered before the tab opens: the tab events the open raises resolve the
 	// diff by its document keys, and a diff not yet in the map would look like a
@@ -273,9 +275,9 @@ async function openChangeDiff(key: string, server: WebuiServer, identity: Change
 	try {
 		const document = await vscode.workspace.openTextDocument(rightUri);
 		diff.initialText = document.getText();
-		diff.bom = change.after.startsWith("\uFEFF") && !diff.initialText.startsWith("\uFEFF") ? "\uFEFF" : "";
 		await showChangeDiff(diff);
-		scheduleDiffPoll();
+		if (change.snapshotApproval) scheduleDiffPoll();
+		else void vscode.window.showInformationMessage(`NanoPi: ${UPDATE_FOR_SNAPSHOT_APPROVAL}`);
 	} catch (error) {
 		forgetDiff(diff);
 		throw error;
@@ -321,8 +323,7 @@ async function answerOneDiff(uri: vscode.Uri | undefined, decision: "allow_once"
 	try {
 		if (servers.peek(diff.folder) !== diff.server) throw new Error("the original Web UI process has stopped");
 		const document = await vscode.workspace.openTextDocument(changeUri(diff.right));
-		const edited = acceptedContent(diff.initialText, document.getText());
-		const content = edited === undefined ? undefined : diff.bom + edited;
+		const content = acceptedContent(diff.initialText, document.getText(), diff.bom);
 		const result = await answerPendingChange(diff.server, diff.identity, {
 			decision,
 			...(decision === "allow_once" && content !== undefined ? { content } : {}),
@@ -365,11 +366,11 @@ function forgetClosedDocument(uri: vscode.Uri): void {
 }
 
 function scheduleDiffPoll(): void {
-	if (diffPoll !== undefined || openDiffs.size === 0) return;
+	if (diffPoll !== undefined || ![...openDiffs.values()].some((diff) => diff.identity.snapshotApproval)) return;
 	diffPoll = setTimeout(async () => {
 		await Promise.all(
 			[...openDiffs.values()].map(async (diff) => {
-				if (answeringDiffs.has(diff)) return;
+				if (!diff.identity.snapshotApproval || answeringDiffs.has(diff)) return;
 				const pending =
 					servers.peek(diff.folder) === diff.server &&
 					(await changeStillPending(diff.server, diff.identity).catch(() => true));
@@ -403,7 +404,8 @@ function changeDiffOf(input: unknown): OpenDiff | undefined {
  */
 let diffContext = false;
 function syncDiffContext(): void {
-	const focused = changeDiffOf(vscode.window.tabGroups.activeTabGroup.activeTab?.input) !== undefined;
+	const focused =
+		changeDiffOf(vscode.window.tabGroups.activeTabGroup.activeTab?.input)?.identity.snapshotApproval === true;
 	// One click can raise several tab events at once (the diff tab closing is a
 	// tab event, an editor event and a group event), and each of them would send
 	// its own `setContext`. Only a change of value is worth sending.

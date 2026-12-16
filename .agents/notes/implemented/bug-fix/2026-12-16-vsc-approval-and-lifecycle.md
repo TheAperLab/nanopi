@@ -29,13 +29,23 @@ permission bridge associates it with the validated argument object. `edit` and
 `write` check it under their existing mutation queue before writing. An approval
 with an edited draft supplies the whole output to the file tool, including the
 final line ending. The ordinary file tools still own writing and read tracking.
+The tool wrapper associates revision support with the execute function. A
+same-name replacement that accepts ordinary arguments cannot run after the
+user approves a revised draft unless its executor consumes that approval.
 
 The extension uses a read-only snapshot and a writable draft in an in-memory
 file system. Each diff has its own URI and holds the server instance that
 issued it. It uses the editor's first loaded text as the baseline for detecting
-corrections. A failed answer can be retried. Rejected corrections open as an
-untitled draft, and pending commands expire when the card settles. The document
-provider keeps texts while their tabs are open.
+corrections. Both virtual files carry a UTF-8 BOM so VS Code opens and saves
+them as UTF-8 under a different `files.encoding` setting. A revision restores
+the proposed file's original BOM state. A failed answer can be retried.
+Rejected corrections open as an untitled draft, and pending commands expire
+when the card settles. The document provider keeps texts while their tabs are open.
+
+The daemon includes `X-NanoPi-Snapshot-Approval: 1` on the change endpoint.
+VS Code enables approval commands only after a preview carries that header.
+It treats a HEAD 404 as settled only when the response carries the same
+header. A CLI without the header can still provide an editable preview.
 
 The folder owns its IDE listener. A subscriber that cannot keep up receives
 only the latest queued snapshot after its socket drains. The CLI drops context
@@ -54,6 +64,14 @@ final line of the suggestion to match the suffix.
   The browser and editor would each have to reproduce the same bytes, including
   BOM and mixed line endings. The shared snapshot binds the bytes and display
   to the same card.
+- Sending the old `shown` field would let an older CLI accept revisions. Its
+  pre-write check compares normalized text before acquiring the mutation
+  queue, and its preview route has no HEAD support. The capability header
+  keeps the current approval contract independent of the installed CLI version.
+- Mutating arguments for a same-name override would let tools with the
+  built-in schema receive corrected text. The wrapper cannot infer how an
+  arbitrary executor interprets those arguments or whether it checks the
+  snapshot before writing.
 - An untitled right-hand diff document would provide editing out of the box.
   Saving it can lead to a filesystem picker in the middle of an approval. The
   file provider can keep the draft in memory while the original side stays
@@ -68,9 +86,12 @@ final line of the suggestion to match the suffix.
   External filesystem writers can still act between verification and the
   filesystem write.
 - `packages/coding-agent/test/webui-ide-context.test.ts` exercises two queued
-  approvals, changed bytes, path prefixes, and preserving the final newline.
+  approvals, changed bytes, path prefixes, the final newline, the capability
+  header, and refusal before an unsupported override runs.
   `packages/coding-agent/test/webui-completions.test.ts` verifies offline mode
   and provider cancellation with a loopback fixture.
+- `plugins/vsc/test/change-diff.test.ts` covers preview-only daemons, HEAD
+  responses, and non-ASCII revisions with and without a BOM in the proposed file.
 - `plugins/vsc/test/supervisor.test.ts`, `plugins/vsc/test/workspace-servers.test.ts`,
   `plugins/vsc/test/ide-channel.test.ts`, and `packages/extra/test/ide-context.test.ts`
   exercise fragmented readiness output, server ownership, stream backpressure,
