@@ -16,17 +16,23 @@
 - Added a searchable `/resume` picker and task ID or link switching to cloud chat.
 - Added `nanopi cloud --provider openai` for Codex Cloud sessions on ChatGPT Plus and higher plans.
 - Added `toolOutput.maxBytes` and `toolOutput.maxLines` settings so tool results can be cut to a smaller budget than the built-in 50KB / 2000 lines. Results already in the session are not rewritten, and the full output stays recallable from its saved file or ref (issue [#1107](https://cnb.cool/shinytale/agent/nanopi/-/issues/1107)).
+- WebUI permission cards for `edit`/`write` calls now show the change as a unified patch before approval, and the daemon never writes the file until the card is approved ([#1124](https://cnb.cool/shinytale/agent/nanopi/-/issues/1124))
+- Added `POST /ide/context` for an embedded editor shell to report the user's open files; the list is rendered into the next turn's prompt as an `<ide_context>` section ([#1124](https://cnb.cool/shinytale/agent/nanopi/-/issues/1124))
+- Editor inline completion now adapts each OAuth sign-in to the endpoint it actually has: DeepSeek's account token uses its FIM endpoint (`POST https://api.deepseek.com/beta/completions`), Kiro uses the CodeWhisperer completions route its OAuth scope covers (`POST {host}/generatecompletions` with `fileContext`), and a provider with no completion endpoint is skipped instead of being asked one chat turn per keystroke. The extension sends the file's workspace-relative name and language alongside `prefix`/`suffix` ([#1105](https://cnb.cool/shinytale/agent/nanopi/-/issues/1105)).
 - Added `/context` to cloud chat. It shows the latest turn's prompt (input plus cache read) and output tokens and the session total against the model's context window, using the host's per-turn token usage ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109))
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
 
 ### Changed
 
+- `nanopi cloud` and editor inline completion (`POST /completions`) are `full`-flavor features (issue [#1120](https://cnb.cool/shinytale/agent/nanopi/-/issues/1120)). The `cloud` and `inline-completion` build components are off in `base` and `minimal`: the cloud chat, its GitHub relay and OpenAI cloud gRPC client, and the GitHub credential readers go with them, `nanopi cloud` and `nanopi auth login --provider openai --cloud` answer "not included in this build", and the webui completion route answers with the same error instead of an empty suggestion. `full` is unchanged.
 - Terminal input uses a blue `>` for chat, a red `>` for shell commands, and a yellow `>` for Plan mode.
 - `/review` and `/simplify` now name their difference in the command description: `/review` is a read-only defect reviewer, `/simplify` edits the changed lines. `/simplify` leaves defect auditing to `/review` and reports what it noticed in its summary ([#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Cloud tool calls use the same tool rows and output expansion shortcut as local interactive sessions.
 
 ### Fixed
 
+- Summary `<refs>` parsing, prompt-template placeholder expansion, Markdown export newline trimming, and inline-completion whitespace trimming now scan each input once instead of backtracking on long runs ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
+- OpenRouter attribution and `pi-fake-opencode` spoofing compare the URL hostname instead of a baseUrl substring, so a proxy path or a lookalike host no longer receives another provider's headers ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
 - Fixed Cloud model selection and Auto recovery. Hosted turn errors now display GitHub's error type and message in the shared interactive transcript.
 - Fixed the cache miss notice blaming a model switch after cache warming on providers whose returned model ID differs from the configured one (e.g. GitHub Copilot `claude-opus-5.5` served as `claude-opus-5-5`)
 - Retargeted the cache-warmer fixture to a current OpenAI model ID so the test survives catalog rotation ([#1090](https://cnb.cool/shinytale/agent/nanopi/-/issues/1090))

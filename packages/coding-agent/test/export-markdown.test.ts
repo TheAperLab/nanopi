@@ -71,6 +71,32 @@ describe("Markdown export", () => {
 		expect(markdown).toContain("````\n```ts");
 	});
 
+	it("trims a long run of trailing newlines from tool output in linear time", () => {
+		// CodeQL #55/#56: `/\n+$/` rescanned the run from every position, so 32k newlines took
+		// ~1 s per call. Two outputs are exported here, one per call site.
+		const { manager, dir } = session([{ role: "user", content: "run it" }]);
+		tempDirs.push(dir);
+		manager.appendMessage({
+			role: "toolResult",
+			toolCallId: "call-1",
+			toolName: "bash",
+			content: [{ type: "text", text: `out${"\n".repeat(32_000)}` }],
+			isError: false,
+		} as never);
+		manager.appendMessage({
+			role: "bashExecution",
+			command: "echo hi",
+			output: `hi${"\n".repeat(32_000)}`,
+			exitCode: 0,
+		} as never);
+
+		const started = Date.now();
+		const markdown = renderSessionMarkdown(manager);
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(markdown).toContain("out\n```");
+		expect(markdown).toContain("$ echo hi\nhi\n```");
+	});
+
 	it("writes a file and defaults the name to the session file", () => {
 		const { manager, dir } = session([]);
 		tempDirs.push(dir);

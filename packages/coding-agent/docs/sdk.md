@@ -120,6 +120,15 @@ for the shell-tools-only flavor, and the module list itself as `BUILTIN_MODULES`
 `enabledModules()` and `isBashOnlyBuild()` describe the running build, so guard
 code that assumes a tool or module is present.
 
+Two full-flavor features carry their own component: `cloud` (the `nanopi cloud`
+subcommand and its `auth login --cloud` sign-in) and `inline-completion` (the
+`src/inline-completion/` source behind the webui server's `POST /completions`
+route, used by the VS Code extension). Both
+are on in `full` and off in `base` and `minimal`; a build without them answers
+"not included in this build" instead of shipping the cloud chat, its relay and
+gRPC clients, and the GitHub credential readers. Ask
+`isBuildComponentEnabled("cloud")` before offering a cloud entry point.
+
 <a id="modules"></a>
 
 ### Modules

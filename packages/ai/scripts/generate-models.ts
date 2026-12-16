@@ -36,7 +36,7 @@ import {
 	CLOUDFLARE_WORKERS_AI_REST_BASE_URL,
 } from "../src/api/cloudflare.ts";
 import { DEVIN_CONNECT_URL } from "../src/devin/endpoint.ts";
-import { isSelfHostedEndpoint } from "../src/utils/endpoint.ts";
+import { isSelfHostedEndpoint, matchesHostname } from "../src/utils/endpoint.ts";
 import type {
 	AnthropicMessagesCompat,
 	AnyModel,
@@ -1148,22 +1148,30 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 	const provider = model.provider;
 	const baseUrl = model.baseUrl;
 
+	// Host checks go through `matchesHostname`: `baseUrl.includes("<host>")` also matched a
+	// path or query (`https://proxy/?to=api.openai.com`) and a lookalike host
+	// (`https://api.openai.com.evil.tld`), which would bake another provider's compat options
+	// into the generated catalog.
 	const isZai =
 		provider === "zai" ||
 		provider === "zai-coding-cn" ||
-		baseUrl.includes("api.z.ai") ||
-		baseUrl.includes("open.bigmodel.cn");
+		matchesHostname(baseUrl, "z.ai") ||
+		matchesHostname(baseUrl, "bigmodel.cn");
 	const isTogether =
-		provider === "together" || baseUrl.includes("api.together.ai") || baseUrl.includes("api.together.xyz");
-	const isMoonshot = provider === "moonshotai" || baseUrl.includes("api.moonshot.");
-	const isOpenRouter = provider === "openrouter" || baseUrl.includes("openrouter.ai");
-	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || baseUrl.includes("api.cloudflare.com");
-	const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
-	const isNvidia = provider === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
-	const isCerebras = provider === "cerebras" || baseUrl.includes("cerebras.ai");
-	const isGroq = provider === "groq" || baseUrl.includes("api.groq.com");
+		provider === "together" || matchesHostname(baseUrl, "together.ai") || matchesHostname(baseUrl, "together.xyz");
+	const isMoonshot =
+		provider === "moonshotai" ||
+		matchesHostname(baseUrl, "moonshot.cn") ||
+		matchesHostname(baseUrl, "moonshot.ai");
+	const isOpenRouter = provider === "openrouter" || matchesHostname(baseUrl, "openrouter.ai");
+	const isCloudflareWorkersAI = provider === "cloudflare-workers-ai" || matchesHostname(baseUrl, "cloudflare.com");
+	const isCloudflareAiGateway =
+		provider === "cloudflare-ai-gateway" || matchesHostname(baseUrl, "gateway.ai.cloudflare.com");
+	const isNvidia = provider === "nvidia" || matchesHostname(baseUrl, "integrate.api.nvidia.com");
+	const isCerebras = provider === "cerebras" || matchesHostname(baseUrl, "cerebras.ai");
+	const isGroq = provider === "groq" || matchesHostname(baseUrl, "api.groq.com");
 	const isTogetherReasoningOnly = isTogether && TOGETHER_REASONING_ONLY_MODELS.has(model.id);
-	const isDeepSeek = provider === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
+	const isDeepSeek = provider === "deepseek" || matchesHostname(baseUrl, "deepseek.com");
 
 	const isSelfHosted = isSelfHostedEndpoint(baseUrl);
 
@@ -1171,20 +1179,20 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 		isNvidia ||
 		isCerebras ||
 		provider === "xai" ||
-		baseUrl.includes("api.x.ai") ||
+		matchesHostname(baseUrl, "x.ai") ||
 		isTogether ||
-		baseUrl.includes("chutes.ai") ||
+		matchesHostname(baseUrl, "chutes.ai") ||
 		isDeepSeek ||
 		isZai ||
 		isMoonshot ||
 		provider === "opencode" ||
-		baseUrl.includes("opencode.ai") ||
+		matchesHostname(baseUrl, "opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
 		isSelfHosted;
 
 	const useMaxTokens =
-		baseUrl.includes("chutes.ai") ||
+		matchesHostname(baseUrl, "chutes.ai") ||
 		isDeepSeek ||
 		isMoonshot ||
 		isCloudflareAiGateway ||
@@ -1193,10 +1201,10 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 		isZai ||
 		isSelfHosted;
 
-	const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
+	const isGrok = provider === "xai" || matchesHostname(baseUrl, "x.ai");
 	// The developer role is OpenAI's. Other hosts' chat templates often reject it (#10741),
 	// so only api.openai.com gets developer by default; every other host uses system.
-	const isOpenAI = provider === "openai" || baseUrl.includes("api.openai.com");
+	const isOpenAI = provider === "openai" || matchesHostname(baseUrl, "api.openai.com");
 	const cacheControlFormat =
 		provider === "openrouter" && /^~?anthropic\//.test(model.id) ? "anthropic" : undefined;
 

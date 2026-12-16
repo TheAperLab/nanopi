@@ -7,6 +7,12 @@
 		"export-html": {
 			"description": "HTML export templates and vendored assets (dist/core/export-html). Also the print source of a PDF: the README tells users to open the exported HTML in a browser and print it"
 		},
+		"cloud": {
+			"description": "The `nanopi cloud` subcommand: GitHub Copilot and OpenAI cloud chat sessions, their relay and gRPC clients, and the GitHub credential readers they share with editor inline completion. Dropping it leaves no `nanopi cloud` command and takes the cloud chat code out of the bundle"
+		},
+		"inline-completion": {
+			"description": "Editor inline completion behind the webui's `POST /completions` route (`src/inline-completion/`): GitHub Copilot fill-in-the-middle, the DeepSeek FIM and Kiro/CodeWhisperer adapters, and the prompt and suggestion trimming. Dropping it answers the route with a not-included-in-this-build error instead of an empty suggestion and takes its code out of the bundle"
+		},
 		"export-markdown": {
 			"description": "Session export to Markdown (the /export command, --export-format md, and the RPC export_session command). Dropping it leaves the HTML export, which renders in the browser from the template's own data payload"
 		},
@@ -296,7 +302,9 @@
 				"apis": "endpoint",
 				"jiti-modules": true,
 				"export-html": true,
-				"export-markdown": true
+				"export-markdown": true,
+				"cloud": false,
+				"inline-completion": false
 			}
 		},
 		"minimal": {
@@ -331,7 +339,9 @@
 				"embedded-code": false,
 				"jiti-modules": false,
 				"export-html": false,
-				"export-markdown": false
+				"export-markdown": false,
+				"cloud": false,
+				"inline-completion": false
 			}
 		}
 	},

@@ -95,6 +95,22 @@ The replacements follow the same behavior-preserving rule:
 Plain literal strings in mock model objects, non-catalog fixtures, and
 unrelated assertions keep their old GPT-5 IDs.
 
+## Cloudflare AI Gateway Anthropic rotation (PR #1126)
+
+models.dev dropped `anthropic/claude-sonnet-4-5` from the AI Gateway catalog, so the
+`/anthropic` passthrough no longer generates `claude-sonnet-4-5` for
+`cloudflare-ai-gateway`. `packages/ai/test/stream.test.ts` still looked it up through the typed
+`getModel`, and `pnpm run typecheck` failed with one `TS2345`, which is the only error the PR's
+check pipeline reported.
+
+The BYOK E2E (Anthropic through the gateway's `/anthropic` endpoint, adaptive thinking with
+`reasoningEffort: "high"`) moves to `claude-sonnet-4-6`: the same Sonnet line, still
+Anthropic-messages with `forceAdaptiveThinking`, so the thinking assertions keep their meaning.
+The `describe` title names the new ID. The stale IDs still present in
+`packages/ai/test/cross-provider-handoff.test.ts` are not typed lookups (that file casts
+`getModel` to `(p: string, m: string) => Model<Api> | undefined`) and only run when credentials
+are present, so they are left alone rather than pulled into this diff.
+
 ## Decision
 
 Retarget every stale typed `getModel` / `getBuiltinModel` call to a currently generated ID that

@@ -190,6 +190,22 @@ describe("substituteArgs", () => {
 	});
 });
 
+describe("substituteArgs - unclosed expansions stay linear", () => {
+	test("scans a template full of unterminated defaults without backtracking", () => {
+		// CodeQL #40: `[^}]*` rescanned to the end for every `${N:-` opener, so 80k characters
+		// took ~1 s. The index scan finishes in a few ms.
+		const template = "${1:-".repeat(40_000);
+		const started = Date.now();
+		expect(substituteArgs(template, ["a"])).toBe(template);
+		expect(Date.now() - started).toBeLessThan(1000);
+	});
+
+	test("still expands placeholders after a long run of complete ones", () => {
+		const prefix = `x \${1:-a} `.repeat(5_000);
+		expect(substituteArgs(`${prefix}\${2:-two}`, ["a"])).toBe(`${"x a ".repeat(5_000)}two`);
+	});
+});
+
 // ============================================================================
 // substituteArgs - Positional Defaults
 // ============================================================================

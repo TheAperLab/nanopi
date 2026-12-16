@@ -102,15 +102,27 @@ function tokenizeInlineLatex(source: string): LatexToken | undefined {
 	return { type: "latex", raw, text };
 }
 
-const HTML_COMMENT_REGEX = /<!--[\s\S]*?-->/g;
-
 /**
  * Drop HTML comments from a raw `html` token. An unterminated `<!--` keeps its
  * text: a streamed comment loses its tail first, and hiding the half that did
  * arrive would blank a line that has real content after the marker.
+ *
+ * Index-based rather than `/<!--[\s\S]*?-->/g`: for each `<!--` start the lazy
+ * body scans to the end of the token looking for `-->`, so a token full of
+ * unclosed openers is quadratic in its length (32k openers took ~1.5 s).
  */
-function stripHtmlComments(raw: string): string {
-	return raw.replace(HTML_COMMENT_REGEX, "");
+export function stripHtmlComments(raw: string): string {
+	let out = "";
+	let cursor = 0;
+	for (;;) {
+		const open = raw.indexOf("<!--", cursor);
+		if (open < 0) break;
+		const close = raw.indexOf("-->", open + 4);
+		if (close < 0) break;
+		out += raw.slice(cursor, open);
+		cursor = close + 3;
+	}
+	return cursor === 0 ? raw : out + raw.slice(cursor);
 }
 
 const TABLE_DELIMITER_ROW_REGEX = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;

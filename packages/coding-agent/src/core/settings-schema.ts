@@ -154,7 +154,7 @@ const CompletionSettingsSchema = Type.Object({
 	model: Type.Optional(
 		Type.String({
 			description:
-				'Model used for editor inline completion: "auto" for the first OAuth sign-in that can serve a suggestion (GitHub Copilot fill-in-the-middle first, then any OAuth provider through one chat turn), "github-copilot" for Copilot only, or a "provider/modelId" for a fill-in-the-middle endpoint. API-key providers are not used by "auto".',
+				'Model used for editor inline completion: "auto" for the first OAuth sign-in that has a completion endpoint of its own (GitHub Copilot fill-in-the-middle first, then DeepSeek FIM and Kiro/CodeWhisperer; a sign-in without one is skipped rather than asked through a chat turn), "github-copilot" for Copilot only, or a "provider/modelId" for a fill-in-the-middle endpoint. API-key providers are not used by "auto".',
 			default: SETTINGS_DEFAULTS.completion.model,
 		}),
 	),

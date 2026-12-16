@@ -15,6 +15,7 @@ import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { APP_NAME } from "../../config.ts";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
+import { stripTrailingRun } from "../../utils/text.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
 
 export interface MarkdownExportOptions {
@@ -72,7 +73,7 @@ function imagesOf(content: unknown): ContentBlock[] {
 function fenced(content: string, language = ""): string {
 	let fence = "```";
 	while (content.includes(fence)) fence += "`";
-	return `${fence}${language}\n${content.replace(/\n+$/, "")}\n${fence}`;
+	return `${fence}${language}\n${stripTrailingRun(content, "\n")}\n${fence}`;
 }
 
 function heading(level: number, text: string): string {
@@ -151,7 +152,7 @@ function renderMessage(entry: SessionEntry & { type: "message" }): string[] {
 		}
 		case "bashExecution": {
 			const lines = [`$ ${String(message.command ?? "")}`];
-			const output = String(message.output ?? "").replace(/\n+$/, "");
+			const output = stripTrailingRun(String(message.output ?? ""), "\n");
 			if (output) lines.push(output);
 			if (message.cancelled) lines.push("(cancelled)");
 			else if (typeof message.exitCode === "number" && message.exitCode !== 0)

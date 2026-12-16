@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- HTML comment stripping in the Markdown renderer scans the token once, so a token full of unterminated `<!--` openers no longer takes seconds ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
 - Enter now submits the input-box ghost suggestion instead of sending an empty message (issue [#950](https://cnb.cool/shinytale/agent/nanopi/-/issues/950))
 - `Input.setValue()` now puts the cursor after the new value instead of clamping the old position, so typing into a prefilled `Input` continues it (upstream `35b9817da`)
 - `Input.setValue()` is now one undo step and ends the current typing, kill, or yank, as `Editor.setText()` does: undo after a programmatic clear no longer skips the cleared value, the next kill is a new kill-ring entry, and yank-pop no longer deletes characters of the new value (upstream `1baa42441`)

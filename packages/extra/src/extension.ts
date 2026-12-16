@@ -22,6 +22,7 @@ import type {
 	ExtraToolCallResult,
 } from "./extension-api.ts";
 import { analyzeShellCommand, gitGuardNotice, listWorktrees } from "./git-guard.ts";
+import { formatIdeContext, IDE_CONTEXT_SECTION } from "./ide-context.ts";
 import { isMcpToolName, MCP_MAIN_AGENT_BLOCK_REASON, MCP_SUBAGENT_ONLY_GUIDELINE } from "./mcp-policy.ts";
 import { modeEngine } from "./mode-engine.ts";
 import type {
@@ -1333,6 +1334,16 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		if (engine.mode === "plan") sections.push(PLAN_GUIDELINE);
 		else if (engine.mode === "minimal") guidelines.push(MINIMAL_GUIDELINE);
 		event.systemPromptOptions.guidelineSections = sections;
+		// What the user has open in an embedded editor shell (the VS Code panel).
+		// The snapshot is the editor's, not the session's, so it rides the prompt
+		// the way the mode paragraph does and leaves when the editor clears it.
+		const ide = extraBridge.ideContext();
+		if (ide) {
+			event.systemPromptOptions.sections = {
+				...(event.systemPromptOptions.sections ?? {}),
+				[IDE_CONTEXT_SECTION]: formatIdeContext(ide),
+			};
+		}
 		const all = nanopi.getAllTools().map((tool) => tool.name);
 		// Both halves have to exist for the guideline to be true: servers registered
 		// (`mcp__*`) and the shell (`mcp`) that reaches them. The shell needs the

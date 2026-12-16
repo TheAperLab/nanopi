@@ -137,7 +137,13 @@ describe("Kiro OAuth device flow", () => {
 			await vi.advanceTimersByTimeAsync(1000);
 			const credential = await loginPromise;
 			expect(credential.region).toBe("eu-central-1");
-			expect(urls.every((url) => url.startsWith("https://prod.eu-central-1.auth.desktop.kiro.dev"))).toBe(true);
+			// Compare the parsed hostname, not a URL string prefix: a prefix check also accepts
+			// `prod.eu-central-1.auth.desktop.kiro.dev.evil.tld`, so a host boundary regression
+			// would slip through (CodeQL #32).
+			expect(urls.length).toBeGreaterThan(0);
+			for (const url of urls) {
+				expect(new URL(url).hostname).toBe("prod.eu-central-1.auth.desktop.kiro.dev");
+			}
 		} finally {
 			if (previous === undefined) delete process.env.KIRO_REGION;
 			else process.env.KIRO_REGION = previous;
@@ -253,6 +259,24 @@ describe("Kiro OAuth device flow", () => {
 		expect(kiroOAuth.loginLabel).toBe("Sign in with Kiro");
 		await expect(kiroOAuth.toAuth({ type: "oauth", access: "token", refresh: "r", expires: 0 })).resolves.toEqual({
 			apiKey: "token",
+		});
+	});
+
+	// The region is on the credential, not in the model catalog (which only lists
+	// us-east-1), so toAuth has to carry the region's endpoint for the request
+	// path to reach the host the token was issued on.
+	it("puts the credential region's api endpoint into the auth base URL", async () => {
+		await expect(
+			kiroOAuth.toAuth({ type: "oauth", access: "token", refresh: "r", expires: 0, region: "eu-central-1" }),
+		).resolves.toEqual({
+			apiKey: "token",
+			baseUrl: "https://q.eu-central-1.amazonaws.com/generateAssistantResponse",
+		});
+		await expect(
+			kiroOAuth.toAuth({ type: "oauth", access: "token", refresh: "r", expires: 0, region: "ap-southeast-2" }),
+		).resolves.toEqual({
+			apiKey: "token",
+			baseUrl: "https://q.ap-southeast-2.amazonaws.com/generateAssistantResponse",
 		});
 	});
 });
