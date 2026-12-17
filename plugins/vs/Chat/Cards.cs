@@ -570,11 +570,15 @@ public partial class ChatView
 
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(AsyncButton(L("Skip", "跳过"), () => AnswerAsync(true)));
-        submit.Click += async (_, _) =>
+        submit.Click += (_, _) =>
         {
             submit.IsEnabled = false;
-            try { await AnswerAsync(false); }
-            finally { RefreshReady(); }
+            _ = SubmitAsync();
+            async Task SubmitAsync()
+            {
+                try { await AnswerAsync(false); }
+                finally { RefreshReady(); }
+            }
         };
         RefreshReady();
         buttons.Children.Add(submit);

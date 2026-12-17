@@ -602,17 +602,17 @@ public partial class ChatView : UserControl
         catch (Exception error) { SetAlert(chat, error.Message, true); }
     }
 
-    private async void SendClick(object sender, RoutedEventArgs args)
+    private void SendClick(object sender, RoutedEventArgs args)
     {
-        if (selected?.Running == true) await StopAsync();
-        else await SendAsync();
+        if (selected?.Running == true) _ = StopAsync();
+        else _ = SendAsync();
     }
 
-    private async void PromptKeyDown(object sender, KeyEventArgs args)
+    private void PromptKeyDown(object sender, KeyEventArgs args)
     {
         if (args.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
         args.Handled = true;
-        await SendAsync();
+        _ = SendAsync();
     }
 
     private Task SendAsync() => WithClientAsync(async (api, cancel) =>
@@ -703,15 +703,19 @@ public partial class ChatView : UserControl
             await api.PostAsync("/chat/stop", new { session_id = chat.Id, request_id = chat.Turn }, cancel);
     });
 
-    private async void StopAllClick(object sender, RoutedEventArgs args)
+    private void StopAllClick(object sender, RoutedEventArgs args)
     {
         StopAllButton.IsEnabled = false;
         StopAllLabel.Text = L("Stopping…", "正在停止…");
-        try { await WithClientAsync(async (api, cancel) => { await api.PostAsync("/chat/stop-all", null, cancel); }); }
-        finally
+        _ = StopAllAsync();
+        async Task StopAllAsync()
         {
-            StopAllButton.IsEnabled = true;
-            StopAllLabel.Text = L("Stop all", "停止全部");
+            try { await WithClientAsync(async (api, cancel) => { await api.PostAsync("/chat/stop-all", null, cancel); }); }
+            finally
+            {
+                StopAllButton.IsEnabled = true;
+                StopAllLabel.Text = L("Stop all", "停止全部");
+            }
         }
     }
 
@@ -729,7 +733,7 @@ public partial class ChatView : UserControl
         Prompt.Focus();
     }
 
-    private async void HistoryChanged(object sender, SelectionChangedEventArgs args)
+    private void HistoryChanged(object sender, SelectionChangedEventArgs args)
     {
         if (pickingFiles && !updatingHistory)
         {
@@ -740,7 +744,7 @@ public partial class ChatView : UserControl
             return;
         }
         if (updatingHistory || pickingFiles || History.SelectedItem is not ListBoxItem { Tag: JObject row }) return;
-        await WithClientAsync(async (api, cancel) =>
+        _ = WithClientAsync(async (api, cancel) =>
         {
             var id = row.Value<string>("id")!;
             if (!conversations.TryGetValue(id, out var chat))

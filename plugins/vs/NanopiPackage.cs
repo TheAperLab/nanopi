@@ -149,9 +149,9 @@ public sealed class ChatWindow : ToolWindowPane, IVsWindowFrameNotify
 
     protected override void Dispose(bool disposing)
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         if (disposing && view != null)
         {
-            ThreadHelper.ThrowIfNotOnUIThread();
             frameEvents?.Unadvise(frameCookie);
             view.Close();
         }

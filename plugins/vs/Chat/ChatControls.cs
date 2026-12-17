@@ -326,21 +326,25 @@ public partial class ChatView
         DeleteConfirm.Visibility = Visibility.Collapsed;
     }
 
-    private async void ConfirmDeleteClick(object sender, RoutedEventArgs args)
+    private void ConfirmDeleteClick(object sender, RoutedEventArgs args)
     {
-        var row = deletingRow;
-        if (row == null) return;
-        deletingRow = null;
-        DeleteConfirm.Visibility = Visibility.Collapsed;
-        await WithClientAsync(async (api, cancel) =>
+        _ = ConfirmDeleteAsync();
+        async Task ConfirmDeleteAsync()
         {
-            var id = row.Value<string>("id")!;
-            var target = row.Value<string>("project_hash") ?? project;
-            await api.RequestAsync(HttpMethod.Delete, $"/projects/{E(target)}/sessions/{E(id)}", null, cancel);
-            conversations.Remove(id);
-            if (selected?.Id == id) NewChatClick(this, new RoutedEventArgs());
-            await RefreshSessionsAsync(api, cancel);
-        });
+            var row = deletingRow;
+            if (row == null) return;
+            deletingRow = null;
+            DeleteConfirm.Visibility = Visibility.Collapsed;
+            await WithClientAsync(async (api, cancel) =>
+            {
+                var id = row.Value<string>("id")!;
+                var target = row.Value<string>("project_hash") ?? project;
+                await api.RequestAsync(HttpMethod.Delete, $"/projects/{E(target)}/sessions/{E(id)}", null, cancel);
+                conversations.Remove(id);
+                if (selected?.Id == id) NewChatClick(this, new RoutedEventArgs());
+                await RefreshSessionsAsync(api, cancel);
+            });
+        }
     }
 
     private void ResetDraft()

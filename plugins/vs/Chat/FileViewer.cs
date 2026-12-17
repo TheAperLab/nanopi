@@ -153,7 +153,7 @@ public partial class ChatView
         FileToolbar.Visibility = narrow && !changed ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private async void SaveFileClick(object sender, RoutedEventArgs args) => await WithClientAsync(async (api, cancel) =>
+    private void SaveFileClick(object sender, RoutedEventArgs args) => _ = WithClientAsync(async (api, cancel) =>
     {
         if (savingFile || selectedFile == null || openedFile == null || savedFileText == null || FileText.Text == savedFileText) return;
         var path = selectedFile;

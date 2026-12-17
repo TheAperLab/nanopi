@@ -132,11 +132,15 @@ public partial class ChatView
     private static Button AsyncButton(string text, Func<Task> action, bool outlined = false)
     {
         Button? button = null;
-        button = ButtonFor(text, async () =>
+        button = ButtonFor(text, () =>
         {
-            button!.IsEnabled = false;
-            try { await action(); }
-            finally { button.IsEnabled = true; }
+            _ = RunAsync();
+            async Task RunAsync()
+            {
+                button!.IsEnabled = false;
+                try { await action(); }
+                finally { button.IsEnabled = true; }
+            }
         }, outlined);
         return button;
     }

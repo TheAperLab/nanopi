@@ -77,7 +77,9 @@ public partial class ChatView
             TerminalPlaceholder.Visibility = TerminalCommand.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void TerminalCommandKeyDown(object sender, KeyEventArgs args)
+    private void TerminalCommandKeyDown(object sender, KeyEventArgs args) => _ = TerminalCommandKeyDownAsync(args);
+
+    private async Task TerminalCommandKeyDownAsync(KeyEventArgs args)
     {
         switch (args.Key)
         {
