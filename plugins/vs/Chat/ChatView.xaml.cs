@@ -173,18 +173,19 @@ public partial class ChatView : UserControl
             var projectRequest = api.GetAsync("/project", cancel);
             var catalogRequest = api.GetAsync("/models", cancel);
             var modeRequest = GetModeAsync(api, cancel);
-            await Task.WhenAll(projectRequest, catalogRequest, modeRequest);
-            project = projectRequest.Result.Value<string>("project_hash") ?? "";
-            directory = projectRequest.Result.Value<string>("working_dir") ?? run.Root;
-            ProjectName.Text = projectRequest.Result.Value<string>("name") ?? Path.GetFileName(run.Root.TrimEnd('\\'));
-            models = (JArray)catalogRequest.Result;
+            await Task.WhenAll(new Task[] { projectRequest, catalogRequest, modeRequest });
+            var projectSnapshot = await projectRequest;
+            project = projectSnapshot.Value<string>("project_hash") ?? "";
+            directory = projectSnapshot.Value<string>("working_dir") ?? run.Root;
+            ProjectName.Text = projectSnapshot.Value<string>("name") ?? Path.GetFileName(run.Root.TrimEnd('\\'));
+            models = (JArray)await catalogRequest;
             // The last picked model wins while its provider still has a credential.
             var savedModel = ReadUiPreference("Provider");
             model = savedModel != null && AvailableModels().Any(row => row.Value<string>("provider") == savedModel)
                 ? savedModel
                 : AvailableModels().FirstOrDefault(row => row.Value<bool>("is_default"))?.Value<string>("provider")
                 ?? AvailableModels().FirstOrDefault()?.Value<string>("provider");
-            if (modeRequest.Result is JToken modeSnapshot) ApplyMode(modeSnapshot);
+            if (await modeRequest is JToken modeSnapshot) ApplyMode(modeSnapshot);
             await RefreshSessionsAsync(api, cancel);
             cancel.ThrowIfCancellationRequested();
             client = api;
