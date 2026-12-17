@@ -1,6 +1,17 @@
 name: Build Visual Studio VSIX
 
 on:
+  push:
+    paths:
+      - 'plugins/vs/**'
+      - 'packages/webui/public/logo.png'
+      - 'packages/webui/package.json'
+      - 'packages/webui/src/lib/markdown-syntax.ts'
+      - 'packages/webui/src/lib/greeting.ts'
+      - 'packages/webui/src/lib/i18n.ts'
+      - 'packages/webui/src/app/globals.css'
+      - 'packages/webui/scripts/export-wpf-assets.mjs'
+      - '.github/workflows/build-visual-studio.yml'
   pull_request:
     branches: [main]
     paths:
@@ -24,8 +35,11 @@ concurrency:
 
 jobs:
   vsix:
+    strategy:
+      matrix:
+        os: [windows-11-vs2026-arm, windows-latest]
     name: Build Windows VSIX
-    runs-on: windows-2022
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - name: Checkout
