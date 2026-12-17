@@ -19,6 +19,7 @@ public partial class ChatView
     private string settingsSection = "appearance";
     private bool settingsDetail;
     private string themeChoice = "dark";
+    private DirectoryChange? pendingDirectoryChange;
 
     private IEnumerable<(string Id, string Name)> SettingsSections()
     {
@@ -337,30 +338,12 @@ public partial class ChatView
             RenderSend();
             try
             {
-                JToken result;
-                string? switchError = null;
-                try { result = await api.PostAsync("/cd", new { path }, connection); }
-                catch (NanopiApiException exception) when ((int)exception.Status < 500)
-                {
-                    if (!cancel.IsCancellationRequested) error.Text = exception.Message;
-                    return;
-                }
-                catch (Exception exception) when (!connection.IsCancellationRequested)
-                {
-                    switchError = exception.Message;
-                    try { result = await api.GetAsync("/project", connection); }
-                    catch (Exception failure) when (!connection.IsCancellationRequested)
-                    {
-                        client = null;
-                        connectionError = failure.Message;
-                        RenderConversation();
-                        return;
-                    }
-                }
+                var change = new DirectoryChange(api, path);
+                pendingDirectoryChange = change;
+                var switchError = await ConfirmDirectoryChangeAsync(change, connection);
+                var result = await api.GetAsync("/project", connection);
                 connection.ThrowIfCancellationRequested();
-                if (result.Value<bool?>("success") == false)
-                    throw new InvalidOperationException(result.Value<string>("message") ?? L("Could not change directory.", "无法切换目录。"));
-                var nextDirectory = result.Value<string>("current_dir") ?? result.Value<string>("working_dir");
+                var nextDirectory = result.Value<string>("working_dir");
                 var nextProject = result.Value<string>("project_hash");
                 if (nextDirectory == null || nextProject == null)
                     throw new InvalidOperationException(L("NanoPi did not report the current directory.", "NanoPi 没有返回当前目录。"));
@@ -377,7 +360,7 @@ public partial class ChatView
                     NewChatClick(this, new RoutedEventArgs());
                     await RefreshSessionsAsync(api, connection);
                 }
-                else if (switchError != null)
+                if (switchError != null)
                 {
                     if (!cancel.IsCancellationRequested) error.Text = switchError;
                     else SetAlert(selected, switchError, true);
@@ -388,8 +371,9 @@ public partial class ChatView
             catch (Exception) when (connection.IsCancellationRequested) { }
             catch (Exception exception)
             {
-                if (!cancel.IsCancellationRequested) error.Text = exception.Message;
-                else SetAlert(selected, exception.Message, true);
+                client = null;
+                connectionError = exception.Message;
+                RenderConversation();
             }
             finally
             {
@@ -405,6 +389,40 @@ public partial class ChatView
         var recent = current["recent_dirs"]?.Values<string>().OfType<string>() ?? Enumerable.Empty<string>();
         foreach (var path in recent)
             SettingsPage.Children.Add(ButtonFor(path, () => field.Text = path));
+    }
+
+    private async Task<string?> ConfirmDirectoryChangeAsync(DirectoryChange change, CancellationToken cancel)
+    {
+        async Task<string?> SendAsync()
+        {
+            try
+            {
+                var result = await change.Client.PostAsync("/cd", new { path = change.Path, request_id = change.Id }, cancel);
+                return result.Value<bool>("success")
+                    ? null : result.Value<string>("message") ?? L("Could not change directory.", "无法切换目录。");
+            }
+            catch (NanopiApiException error) when ((int)error.Status < 500) { return error.Message; }
+        }
+
+        string? failure;
+        try { failure = await SendAsync(); }
+        catch (Exception) when (!cancel.IsCancellationRequested)
+        {
+            // A lost response leaves the mutation in flight. The daemon joins
+            // a retry with the same ID to that operation before replying.
+            failure = await SendAsync();
+        }
+        cancel.ThrowIfCancellationRequested();
+        if (pendingDirectoryChange == change) pendingDirectoryChange = null;
+        return failure;
+    }
+
+    private sealed class DirectoryChange
+    {
+        public DirectoryChange(NanopiClient client, string path) { Client = client; Path = path; }
+        public NanopiClient Client { get; }
+        public string Path { get; }
+        public string Id { get; } = Guid.NewGuid().ToString("N");
     }
 
     private static void AddSettingField(Panel panel, string label, Control field, string? hint = null)

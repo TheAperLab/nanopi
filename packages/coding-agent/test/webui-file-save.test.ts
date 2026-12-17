@@ -1,0 +1,63 @@
+import * as fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fileVersion, saveVersionedFile } from "../src/core/tools/file-hash.ts";
+
+vi.mock("node:fs/promises", { spy: true });
+
+const dirs: string[] = [];
+const original = Buffer.from("original\n");
+const edited = Buffer.from("edited\n");
+
+async function fixture() {
+	const directory = await fs.mkdtemp(join(tmpdir(), "nanopi-webui-save-"));
+	dirs.push(directory);
+	const filename = join(directory, "example.txt");
+	await fs.writeFile(filename, original, { mode: 0o640 });
+	return { directory, filename, version: fileVersion(original)! };
+}
+
+afterEach(async () => {
+	vi.restoreAllMocks();
+	await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
+
+describe("versioned Web UI saves", () => {
+	// PR #82: partially written staging data must never replace the original.
+	it("keeps the original and removes the temporary file after a short write", async () => {
+		const { directory, filename, version } = await fixture();
+		vi.mocked(fs.writeFile).mockImplementationOnce(async (path) => {
+			const output = await fs.open(path as string, "wx");
+			try {
+				await output.write("partial");
+			} finally {
+				await output.close();
+			}
+			throw new Error("disk full");
+		});
+		await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow("disk full");
+		expect(await fs.readFile(filename)).toEqual(original);
+		expect(await fs.readdir(directory)).toEqual(["example.txt"]);
+	});
+
+	it.skipIf(process.platform === "win32")("replaces the symlink target and retains its permissions", async () => {
+		const { directory, filename, version } = await fixture();
+		const alias = join(directory, "alias.txt");
+		await fs.chmod(filename, 0o640);
+		await fs.symlink("example.txt", alias);
+		await saveVersionedFile(alias, edited, version, 1024);
+		expect(await fs.readlink(alias)).toBe("example.txt");
+		expect(await fs.readFile(filename)).toEqual(edited);
+		expect((await fs.stat(filename)).mode & 0o777).toBe(0o640);
+	});
+
+	it("preserves both names of a hard-linked file", async () => {
+		const { directory, filename, version } = await fixture();
+		const alias = join(directory, "alias.txt");
+		await fs.link(filename, alias);
+		await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(/multiple hard links/);
+		expect(await fs.readFile(filename)).toEqual(original);
+		expect(await fs.readFile(alias)).toEqual(original);
+	});
+});

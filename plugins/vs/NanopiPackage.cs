@@ -72,7 +72,7 @@ public sealed class NanopiPackage : AsyncPackage
             {
                 await JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (options != null) options.Applied -= ApplyOptions;
-                workspace.Dispose();
+                await workspace.CloseAsync();
             });
         }
         base.Dispose(disposing);

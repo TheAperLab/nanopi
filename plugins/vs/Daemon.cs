@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace Nanopi.VisualStudio;
 
-internal sealed class Daemon : IDisposable
+internal sealed class Daemon
 {
     private static readonly Regex LaunchLine = new(@"^Open: (http://127\.0\.0\.1:\d{1,5}/\?token=[a-f0-9]+)$");
     private readonly Process process;
@@ -146,9 +146,9 @@ internal sealed class Daemon : IDisposable
         finally { process.Dispose(); }
     }
 
-    public void Dispose()
+    public Task StopAsync()
     {
         Client.Dispose();
-        _ = Task.Run(() => StopProcess(process));
+        return Task.Run(() => StopProcess(process));
     }
 }

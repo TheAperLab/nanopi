@@ -114,6 +114,34 @@ describe("fetchModelListing", () => {
 		);
 	});
 
+	// PR #82: reuse an account credential only on its saved origin.
+	it("scopes saved model discovery credentials to the configured origin", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => listing(["a"]));
+		globalThis.fetch = fetchMock;
+		const savedAuth = { baseUrl: "https://saved.example/v1", apiKey: "saved", headers: { "x-account": "saved" } };
+		await discoverModels({ base_url: "https://saved.example/custom", type: "openai", savedAuth });
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"https://saved.example/custom/models",
+			expect.objectContaining({
+				headers: expect.objectContaining({ Authorization: "Bearer saved", "x-account": "saved" }),
+			}),
+		);
+		await discoverModels({ type: "openai", site: { vendor: "example", global: "https://other.example" }, savedAuth });
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"https://other.example/models",
+			expect.objectContaining({
+				headers: { accept: "application/json" },
+			}),
+		);
+		await discoverModels({ base_url: "https://other.example", api_key: "explicit", type: "openai", savedAuth });
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"https://other.example/models",
+			expect.objectContaining({
+				headers: { accept: "application/json", Authorization: "Bearer explicit" },
+			}),
+		);
+	});
+
 	it("reports the first rejection when every candidate path fails", async () => {
 		globalThis.fetch = vi.fn(async () => new Response("nope", { status: 401 })) as unknown as typeof fetch;
 		await expect(fetchModelListing({ baseUrl: "https://gw.example" })).rejects.toThrow(/answered 401/);

@@ -170,7 +170,7 @@ describe("webui run mode", () => {
 	it("starts in standard and switches through /approval_mode", async () => {
 		expect(await mode()).toBe("standard");
 		const switched = await api("/approval_mode", { method: "POST", body: JSON.stringify({ mode: "plan" }) });
-		expect(switched.body).toEqual({ ok: true, mode: "plan" });
+		expect(switched.body).toEqual({ ok: true, mode: "plan", revision: expect.any(Number) });
 		expect(await mode()).toBe("plan");
 		const rejected = await api("/approval_mode", { method: "POST", body: JSON.stringify({ mode: "bogus" }) });
 		expect(rejected.status).toBe(400);
@@ -213,7 +213,7 @@ describe("webui run mode", () => {
 		const reader = response.body?.getReader();
 		if (!reader) throw new Error("the mode stream has no body");
 		const decoder = new TextDecoder();
-		const events: { mode: string; reason?: string }[] = [];
+		const events: { mode: string; reason?: string; revision: number }[] = [];
 		const read = async (): Promise<void> => {
 			const { done, value } = await reader.read();
 			if (done) return;
@@ -223,11 +223,13 @@ describe("webui run mode", () => {
 			}
 		};
 		await withTimeout(read(), 5000, "the first mode event");
-		expect(events[0]).toEqual({ mode: "standard" });
+		expect(events[0]).toEqual({ mode: "standard", revision: expect.any(Number) });
 
-		await api("/approval_mode", { method: "POST", body: JSON.stringify({ mode: "plan" }) });
+		const changed = await api("/approval_mode", { method: "POST", body: JSON.stringify({ mode: "plan" }) });
 		await withTimeout(read(), 5000, "the mode change event");
-		expect(events.at(-1)).toEqual({ mode: "plan", reason: "webui" });
+		expect(events.at(-1)).toEqual({ mode: "plan", reason: "webui", revision: changed.body.revision });
+		expect(changed.body.revision).toBeGreaterThan(events[0].revision);
+		expect((await api("/approval_mode")).body.revision).toBe(changed.body.revision);
 		controller.abort();
 	});
 
@@ -315,6 +317,18 @@ describe("webui filesystem endpoints", () => {
 		});
 		expect(written.status).toBe(200);
 		expect(await readFile(join(cwd, "written.txt"), "utf8")).toBe("ok");
+	});
+
+	// PR #82: lossily decoded text cannot be saved as a versioned document.
+	it("treats unsupported text encodings as read-only", async () => {
+		const path = join(cwd, "legacy.txt");
+		const contents = Buffer.from([0xe9, 0x0a]);
+		await writeFile(path, contents);
+		const { status, body } = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+		expect(status).toBe(200);
+		expect(body).toMatchObject({ binary: true, unsupported_encoding: true, content: "" });
+		expect(body).not.toHaveProperty("version");
+		expect(await readFile(path)).toEqual(contents);
 	});
 
 	// PR #82: two editors may save the same workspace file.

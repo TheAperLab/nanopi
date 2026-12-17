@@ -67,7 +67,9 @@ public partial class ChatView
         var tooLarge = openedFile.Value<bool>("truncated");
         if (tooLarge || openedFile.Value<bool>("binary"))
         {
-            var message = tooLarge ? L("File too large to preview", "文件过大，无法预览") : L("Cannot preview a binary file", "二进制文件，无法预览");
+            var message = tooLarge ? L("File too large to preview", "文件过大，无法预览")
+                : openedFile.Value<bool>("unsupported_encoding") ? L("Only UTF-8 files can be edited here.", "此处仅支持编辑 UTF-8 文件。")
+                : L("Cannot preview a binary file", "二进制文件，无法预览");
             var details = new StackPanel();
             details.Children.Add(Text($"{message} ({size} B)", "Secondary"));
             if (fileDrafts.TryGetValue(selectedFile, out var draft))
@@ -145,6 +147,7 @@ public partial class ChatView
             FileDetails.Text = L("Update NanoPi to save this file safely.", "请更新 NanoPi 后再保存此文件。");
             return;
         }
+        fileDrafts[path] = (draft, version);
         savingFile = true;
         FileText.IsReadOnly = true;
         UpdateFileToolbar();

@@ -31,6 +31,8 @@ internal sealed class Workspace
     private IVsSolution? solution;
     private IWpfTextView? active;
     private WorkspaceRun? run;
+    private Task stopping = Task.CompletedTask;
+    private bool closing;
     private string? program;
     private bool chatOpen;
     private bool completionUsed;
@@ -218,6 +220,7 @@ internal sealed class Workspace
     public WorkspaceRun GetRun()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
+        if (closing) throw new ObjectDisposedException(nameof(Workspace));
         var root = Root ?? throw new InvalidOperationException("Open a solution or folder to start NanoPi.");
         if (run == null || !StringComparer.OrdinalIgnoreCase.Equals(root, run.Root))
         {
@@ -234,7 +237,11 @@ internal sealed class Workspace
     {
         var previous = run;
         run = null;
-        previous?.Dispose();
+        if (previous != null)
+        {
+            var cleanup = previous.CloseAsync();
+            stopping = stopping.Status == TaskStatus.RanToCompletion ? cleanup : Task.WhenAll(stopping, cleanup);
+        }
     }
 
     public void ClaimCompletion()
@@ -311,9 +318,10 @@ internal sealed class Workspace
         Changed?.Invoke();
     }
 
-    public void Dispose()
+    public async Task CloseAsync()
     {
-        ThreadHelper.ThrowIfNotOnUIThread();
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        closing = true;
         initialized = false;
         if (Folders != null) Folders.OnActiveWorkspaceChanged -= FolderChangedAsync;
         if (solutionEvents != null)
@@ -326,14 +334,16 @@ internal sealed class Workspace
         ReleaseRun();
         foreach (var terminal in terminals) terminal.Dispose();
         terminals.Clear();
+        await stopping.ConfigureAwait(false);
     }
 }
 
-internal sealed class WorkspaceRun : IDisposable
+internal sealed class WorkspaceRun
 {
     private CancellationTokenSource daemonLifetime = new();
     private string executable;
     private JoinableTask<Daemon>? pending;
+    private Task stopping = Task.CompletedTask;
     public string Root { get; }
     public IdeChannel Channel { get; } = new();
     public CancellationToken Token => daemonLifetime.Token;
@@ -351,15 +361,15 @@ internal sealed class WorkspaceRun : IDisposable
         {
             var existing = await pending.JoinAsync();
             if (existing.Running) return existing;
-            existing.Dispose();
-            pending = null;
+            RetireDaemon();
         }
         if (pending == null || pending.Task.IsFaulted || pending.Task.IsCanceled)
         {
             var cancel = Token;
             var program = executable;
+            var endpoint = Channel.CreateDaemonEndpoint();
             pending = ThreadHelper.JoinableTaskFactory.RunAsync<Daemon>(() => Task.Run(() =>
-                Daemon.StartAsync(program, Root, Channel.Endpoint, cancel)));
+                Daemon.StartAsync(program, Root, endpoint, cancel)));
         }
         return await pending.JoinAsync();
     }
@@ -374,20 +384,33 @@ internal sealed class WorkspaceRun : IDisposable
     private void StopDaemon()
     {
         daemonLifetime.Cancel();
-        if (pending != null) _ = DisposeDaemonAsync(pending);
-        pending = null;
+        RetireDaemon();
         daemonLifetime.Dispose();
     }
 
-    public void Dispose()
+    private void RetireDaemon()
+    {
+        Channel.RevokeDaemonEndpoint();
+        if (pending == null) return;
+        var cleanup = StopDaemonAsync(pending);
+        pending = null;
+        stopping = stopping.Status == TaskStatus.RanToCompletion ? cleanup : Task.WhenAll(stopping, cleanup);
+    }
+
+    public Task CloseAsync()
     {
         StopDaemon();
         Channel.Dispose();
+        return stopping;
     }
 
-    private static async Task DisposeDaemonAsync(JoinableTask<Daemon> started)
+    private static async Task StopDaemonAsync(JoinableTask<Daemon> started)
     {
-        try { (await started.JoinAsync().ConfigureAwait(false)).Dispose(); }
+        try
+        {
+            var daemon = await started.JoinAsync().ConfigureAwait(false);
+            await daemon.StopAsync().ConfigureAwait(false);
+        }
         catch (Exception ex) when (ex is OperationCanceledException || started.Task.IsFaulted) { }
     }
 }

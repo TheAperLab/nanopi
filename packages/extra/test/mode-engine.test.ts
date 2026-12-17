@@ -7,13 +7,13 @@ import type { PermissionCallInfo } from "../src/permission-types.ts";
 describe("ModeEngine", () => {
 	test("defaults to standard without yolo", () => {
 		const engine = new ModeEngine();
-		expect(engine.snapshot()).toEqual({ mode: "standard", yolo: false, reason: undefined });
+		expect(engine.snapshot()).toEqual({ mode: "standard", yolo: false, reason: undefined, revision: 0 });
 	});
 
 	test("setMode notifies subscribers and drops the minimal snapshot on use", () => {
 		const engine = new ModeEngine();
-		const seen: string[] = [];
-		engine.subscribe((snapshot) => seen.push(snapshot.mode));
+		const seen: [string, number][] = [];
+		engine.subscribe((snapshot) => seen.push([snapshot.mode, snapshot.revision]));
 		engine.setMode("minimal");
 		// Captured by the listener while entering: it survives the switch it was
 		// taken on, which is the whole point of the field.
@@ -23,7 +23,10 @@ describe("ModeEngine", () => {
 		// is no longer restricted to (the restore itself reads it before this call).
 		engine.setMode("plan", "/plan");
 		expect(engine.preMinimalTools).toBeUndefined();
-		expect(seen).toEqual(["minimal", "plan"]);
+		expect(seen).toEqual([
+			["minimal", 1],
+			["plan", 2],
+		]);
 		expect(engine.reason).toBe("/plan");
 	});
 

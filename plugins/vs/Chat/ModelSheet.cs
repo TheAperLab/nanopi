@@ -25,8 +25,10 @@ public partial class ChatView
     }
 
     private string? DisplayedThinkingLevel(JObject? item) =>
-        selected is Conversation chat && chat.Model == item?.Value<string>("provider") && chat.ThinkingLevel != null
-            ? chat.ThinkingLevel : item?.Value<string>("reasoning_effort");
+        item?.Value<string>("reasoning_effort_override")
+        ?? (selected is Conversation chat && chat.Model == item?.Value<string>("provider")
+            ? chat.ThinkingLevel : null)
+        ?? item?.Value<string>("reasoning_effort");
 
     private static string EffortLabel(string? level) => level switch
     {
@@ -195,6 +197,7 @@ public partial class ChatView
                         var result = await api.PostAsync("/models/reasoning-effort", new { provider = currentId, reasoning_effort = value }, cancel);
                         cancel.ThrowIfCancellationRequested();
                         var applied = result.Value<string>("reasoning_effort") ?? value;
+                        current["reasoning_effort_override"] = applied;
                         current["reasoning_effort"] = applied;
                         if (chat != null && chat.Model == currentId) chat.ThinkingLevel = applied;
                         RenderComposer();
@@ -224,7 +227,7 @@ public partial class ChatView
                     {
                         var result = await api.PostAsync("/approval_mode", new { mode = value }, cancel);
                         cancel.ThrowIfCancellationRequested();
-                        mode = result.Value<string>("mode");
+                        ApplyMode(result);
                     }
                     finally
                     {

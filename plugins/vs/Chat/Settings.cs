@@ -13,6 +13,7 @@ public partial class ChatView
     {
         var result = await api.PostAsync("/extra/oauth/login", new { provider = id }, cancel);
         var flow = result.Value<string>("flow_id") ?? throw new InvalidOperationException("Missing OAuth flow ID.");
+        var ownsFlow = !result.Value<bool>("reused");
         var window = CreateWindow(name, 480, 290);
         var body = new StackPanel { Margin = new Thickness(18) };
         var instructions = Text("", "Ink");
@@ -88,7 +89,7 @@ public partial class ChatView
         finally
         {
             if (window.IsVisible) window.Close();
-            if (!finished)
+            if (!finished && ownsFlow)
             {
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 try { await api.PostAsync("/extra/oauth/cancel", new { flow }, cleanup.Token); }

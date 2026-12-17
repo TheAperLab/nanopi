@@ -1,8 +1,17 @@
-/** Streaming content fingerprint for the read tool's unchanged-file guard. */
+/** Streaming content fingerprint and safe replacement for the read tool's unchanged-file guard. */
 
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, createReadStream, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { access, chmod, chown, link, lstat, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import type { FileApproval } from "@nanopi/pi-extra";
+import { withoutSessionEnv } from "../../utils/child-process.ts";
+import { getPowerShellConfig } from "../../utils/shell.ts";
+import { decodeFileForEdit } from "./edit-diff.ts";
+
+const execFileAsync = promisify(execFile);
 
 export const MAX_PREVIEW_FILE_BYTES = 256 * 1024;
 
@@ -49,4 +58,112 @@ export function verifyFileApproval(path: string, approval: FileApproval): void {
 		// An unreadable or oversized target cannot be verified either.
 	}
 	throw new Error("The approved change was not applied: the file changed on disk since the diff was shown.");
+}
+
+export class VersionedSaveConflict extends Error {}
+
+const CHANGED = "The file changed on disk since it was opened.";
+
+async function fileSnapshot(path: string, expected: string, maxBytes: number) {
+	try {
+		const target = await realpath(path);
+		const info = await stat(target);
+		const bytes = readFileForApproval(target, maxBytes);
+		if (bytes && !bytes.includes(0) && fileVersion(bytes) === expected) {
+			decodeFileForEdit(bytes, path);
+			return { target, info };
+		}
+	} catch {
+		// A missing, unreadable or non-UTF-8 target cannot satisfy the save.
+	}
+	throw new VersionedSaveConflict(CHANGED);
+}
+
+/** Replace a complete file while the caller holds the file mutation queue. */
+export async function saveVersionedFile(
+	path: string,
+	bytes: Buffer,
+	expected: string,
+	maxBytes: number,
+): Promise<void> {
+	const { target, info } = await fileSnapshot(path, expected, maxBytes);
+	// Replacing an inode would update only one name of a hard-linked file.
+	if (info.nlink !== 1)
+		throw new VersionedSaveConflict("Safe save is unavailable for files with multiple hard links.");
+	await access(target, constants.W_OK);
+	const directory = await mkdtemp(join(dirname(target), ".nanopi-save-"));
+	const replacement = join(directory, "content");
+	const backup = join(directory, "original");
+	let keepBackup = false;
+	try {
+		await writeFile(replacement, bytes, { flag: "wx", mode: 0o600 });
+		if (process.platform !== "win32") {
+			const staged = await stat(replacement);
+			if (staged.uid !== info.uid || staged.gid !== info.gid) await chown(replacement, info.uid, info.gid);
+			await chmod(replacement, info.mode & 0o7777);
+		}
+		const current = await fileSnapshot(path, expected, maxBytes);
+		if (
+			current.target !== target ||
+			current.info.dev !== info.dev ||
+			current.info.ino !== info.ino ||
+			current.info.nlink !== 1 ||
+			current.info.mode !== info.mode ||
+			current.info.uid !== info.uid ||
+			current.info.gid !== info.gid
+		)
+			throw new VersionedSaveConflict(CHANGED);
+		if (process.platform !== "win32") {
+			await rename(replacement, target);
+			return;
+		}
+
+		// Windows File.Replace preserves the destination's ACL and named streams.
+		// Check the hash again in PowerShell to exclude the time spent starting it.
+		const { shell, args } = getPowerShellConfig();
+		try {
+			await execFileAsync(
+				shell,
+				[
+					...args,
+					[
+						"$ErrorActionPreference = 'Stop'",
+						"if ((Get-FileHash -LiteralPath $env:NANOPI_SAVE_TARGET).Hash -ine $env:NANOPI_SAVE_VERSION) { exit 3 }",
+						"[IO.File]::Replace($env:NANOPI_SAVE_REPLACEMENT, $env:NANOPI_SAVE_TARGET, $env:NANOPI_SAVE_BACKUP, $false)",
+					].join("\n"),
+				],
+				{
+					env: {
+						...withoutSessionEnv(),
+						NANOPI_SAVE_TARGET: target,
+						NANOPI_SAVE_VERSION: expected,
+						NANOPI_SAVE_REPLACEMENT: replacement,
+						NANOPI_SAVE_BACKUP: backup,
+					},
+					windowsHide: true,
+				},
+			);
+		} catch (error) {
+			keepBackup = await lstat(backup).then(
+				() => true,
+				() => false,
+			);
+			if (keepBackup) {
+				try {
+					// Restore the original name only if nobody has created a replacement.
+					await link(backup, target);
+					keepBackup = false;
+				} catch {
+					throw new Error(`Could not replace the file. Its original bytes are available at ${backup}.`, {
+						cause: error,
+					});
+				}
+			}
+			if (error instanceof Error && "code" in error && error.code === 3) throw new VersionedSaveConflict(CHANGED);
+			throw error;
+		}
+	} finally {
+		// A cleanup failure must not turn an already successful replace into a retry.
+		await rm(keepBackup ? replacement : directory, { recursive: !keepBackup, force: true }).catch(() => {});
+	}
 }

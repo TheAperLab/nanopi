@@ -193,9 +193,8 @@ public partial class ChatView
         return Capsule(panel);
     }
 
-    private async Task<bool> AnswerPermissionAsync(Conversation chat, JObject pending, string decision, string? revision = null)
+    private async Task AnswerPermissionAsync(Conversation chat, JObject pending, string decision, string? revision = null)
     {
-        var answered = false;
         await WithClientAsync(async (api, cancel) =>
         {
             if (!SameCard(chat.Permission, pending)) throw new InvalidOperationException(L("The approval has settled.", "审批已结束。"));
@@ -218,10 +217,8 @@ public partial class ChatView
                 throw new InvalidOperationException(result.Value<string>("error") ?? L("NanoPi could not accept the answer.", "NanoPi 未接受此回答。"));
             }
             if (SameCard(chat.Permission, pending) && decision != "explain") chat.Permission = null;
-            answered = true;
             QueueRender();
         }, chat);
-        return answered;
     }
 
     private static string ChangePath(Conversation chat, long requestId) =>
@@ -265,7 +262,6 @@ public partial class ChatView
         layout.Children.Add(error);
         layout.Children.Add(viewer.VisualElement);
         window.Content = layout;
-        string? approved = null;
         var submitting = false;
 
         async Task AnswerDiffAsync(string decision)
@@ -276,8 +272,7 @@ public partial class ChatView
             answeringDiff = true;
             try
             {
-                if (await AnswerPermissionAsync(chat, pending, decision, decision == "allow_once" && draft != after ? draft : null)
-                    && decision == "allow_once") approved = draft;
+                await AnswerPermissionAsync(chat, pending, decision, decision == "allow_once" && draft != after ? draft : null);
             }
             finally
             {
@@ -315,7 +310,7 @@ public partial class ChatView
             diff = null;
             diffPermission = null;
             answeringDiff = false;
-            if (edited != after && edited != approved) OpenDraft(edited);
+            if (edited != after) OpenDraft(edited, L("Change draft", "更改草稿"));
         };
         window.Show();
     }, chat);

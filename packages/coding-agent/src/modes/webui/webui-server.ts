@@ -19,7 +19,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, normalize, relative as relativePath, resolve } from "node:path";
-import type { AgentMessage, ThinkingLevel } from "@nanopi/pi-agent-core";
+import type { AgentMessage } from "@nanopi/pi-agent-core";
 import {
 	type AssistantMessageEvent,
 	getSupportedThinkingLevels,
@@ -47,6 +47,7 @@ import {
 	createAgentSessionServices,
 } from "../../core/agent-session-services.ts";
 import { estimateProjectedContextTokens, estimateTokens, getAssistantUsage } from "../../core/compaction/index.ts";
+import { DEFAULT_THINKING_LEVEL } from "../../core/defaults.ts";
 import type { MessageTypeCodecMap } from "../../core/messages/codec.ts";
 import { createCustomMessage } from "../../core/messages.ts";
 import type { ModelRuntime } from "../../core/model-runtime.ts";
@@ -63,7 +64,8 @@ import {
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { captureFileChange } from "../../core/tools/change-preview.ts";
-import { fileVersion, readFileForApproval } from "../../core/tools/file-hash.ts";
+import { decodeFileForEdit } from "../../core/tools/edit-diff.ts";
+import { fileVersion, saveVersionedFile, VersionedSaveConflict } from "../../core/tools/file-hash.ts";
 import { withFileMutationQueue } from "../../core/tools/file-mutation-queue.ts";
 import {
 	hasTrustRequiringProjectResources,
@@ -97,8 +99,7 @@ import {
 	PROVIDER_PROTOCOLS,
 	ProviderAccountError,
 	providerAccountsPath,
-	readAccountApiKey,
-	readAccountHeaders,
+	readAccountDiscovery,
 } from "./provider-accounts.ts";
 
 /** Default port for `nanopi webui`. */
@@ -173,6 +174,7 @@ interface WebuiModelInfo {
 	effort_applicable: boolean;
 	reasoning_effort: string | null;
 	reasoning_effort_override?: string;
+	effort_allows_off: boolean;
 	effort_levels: string[];
 	/** False for a catalog model whose provider has no usable credential, e.g. a models.json entry with no key. */
 	available: boolean;
@@ -1408,6 +1410,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	const port = options.port;
 	const token = randomBytes(24).toString("hex");
 	const tokenIssuedAt = Date.now();
+	let projectChange = Promise.resolve();
+	type DirectoryChange = Awaited<ReturnType<typeof changeProjectDirectory>>;
+	const directoryChanges = new Map<string, { path: string; result: Promise<DirectoryChange>; done: boolean }>();
 	const tokenValid = () => tokenWithinTtl(Date.now(), tokenIssuedAt, options.tokenTtlMs);
 	// Headless ask_user_question checks this before parking on the broker: in
 	// print/RPC there is no server to answer the card.
@@ -1808,6 +1813,29 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	function json(res: ServerResponse, status: number, body: unknown): void {
 		res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
 		res.end(JSON.stringify(body));
+	}
+
+	async function changeProjectDirectory(requested: string) {
+		const target = requested ? resolveWorkspacePath(requested, runtime.cwd) : "";
+		let status = 200;
+		let message = "";
+		if (!target || !(await isDirectory(target))) {
+			status = 400;
+			message =
+				requested && !target ? `outside the workspace: ${requested}` : `not a directory: ${requested || "(empty)"}`;
+		} else if (runningTurns.has(runtime.session.sessionId)) {
+			status = 409;
+			message = "a turn is running; stop it before switching directories";
+		} else {
+			try {
+				await replaceSessionCwd(runtime, target);
+			} catch (error) {
+				status = 400;
+				message = (error as Error).message;
+			}
+		}
+		const cwd = sessionCwdOf(runtime);
+		return { status, body: { success: status === 200, message, current_dir: cwd, project_hash: projectHash(cwd) } };
 	}
 
 	function authorized(req: IncomingMessage): boolean {
@@ -2602,15 +2630,24 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const requested = typeof body.reasoning_effort === "string" ? body.reasoning_effort : "";
 			const levels = getSupportedThinkingLevels(model);
 			const isCurrent = session.model?.provider === model.provider && session.model?.id === model.id;
+			const settings = session.settingsManager;
+			if (settings.getProjectSettings().modelThinkingLevels?.[key] !== undefined) {
+				json(res, 409, { error: "This workspace sets the reasoning level in .nanopi/settings.json." });
+				return;
+			}
 			if (body.clear_reasoning_effort === true) {
-				session.settingsManager.removeModelThinkingLevel(model.provider, model.id);
-				if (isCurrent) session.setThinkingLevel(session.settingsManager.getDefaultThinkingLevel() ?? "off");
+				settings.removeModelThinkingLevel(model.provider, model.id);
+				if (isCurrent) session.setThinkingLevel(settings.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL);
 				json(res, 200, { provider: key, reasoning_effort: isCurrent ? session.thinkingLevel : null });
 				return;
 			}
-			const level = requested && levels.includes(requested as never) ? requested : (levels[0] ?? "off");
-			session.settingsManager.setModelThinkingLevel(model.provider, model.id, level as ThinkingLevel);
-			if (isCurrent) session.setThinkingLevel(level as ThinkingLevel);
+			const level = levels.find((candidate) => candidate === requested);
+			if (level === undefined) {
+				json(res, 400, { error: "This model does not support the requested reasoning level." });
+				return;
+			}
+			settings.setModelThinkingLevel(model.provider, model.id, level);
+			if (isCurrent) session.setThinkingLevel(level);
 			json(res, 200, { provider: key, reasoning_effort: level });
 			return;
 		}
@@ -2629,8 +2666,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		}
 
 		/**
-		 * Wire shape for one model. `effort_levels` mirrors the levels the model
-		 * really supports (a non-reasoning model gets `["off"]`), and
+		 * Wire shape for one model. `effort_levels` lists the supported non-off levels, and
 		 * `reasoning_effort` is whatever the next turn will send: the live
 		 * session level for the active model, the stored setting for the rest, and
 		 * null when nothing was picked yet. `available` marks the models the CLI
@@ -2642,7 +2678,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const custom = new Set(services.modelRuntime.getConfigProviderIds());
 			return models.map((model) => {
 				const key = modelKey(model);
-				const levels = getSupportedThinkingLevels(model).filter((level) => level !== "off");
+				const supported = getSupportedThinkingLevels(model);
+				const levels = supported.filter((level) => level !== "off");
 				const effective = effortFor(model);
 				const active = current?.provider === model.provider && current?.id === model.id;
 				return {
@@ -2654,6 +2691,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					effort_applicable: levels.length > 0,
 					reasoning_effort: effective ?? (levels.length > 0 ? null : "off"),
 					reasoning_effort_override: session.settingsManager.getModelThinkingLevel(model.provider, model.id),
+					effort_allows_off: supported.includes("off"),
 					effort_levels: levels,
 					available: active || authenticated.has(model.provider),
 					is_custom: custom.has(model.provider),
@@ -2707,23 +2745,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			await services.modelRuntime.refresh({ allowNetwork: false });
 		}
 
-		/** The saved API key and extra headers of a models.json account. */
-		async function storedAccountAuth(accountId: string | undefined): Promise<{
-			apiKey: string | undefined;
-			headers: Record<string, string> | undefined;
-		}> {
-			if (!accountId) return { apiKey: undefined, headers: undefined };
-			try {
-				const path = providerAccountsPath();
-				return {
-					apiKey: await readAccountApiKey(path, accountId),
-					headers: await readAccountHeaders(path, accountId),
-				};
-			} catch {
-				return { apiKey: undefined, headers: undefined };
-			}
-		}
-
 		// --- Config ---
 		if (path === "/config" && req.method === "GET") {
 			json(res, 200, await configPayload());
@@ -2739,6 +2760,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// `/chat` that named a `working_dir`, and the SPA keys its session list off
 		// this hash.
 		if (path === "/project" && req.method === "GET") {
+			await projectChange;
 			json(res, 200, {
 				working_dir: sessionCwdOf(runtime),
 				project_hash: projectHash(sessionCwdOf(runtime)),
@@ -2771,6 +2793,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			return;
 		}
 		if (path === "/sessions" && req.method === "POST") {
+			await projectChange;
 			const cwd = sessionCwdOf(runtime);
 			const current = session.sessionManager;
 			const draft = current.isPersisted()
@@ -3249,7 +3272,8 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					return;
 				}
 			}
-			json(res, 200, { ok: true, mode: extraBridge.state().mode });
+			const { mode, revision } = extraBridge.engine.snapshot();
+			json(res, 200, { ok: true, mode, revision });
 			return;
 		}
 
@@ -3270,13 +3294,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				"cache-control": "no-cache",
 				connection: "keep-alive",
 			});
-			const send = (mode: string, reason: string | undefined) => {
+			const send = ({ mode, reason, revision }: ReturnType<typeof extraBridge.engine.snapshot>) => {
 				if (res.writableEnded) return;
-				res.write(`data: ${JSON.stringify({ mode, reason })}\n\n`);
+				res.write(`data: ${JSON.stringify({ mode, reason, revision })}\n\n`);
 			};
-			const snapshot = extraBridge.engine.snapshot();
-			send(snapshot.mode, snapshot.reason);
-			const unsubscribe = extraBridge.engine.subscribe((next) => send(next.mode, next.reason));
+			send(extraBridge.engine.snapshot());
+			const unsubscribe = extraBridge.engine.subscribe(send);
 			req.on("close", () => {
 				unsubscribe();
 				if (!res.writableEnded) res.end();
@@ -3598,13 +3621,22 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const buffer = await readFile(target);
-			const binary = buffer.includes(0);
+			let content: string | undefined;
+			const hasNull = buffer.includes(0);
+			if (!hasNull) {
+				try {
+					content = decodeFileForEdit(buffer, requested);
+				} catch {
+					// Keep unsupported encodings out of the text editor.
+				}
+			}
 			json(res, 200, {
 				path: target,
-				size: info.size,
-				binary,
-				content: binary ? "" : buffer.toString("utf8"),
-				version: fileVersion(buffer),
+				size: buffer.length,
+				binary: content === undefined,
+				unsupported_encoding: !hasNull && content === undefined,
+				content: content ?? "",
+				version: content === undefined ? undefined : fileVersion(buffer),
 				truncated: false,
 			});
 			return;
@@ -3629,27 +3661,23 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 400, { error: "expected_version must be a file version" });
 				return;
 			}
-			await withFileMutationQueue(target, async () => {
-				if (expected !== undefined) {
-					let current: string | null = null;
-					try {
-						current = fileVersion(readFileForApproval(target, MAX_VIEWABLE_FILE_BYTES));
-					} catch {
-						// An unreadable or oversized file cannot satisfy a versioned save.
-					}
-					if (current !== expected) {
-						json(res, 409, { error: "The file changed on disk since it was opened." });
-						return;
-					}
-				}
-				const bytes = Buffer.from(content, "utf8");
-				await writeFile(target, bytes);
-				json(res, 200, {
-					path: target,
-					size: bytes.length,
-					version: fileVersion(bytes),
-					truncated: bytes.length > MAX_VIEWABLE_FILE_BYTES,
-				});
+			const bytes = Buffer.from(content, "utf8");
+			try {
+				await withFileMutationQueue(target, () =>
+					expected === undefined
+						? writeFile(target, bytes)
+						: saveVersionedFile(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES),
+				);
+			} catch (error) {
+				if (!(error instanceof VersionedSaveConflict)) throw error;
+				json(res, 409, { error: error.message });
+				return;
+			}
+			json(res, 200, {
+				path: target,
+				size: bytes.length,
+				version: fileVersion(bytes),
+				truncated: bytes.length > MAX_VIEWABLE_FILE_BYTES,
 			});
 			return;
 		}
@@ -3670,51 +3698,37 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		if (path === "/cd" && req.method === "POST") {
 			const body = await readBody(req);
 			const requested = typeof body.path === "string" ? body.path.trim() : "";
-			const target = requested ? resolveWorkspacePath(requested, runtime.cwd) : "";
-			if (!target || !(await isDirectory(target))) {
-				json(res, 400, {
-					success: false,
-					message:
-						requested && !target
-							? `outside the workspace: ${requested}`
-							: `not a directory: ${requested || "(empty)"}`,
-					current_dir: runtime.cwd,
-					project_hash: projectHash(runtime.cwd),
-				});
+			const id = str(body.request_id);
+			const existing = id ? directoryChanges.get(id) : undefined;
+			if (existing && existing.path !== requested) {
+				json(res, 409, { error: "Directory change request ID is already in use." });
 				return;
 			}
-			// `/cd` re-roots the process's own session, so only a turn on *that*
-			// session blocks it: a turn another tab runs in another session is not
-			// moving any directory this request touches.
-			if (runningTurns.has(runtime.session.sessionId)) {
-				// The running turn, its transcript and its tool results belong to the
-				// directory it started in; moving underneath it would split a session
-				// across two places with no way to tell which is which.
-				json(res, 409, {
-					success: false,
-					message: "a turn is running; stop it before switching directories",
-					current_dir: runtime.cwd,
-					project_hash: projectHash(runtime.cwd),
-				});
-				return;
+			let result = existing?.result;
+			if (!result) {
+				if (id && directoryChanges.size >= 128) {
+					const finished = [...directoryChanges].find(([, entry]) => entry.done);
+					if (!finished) {
+						json(res, 503, { error: "Too many directory changes are pending." });
+						return;
+					}
+					directoryChanges.delete(finished[0]);
+				}
+				result = projectChange.then(() => changeProjectDirectory(requested));
+				projectChange = result.then(
+					() => {},
+					() => {},
+				);
+				if (id) {
+					const entry = { path: requested, result, done: false };
+					directoryChanges.set(id, entry);
+					void projectChange.then(() => {
+						entry.done = true;
+					});
+				}
 			}
-			try {
-				await replaceSessionCwd(runtime, target);
-			} catch (error) {
-				json(res, 400, {
-					success: false,
-					message: (error as Error).message,
-					current_dir: runtime.cwd,
-					project_hash: projectHash(runtime.cwd),
-				});
-				return;
-			}
-			json(res, 200, {
-				success: true,
-				message: "",
-				current_dir: sessionCwdOf(runtime),
-				project_hash: projectHash(sessionCwdOf(runtime)),
-			});
+			const response = await result;
+			if (!res.destroyed) json(res, response.status, response.body);
 			return;
 		}
 
@@ -3798,22 +3812,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		}
 		if (path === "/providers/discover-models" && req.method === "POST") {
 			const body = await readBody(req);
-			// The settings page reloads an existing account, so a blank key and base
-			// URL mean "the ones already saved" rather than "none".
-			const accounts = await listAccounts(providerAccountsPath());
 			const accountId = str(body.provider_id);
-			const account = accountId ? accounts.find((entry) => entry.id === accountId) : undefined;
-			const saved = await storedAccountAuth(accountId);
 			// A vendor with per-site keys is probed by its hosts, so the form does not
 			// have to know which site issued the key. Asking for `preset` overrides a
 			// base URL the user typed: an explicit host and "find my site" disagree.
 			const site = PROVIDER_PRESETS.find((preset) => preset.id === str(body.preset))?.site_endpoints;
 			try {
+				const saved = accountId ? await readAccountDiscovery(providerAccountsPath(), accountId) : undefined;
 				const listing = await discoverModels({
-					type: str(body.type) ?? account?.type ?? "openai",
-					base_url: str(body.base_url) ?? account?.base_url,
-					api_key: str(body.api_key) ?? saved.apiKey,
-					headers: saved.headers,
+					type: str(body.type) ?? saved?.type ?? "openai",
+					base_url: str(body.base_url) ?? saved?.baseUrl,
+					api_key: str(body.api_key),
+					savedAuth: saved,
 					site,
 				});
 				json(res, 200, listing);

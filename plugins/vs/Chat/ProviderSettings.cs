@@ -362,23 +362,40 @@ public partial class ChatView
                 {
                     var effort = new ComboBox { MinWidth = 80, Margin = new Thickness(2) };
                     effort.Items.Add(L("Default", "默认"));
-                    effort.Items.Add("off");
+                    if (catalog.Value<bool>("effort_allows_off")) effort.Items.Add("off");
                     foreach (var value in catalog["effort_levels"]?.Values<string>().OfType<string>() ?? Enumerable.Empty<string>())
                         if (!effort.Items.Contains(value)) effort.Items.Add(value);
                     var current = catalog.Value<string>("reasoning_effort_override");
                     effort.SelectedIndex = current != null && effort.Items.Contains(current) ? effort.Items.IndexOf(current) : 0;
-                    effort.SelectionChanged += async (_, _) => await RunProviderActionAsync(form, cancel, async () =>
+                    var applying = false;
+                    effort.SelectionChanged += async (_, _) =>
                     {
-                        var provider = $"{key}/{id}";
-                        var body = new JObject { ["provider"] = provider };
-                        if (effort.SelectedIndex == 0) body["clear_reasoning_effort"] = true;
-                        else body["reasoning_effort"] = (string)effort.SelectedItem;
-                        var chat = selected;
-                        var result = await api.PostAsync("/models/reasoning-effort", body, cancel);
-                        cancel.ThrowIfCancellationRequested();
-                        if (chat?.Model == provider) chat.ThinkingLevel = result.Value<string>("reasoning_effort");
-                        await RefreshModelsAsync(api, cancel);
-                    }, feedback);
+                        if (applying) return;
+                        applying = true;
+                        try
+                        {
+                            await RunProviderActionAsync(form, cancel, async () =>
+                            {
+                                var provider = $"{key}/{id}";
+                                var body = new JObject { ["provider"] = provider };
+                                var clearing = effort.SelectedIndex == 0;
+                                if (clearing) body["clear_reasoning_effort"] = true;
+                                else body["reasoning_effort"] = (string)effort.SelectedItem;
+                                var chat = selected;
+                                var result = await api.PostAsync("/models/reasoning-effort", body, cancel);
+                                cancel.ThrowIfCancellationRequested();
+                                var applied = result.Value<string>("reasoning_effort");
+                                current = clearing ? null : applied;
+                                if (chat?.Model == provider) chat.ThinkingLevel = applied;
+                                await RefreshModelsAsync(api, cancel);
+                            }, feedback);
+                        }
+                        finally
+                        {
+                            effort.SelectedIndex = current != null && effort.Items.Contains(current) ? effort.Items.IndexOf(current) : 0;
+                            applying = false;
+                        }
+                    };
                     Label(effort, L("Thinking level", "推理强度"));
                     controls.Children.Add(effort);
                 }

@@ -31,6 +31,7 @@ public partial class ChatView : UserControl
     private string project = "";
     private string directory = "";
     private string? mode;
+    private long modeRevision = -1;
     private string? model;
     private string? connectionError;
     private string? notice;
@@ -122,6 +123,7 @@ public partial class ChatView : UserControl
         sessions = new JArray();
         models = new JArray();
         mode = null;
+        modeRevision = -1;
         model = null;
         changingMode = false;
         changingDirectory = false;
@@ -155,6 +157,11 @@ public partial class ChatView : UserControl
             var daemon = await run.ConnectAsync();
             cancel.ThrowIfCancellationRequested();
             var api = daemon.Client;
+            if (pendingDirectoryChange is DirectoryChange change)
+            {
+                if (change.Client == api) await ConfirmDirectoryChangeAsync(change, cancel);
+                else pendingDirectoryChange = null;
+            }
             var projectRequest = api.GetAsync("/project", cancel);
             var catalogRequest = api.GetAsync("/models", cancel);
             var modeRequest = GetModeAsync(api, cancel);
@@ -165,7 +172,7 @@ public partial class ChatView : UserControl
             models = (JArray)catalogRequest.Result;
             model = AvailableModels().FirstOrDefault(row => row.Value<bool>("is_default"))?.Value<string>("provider")
                 ?? AvailableModels().FirstOrDefault()?.Value<string>("provider");
-            mode = modeRequest.Result;
+            if (modeRequest.Result is JToken modeSnapshot) ApplyMode(modeSnapshot);
             await RefreshSessionsAsync(api, cancel);
             cancel.ThrowIfCancellationRequested();
             client = api;
@@ -189,10 +196,18 @@ public partial class ChatView : UserControl
         }
     }
 
-    private static async Task<string?> GetModeAsync(NanopiClient api, CancellationToken cancel)
+    private static async Task<JToken?> GetModeAsync(NanopiClient api, CancellationToken cancel)
     {
-        try { return (await api.GetAsync("/approval_mode", cancel)).Value<string>("mode"); }
+        try { return await api.GetAsync("/approval_mode", cancel); }
         catch (NanopiApiException error) when (error.Status == HttpStatusCode.NotFound) { return null; }
+    }
+
+    private void ApplyMode(JToken snapshot)
+    {
+        var revision = snapshot.Value<long>("revision");
+        if (revision < modeRevision) return;
+        modeRevision = revision;
+        mode = snapshot.Value<string>("mode");
     }
 
     private async Task WatchModeAsync(NanopiClient api, CancellationToken cancel)
@@ -204,7 +219,7 @@ public partial class ChatView : UserControl
                 await api.StreamAsync(HttpMethod.Get, "/mode/stream", null, evt => Dispatcher.InvokeAsync(() =>
                 {
                     if (cancel.IsCancellationRequested) return;
-                    mode = evt.Value<string>("mode");
+                    ApplyMode(evt);
                     RenderComposer();
                 }).Task, cancel);
             }

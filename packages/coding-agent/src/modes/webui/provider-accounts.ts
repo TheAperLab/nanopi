@@ -12,7 +12,12 @@ import { mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, writeFile } f
 import { dirname, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
 import { getAgentDir } from "../../config.ts";
-import { fetchModelListing, resolveSiteBaseUrl, type SiteEndpoints } from "../../core/model-listing.ts";
+import {
+	fetchModelListing,
+	type ModelListingRequest,
+	resolveSiteBaseUrl,
+	type SiteEndpoints,
+} from "../../core/model-listing.ts";
 import { stripJsonComments } from "../../utils/json.ts";
 import { stripBom } from "../../utils/text.ts";
 
@@ -492,20 +497,22 @@ export async function deleteAccountModel(path: string, id: string, modelId: stri
 	});
 }
 
-/** The saved API key of one models.json provider, or undefined when it has none. */
-export async function readAccountApiKey(path: string, id: string): Promise<string | undefined> {
+/** Read the origin and its credentials together from one version of models.json. */
+export async function readAccountDiscovery(path: string, id: string) {
 	const entry = (await readModelsJson(path)).providers[id];
-	return typeof entry?.apiKey === "string" && entry.apiKey.length > 0 ? entry.apiKey : undefined;
-}
-
-/** Gateway-assigned headers a models.json entry carries, minus the API key. */
-export async function readAccountHeaders(path: string, id: string): Promise<Record<string, string> | undefined> {
-	const headers = (await readModelsJson(path)).providers[id]?.headers;
-	if (!headers || typeof headers !== "object" || Array.isArray(headers)) return undefined;
-	const entries = Object.entries(headers as Record<string, unknown>).filter(
-		(entry): entry is [string, string] => typeof entry[1] === "string",
-	);
-	return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+	if (!entry) return undefined;
+	const headers =
+		entry.headers && typeof entry.headers === "object" && !Array.isArray(entry.headers)
+			? Object.fromEntries(
+					Object.entries(entry.headers).filter((item): item is [string, string] => typeof item[1] === "string"),
+				)
+			: undefined;
+	return {
+		type: listingProtocol(entry.api),
+		baseUrl: typeof entry.baseUrl === "string" ? entry.baseUrl : undefined,
+		apiKey: typeof entry.apiKey === "string" ? entry.apiKey : undefined,
+		headers,
+	};
 }
 
 export interface DiscoveredModel {
@@ -535,7 +542,7 @@ export async function discoverModels(input: {
 	type: string;
 	base_url?: string;
 	api_key?: string;
-	headers?: Record<string, string>;
+	savedAuth?: ModelListingRequest["savedAuth"];
 	site?: SiteEndpoints;
 }): Promise<DiscoverModelsResult> {
 	if (input.site) {
@@ -543,7 +550,7 @@ export async function discoverModels(input: {
 			const resolved = await resolveSiteBaseUrl(input.site, {
 				type: input.type,
 				apiKey: input.api_key,
-				headers: input.headers,
+				savedAuth: input.savedAuth,
 			});
 			return { models: resolved.models ?? [], base_url: resolved.baseUrl, site: resolved.site };
 		} catch (error) {
@@ -555,8 +562,12 @@ export async function discoverModels(input: {
 	try {
 		return {
 			models:
-				(await fetchModelListing({ baseUrl, type: input.type, apiKey: input.api_key, headers: input.headers })) ??
-				[],
+				(await fetchModelListing({
+					baseUrl,
+					type: input.type,
+					apiKey: input.api_key,
+					savedAuth: input.savedAuth,
+				})) ?? [],
 		};
 	} catch (error) {
 		throw new ProviderAccountError(error instanceof Error ? error.message : String(error), 502);

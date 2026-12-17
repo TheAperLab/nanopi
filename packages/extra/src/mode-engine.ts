@@ -12,6 +12,7 @@ import { isRunMode, type RunMode } from "./types.ts";
 export interface ModeSnapshot {
 	mode: RunMode;
 	yolo: boolean;
+	revision: number;
 	/** Why the current mode was set, shown in mode-change notifications. */
 	reason: string | undefined;
 }
@@ -21,6 +22,7 @@ export type ModeListener = (snapshot: ModeSnapshot) => void;
 export class ModeEngine {
 	private current: RunMode = "standard";
 	private yoloFlag = false;
+	private revision = 0;
 	private currentReason: string | undefined;
 	private readonly listeners = new Set<ModeListener>();
 	/** Snapshot of active tools before minimal mode restricted them. */
@@ -39,7 +41,7 @@ export class ModeEngine {
 	}
 
 	snapshot(): ModeSnapshot {
-		return { mode: this.current, yolo: this.yoloFlag, reason: this.currentReason };
+		return { mode: this.current, yolo: this.yoloFlag, reason: this.currentReason, revision: this.revision };
 	}
 
 	setYolo(enabled: boolean): void {
@@ -72,6 +74,7 @@ export class ModeEngine {
 	}
 
 	private emit(): void {
+		this.revision++;
 		const snapshot = this.snapshot();
 		for (const listener of this.listeners) listener(snapshot);
 	}

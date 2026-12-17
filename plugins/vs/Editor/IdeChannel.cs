@@ -17,6 +17,7 @@ internal sealed class IdeChannel : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim slots = new(32);
     private readonly object gate = new();
+    private (string Key, CancellationTokenSource Lifetime)? daemon;
     private string snapshot = Empty;
     private TaskCompletionSource<bool> changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -29,6 +30,41 @@ internal sealed class IdeChannel : IDisposable
         listener.Start();
         Endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/?token={token}";
         _ = AcceptAsync(lifetime.Token);
+    }
+
+    public string CreateDaemonEndpoint()
+    {
+        RevokeDaemonEndpoint();
+        var grant = (Key: Guid.NewGuid().ToString(), Lifetime: new CancellationTokenSource());
+        lock (gate) daemon = grant;
+        return $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/?token={grant.Key}";
+    }
+
+    public void RevokeDaemonEndpoint()
+    {
+        CancellationTokenSource? revoked;
+        lock (gate)
+        {
+            revoked = daemon?.Lifetime;
+            daemon = null;
+        }
+        revoked?.Cancel();
+        revoked?.Dispose();
+    }
+
+    private bool TryAuthorize(string target, out bool events, out CancellationToken revoked)
+    {
+        revoked = default;
+        var parts = target.Split(new[] { '?' }, 2);
+        events = parts[0] == "/ide/context/events";
+        if (parts.Length != 2 || !events && parts[0] != "/ide/context") return false;
+        if (parts[1] == $"token={token}") return true;
+        lock (gate)
+        {
+            if (daemon is not { } grant || parts[1] != $"token={grant.Key}") return false;
+            revoked = grant.Lifetime.Token;
+            return true;
+        }
     }
 
     public void Publish(object value)
@@ -85,24 +121,28 @@ internal sealed class IdeChannel : IDisposable
                 if (!raw.Contains("\r\n\r\n") || lineEnd < 0 || raw.Length > 8192) return;
                 var request = raw.Substring(0, lineEnd).Split(' ');
                 var target = request.Length == 3 && request[0] == "GET" ? request[1] : "";
-                if (target == $"/ide/context?token={token}")
-                {
-                    string current;
-                    lock (gate) current = snapshot;
-                    await WriteAsync(client, wire, $"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(current)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{current}", cancel).ConfigureAwait(false);
-                    return;
-                }
-                if (target != $"/ide/context/events?token={token}")
+                if (!TryAuthorize(target, out var events, out var revoked))
                 {
                     await WriteAsync(client, wire, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", cancel).ConfigureAwait(false);
                     return;
                 }
+                using var access = CancellationTokenSource.CreateLinkedTokenSource(cancel, revoked);
+                using var close = access.Token.Register(client.Close);
+                var authorized = access.Token;
+                authorized.ThrowIfCancellationRequested();
+                if (!events)
+                {
+                    string current;
+                    lock (gate) current = snapshot;
+                    await WriteAsync(client, wire, $"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(current)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{current}", authorized).ConfigureAwait(false);
+                    return;
+                }
 
-                await WriteAsync(client, wire, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", cancel).ConfigureAwait(false);
+                await WriteAsync(client, wire, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", authorized).ConfigureAwait(false);
                 // A snapshot may supersede an unsent update. A slow subscriber
                 // holds one socket and never queues each caret movement.
                 var previous = "";
-                while (!cancel.IsCancellationRequested)
+                while (!authorized.IsCancellationRequested)
                 {
                     string current;
                     Task update;
@@ -113,13 +153,13 @@ internal sealed class IdeChannel : IDisposable
                     }
                     if (current != previous)
                     {
-                        await WriteAsync(client, wire, $"data: {current}\n\n", cancel).ConfigureAwait(false);
+                        await WriteAsync(client, wire, $"data: {current}\n\n", authorized).ConfigureAwait(false);
                         previous = current;
                     }
-                    using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                    using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(authorized);
                     var delay = Task.Delay(TimeSpan.FromSeconds(10), heartbeat.Token);
-                    if (await Task.WhenAny(update, delay).ConfigureAwait(false) == delay && !cancel.IsCancellationRequested)
-                        await WriteAsync(client, wire, ": keepalive\n\n", cancel).ConfigureAwait(false);
+                    if (await Task.WhenAny(update, delay).ConfigureAwait(false) == delay && !authorized.IsCancellationRequested)
+                        await WriteAsync(client, wire, ": keepalive\n\n", authorized).ConfigureAwait(false);
                     heartbeat.Cancel();
                 }
             }
@@ -141,6 +181,7 @@ internal sealed class IdeChannel : IDisposable
 
     public void Dispose()
     {
+        RevokeDaemonEndpoint();
         lifetime.Cancel();
         listener.Stop();
         lifetime.Dispose();

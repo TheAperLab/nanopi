@@ -23,6 +23,11 @@ export interface ModelListingRequest {
 	apiKey?: string;
 	/** Provider headers pass through verbatim; a `null` value drops that header. */
 	headers?: Record<string, string | null>;
+	savedAuth?: {
+		baseUrl?: string;
+		apiKey?: string;
+		headers?: Record<string, string>;
+	};
 	signal?: AbortSignal;
 }
 
@@ -104,6 +109,15 @@ function listingHeaders(request: ModelListingRequest): Record<string, string> {
  * candidate rejects, the first rejection is what surfaces.
  */
 export async function fetchModelListing(request: ModelListingRequest): Promise<ListedModel[] | undefined> {
+	const saved = request.savedAuth;
+	const savedOrigin = saved?.baseUrl ? URL.parse(saved.baseUrl)?.origin : undefined;
+	if (saved && savedOrigin && savedOrigin !== "null" && savedOrigin === URL.parse(request.baseUrl)?.origin) {
+		request = {
+			...request,
+			apiKey: request.apiKey?.trim() || saved.apiKey,
+			headers: { ...saved.headers, ...request.headers },
+		};
+	}
 	const urls = modelListingUrls(request.baseUrl, request.type);
 	if (urls.length === 0) return undefined;
 	const headers = listingHeaders(request);

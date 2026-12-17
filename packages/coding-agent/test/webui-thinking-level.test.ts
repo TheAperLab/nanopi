@@ -53,7 +53,7 @@ async function writeAgentConfig(): Promise<void> {
 				baseUrl: "http://127.0.0.1:1/v1",
 				apiKey: "test",
 				models: [
-					{ id: "alpha", reasoning: true, thinkingLevelMap: THINKING_LEVEL_MAP },
+					{ id: "alpha", reasoning: true, thinkingLevelMap: { ...THINKING_LEVEL_MAP, off: undefined } },
 					{ id: "beta", reasoning: true, thinkingLevelMap: THINKING_LEVEL_MAP },
 				],
 			},
@@ -63,6 +63,7 @@ async function writeAgentConfig(): Promise<void> {
 	await writeFile(join(agentDir, "models.json"), `${JSON.stringify(models, null, "\t")}\n`, "utf8");
 
 	await writeFile(join(agentDir, "auth.json"), JSON.stringify({ faux: { type: "api_key", key: "test" } }), "utf8");
+	await writeFile(join(agentDir, "settings.json"), JSON.stringify({ retry: { enabled: false } }), "utf8");
 }
 
 async function startWebui(): Promise<void> {
@@ -71,7 +72,7 @@ async function startWebui(): Promise<void> {
 	// error. Auto-retry is on by default with a 15 s backoff (3 attempts), which
 	// turns each turn into a two-minute wait; the tests only need the turn to
 	// settle, so retries are off.
-	const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+	const settingsManager = SettingsManager.create(cwd, agentDir);
 	const services = await createAgentSessionServices({ cwd, agentDir, settingsManager });
 	const model = services.modelRuntime.getModel("faux", "alpha");
 	if (!model) throw new Error("faux/alpha is missing from the test catalog");
@@ -227,7 +228,6 @@ describe("webui thinking level across a model switch", () => {
 
 	// PR #82: Default clears the per-model preference and restores the global level.
 	it("clears a model's override", async () => {
-		runtime?.session.settingsManager.setDefaultThinkingLevel("medium");
 		await pickLevel("alpha", "high");
 		const { status, body } = await api("/models/reasoning-effort", {
 			method: "POST",
@@ -237,6 +237,40 @@ describe("webui thinking level across a model switch", () => {
 		expect(body.reasoning_effort).toBe("medium");
 		expect(runtime?.session.settingsManager.getModelThinkingLevel("faux", "alpha")).toBeUndefined();
 		expect(await reportedEfforts()).toEqual({ alpha: "medium", beta: null });
+	});
+
+	it("refuses to clear an override defined by the project", async () => {
+		const project = join(cwd, ".nanopi");
+		await mkdir(project, { recursive: true });
+		await writeFile(
+			join(project, "settings.json"),
+			JSON.stringify({ modelThinkingLevels: { "faux/alpha": "high" } }),
+		);
+		runtime?.session.settingsManager.reload();
+		runtime?.session.setThinkingLevel("high");
+		const result = await api("/models/reasoning-effort", {
+			method: "POST",
+			body: JSON.stringify({ provider: "faux/alpha", clear_reasoning_effort: true }),
+		});
+		expect(result.status).toBe(409);
+		expect(runtime?.session.thinkingLevel).toBe("high");
+		expect(await reportedEfforts()).toEqual({ alpha: "high", beta: null });
+	});
+
+	it("reports whether off is supported and refuses unsupported levels", async () => {
+		const { body } = await api("/models");
+		expect(body).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ provider: "faux/alpha", effort_allows_off: true }),
+				expect.objectContaining({ provider: "faux/beta", effort_allows_off: false }),
+			]),
+		);
+		const result = await api("/models/reasoning-effort", {
+			method: "POST",
+			body: JSON.stringify({ provider: "faux/beta", reasoning_effort: "off" }),
+		});
+		expect(result.status).toBe(400);
+		expect(runtime?.session.settingsManager.getModelThinkingLevel("faux", "beta")).toBeUndefined();
 	});
 });
 

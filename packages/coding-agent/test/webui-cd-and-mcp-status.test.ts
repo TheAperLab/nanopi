@@ -195,6 +195,26 @@ describe("webui /cd", () => {
 		expect(refused.body.success).toBe(false);
 		expect(refused.body.current_dir).toBe(cwd);
 	});
+
+	// PR #82: retrying the same change must not create another launch session.
+	it("joins retries of the same directory-change request", async () => {
+		const target = join(cwd, "nested");
+		await mkdir(target);
+		const options = { method: "POST", body: JSON.stringify({ path: target, request_id: "change-once" }) };
+		const first = api("/cd", options);
+		const retry = api("/cd", options);
+		const [moved, retried] = await Promise.all([first, retry]);
+		expect(moved.status).toBe(200);
+		expect(retried).toEqual(moved);
+		const current = await api("/project");
+		expect(current.body.working_dir).toBe(target);
+		expect(current.body.project_hash).toBe(moved.body.project_hash);
+		const child = join(target, "child");
+		await mkdir(child);
+		expect((await api("/cd", { method: "POST", body: JSON.stringify({ path: child }) })).status).toBe(200);
+		expect(await api("/cd", options)).toEqual(moved);
+		expect((await api("/project")).body.working_dir).toBe(child);
+	});
 });
 
 describe("webui /mcp/status", () => {
