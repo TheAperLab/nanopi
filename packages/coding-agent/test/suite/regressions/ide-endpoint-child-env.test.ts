@@ -136,8 +136,16 @@ describe("a subagent child does not inherit the parent's editor channel", () => 
 			ctx,
 		);
 
-		for (let i = 0; i < 400 && !existsSync(envDump); i++) await new Promise((r) => setTimeout(r, 10));
-		expect(readFileSync(envDump, "utf8")).toBe("unset");
+		let dumped = "";
+		for (let i = 0; i < 400; i++) {
+			if (existsSync(envDump)) {
+				dumped = readFileSync(envDump, "utf8");
+				// The shell creates the file on redirection before printf writes it.
+				if (dumped.length > 0) break;
+			}
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		expect(dumped).toBe("unset");
 	});
 });
 
