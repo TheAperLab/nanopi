@@ -17,7 +17,7 @@ export interface CompletionRequest {
 	suffix: string;
 	/** Path the editor knows the file by; relative, so no absolute path leaves the machine. */
 	filename?: string;
-	/** Language id of the file (VS Code's `languageId`); providers that want one map it themselves. */
+	/** Language id of the file (VS Code's `languageId`); derived from `filename` when omitted. */
 	language?: string;
 	maxTokens?: number;
 	signal?: AbortSignal;

@@ -539,6 +539,33 @@ describe("per-provider OAuth completion adapters", () => {
 		expect(sent.fileContext.programmingLanguage.languageName).toBe("typescript");
 	});
 
+	it("derives a missing language from the file name", async () => {
+		const fetch = vi.fn(async () => Response.json({ completions: [{ content: "x" }] }));
+		const modelRuntime = {
+			...noModelRuntime,
+			listCredentials: async () => [{ providerId: "kiro", type: "oauth" as const }],
+			getAvailableSnapshot: () => [modelOf("kiro", "claude-sonnet-4.5", 0, 0)],
+			getAuth: async () => ({
+				auth: {
+					apiKey: "kiro-access-token",
+					baseUrl: "https://q.us-east-1.amazonaws.com/generateAssistantResponse",
+				},
+			}),
+		};
+		await completeInline(
+			{ prefix: "a", suffix: "", filename: "src\\App.tsx" },
+			{
+				modelRuntime: modelRuntime as never,
+				settings: { model: "auto" },
+				fetch: fetch as unknown as typeof globalThis.fetch,
+			},
+		);
+		const sent = JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as {
+			fileContext: { programmingLanguage: { languageName: string } };
+		};
+		expect(sent.fileContext.programmingLanguage.languageName).toBe("typescript");
+	});
+
 	it("reads both CodeWhisperer response shapes", () => {
 		expect(parseCodeWhispererCompletion(JSON.stringify({ completions: [{ content: "a" }] }))).toBe("a");
 		expect(parseCodeWhispererCompletion(JSON.stringify({ predictions: [{ completion: { content: "b" } }] }))).toBe(

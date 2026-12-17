@@ -31,6 +31,7 @@
 import type { Api, Model } from "@nanopi/pi-ai";
 import { stripTrailingRun } from "../utils/text.ts";
 import { copilotSource } from "./copilot.ts";
+import fileLanguageIds from "./languages.json" with { type: "json" };
 import { trimPrompt, trimSuggestion } from "./prompt.ts";
 import { PROVIDER_COMPLETIONS, type ProviderCompletion } from "./providers.ts";
 import { authHeaders, completeViaSource, completionsEndpoint, errorMessage, openAiFimSource } from "./source.ts";
@@ -49,6 +50,18 @@ export type { CompletionDeps, CompletionRequest, CompletionResult, CompletionSou
 
 /** Fallback for `completion.maxTokens`; a default, not a ceiling: the setting wins. */
 const DEFAULT_MAX_TOKENS = 256;
+
+const FILE_LANGUAGE_IDS: Record<string, string> = fileLanguageIds;
+
+/** Best-effort VS Code language id for a workspace-relative path. */
+function languageIdForFile(filename: string | undefined): string | undefined {
+	if (!filename) return undefined;
+	const slash = Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\"));
+	const dot = filename.lastIndexOf(".");
+	if (dot <= slash + 1) return undefined;
+	const extension = filename.slice(dot).toLowerCase();
+	return FILE_LANGUAGE_IDS[extension] ?? extension.slice(1);
+}
 
 /** One completion request may take this long: an endpoint that never answers must not hold a keystroke. */
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -182,7 +195,12 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	// hung endpoint cannot hold a keystroke open.
 	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
-	const context = completionContext(request, deps);
+	// VS Code sends document.languageId; editors without one send only the path.
+	const resolved =
+		request.language === undefined && request.filename !== undefined
+			? { ...request, language: languageIdForFile(request.filename) }
+			: request;
+	const context = completionContext(resolved, deps);
 
 	if (setting !== undefined && setting !== "auto" && setting !== "github-copilot") {
 		// `<provider>/<modelId>`: one named model, through its adapter or the
@@ -191,7 +209,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 			throw new Error(errorMessage(error));
 		});
 		if (!source) throw new Error(`Completion model "${setting}" is not available`);
-		return askSource(source, context, request, requestFetch, signal);
+		return askSource(source, context, resolved, requestFetch, signal);
 	}
 
 	if (setting === "github-copilot") {
@@ -199,7 +217,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 			throw new Error(errorMessage(error));
 		});
 		if (!source) throw new Error("No GitHub sign-in for GitHub Copilot completions.");
-		return askSource(source, context, request, requestFetch, signal);
+		return askSource(source, context, resolved, requestFetch, signal);
 	}
 
 	// `auto`: Copilot's fill-in-the-middle engine first, then every OAuth sign-in
@@ -207,7 +225,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	const errors: string[] = [];
 	try {
 		const source = await copilotSource(requestFetch, signal);
-		if (source) return await askSource(source, context, request, requestFetch, signal);
+		if (source) return await askSource(source, context, resolved, requestFetch, signal);
 	} catch (error) {
 		errors.push(`github-copilot: ${errorMessage(error)}`);
 	}
@@ -220,7 +238,7 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 		if (!adapter) continue;
 		signal.throwIfAborted();
 		try {
-			return await completeFromProvider(providerId, adapter, request, deps, requestFetch, signal);
+			return await completeFromProvider(providerId, adapter, resolved, deps, requestFetch, signal);
 		} catch (error) {
 			errors.push(`${providerId}: ${errorMessage(error)}`);
 		}

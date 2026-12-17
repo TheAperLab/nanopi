@@ -16,7 +16,9 @@ against which endpoint, and what of the answer is insertable.
 
 - `prefix` / `suffix`: the file around the cursor. `filename` (workspace-relative)
   and `language` (VS Code language id) are forwarded by the extension because
-  CodeWhisperer wants both.
+  CodeWhisperer wants both. `language` is optional: when the editor has no
+  language id (Visual Studio), `languages.json` derives it from `filename`'s
+  extension.
 - `maxTokens`, `signal`.
 
 and answers `{ text, source }`. `source` names what answered:
@@ -96,6 +98,7 @@ adapter is a request shape, not a chat API.
 | `index.ts` | `completeInline`, source selection for `auto`, the barrel the component stub mirrors |
 | `types.ts` | `CompletionRequest` / `CompletionResult` / `CompletionDeps` / `CompletionSource` |
 | `prompt.ts` | `trimPrompt` (6000 prefix / 1500 suffix chars) and `trimSuggestion` |
+| `languages.json` | shared file extension to language id table, for editors that only send a path; mirrors pi-lsp-mini's `LANGUAGE_IDS` (drift test in `test/inline-completion-languages.test.ts`) |
 | `source.ts` | the one POST every source shares, `openAiFimSource`, `authHeaders`, `completionsEndpoint` |
 | `copilot.ts` | the GitHub token → Copilot token exchange and its caches |
 | `providers.ts` | the per-provider adapters |

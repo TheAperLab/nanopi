@@ -83,7 +83,9 @@ The source is `completion.model` in settings:
     completion: { content } }] }`. CodeWhisperer wants a file name and one of its
     own language names, so `CompletionRequest` carries `filename` and `language`
     (workspace-relative path and VS Code language id from the extension) and the
-    adapter maps `typescriptreact` → `typescript` and friends.
+    adapter maps `typescriptreact` → `typescript` and friends. An editor
+    without a language id (Visual Studio) sends only the path; the shared
+    `languages.json` table derives `language` from the extension.
 
   The providers with no fill-in-the-middle endpoint — no route at all, or a legacy
   one that takes no `suffix` (Anthropic, OpenRouter, Kimi Code, xAI, Meta,
@@ -340,6 +342,8 @@ first line would otherwise duplicate it on accept.
   route against a local FIM server: text, error shape, 401, and a `kiro`
   provider configured in `models.json` taking the CodeWhisperer body with
   `filename`/`language` forwarded),
+  `packages/coding-agent/test/inline-completion-languages.test.ts` (the shared
+  `languages.json` table does not drift from pi-lsp-mini's `LANGUAGE_IDS`),
   `plugins/vsc/test/completion.test.ts` (prefix/suffix caps, bearer token,
   failure shape, abort, and the file name/language being forwarded), `plugins/vsc/test/workspace-servers.test.ts` (shared
   child, last owner stops it, failed start not cached, stopAll, a stale panel

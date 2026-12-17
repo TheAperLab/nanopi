@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using System.Diagnostics;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -138,7 +137,6 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
                     prefix = snapshot.GetText(before, point.Position - before),
                     suffix = snapshot.GetText(point.Position, Math.Min(1500, snapshot.Length - point.Position)),
                     filename,
-                    language = Language(view.TextBuffer.ContentType.TypeName, filename),
                 };
                 var run = owner.Workspace.GetRun();
                 owner.Workspace.ClaimCompletion();
@@ -251,21 +249,5 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
                 yield break;
             }
         }
-
-        private static string Language(string contentType, string file) => Path.GetExtension(file).ToLowerInvariant() switch
-        {
-            ".cs" => "csharp",
-            ".fs" or ".fsx" => "fsharp",
-            ".vb" => "vb",
-            ".js" or ".mjs" or ".cjs" => "javascript",
-            ".jsx" => "javascriptreact",
-            ".ts" or ".mts" or ".cts" => "typescript",
-            ".tsx" => "typescriptreact",
-            ".cpp" or ".hpp" or ".h" => "cpp",
-            ".c" => "c",
-            ".py" => "python",
-            ".ps1" or ".psm1" => "powershell",
-            _ => contentType.ToLowerInvariant(),
-        };
     }
 }
