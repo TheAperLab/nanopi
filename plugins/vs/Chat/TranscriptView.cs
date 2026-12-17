@@ -207,7 +207,7 @@ public partial class ChatView
                 var facts = new List<string>();
                 if (job.Value<string>("status") is string state) facts.Add(state);
                 if (job.Value<string>("elapsed") is string elapsed && elapsed.Length != 0) facts.Add(elapsed);
-                if (job.Value<long?>("toolUses") is long tools) facts.Add($"{tools} tools");
+                if (job.Value<long?>("toolUses") is long toolUses) facts.Add($"{toolUses} tools");
                 if (job.Value<long?>("tokens") is long tokens) facts.Add($"{tokens} tokens");
                 var details = new[]
                 {
