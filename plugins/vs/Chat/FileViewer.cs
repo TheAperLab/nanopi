@@ -58,6 +58,24 @@ public partial class ChatView
         }
     });
 
+    private static string LanguageOf(string path)
+    {
+        var ext = Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        return ext switch
+        {
+            "ts" => "typescript",
+            "js" or "jsx" or "mjs" or "cjs" => "javascript",
+            "md" or "markdown" => "markdown",
+            "py" => "python",
+            "rs" => "rust",
+            "go" => "go",
+            "sh" => "bash",
+            "yml" => "yaml",
+            "json" or "css" or "html" or "tsx" or "yaml" or "sql" => ext,
+            _ => "text",
+        };
+    }
+
     private void RenderFile()
     {
         if (openedFile == null || selectedFile == null) return;
@@ -85,7 +103,7 @@ public partial class ChatView
         else
         {
             savedFileText = openedFile.Value<string>("content") ?? "";
-            FileDetails.Text = $"{size} B  ·  {(markdown ? "markdown" : ext.TrimStart('.').Length > 0 ? ext.TrimStart('.') : "text")}";
+            FileDetails.Text = $"{size} B  ·  {LanguageOf(selectedFile)}";
             if (fileDrafts.TryGetValue(selectedFile, out var draft) && draft.Text != savedFileText)
             {
                 fileVersion = draft.Version;

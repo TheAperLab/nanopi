@@ -57,11 +57,11 @@
           <Setter.Value>
             <Style TargetType="ListBoxItem">
               <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-              <Setter Property="Padding" Value="10,7" />
+              <Setter Property="Padding" Value="0" />
               <Setter Property="Template">
                 <Setter.Value>
                   <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="Surface" Padding="{TemplateBinding Padding}" Background="Transparent" CornerRadius="8">
+                    <Border x:Name="Surface" Padding="{TemplateBinding Padding}" Background="Transparent" CornerRadius="9">
                       <ContentPresenter />
                     </Border>
                     <ControlTemplate.Triggers>
@@ -203,8 +203,12 @@
             <Border CornerRadius="12" Background="{DynamicResource Muted}" Padding="10,0">
               <DockPanel>
                 <TextBlock DockPanel.Dock="Left" FontFamily="Consolas" Foreground="{DynamicResource Brand}" Text="$" VerticalAlignment="Center" />
-                <TextBox x:Name="TerminalCommand" BorderThickness="0" Background="Transparent" Height="40" FontFamily="Consolas"
-                         PreviewKeyDown="TerminalCommandKeyDown" />
+                <Grid>
+                  <TextBox x:Name="TerminalCommand" BorderThickness="0" Background="Transparent" Height="40" FontFamily="Consolas"
+                           PreviewKeyDown="TerminalCommandKeyDown" TextChanged="TerminalCommandChanged" />
+                  <TextBlock x:Name="TerminalPlaceholder" FontFamily="Consolas" Foreground="{DynamicResource Secondary}"
+                             VerticalAlignment="Center" IsHitTestVisible="False" />
+                </Grid>
               </DockPanel>
             </Border>
           </Border>
@@ -226,7 +230,7 @@
           <StackPanel>
             <WrapPanel x:Name="Attachments" />
             <Grid>
-              <TextBox x:Name="Prompt" Padding="8,8,4,6" MinHeight="48" MaxHeight="164" FontSize="16"
+              <TextBox x:Name="Prompt" Padding="8,8,4,6" MinHeight="48" MaxHeight="208" FontSize="16"
                        AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0"
                        VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto"
                        PreviewKeyDown="PromptKeyDown" TextChanged="PromptChanged" AllowDrop="True"
@@ -266,7 +270,7 @@
           <TextBlock x:Name="Usage" TextAlignment="Center" Foreground="{DynamicResource Secondary}" FontSize="11" TextTrimming="CharacterEllipsis" />
         </Button>
         <Popup x:Name="UsagePopup" PlacementTarget="{Binding ElementName=UsageButton}" Placement="Top" StaysOpen="False" AllowsTransparency="True">
-          <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="12" Padding="12" MinWidth="180">
+          <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="12" Padding="12" MinWidth="320">
             <StackPanel x:Name="UsageDetail" />
           </Border>
         </Popup>
@@ -274,56 +278,98 @@
       </StackPanel>
     </Grid>
     <Border x:Name="Scrim" Grid.ColumnSpan="2" Background="#66000000" Visibility="Collapsed" MouseLeftButtonDown="DismissNavigation" />
-    <Border x:Name="Navigation" Background="{DynamicResource Sidebar}" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource Hairline}"
-            Padding="10,0,8,8">
-      <DockPanel>
-        <DockPanel DockPanel.Dock="Top" Height="48">
-          <Button x:Name="CloseNavigation" DockPanel.Dock="Right" Width="32" Height="32" Content="×" Click="CloseNavigationClick" />
-          <Button Click="SettingsClick" HorizontalContentAlignment="Stretch" Padding="6,4,4,4">
-            <DockPanel>
-              <TextBlock DockPanel.Dock="Right" Text="⌄" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource Secondary}" />
-              <StackPanel>
-                <TextBlock x:Name="ProjectName" Text="NanoPi" FontSize="14" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="ProjectSubtitle" Text="NanoPi" FontSize="11" Foreground="{DynamicResource Secondary}" TextTrimming="CharacterEllipsis" />
-              </StackPanel>
-            </DockPanel>
-          </Button>
-        </DockPanel>
-        <DockPanel DockPanel.Dock="Top" Margin="0,4,0,4">
-          <Button x:Name="NewChatButton" DockPanel.Dock="Right" Width="32" Height="32" FontSize="18" Content="+" Click="NewChatClick" />
-          <Button x:Name="SearchSessionsButton" DockPanel.Dock="Right" Width="30" Height="32" Padding="0" Click="SearchSessionsClick">
-            <Path Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Width="16" Height="16" Stretch="Uniform"
-                  Data="M20,20 L15.7,15.7 M18,11 A7,7 0 1 1 4,11 A7,7 0 1 1 18,11" />
-          </Button>
-          <StackPanel Orientation="Horizontal">
-            <Button x:Name="SessionsButton" Padding="5,4" Click="SessionsClick">
-              <StackPanel>
-                <Path Width="17" Height="17" Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Stretch="Uniform"
-                      Data="M21,11.5 A8.5,8.5 0 0 1 8.1,19 L3,20 L4.4,15.5 A8.5,8.5 0 1 1 21,11.5 Z" />
-                <TextBlock x:Name="SessionsLabel" FontSize="10.5" HorizontalAlignment="Center" />
+    <Border x:Name="Navigation" Background="{DynamicResource Sidebar}" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource Hairline}">
+      <Grid>
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Height="48" Margin="10,0,8,0">
+            <Button Click="SettingsClick" HorizontalContentAlignment="Stretch" Padding="6,4,4,4">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Right" Text="⌄" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource Secondary}" />
+                <StackPanel>
+                  <TextBlock x:Name="ProjectName" Text="NanoPi" FontSize="14" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                  <TextBlock x:Name="ProjectSubtitle" Text="NanoPi" FontSize="11" Foreground="{DynamicResource Secondary}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </DockPanel>
+            </Button>
+          </DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="12,4,8,4">
+            <Button x:Name="CloseNavigation" DockPanel.Dock="Right" Width="32" Height="32" Content="×" Click="CloseNavigationClick" />
+            <Button x:Name="SearchSessionsButton" DockPanel.Dock="Right" Width="30" Height="32" Padding="0" Click="SearchSessionsClick">
+              <Path Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Width="16" Height="16" Stretch="Uniform"
+                    Data="M20,20 L15.7,15.7 M18,11 A7,7 0 1 1 4,11 A7,7 0 1 1 18,11" />
+            </Button>
+            <StackPanel Orientation="Horizontal">
+              <Button x:Name="SessionsButton" Padding="5,4" Click="SessionsClick">
+                <StackPanel Orientation="Horizontal">
+                  <Path Width="17" Height="17" Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Stretch="Uniform"
+                        VerticalAlignment="Center"
+                        Data="M21,11.5 A8.5,8.5 0 0 1 8.1,19 L3,20 L4.4,15.5 A8.5,8.5 0 1 1 21,11.5 Z" />
+                  <TextBlock x:Name="SessionsLabel" Margin="6,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button x:Name="FilesButton" Padding="5,4" Click="FilesClick">
+                <StackPanel Orientation="Horizontal">
+                  <Path Width="17" Height="17" Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Stretch="Uniform"
+                        VerticalAlignment="Center"
+                        Data="M2,6 A2,2 0 0 1 4,4 L9,4 L11,7 L20,7 A2,2 0 0 1 22,9 L22,18 A2,2 0 0 1 20,20 L4,20 A2,2 0 0 1 2,18 Z" />
+                  <TextBlock x:Name="FilesLabel" Margin="6,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button x:Name="TerminalButton" Padding="5,4" Click="TerminalClick">
+                <StackPanel Orientation="Horizontal">
+                  <Path Width="17" Height="17" Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Stretch="Uniform"
+                        VerticalAlignment="Center"
+                        Data="M4,5 L11,12 L4,19 M13,19 H21" />
+                  <TextBlock x:Name="TerminalLabel" Margin="6,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </DockPanel>
+          <StackPanel DockPanel.Dock="Top" Margin="8,6,8,0">
+            <TextBlock x:Name="QuickActionsLabel" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource Secondary}"
+                       Margin="11,0,0,0" Height="26" VerticalAlignment="Center" Padding="0,6,0,0" />
+            <Button x:Name="NewChatButton" Click="NewChatClick" HorizontalContentAlignment="Stretch" Padding="11,6">
+              <StackPanel Orientation="Horizontal">
+                <Path Width="16" Height="16" Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Stretch="Uniform"
+                      VerticalAlignment="Center" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                      Data="M3,21 L6.5,20 L17.5,9 A2.12,2.12 0 0 0 14.5,6 L3.5,17 Z M13,7 L16,10" />
+                <TextBlock x:Name="NewChatLabel" Margin="9,0,0,0" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
-            <Button x:Name="FilesButton" Padding="5,4" Click="FilesClick">
-              <StackPanel>
-                <Path Width="17" Height="17" Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Stretch="Uniform"
-                      Data="M2,6 A2,2 0 0 1 4,4 L9,4 L11,7 L20,7 A2,2 0 0 1 22,9 L22,18 A2,2 0 0 1 20,20 L4,20 A2,2 0 0 1 2,18 Z" />
-                <TextBlock x:Name="FilesLabel" FontSize="10.5" HorizontalAlignment="Center" />
+            <Button x:Name="StopAllButton" Click="StopAllClick" HorizontalContentAlignment="Stretch" Padding="11,6" Visibility="Collapsed">
+              <StackPanel Orientation="Horizontal">
+                <Grid Width="16" Height="16" VerticalAlignment="Center">
+                  <Ellipse Stroke="{DynamicResource Secondary}" StrokeThickness="1.5" />
+                  <Rectangle Width="7" Height="7" Fill="{DynamicResource Secondary}" />
+                </Grid>
+                <TextBlock x:Name="StopAllLabel" Margin="9,0,0,0" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
-            <Button x:Name="TerminalButton" Padding="5,4" Click="TerminalClick">
-              <StackPanel>
-                <Path Width="17" Height="17" Stroke="{DynamicResource Secondary}" StrokeThickness="1.75" Stretch="Uniform"
-                      Data="M4,5 L11,12 L4,19 M13,19 H21" />
-                <TextBlock x:Name="TerminalLabel" FontSize="10.5" HorizontalAlignment="Center" />
+            <Button x:Name="SettingsButton" Click="SettingsClick" HorizontalContentAlignment="Stretch" Padding="11,6">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="⚙" FontSize="15" Foreground="{DynamicResource Secondary}" VerticalAlignment="Center" Width="16" TextAlignment="Center" />
+                <TextBlock x:Name="SettingsLabel" Margin="9,0,0,0" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
           </StackPanel>
+          <TextBlock x:Name="PanelLabel" DockPanel.Dock="Top" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource Secondary}"
+                     Margin="19,8,8,0" Height="26" Padding="0,6,0,0" />
+          <TextBox x:Name="SessionSearch" DockPanel.Dock="Top" Visibility="Collapsed" Margin="16,2,16,6" TextChanged="FilterSessions" />
+          <ListBox x:Name="History" SelectionChanged="HistoryChanged" Margin="8,0,8,0" />
         </DockPanel>
-        <Button x:Name="SettingsButton" DockPanel.Dock="Bottom" Click="SettingsClick" HorizontalContentAlignment="Left" />
-        <Button x:Name="StopAllButton" DockPanel.Dock="Bottom" Click="StopAllClick" HorizontalContentAlignment="Left" Visibility="Collapsed" />
-        <TextBox x:Name="SessionSearch" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,6,0,3" TextChanged="FilterSessions" />
-        <ListBox x:Name="History" SelectionChanged="HistoryChanged" />
-      </DockPanel>
+        <Border x:Name="DeleteConfirm" Visibility="Collapsed" Background="#66000000" Padding="12" VerticalAlignment="Bottom">
+          <Border Background="{DynamicResource Card}" CornerRadius="16" Padding="12">
+            <StackPanel>
+              <TextBlock x:Name="DeleteConfirmTitle" FontWeight="Medium" FontSize="14" />
+              <TextBlock x:Name="DeleteConfirmText" Foreground="{DynamicResource Secondary}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" />
+              <WrapPanel HorizontalAlignment="Right" Margin="0,12,0,0">
+                <Button x:Name="DeleteCancel" Click="CancelDeleteClick" />
+                <Button x:Name="DeleteAccept" Click="ConfirmDeleteClick" Background="{DynamicResource Danger}" Foreground="White" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+        </Border>
+      </Grid>
     </Border>
     <Grid x:Name="ModelPicker" Grid.ColumnSpan="2" Visibility="Collapsed" PreviewKeyDown="ModelPickerKeyDown">
       <Border Background="#66000000" MouseLeftButtonDown="DismissModelPicker" />
@@ -341,30 +387,37 @@
         </DockPanel>
       </Border>
     </Grid>
-    <Grid x:Name="SettingsOverlay" Grid.ColumnSpan="2" Visibility="Collapsed" PreviewKeyDown="SettingsKeyDown">
-      <Border Background="#80000000" MouseLeftButtonDown="DismissSettings" />
-      <Border x:Name="SettingsFrame" Background="{DynamicResource Canvas}" BorderBrush="{DynamicResource Hairline}"
-              BorderThickness="1" CornerRadius="16" MaxWidth="920" MaxHeight="720" Margin="20">
-        <Grid>
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="SettingsNavigationWidth" Width="208" />
-            <ColumnDefinition Width="*" />
-          </Grid.ColumnDefinitions>
-          <Border x:Name="SettingsNavigation" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Hairline}"
-                  BorderThickness="0,0,1,0" CornerRadius="16,0,0,16" Padding="10">
-            <StackPanel x:Name="SettingsTabs" />
-          </Border>
-          <DockPanel x:Name="SettingsContent" Grid.Column="1">
-            <DockPanel DockPanel.Dock="Top" Margin="8,4">
-              <Button x:Name="SettingsBack" DockPanel.Dock="Left" Content="←" Width="36" Height="36" Click="BackToSettingsClick" />
-              <Button x:Name="SettingsClose" DockPanel.Dock="Right" Content="×" Width="36" Height="36" Click="CloseSettingsClick" />
-            </DockPanel>
-            <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto">
-              <StackPanel x:Name="SettingsPage" Margin="24,0,24,24" />
-            </ScrollViewer>
+    <Grid x:Name="SettingsOverlay" Grid.ColumnSpan="2" Visibility="Collapsed" PreviewKeyDown="SettingsKeyDown"
+          Background="{DynamicResource Canvas}">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition x:Name="SettingsNavigationWidth" Width="264" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Border x:Name="SettingsNavigation" Background="{DynamicResource Sidebar}" BorderBrush="{DynamicResource Hairline}"
+                BorderThickness="0,0,1,0" Padding="12">
+          <DockPanel>
+            <StackPanel x:Name="SettingsTabs" DockPanel.Dock="Top" />
+            <Button x:Name="SettingsBackBottom" DockPanel.Dock="Bottom" Click="CloseSettingsClick" HorizontalContentAlignment="Left" />
           </DockPanel>
-        </Grid>
-      </Border>
+        </Border>
+        <DockPanel x:Name="SettingsContent" Grid.Column="1">
+          <DockPanel DockPanel.Dock="Top" Margin="8,4">
+            <Button x:Name="SettingsBack" DockPanel.Dock="Left" Content="←" Width="36" Height="36" Click="BackToSettingsClick" />
+            <Button x:Name="SettingsClose" DockPanel.Dock="Right" Content="×" Width="36" Height="36" Click="CloseSettingsClick" />
+          </DockPanel>
+          <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="SettingsPage" Margin="24,0,24,24" MaxWidth="680" HorizontalAlignment="Center" />
+          </ScrollViewer>
+        </DockPanel>
+      </Grid>
+    </Grid>
+    <Grid x:Name="BootOverlay" Grid.ColumnSpan="2" Background="{DynamicResource Canvas}" Visibility="Collapsed">
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+        <TextBlock Text="NanoPi" FontSize="26" FontWeight="SemiBold" TextAlignment="Center" />
+        <ProgressBar Height="3" Width="80" Margin="0,14,0,0" IsIndeterminate="True"
+                     Foreground="{DynamicResource Secondary}" Background="{DynamicResource Muted}" />
+      </StackPanel>
     </Grid>
   </Grid>
 </UserControl>

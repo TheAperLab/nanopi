@@ -33,6 +33,10 @@ public partial class ChatView
             Resources[entry.Name] = brush;
         }
         Resources["Code"] = Resources["Card"];
+        // Not in the shared palette: the warning tint follows the GitHub theme pair.
+        var warning = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? "#d29922" : "#9a6700"));
+        warning.Freeze();
+        Resources["Warning"] = warning;
         var theme = WebUiAssets.Data["themes"]![dark ? "dark" : "light"]!;
         var codeInk = theme["settings"]?[0]?["settings"]?.Value<string>("foreground") ?? "#e1e4e8";
         var codeBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(codeInk));
@@ -56,8 +60,15 @@ public partial class ChatView
         FilesLabel.Text = L("Files", "文件");
         SessionsLabel.Text = L("Chat", "对话");
         TerminalLabel.Text = L("Terminal", "终端");
-        SettingsButton.Content = L("Settings", "设置");
-        StopAllButton.Content = L("Stop all", "全部停止");
+        QuickActionsLabel.Text = L("Quick actions", "快捷操作");
+        NewChatLabel.Text = L("New chat", "新对话");
+        StopAllLabel.Text = L("Stop all", "停止全部");
+        SettingsLabel.Text = L("Settings", "设置");
+        DeleteCancel.Content = L("Cancel", "取消");
+        DeleteAccept.Content = L("Delete", "删除");
+        DeleteConfirmTitle.Text = L("Delete this session?", "删除会话？");
+        TerminalPlaceholder.Text = L("Enter a command", "输入命令，回车执行");
+        Label(UsageButton, L("Context usage", "上下文使用率"));
         Label(BackToChat, L("Close file", "关闭文件"));
         Label(CloseTerminalButton, L("Close terminal", "关闭终端"));
         Label(ClearTerminalButton, L("Clear terminal", "清空终端"));
@@ -188,6 +199,7 @@ public partial class ChatView
     private void RenderConversation()
     {
         var chat = selected;
+        BootOverlay.Visibility = booting ? Visibility.Visible : Visibility.Collapsed;
         var welcome = chat == null || chat.Loaded && chat.Messages.Count == 0;
         Welcome.Visibility = welcome ? Visibility.Visible : Visibility.Collapsed;
         TranscriptScroll.Visibility = welcome ? Visibility.Collapsed : Visibility.Visible;
@@ -292,6 +304,7 @@ public partial class ChatView
         var percent = used.HasValue && count > 0 ? 100d * used.Value / count : estimate?.Value<double?>("percent");
         var percentage = percent.HasValue ? $" ({percent.Value.ToString("0.0", CultureInfo.InvariantCulture)}%)" : "";
         var context = $"{(used.HasValue ? FormatTokens(used.Value) : "?")} / {(count > 0 ? FormatTokens(count) : "?")}{percentage}";
+        usageContextLabel = context;
         var input = (stats?.Value<long>("input") ?? 0) + (stats?.Value<long>("cache_read") ?? 0) + (stats?.Value<long>("cache_write") ?? 0);
         var cache = input > 0 ? $"  ·  {L("Cache", "缓存")} {100d * Math.Min(1, (double)(stats?.Value<long>("cache_read") ?? 0) / input):0}%" : "";
         var cost = stats?.Value<double>("cost") ?? 0;
@@ -320,35 +333,93 @@ public partial class ChatView
         if (UsagePopup.IsOpen) RenderUsageDetail();
     }
 
+    private string usageContextLabel = "";
+
+    private static DockPanel DetailRow(string label, string value)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+        var right = Text(value, "Ink", 11);
+        DockPanel.SetDock(right, Dock.Right);
+        row.Children.Add(right);
+        row.Children.Add(Text(label, "Secondary", 11));
+        return row;
+    }
+
     private void RenderUsageDetail()
     {
         UsageDetail.Children.Clear();
-        UsageDetail.Children.Add(Text(Usage.Text));
+        var chat = selected;
+        var stats = chat?.Stats;
         var estimate = CurrentContextEstimate(CurrentModel()?.Value<long?>("context_window"));
+        var title = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        var readout = Text(usageContextLabel, "Ink", 11);
+        DockPanel.SetDock(readout, Dock.Right);
+        title.Children.Add(readout);
+        var heading = Text(L("Context usage", "上下文使用率"), "Ink", 11);
+        heading.FontWeight = FontWeights.Medium;
+        title.Children.Add(heading);
+        UsageDetail.Children.Add(title);
+
         var segments = Children(estimate?["breakdown"]).ToArray();
-        if (segments.Length == 0)
+        if (segments.Length != 0)
         {
-            UsageDetail.Children.Add(Text(L("Context estimate unavailable", "上下文估算暂不可用"), "Secondary", 11));
-            return;
+            var meter = new Grid { Height = 6, Margin = new Thickness(0, 4, 0, 8) };
+            foreach (var segment in segments)
+            {
+                var tokens = Math.Max(0, segment.Value<long>("tokens"));
+                var swatch = new Border();
+                swatch.SetResourceReference(Border.BackgroundProperty, "Brand");
+                try
+                {
+                    if (segment.Value<string>("color") is string color)
+                        swatch.Background = (Brush)new BrushConverter().ConvertFromInvariantString(color);
+                }
+                catch (FormatException) { }
+                Grid.SetColumn(swatch, meter.ColumnDefinitions.Count);
+                meter.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(tokens, GridUnitType.Star) });
+                meter.Children.Add(swatch);
+            }
+            UsageDetail.Children.Add(meter);
         }
-        var meter = new Grid { Height = 6, Margin = new Thickness(0, 7, 0, 7) };
+        if (estimate?.Value<long?>("message_count") is long messages)
+            UsageDetail.Children.Add(DetailRow(L("Messages", "消息数"), messages.ToString(CultureInfo.InvariantCulture)));
         foreach (var segment in segments)
         {
             var tokens = Math.Max(0, segment.Value<long>("tokens"));
-            var swatch = new Border();
-            swatch.SetResourceReference(Border.BackgroundProperty, "Brand");
+            var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+            var dot = new System.Windows.Shapes.Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center };
             try
             {
                 if (segment.Value<string>("color") is string color)
-                    swatch.Background = (Brush)new BrushConverter().ConvertFromInvariantString(color);
+                    dot.Fill = (Brush)new BrushConverter().ConvertFromInvariantString(color);
             }
             catch (FormatException) { }
-            Grid.SetColumn(swatch, meter.ColumnDefinitions.Count);
-            meter.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(tokens, GridUnitType.Star) });
-            meter.Children.Add(swatch);
-            UsageDetail.Children.Add(Text($"{segment.Value<string>("label")}   {FormatTokens(tokens)}", "Secondary", 11));
+            DockPanel.SetDock(dot, Dock.Left);
+            row.Children.Add(dot);
+            var count = Text(FormatTokens(tokens), "Ink", 11);
+            DockPanel.SetDock(count, Dock.Right);
+            row.Children.Add(count);
+            var name = Text(segment.Value<string>("label") ?? "", "Secondary", 11);
+            name.Margin = new Thickness(8, 0, 8, 0);
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            name.TextWrapping = TextWrapping.NoWrap;
+            row.Children.Add(name);
+            UsageDetail.Children.Add(row);
         }
-        UsageDetail.Children.Insert(1, meter);
+        if (estimate?.Value<long?>("compact_threshold") is long threshold && threshold > 0)
+            UsageDetail.Children.Add(DetailRow(L("Auto-compact threshold", "自动压缩阈值"), FormatTokens(threshold)));
+        if (estimate?.Value<long?>("provider_input") is long providerInput && providerInput > 0)
+            UsageDetail.Children.Add(DetailRow(L("Provider input", "供应商输入"), FormatTokens(providerInput)));
+        var input = (stats?.Value<long>("input") ?? 0) + (stats?.Value<long>("cache_read") ?? 0) + (stats?.Value<long>("cache_write") ?? 0);
+        if (input > 0)
+            UsageDetail.Children.Add(DetailRow(L("Cache hit rate", "Cache 命中率"),
+                $"{Math.Min(100, 100d * (stats?.Value<long>("cache_read") ?? 0) / input):0}%"));
+        if (stats?.Value<long>("cache_read") is long cached && cached > 0)
+            UsageDetail.Children.Add(DetailRow(L("Cache read", "Cache 读取"), FormatTokens(cached)));
+        if (segments.Length == 0)
+            UsageDetail.Children.Add(Text(chat?.StatsUnavailable != null
+                ? L("The transcript was compacted; totals cannot be rebuilt.", "上下文压缩过，会话累计无法从记录重建")
+                : L("Context estimate unavailable", "上下文估算暂不可用"), "Secondary", 11));
     }
 
     private JObject? CurrentContextEstimate(long? window) =>

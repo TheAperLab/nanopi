@@ -71,6 +71,12 @@ public partial class ChatView
         TerminalEmpty.Visibility = Visibility.Visible;
     }
 
+    private void TerminalCommandChanged(object sender, TextChangedEventArgs args)
+    {
+        if (TerminalPlaceholder != null)
+            TerminalPlaceholder.Visibility = TerminalCommand.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async void TerminalCommandKeyDown(object sender, KeyEventArgs args)
     {
         switch (args.Key)
@@ -275,9 +281,18 @@ public partial class ChatView
             output.Opacity = 0.75;
             output.Visibility = Visibility.Collapsed;
             View.Children.Add(output);
+            var line = new DockPanel();
+            spinner = Spinner();
+            spinner.VerticalAlignment = VerticalAlignment.Center;
+            spinner.Margin = new Thickness(0, 0, 6, 0);
+            DockPanel.SetDock(spinner, Dock.Left);
+            line.Children.Add(spinner);
             status = Text(running, "Secondary", 11);
-            View.Children.Add(status);
+            line.Children.Add(status);
+            View.Children.Add(line);
         }
+
+        private readonly System.Windows.Shapes.Path spinner;
 
         public void AppendOutput(string content)
         {
@@ -291,6 +306,7 @@ public partial class ChatView
         {
             status.Text = message;
             status.SetResourceReference(TextBlock.ForegroundProperty, failed ? "Danger" : "Secondary");
+            spinner.Visibility = Visibility.Collapsed;
         }
     }
 }
