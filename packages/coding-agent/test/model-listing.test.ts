@@ -5,6 +5,7 @@ import {
 	parseModelListing,
 	resolveSiteBaseUrl,
 } from "../src/core/model-listing.ts";
+import { discoverModels } from "../src/modes/webui/provider-accounts.ts";
 
 const original = globalThis.fetch;
 afterEach(() => {
@@ -79,6 +80,38 @@ describe("fetchModelListing", () => {
 		expect(seen[0]?.Authorization).toBe("Bearer sk-1");
 		expect(seen[1]?.["x-api-key"]).toBe("sk-2");
 		expect(seen[1]?.["anthropic-version"]).toBe("2023-06-01");
+	});
+
+	// PR #82: require secure transport for configured credentials before dispatch.
+	it("allows keyless local discovery and refuses credentials on plain HTTP", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => listing(["local"]));
+		globalThis.fetch = fetchMock;
+		const baseUrl = "http://localhost:11434/v1";
+
+		await expect(fetchModelListing({ baseUrl, apiKey: "test" })).rejects.toThrow(/requires HTTPS/);
+		await expect(fetchModelListing({ baseUrl, headers: { "x-api-key": "test" } })).rejects.toThrow(/requires HTTPS/);
+		expect(fetchMock).not.toHaveBeenCalled();
+		await expect(fetchModelListing({ baseUrl })).resolves.toEqual([{ id: "local" }]);
+	});
+
+	it("disables redirects when dispatching a model list request with credentials", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => listing(["a"]));
+		globalThis.fetch = fetchMock;
+		await fetchModelListing({ baseUrl: "https://gw.example", headers: { "x-api-key": "test" } });
+		expect(fetchMock).toHaveBeenCalledWith(
+			"https://gw.example/models",
+			expect.objectContaining({ redirect: "error" }),
+		);
+	});
+
+	it("maps an explicit discovery key to the configured protocol", async () => {
+		const fetchMock = vi.fn<typeof fetch>(async () => listing(["a"]));
+		globalThis.fetch = fetchMock;
+		await discoverModels({ base_url: "https://gw.example", api_key: "test", type: "anthropic" });
+		expect(fetchMock).toHaveBeenCalledWith(
+			"https://gw.example/v1/models",
+			expect.objectContaining({ headers: expect.objectContaining({ "x-api-key": "test" }) }),
+		);
 	});
 
 	it("reports the first rejection when every candidate path fails", async () => {

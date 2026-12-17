@@ -16,6 +16,9 @@ on Windows. It uses the provided shell or the existing POSIX fallback on
 other hosts. The WebSocket emits an error frame if it cannot initialize a
 shell, and each client clears the outstanding command when that frame
 arrives. Directory changes reuse the already-resolved shell.
+The PowerShell fallback sets console output to UTF-8 with the same prefix as
+the PowerShell tool. The terminal decodes each pipe incrementally so a
+character can span multiple chunks.
 
 ## Alternatives considered
 
@@ -34,4 +37,5 @@ interactive NanoPi terminal still carries its editor context independently.
 ## Verification
 
 - packages/coding-agent/test/webui-terminal-tree.test.ts covers the Windows
-  shell selection and checks that cancelling the POSIX shell reaps its child.
+  shell selection and encoding prefix with a simulated Windows branch. It
+  checks that cancelling the POSIX shell reaps its child.

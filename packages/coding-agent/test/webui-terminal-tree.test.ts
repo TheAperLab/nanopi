@@ -14,7 +14,10 @@ test("the Windows scratch terminal uses PowerShell when SHELL is unset", async (
 	vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
 	try {
 		const session = startTerminal(process.cwd());
-		await expect(session.exec("scratch terminal")).resolves.toEqual({ output: "scratch terminal", code: 0 });
+		await expect(session.exec("终端")).resolves.toEqual({
+			output: `${shell.POWERSHELL_UTF8_OUTPUT_PREFIX}终端`,
+			code: 0,
+		});
 		expect(fallback).toHaveBeenCalledOnce();
 	} finally {
 		fallback.mockRestore();

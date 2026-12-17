@@ -241,6 +241,17 @@ describe("webui run mode", () => {
 		expect(rows.find((row) => row.model === "vision")?.supports_image).toBe(true);
 	});
 
+	// PR #82: PATCH must preserve existing capabilities when the field is omitted.
+	it("preserves a text-only model when patching unrelated fields", async () => {
+		const updated = await api("/provider-accounts/faux/models/alpha", {
+			method: "PATCH",
+			body: JSON.stringify({ display_name: "Text model" }),
+		});
+		expect(updated.status).toBe(200);
+		const stored = JSON.parse(await readFile(join(agentDir, "models.json"), "utf8"));
+		expect(stored.providers.faux.models[0].input).toEqual(["text"]);
+	});
+
 	it("refuses an image on a model that cannot read it", async () => {
 		// The adapters drop the image and send a placeholder, so the turn would
 		// silently answer a question about a picture it never saw.
@@ -304,6 +315,27 @@ describe("webui filesystem endpoints", () => {
 		});
 		expect(written.status).toBe(200);
 		expect(await readFile(join(cwd, "written.txt"), "utf8")).toBe("ok");
+	});
+
+	// PR #82: two editors may save the same workspace file.
+	it("preserves the latest file when a second save uses an older version", async () => {
+		const path = join(cwd, "shared.txt");
+		await writeFile(path, "original", "utf8");
+		const opened = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+		const save = (content: string, version: string) =>
+			api("/fs/write", {
+				method: "POST",
+				body: JSON.stringify({ path, content, expected_version: version }),
+			});
+		await writeFile(path, "native editor", "utf8");
+		expect((await save("sidebar draft", opened.body.version)).status).toBe(409);
+		expect(await readFile(path, "utf8")).toBe("native editor");
+
+		const refreshed = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+		const merged = await save("merged draft", refreshed.body.version);
+		expect(merged.status).toBe(200);
+		expect(merged.body.version).not.toBe(refreshed.body.version);
+		expect(await readFile(path, "utf8")).toBe("merged draft");
 	});
 
 	it("answers /extra paths as API, not with the SPA shell", async () => {

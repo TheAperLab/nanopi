@@ -102,7 +102,11 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
         {
             if (!view.VisualElement.Dispatcher.CheckAccess())
             {
-                _ = view.VisualElement.Dispatcher.InvokeAsync(() => BufferChanged(sender, args));
+                _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+                {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    BufferChanged(sender, args);
+                });
                 return;
             }
             Clear();
@@ -118,7 +122,7 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
             try
             {
                 await Task.Delay(300, cancel);
-                ThreadHelper.ThrowIfNotOnUIThread();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancel);
                 if (DateTime.UtcNow < retryAfter || !view.Selection.IsEmpty || view.Caret.InVirtualSpace
                     || owner.IntelliSense.IsCompletionActive(view)) return;
                 var root = owner.Workspace.Root;
@@ -151,16 +155,14 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
                     return;
                 }
                 var text = result.Value<string>("text");
-                if (string.IsNullOrWhiteSpace(text) || view.IsClosed || view.TextSnapshot != snapshot
+                if (text == null || string.IsNullOrWhiteSpace(text) || view.IsClosed || view.TextSnapshot != snapshot
                     || view.Caret.Position.BufferPosition != point || !view.HasAggregateFocus
                     || !owner.Workspace.CompletionEnabled || owner.IntelliSense.IsCompletionActive(view)) return;
 
                 var format = owner.Formats.GetClassificationFormatMap(view).DefaultTextProperties;
-                var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-                var visible = string.Join("\n", lines, 0, Math.Min(lines.Length, 6));
                 var ghost = new TextBlock
                 {
-                    Text = visible,
+                    Text = text.Replace("\r\n", "\n").Replace('\r', '\n'),
                     FontFamily = format.Typeface.FontFamily,
                     FontSize = format.FontRenderingEmSize,
                     Foreground = SystemColors.GrayTextBrush,

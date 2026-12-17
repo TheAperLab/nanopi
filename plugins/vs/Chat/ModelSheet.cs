@@ -15,7 +15,7 @@ public partial class ChatView
     private void RenderComposer()
     {
         var item = CurrentModel();
-        var level = selected?.ThinkingLevel ?? item?.Value<string>("reasoning_effort");
+        var level = DisplayedThinkingLevel(item);
         var name = item?.Value<string>("model") ?? L("Select model", "选择模型");
         ModelLabel.Text = $"{name}{(string.IsNullOrEmpty(level) || level == "off" ? "" : $"  ·  {EffortLabel(level)}")}  ⌄";
         ModelButton.ToolTip = ModelLabel.Text;
@@ -23,6 +23,10 @@ public partial class ChatView
         RenderSend();
         RenderUsage();
     }
+
+    private string? DisplayedThinkingLevel(JObject? item) =>
+        selected is Conversation chat && chat.Model == item?.Value<string>("provider") && chat.ThinkingLevel != null
+            ? chat.ThinkingLevel : item?.Value<string>("reasoning_effort");
 
     private static string EffortLabel(string? level) => level switch
     {
@@ -175,7 +179,7 @@ public partial class ChatView
             ModelRows.Children.Add(hint);
         }
 
-        var level = selected?.ThinkingLevel ?? current?.Value<string>("reasoning_effort");
+        var level = DisplayedThinkingLevel(current);
         var levels = (current?["effort_levels"] as JArray ?? new JArray()).Values<string>().OfType<string>().Where(value => value != "off").ToArray();
         if (current?.Value<bool>("effort_applicable") == true && levels.Length != 0)
         {
@@ -210,13 +214,26 @@ public partial class ChatView
         {
             ModelRows.Children.Add(SheetRow(label, value == mode, hint, async () =>
             {
+                if (changingMode) return;
                 CloseModelPicker();
                 await WithClientAsync(async (api, cancel) =>
                 {
-                    var result = await api.PostAsync("/approval_mode", new { mode = value }, cancel);
-                    cancel.ThrowIfCancellationRequested();
-                    mode = result.Value<string>("mode");
-                    RenderComposer();
+                    changingMode = true;
+                    RenderSend();
+                    try
+                    {
+                        var result = await api.PostAsync("/approval_mode", new { mode = value }, cancel);
+                        cancel.ThrowIfCancellationRequested();
+                        mode = result.Value<string>("mode");
+                    }
+                    finally
+                    {
+                        if (!cancel.IsCancellationRequested)
+                        {
+                            changingMode = false;
+                            RenderComposer();
+                        }
+                    }
                 });
             }));
         }

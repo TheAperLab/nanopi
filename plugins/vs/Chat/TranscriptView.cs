@@ -101,7 +101,7 @@ public partial class ChatView
         copy.Click += (_, _) =>
         {
             var text = string.Join("\n\n", message.Blocks.Where(block => block.Type == "text").Select(block => block.Text.ToString()));
-            if (text.Length > 0) Clipboard.SetText(text);
+            MarkdownView.TryCopyText(text);
         };
         copyMenu.Items.Add(copy);
         content.ContextMenu = copyMenu;

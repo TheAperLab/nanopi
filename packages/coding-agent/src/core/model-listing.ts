@@ -107,6 +107,13 @@ export async function fetchModelListing(request: ModelListingRequest): Promise<L
 	const urls = modelListingUrls(request.baseUrl, request.type);
 	if (urls.length === 0) return undefined;
 	const headers = listingHeaders(request);
+	// Configured headers may contain credentials even when no API key was set.
+	const hasCredentials =
+		Boolean(request.apiKey?.trim()) ||
+		Object.values(request.headers ?? {}).some((value) => typeof value === "string");
+	if (hasCredentials && !urls.every((url) => URL.canParse(url) && new URL(url).protocol === "https:")) {
+		throw new ModelListingError("Model discovery requires HTTPS when sending an API key or configured headers.");
+	}
 	const signal = request.signal
 		? AbortSignal.any([request.signal, AbortSignal.timeout(MODEL_LISTING_TIMEOUT_MS)])
 		: AbortSignal.timeout(MODEL_LISTING_TIMEOUT_MS);
@@ -114,7 +121,7 @@ export async function fetchModelListing(request: ModelListingRequest): Promise<L
 	for (const url of urls) {
 		let response: Response;
 		try {
-			response = await fetch(url, { headers, signal });
+			response = await fetch(url, { headers, signal, redirect: hasCredentials ? "error" : "follow" });
 		} catch (error) {
 			// A timeout or an aborted caller ends the search: the endpoint is not answering.
 			if (request.signal?.aborted || (error instanceof Error && error.name === "TimeoutError")) throw error;

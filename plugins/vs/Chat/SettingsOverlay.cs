@@ -208,16 +208,35 @@ public partial class ChatView
         catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
     }
 
-    private void ApplyThemeChoice()
+    private bool UseDarkTheme()
     {
-        dark = themeChoice != "light";
         if (themeChoice == "system")
         {
-            try { dark = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is 0; }
+            try { return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is 0; }
             catch (Exception error) when (error is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
         }
+        return themeChoice != "light";
+    }
+
+    private void ApplyThemeChoice()
+    {
+        dark = UseDarkTheme();
         SetPalette();
         ForceTranscript();
+    }
+
+    private void SystemThemeChanged(object sender, UserPreferenceChangedEventArgs args) =>
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (connected != null) RefreshSystemTheme();
+        });
+
+    private void RefreshSystemTheme()
+    {
+        if (themeChoice != "system" || dark == UseDarkTheme()) return;
+        ApplyThemeChoice();
+        RenderConversation();
+        if (FilePane.Visibility == Visibility.Visible && FileText.Visibility != Visibility.Visible) RenderFile();
     }
 
     private async Task LoadSettingsAsync(NanopiClient api, string section, CancellationToken cancel)
@@ -311,24 +330,75 @@ public partial class ChatView
         AddSettingField(form, L("Current directory", "当前目录"), field);
         form.Children.Add(AsyncButton(L("Change directory", "切换目录"), async () =>
         {
+            var connection = Token;
+            var path = field.Text.Trim();
+            if (path.Length == 0 || changingDirectory || connection.IsCancellationRequested) return;
+            changingDirectory = true;
+            RenderSend();
             try
             {
-                var path = field.Text.Trim();
-                if (path.Length == 0) return;
-                var result = await api.PostAsync("/cd", new { path }, cancel);
-                cancel.ThrowIfCancellationRequested();
-                if (!result.Value<bool>("success"))
+                JToken result;
+                string? switchError = null;
+                try { result = await api.PostAsync("/cd", new { path }, connection); }
+                catch (NanopiApiException exception) when ((int)exception.Status < 500)
+                {
+                    if (!cancel.IsCancellationRequested) error.Text = exception.Message;
+                    return;
+                }
+                catch (Exception exception) when (!connection.IsCancellationRequested)
+                {
+                    switchError = exception.Message;
+                    try { result = await api.GetAsync("/project", connection); }
+                    catch (Exception failure) when (!connection.IsCancellationRequested)
+                    {
+                        client = null;
+                        connectionError = failure.Message;
+                        RenderConversation();
+                        return;
+                    }
+                }
+                connection.ThrowIfCancellationRequested();
+                if (result.Value<bool?>("success") == false)
                     throw new InvalidOperationException(result.Value<string>("message") ?? L("Could not change directory.", "无法切换目录。"));
-                directory = result.Value<string>("current_dir") ?? path;
-                project = result.Value<string>("project_hash") ?? project;
-                ProjectName.Text = Path.GetFileName(directory.TrimEnd('\\', '/'));
-                _ = RefreshProjectSubtitleAsync(api, directory, Token);
-                NewChatClick(this, new RoutedEventArgs());
-                await RefreshSessionsAsync(api, cancel);
+                var nextDirectory = result.Value<string>("current_dir") ?? result.Value<string>("working_dir");
+                var nextProject = result.Value<string>("project_hash");
+                if (nextDirectory == null || nextProject == null)
+                    throw new InvalidOperationException(L("NanoPi did not report the current directory.", "NanoPi 没有返回当前目录。"));
+                if (nextDirectory != directory || nextProject != project)
+                {
+                    directory = nextDirectory;
+                    project = nextProject;
+                    sessions = new JArray();
+                    pickingFiles = false;
+                    filesPath = null;
+                    fileTreeRevision++;
+                    ProjectName.Text = Path.GetFileName(directory.TrimEnd('\\', '/'));
+                    _ = RefreshProjectSubtitleAsync(api, directory, connection);
+                    NewChatClick(this, new RoutedEventArgs());
+                    await RefreshSessionsAsync(api, connection);
+                }
+                else if (switchError != null)
+                {
+                    if (!cancel.IsCancellationRequested) error.Text = switchError;
+                    else SetAlert(selected, switchError, true);
+                    return;
+                }
                 if (!cancel.IsCancellationRequested) SelectSettingsPage("workspace");
             }
-            catch (Exception) when (cancel.IsCancellationRequested) { }
-            catch (Exception exception) { error.Text = exception.Message; }
+            catch (Exception) when (connection.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                if (!cancel.IsCancellationRequested) error.Text = exception.Message;
+                else SetAlert(selected, exception.Message, true);
+            }
+            finally
+            {
+                if (!connection.IsCancellationRequested)
+                {
+                    changingDirectory = false;
+                    RenderSend();
+                }
+            }
         }, true));
         form.Children.Add(error);
         SettingsPage.Children.Add(Capsule(form));

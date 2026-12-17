@@ -89,7 +89,7 @@ internal sealed class Daemon : IDisposable
         }
         catch
         {
-            StopProcess(process);
+            await Task.Run(() => StopProcess(process)).ConfigureAwait(false);
             if (timeout.IsCancellationRequested && !cancel.IsCancellationRequested)
                 throw new TimeoutException("nanopi webui did not report a loopback URL within 30 seconds.");
             throw;
@@ -117,11 +117,12 @@ internal sealed class Daemon : IDisposable
         throw new FileNotFoundException($"Cannot find {program}. Set the executable in Tools > Options > NanoPi.");
     }
 
-    internal static void StopProcess(Process process)
+    private static void StopProcess(Process process)
     {
         try
         {
-            if (!process.HasExited)
+            if (process.HasExited) return;
+            try
             {
                 using var killer = Process.Start(new ProcessStartInfo
                 {
@@ -130,21 +131,24 @@ internal sealed class Daemon : IDisposable
                     CreateNoWindow = true,
                     UseShellExecute = false,
                 });
+                if (killer != null && killer.WaitForExit(5000) && killer.ExitCode == 0 && process.HasExited) return;
             }
+            catch (Win32Exception error) { Trace.TraceWarning("NanoPi taskkill: {0}", error.Message); }
+            if (!process.HasExited)
+            {
+                process.Kill();
+                if (!process.WaitForExit(5000)) Trace.TraceWarning("NanoPi daemon did not exit after termination.");
+            }
+            Trace.TraceWarning("NanoPi could not confirm termination of the entire daemon process tree.");
         }
         catch (InvalidOperationException) { }
-        catch (Win32Exception)
-        {
-            try { process.Kill(); }
-            catch (InvalidOperationException) { }
-            catch (Win32Exception) { }
-        }
+        catch (Win32Exception error) { Trace.TraceWarning("NanoPi daemon cleanup: {0}", error.Message); }
         finally { process.Dispose(); }
     }
 
     public void Dispose()
     {
         Client.Dispose();
-        StopProcess(process);
+        _ = Task.Run(() => StopProcess(process));
     }
 }

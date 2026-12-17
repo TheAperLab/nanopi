@@ -15,7 +15,9 @@ and editor APIs. `Workspace` owns the context listener and a single startup
 task for `nanopi webui -p 0` in the current solution or folder. Chat and editor
 completion await that startup task. The listener has its own token and
 outlives a daemon restart, so a terminal that already inherited the URL can
-continue to read editor state.
+continue to read editor state. Changing the executable replaces the daemon
+startup task and cancellation token within the same workspace. Changing the
+workspace closes the previous channel.
 
 The WPF sidebar uses the same file and scratch terminal APIs as the browser.
 The terminal pane sends one command at a time over `/terminal` with the
@@ -28,6 +30,9 @@ carry the permission card's session and request IDs. The left diff buffer is
 the daemon's captured version, and the editable right buffer is sent as
 `content` when it differs from the proposed text. The daemon stays responsible
 for the file version check and the actual write.
+
+[Visual Studio draft and daemon contracts](../bug-fix/2026-12-17-visual-studio-review.md)
+describes how the editor keeps drafts and synchronizes state across requests.
 
 The Windows PR and manual workflow exports the Web UI palette, locale strings,
 greeting data, and Shiki grammars and themes before compiling the WPF VSIX.

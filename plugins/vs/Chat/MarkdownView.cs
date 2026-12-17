@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -140,8 +141,7 @@ internal static class MarkdownView
         var copy = new Button { Content = ChatView.L("Copy", "复制"), FontSize = 10.5, Padding = new Thickness(4, 2, 4, 2) };
         copy.Click += (_, _) =>
         {
-            if (code.Length == 0) return;
-            Clipboard.SetText(code);
+            if (!TryCopyText(code)) return;
             copy.Content = ChatView.L("Copied", "已复制");
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
             timer.Tick += (_, _) =>
@@ -218,6 +218,16 @@ internal static class MarkdownView
                 case TaskList task:
                     inline = new Run(task.Checked ? "☑ " : "☐ ");
                     break;
+                case AutolinkInline autolink:
+                    if (IsWebLink(autolink.Url))
+                    {
+                        var autoLink = new Hyperlink(new Run(autolink.Url));
+                        autoLink.SetResourceReference(TextElement.ForegroundProperty, "Brand");
+                        autoLink.Click += (_, _) => OpenWebLink(autolink.Url);
+                        inline = autoLink;
+                    }
+                    else inline = new Run(autolink.Url);
+                    break;
                 case LinkInline { IsImage: false, Url: string url } link when IsWebLink(url):
                     var hyperlink = new Hyperlink();
                     hyperlink.SetResourceReference(TextElement.ForegroundProperty, "Brand");
@@ -240,6 +250,21 @@ internal static class MarkdownView
     internal static bool IsWebLink(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri)
         && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
+
+    internal static bool TryCopyText(string text)
+    {
+        if (text.Length == 0) return false;
+        try
+        {
+            Clipboard.SetText(text);
+            return true;
+        }
+        catch (ExternalException error)
+        {
+            Trace.TraceWarning("NanoPi clipboard: {0}", error.Message);
+            return false;
+        }
+    }
 
     internal static void OpenWebLink(string url)
     {

@@ -8,7 +8,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media.Imaging;
+using Microsoft.VisualStudio.Shell;
 using Microsoft.Win32;
+using Nanopi.VisualStudio.Editor;
 using Newtonsoft.Json.Linq;
 
 namespace Nanopi.VisualStudio.Chat;
@@ -92,10 +94,11 @@ public partial class ChatView
             }
             foreach (var chat in conversations.Values)
             {
-                if (chat.Messages.Count == 0 || !known.Add(chat.Id)) continue;
+                if (chat.Project != project || chat.Messages.Count == 0 && chat.RejectedDrafts.Count == 0 || !known.Add(chat.Id)) continue;
                 var name = chat.Name;
                 if (name.Length == 0)
-                    name = chat.Messages.FirstOrDefault(item => item.Role == "user")?.Blocks.FirstOrDefault()?.Text.ToString() ?? "";
+                    name = chat.Messages.FirstOrDefault(item => item.Role == "user")?.Blocks.FirstOrDefault()?.Text.ToString()
+                        ?? chat.RejectedDrafts.FirstOrDefault()?.Text ?? "";
                 if (name.Length > 100) name = name.Substring(0, 100);
                 AddSessionRow(new JObject
                 {
@@ -125,7 +128,7 @@ public partial class ChatView
             var context = new ContextMenu();
             var rename = new MenuItem { Header = L("Rename", "重命名") };
             var delete = new MenuItem { Header = L("Delete", "删除") };
-            rename.Click += async (_, _) => await WithClientAsync(async (api, cancel) =>
+            rename.Click += (_, _) => _ = WithClientAsync(async (api, cancel) =>
             {
                 var name = AskText(L("Rename session", "重命名会话"), title);
                 if (string.IsNullOrWhiteSpace(name)) return;
@@ -135,7 +138,7 @@ public partial class ChatView
                 await RefreshSessionsAsync(api, cancel);
                 RenderConversation();
             });
-            delete.Click += async (_, _) => await WithClientAsync(async (api, cancel) =>
+            delete.Click += (_, _) => _ = WithClientAsync(async (api, cancel) =>
             {
                 if (MessageBox.Show(L("Delete this session?", "删除此会话？"), "NanoPi", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 var target = row.Value<string>("project_hash") ?? project;
@@ -155,6 +158,7 @@ public partial class ChatView
     private void ResetDraft()
     {
         draftRevision++;
+        attachmentReads = 0;
         Prompt.Clear();
         attachments.Clear();
         RenderAttachments();
@@ -190,6 +194,7 @@ public partial class ChatView
             var chip = ButtonFor("×", () =>
             {
                 attachments.Remove(file);
+                draftEdits++;
                 RenderAttachments();
             });
             Label(chip, $"{L("Remove", "移除")} {file.Name}");
@@ -242,6 +247,7 @@ public partial class ChatView
             if (bytes.Length > 8 * 1024 * 1024)
                 throw new InvalidOperationException(L("The image exceeds the attachment limit.", "图片超过附件限制。"));
             attachments.Add(new Attachment("clipboard.png", "image/png", Convert.ToBase64String(bytes.ToArray())));
+            draftEdits++;
             RenderAttachments();
         }
         catch (Exception error) { SetAlert(selected, error.Message, false); }
@@ -251,29 +257,41 @@ public partial class ChatView
     {
         var revision = draftRevision;
         var problems = new List<string>();
-        foreach (var path in paths)
+        attachmentReads++;
+        RenderSend();
+        try
         {
-            try
+            foreach (var path in paths)
             {
-                var data = await Task.Run(() => AttachmentReader.Read(path));
-                if (draftRevision != revision) return;
-                if (data.MediaType != null && attachments.Count(item => item.MediaType != null) >= 8)
-                    throw new InvalidOperationException(L("Up to eight images are allowed.", "最多 8 张图片。"));
-                attachments.Add(data);
+                try
+                {
+                    var data = await Task.Run(() => AttachmentReader.Read(path));
+                    if (draftRevision != revision) return;
+                    if (data.MediaType != null && attachments.Count(item => item.MediaType != null) >= 8)
+                        throw new InvalidOperationException(L("Up to eight images are allowed.", "最多 8 张图片。"));
+                    attachments.Add(data);
+                    draftEdits++;
+                }
+                catch (Exception error) { problems.Add($"{Path.GetFileName(path)}: {error.Message}"); }
             }
-            catch (Exception error) { problems.Add($"{Path.GetFileName(path)}: {error.Message}"); }
         }
-        if (draftRevision != revision) return;
-        RenderAttachments();
-        if (problems.Count != 0) SetAlert(selected, string.Join("\n", problems), false);
+        finally
+        {
+            if (draftRevision == revision)
+            {
+                attachmentReads--;
+                RenderAttachments();
+                if (problems.Count != 0) SetAlert(selected, string.Join("\n", problems), false);
+            }
+        }
     }
 
-    private async void FilesClick(object sender, RoutedEventArgs args)
+    private void FilesClick(object sender, RoutedEventArgs args)
     {
-        if (pickingFiles && History.Items.Count != 0) return;
+        if (pickingFiles && History.Items.OfType<ListBoxItem>().Any(item => item.Content is TreeView)) return;
         pickingFiles = true;
         UpdateSidebarTabs();
-        await ListFilesAsync(filesPath ?? directory);
+        _ = ListFilesAsync(filesPath ?? directory);
     }
 
     private void SessionsClick(object sender, RoutedEventArgs args)
@@ -311,6 +329,7 @@ public partial class ChatView
 
     private Task ListFilesAsync(string path) => WithClientAsync(async (api, cancel) =>
     {
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(cancel);
         var revision = ++fileTreeRevision;
         var result = await api.GetAsync($"/fs/list?path={E(path)}", cancel);
         if (cancel.IsCancellationRequested || !pickingFiles || revision != fileTreeRevision) return;
@@ -333,7 +352,7 @@ public partial class ChatView
             var loading = Text(L("Loading…", "加载中…"), "Secondary", 11);
             node.Items.Add(loading);
             var busy = false;
-            node.Expanded += async (sender, args) =>
+            async Task ExpandAsync(RoutedEventArgs args)
             {
                 if (args.OriginalSource != node || busy || !node.Items.Contains(loading)) return;
                 busy = true;
@@ -347,7 +366,8 @@ public partial class ChatView
                 catch (Exception) when (cancel.IsCancellationRequested) { }
                 catch (Exception error) { loading.Text = error.Message; }
                 finally { busy = false; }
-            };
+            }
+            node.Expanded += (sender, args) => _ = ExpandAsync(args);
             parent.Items.Add(node);
         }
 
@@ -355,8 +375,8 @@ public partial class ChatView
         {
             var path = Path.Combine(root, file);
             var entry = new TreeViewItem { Header = Text(file, "Ink", 12), ToolTip = path, Cursor = Cursors.Hand };
-            entry.PreviewMouseLeftButtonUp += async (_, args) => { args.Handled = true; await ReadFileAsync(path); };
-            entry.PreviewKeyDown += async (_, args) => { if (args.Key == Key.Enter) { args.Handled = true; await ReadFileAsync(path); } };
+            entry.PreviewMouseLeftButtonUp += (sender, args) => { args.Handled = true; _ = ReadFileAsync(path); };
+            entry.PreviewKeyDown += (sender, args) => { if (args.Key == Key.Enter) { args.Handled = true; _ = ReadFileAsync(path); } };
             parent.Items.Add(entry);
         }
     }

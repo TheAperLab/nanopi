@@ -44,6 +44,9 @@ The refresh keeps passing `provider.headers` rather than a protocol flag. A
 models.json `anthropic-version` header is what marks a gateway as
 Anthropic-shaped, so the header map already carries the signal.
 
+[Visual Studio draft and daemon contracts](2026-12-17-visual-studio-review.md)
+documents the credentials and transport requirements for this reader.
+
 ## Alternatives considered
 
 - Keep the two readers and only fix the refresh: rejected — the settings button

@@ -36,6 +36,8 @@ public partial class ChatView : UserControl
     private string? notice;
     private bool booting;
     private bool sending;
+    private bool changingMode;
+    private bool changingDirectory;
     private bool disposed;
     private bool updatingHistory;
     private bool drawer;
@@ -43,6 +45,8 @@ public partial class ChatView : UserControl
     private bool narrow = true;
     private bool pickingFiles;
     private int draftRevision;
+    private int draftEdits;
+    private int attachmentReads;
     private long historyRevision;
     private Window? diff;
     private JObject? diffPermission;
@@ -78,6 +82,8 @@ public partial class ChatView : UserControl
     internal void Open()
     {
         if (disposed || connected != null) return;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += SystemThemeChanged;
+        RefreshSystemTheme();
         workspace.Changed += WorkspaceChanged;
         workspace.SetChatOpen(true);
         _ = ConnectAsync();
@@ -85,6 +91,7 @@ public partial class ChatView : UserControl
 
     internal void Hide()
     {
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged;
         workspace.Changed -= WorkspaceChanged;
         if (connected == null) return;
         Disconnect();
@@ -99,6 +106,7 @@ public partial class ChatView : UserControl
 
     private void Disconnect()
     {
+        RememberFileDraft();
         connected?.Cancel();
         connected?.Dispose();
         connected = null;
@@ -115,6 +123,8 @@ public partial class ChatView : UserControl
         models = new JArray();
         mode = null;
         model = null;
+        changingMode = false;
+        changingDirectory = false;
         historyRevision++;
         paint.Stop();
     }
@@ -354,14 +364,17 @@ public partial class ChatView : UserControl
     private static IEnumerable<JObject> Children(JToken? token) =>
         token is JArray array ? array.OfType<JObject>() : Enumerable.Empty<JObject>();
 
-    private async Task RunTurnAsync(NanopiClient api, Conversation chat, string turn, object? prompt, CancellationToken cancel)
+    private async Task RunTurnAsync(NanopiClient api, Conversation chat, string turn, object? prompt,
+        CancellationToken cancel, Action? accepted = null, Action? rejected = null)
     {
         chat.Running = true;
         chat.Turn = turn;
-        chat.Reply = new ChatMessage("assistant") { Model = chat.Model };
-        chat.Messages.Add(chat.Reply);
+        var reply = new ChatMessage("assistant") { Model = chat.Model };
+        chat.Reply = reply;
+        chat.Messages.Add(reply);
         QueueRender();
         var terminal = false;
+        var started = false;
         try
         {
             var path = prompt == null ? $"/chat/attach?session_id={E(chat.Id)}" : "/chat";
@@ -370,6 +383,11 @@ public partial class ChatView : UserControl
                 {
                     if (cancel.IsCancellationRequested) return;
                     var type = evt.Value<string>("type");
+                    if (type == "session_assigned" && !started)
+                    {
+                        started = true;
+                        accepted?.Invoke();
+                    }
                     if (type == "done" || type == "stopped" || type == "error" && !evt.Value<bool>("retrying")) terminal = true;
                     Receive(chat, evt, type);
                 }).Task, cancel, allowMissing: prompt == null);
@@ -377,22 +395,35 @@ public partial class ChatView : UserControl
                 throw new IOException("The NanoPi stream closed before the turn settled.");
         }
         catch (Exception) when (cancel.IsCancellationRequested) { }
+        catch (NanopiApiException error)
+        {
+            if (!started) rejected?.Invoke();
+            SetAlert(chat, error.Message, true);
+        }
         catch (Exception error) { SetAlert(chat, error.Message, true); }
         finally
         {
             chat.Running = false;
             chat.Turn = null;
-            chat.LastTurn = turn;
+            if (terminal) chat.LastTurn = turn;
             chat.Reply = null;
             if (!cancel.IsCancellationRequested)
             {
                 chat.Permission = null;
                 chat.Question = null;
+                if (!terminal && (prompt == null || !started))
+                {
+                    chat.Messages.Remove(reply);
+                    if (selected == chat) ForceTranscript();
+                }
                 QueueRender();
                 try
                 {
-                    await ReloadAsync(api, chat, cancel);
-                    await RefreshSessionsAsync(api, cancel);
+                    if (terminal || prompt != null && started)
+                    {
+                        await ReloadAsync(api, chat, cancel);
+                        await RefreshSessionsAsync(api, cancel);
+                    }
                 }
                 catch (Exception) when (cancel.IsCancellationRequested) { }
                 catch (Exception error) { SetAlert(chat, error.Message, true); }
@@ -557,7 +588,8 @@ public partial class ChatView : UserControl
 
     private Task SendAsync() => WithClientAsync(async (api, cancel) =>
     {
-        if (sending || selected?.Running == true || selected?.Loaded == false || CurrentModel() is not JObject current) return;
+        if (sending || changingMode || changingDirectory || attachmentReads != 0
+            || selected?.Running == true || selected?.Loaded == false || CurrentModel() is not JObject current) return;
         var typed = Prompt.Text;
         var attached = attachments.ToArray();
         if (string.IsNullOrWhiteSpace(typed) && attached.Length == 0) return;
@@ -575,6 +607,7 @@ public partial class ChatView : UserControl
         var message = files.Length == 0 ? typed : $"{typed.Trim()}\n\n{L("Attachments", "附件")}:\n{string.Join("\n\n", files)}".TrimStart();
         var selectedAtSend = selected;
         var revision = draftRevision;
+        var edits = draftEdits;
         var modelId = current.Value<string>("provider");
         var approvalMode = mode;
         sending = true;
@@ -593,13 +626,11 @@ public partial class ChatView : UserControl
                 conversations[chat.Id] = chat;
                 if (selected == selectedAtSend && draftRevision == revision) selected = chat;
             }
-            if (selected == chat && draftRevision == revision) ResetDraft();
             chat.Model = modelId;
             chat.Alert = null;
             notice = null;
             var user = new ChatMessage("user") { Images = JArray.FromObject(images) };
             user.Append("text", message);
-            chat.Messages.Add(user);
             var request = Guid.NewGuid().ToString("N");
             _ = RunTurnAsync(api, chat, request, new
             {
@@ -610,7 +641,22 @@ public partial class ChatView : UserControl
                 provider = modelId,
                 images,
                 approval_mode = approvalMode,
-            }, cancel);
+            }, cancel, accepted: () =>
+            {
+                chat.Messages.Insert(chat.Messages.IndexOf(chat.Reply!), user);
+                if (selected == chat)
+                {
+                    ForceTranscript();
+                    if (draftRevision == revision && draftEdits == edits) ResetDraft();
+                }
+            }, rejected: () =>
+            {
+                if (selected != chat || draftRevision != revision || draftEdits != edits)
+                {
+                    chat.RejectedDrafts.Enqueue(new ChatDraft(typed, attached));
+                    RefreshSidebar();
+                }
+            });
         }
         finally
         {
@@ -663,6 +709,7 @@ public partial class ChatView : UserControl
             drawer = false;
             ApplyNavigation();
             RenderConversation();
+            RenderComposer();
             if (!chat.Loaded) await ReloadAsync(api, chat, cancel);
         });
     }
@@ -672,9 +719,21 @@ public partial class ChatView : UserControl
         if (connectionError != null) _ = ConnectAsync();
         else
         {
-            if (selected != null) selected.Alert = null;
+            if (selected != null)
+            {
+                if (selected.RejectedDrafts.Count != 0 && CanRestoreDraft())
+                {
+                    var rejected = selected.RejectedDrafts.Dequeue();
+                    Prompt.Text = rejected.Text;
+                    attachments.AddRange(rejected.Attachments);
+                    RenderAttachments();
+                }
+                selected.Alert = null;
+            }
             notice = null;
             RenderConversation();
         }
     }
+
+    private bool CanRestoreDraft() => !sending && attachmentReads == 0 && attachments.Count == 0 && Prompt.Text.Length == 0;
 }

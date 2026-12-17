@@ -181,7 +181,9 @@ public partial class ChatView
         SetModelPickerSize();
     }
 
-    private void ForceTranscript() => shown = null;
+    private bool rebuildTranscript;
+
+    private void ForceTranscript() => rebuildTranscript = true;
 
     private void RenderConversation()
     {
@@ -204,14 +206,17 @@ public partial class ChatView
         AlertAction.Content = connectionError != null ? L("Retry", "重试") : L("Dismiss", "关闭");
 
         var changeSession = chat != shown;
-        var stick = changeSession || TranscriptScroll.ScrollableHeight - TranscriptScroll.VerticalOffset < 120;
-        if (changeSession || chat == null)
+        var offset = TranscriptScroll.VerticalOffset;
+        var stick = changeSession || TranscriptScroll.ScrollableHeight - offset < 120;
+        var restoreOffset = rebuildTranscript && !stick;
+        if (changeSession || rebuildTranscript || chat == null)
         {
             Transcript.Children.Clear();
             rendered.Clear();
             shown = chat;
             liveMessage = null;
             liveContent = null;
+            rebuildTranscript = false;
         }
         if (chat != null)
         {
@@ -260,6 +265,7 @@ public partial class ChatView
             }
         }
         if (stick) TranscriptScroll.ScrollToEnd();
+        else if (restoreOffset) TranscriptScroll.ScrollToVerticalOffset(offset);
         RenderCards(chat);
         RenderUsage();
         RenderSend();
@@ -279,9 +285,9 @@ public partial class ChatView
         var current = CurrentModel();
         var chat = selected;
         var stats = chat?.Stats;
-        var estimate = stats?["context_usage"] as JObject;
         var window = current?.Value<long?>("context_window");
-        var used = estimate?.Value<long?>("context_window") == window ? estimate?.Value<long?>("tokens") : null;
+        var estimate = CurrentContextEstimate(window);
+        var used = estimate?.Value<long?>("tokens");
         var count = window.GetValueOrDefault();
         var percent = used.HasValue && count > 0 ? 100d * used.Value / count : estimate?.Value<double?>("percent");
         var percentage = percent.HasValue ? $" ({percent.Value.ToString("0.0", CultureInfo.InvariantCulture)}%)" : "";
@@ -318,7 +324,7 @@ public partial class ChatView
     {
         UsageDetail.Children.Clear();
         UsageDetail.Children.Add(Text(Usage.Text));
-        var estimate = selected?.Stats?["context_usage"] as JObject;
+        var estimate = CurrentContextEstimate(CurrentModel()?.Value<long?>("context_window"));
         var segments = Children(estimate?["breakdown"]).ToArray();
         if (segments.Length == 0)
         {
@@ -345,9 +351,14 @@ public partial class ChatView
         UsageDetail.Children.Insert(1, meter);
     }
 
+    private JObject? CurrentContextEstimate(long? window) =>
+        selected?.Stats?["context_usage"] is JObject estimate && estimate.Value<long?>("context_window") == window
+            ? estimate : null;
+
     private void PromptChanged(object sender, TextChangedEventArgs args)
     {
         if (Placeholder == null) return;
+        draftEdits++;
         Placeholder.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         RenderSend();
     }
@@ -360,10 +371,19 @@ public partial class ChatView
         if (running) SendIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "BrandInk");
         else SendIcon.Fill = Brushes.Transparent;
         Label(SendButton, running ? L("Stop", "停止") : L("Send", "发送"));
-        SendButton.IsEnabled = client != null && (running || !booting && !sending && selected?.Loaded != false
+        SendButton.IsEnabled = client != null && (running || !booting && !sending && !changingMode && !changingDirectory
+            && attachmentReads == 0 && selected?.Loaded != false
             && CurrentModel() != null && (!string.IsNullOrWhiteSpace(Prompt.Text) || attachments.Count != 0));
         AttachButton.IsEnabled = client != null;
         ModelButton.IsEnabled = client != null;
+        if (connectionError == null && selected is Conversation chat && chat.RejectedDrafts.Count != 0)
+        {
+            Alert.Visibility = Visibility.Visible;
+            AlertText.Text = chat.Alert ?? L("A message was not sent.", "有一条消息未发送。");
+            AlertAction.Content = L("Restore draft", "恢复草稿");
+            AlertAction.IsEnabled = CanRestoreDraft();
+        }
+        else AlertAction.IsEnabled = true;
     }
 
     private void ComposerFocusChanged(object sender, DependencyPropertyChangedEventArgs args) => UpdateComposerBorder();

@@ -1,4 +1,4 @@
-import { getPowerShellConfig } from "../../utils/shell.ts";
+import { getPowerShellConfig, POWERSHELL_UTF8_OUTPUT_PREFIX } from "../../utils/shell.ts";
 import {
 	type BashOperations,
 	type BashSpawnContext,
@@ -12,8 +12,6 @@ import {
 	type ShellToolConfig,
 } from "./bash.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-
-const UTF8_OUTPUT_PREFIX = "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
 
 export const powershellToolSystemPromptContribution = {
 	snippet: "Execute PowerShell commands",
@@ -32,7 +30,7 @@ export interface PowerShellToolOptions
 export function createLocalPowerShellOperations(): PowerShellOperations {
 	const operations = createLocalShellOperations("PowerShell", getPowerShellConfig);
 	return {
-		exec: (command, cwd, options) => operations.exec(`${UTF8_OUTPUT_PREFIX}${command}`, cwd, options),
+		exec: (command, cwd, options) => operations.exec(`${POWERSHELL_UTF8_OUTPUT_PREFIX}${command}`, cwd, options),
 	};
 }
 

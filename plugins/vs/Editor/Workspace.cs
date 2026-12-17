@@ -4,6 +4,7 @@ using System.ComponentModel.Composition;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -13,6 +14,7 @@ using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Text.Editor;
+using Microsoft.VisualStudio.Threading;
 using Microsoft.VisualStudio.Workspace.VSIntegration.Contracts;
 
 namespace Nanopi.VisualStudio.Editor;
@@ -48,6 +50,7 @@ internal sealed class Workspace
         changes = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
         changes.Tick += (_, _) =>
         {
+            ThreadHelper.ThrowIfNotOnUIThread();
             changes.Stop();
             Publish();
         };
@@ -83,7 +86,12 @@ internal sealed class Workspace
         }
         if (program == executable) return;
         program = executable;
-        Reset();
+        if (run != null && StringComparer.OrdinalIgnoreCase.Equals(run.Root, Root))
+        {
+            run.ConfigureDaemon(Executable);
+            Changed?.Invoke();
+        }
+        else Reset();
     }
 
     public string? Root
@@ -141,13 +149,16 @@ internal sealed class Workspace
 
     private void SchedulePublish()
     {
-        if (!changes.Dispatcher.CheckAccess())
+        if (!ThreadHelper.JoinableTaskContext.IsOnMainThread)
         {
-            _ = changes.Dispatcher.InvokeAsync(SchedulePublish);
+            _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+            {
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                SchedulePublish();
+            });
             return;
         }
-        changes.Stop();
-        if (run != null) changes.Start();
+        if (run != null && !changes.IsEnabled) changes.Start();
     }
 
     private void Publish()
@@ -164,7 +175,22 @@ internal sealed class Workspace
             {
                 files.Add(activePath);
                 var span = active.Selection.StreamSelectionSpan.SnapshotSpan;
-                var length = Math.Min(span.Length, 2000);
+                const int limit = 2000;
+                var selection = new StringBuilder();
+                var truncated = false;
+                var firstSpan = true;
+                foreach (var selectedSpan in active.Selection.SelectedSpans)
+                {
+                    if (!firstSpan)
+                    {
+                        if (selection.Length == limit) { truncated = true; break; }
+                        selection.Append('\n');
+                    }
+                    firstSpan = false;
+                    var length = Math.Min(selectedSpan.Length, limit - selection.Length);
+                    selection.Append(selectedSpan.Snapshot.GetText(selectedSpan.Start.Position, length));
+                    if (length < selectedSpan.Length) { truncated = true; break; }
+                }
                 cursor = new
                 {
                     position = Position(active.Caret.Position.BufferPosition),
@@ -172,8 +198,8 @@ internal sealed class Workspace
                     {
                         start = Position(span.Start),
                         end = Position(span.End),
-                        text = span.Snapshot.GetText(span.Start.Position, length),
-                        truncated = length < span.Length,
+                        text = selection.ToString(),
+                        truncated,
                     },
                 };
             }
@@ -195,11 +221,20 @@ internal sealed class Workspace
         var root = Root ?? throw new InvalidOperationException("Open a solution or folder to start NanoPi.");
         if (run == null || !StringComparer.OrdinalIgnoreCase.Equals(root, run.Root))
         {
-            run?.Dispose();
-            run = new WorkspaceRun(root, string.IsNullOrWhiteSpace(program) ? "nanopi" : program!);
+            ReleaseRun();
+            run = new WorkspaceRun(root, Executable);
             Publish();
         }
         return run;
+    }
+
+    private string Executable => string.IsNullOrWhiteSpace(program) ? "nanopi" : program!;
+
+    private void ReleaseRun()
+    {
+        var previous = run;
+        run = null;
+        previous?.Dispose();
     }
 
     public void ClaimCompletion()
@@ -226,8 +261,7 @@ internal sealed class Workspace
         }
         if (!chatOpen && !completionUsed && terminals.Count == 0)
         {
-            run?.Dispose();
-            run = null;
+            ReleaseRun();
         }
     }
 
@@ -246,7 +280,11 @@ internal sealed class Workspace
         var terminal = System.Diagnostics.Process.Start(info);
         if (terminal == null) return;
         terminal.EnableRaisingEvents = true;
-        terminal.Exited += (_, _) => _ = changes.Dispatcher.InvokeAsync(ReleaseIdle);
+        terminal.Exited += (_, _) => _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true);
+            ReleaseIdle();
+        });
         terminals.Add(terminal);
         ReleaseIdle();
     }
@@ -257,18 +295,17 @@ internal sealed class Workspace
         Reset();
     }
 
-    private Task FolderChangedAsync(object sender, EventArgs args) =>
-        changes.Dispatcher.InvokeAsync(() =>
-        {
-            if (initialized) Reset();
-        }).Task;
+    private async Task FolderChangedAsync(object? sender, EventArgs args)
+    {
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true);
+        if (initialized) Reset();
+    }
 
     public void Reset()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         completionUsed = false;
-        run?.Dispose();
-        run = null;
+        ReleaseRun();
         foreach (var terminal in terminals) terminal.Dispose();
         terminals.Clear();
         Changed?.Invoke();
@@ -286,8 +323,7 @@ internal sealed class Workspace
         }
 
         changes.Stop();
-        run?.Dispose();
-        run = null;
+        ReleaseRun();
         foreach (var terminal in terminals) terminal.Dispose();
         terminals.Clear();
     }
@@ -295,44 +331,63 @@ internal sealed class Workspace
 
 internal sealed class WorkspaceRun : IDisposable
 {
-    private readonly CancellationTokenSource lifetime = new();
-    private readonly string executable;
-    private Task<Daemon>? pending;
+    private CancellationTokenSource daemonLifetime = new();
+    private string executable;
+    private JoinableTask<Daemon>? pending;
     public string Root { get; }
     public IdeChannel Channel { get; } = new();
-    public CancellationToken Token { get; }
+    public CancellationToken Token => daemonLifetime.Token;
 
     public WorkspaceRun(string root, string executable)
     {
         Root = root;
         this.executable = executable;
-        Token = lifetime.Token;
     }
 
-    public Task<Daemon> ConnectAsync()
+    public async Task<Daemon> ConnectAsync()
     {
-        ThreadHelper.ThrowIfNotOnUIThread();
-        if (pending?.Status == TaskStatus.RanToCompletion && !pending.Result.Running)
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (pending?.Task.Status == TaskStatus.RanToCompletion)
         {
-            pending.Result.Dispose();
+            var existing = await pending.JoinAsync();
+            if (existing.Running) return existing;
+            existing.Dispose();
             pending = null;
         }
-        if (pending == null || pending.IsFaulted || pending.IsCanceled)
-            pending = Task.Run(() => Daemon.StartAsync(executable, Root, Channel.Endpoint, Token));
-        return pending;
+        if (pending == null || pending.Task.IsFaulted || pending.Task.IsCanceled)
+        {
+            var cancel = Token;
+            var program = executable;
+            pending = ThreadHelper.JoinableTaskFactory.RunAsync<Daemon>(() => Task.Run(() =>
+                Daemon.StartAsync(program, Root, Channel.Endpoint, cancel)));
+        }
+        return await pending.JoinAsync();
+    }
+
+    public void ConfigureDaemon(string program)
+    {
+        StopDaemon();
+        executable = program;
+        daemonLifetime = new();
+    }
+
+    private void StopDaemon()
+    {
+        daemonLifetime.Cancel();
+        if (pending != null) _ = DisposeDaemonAsync(pending);
+        pending = null;
+        daemonLifetime.Dispose();
     }
 
     public void Dispose()
     {
-        lifetime.Cancel();
+        StopDaemon();
         Channel.Dispose();
-        if (pending != null) _ = DisposeDaemonAsync(pending);
-        lifetime.Dispose();
     }
 
-    private static async Task DisposeDaemonAsync(Task<Daemon> started)
+    private static async Task DisposeDaemonAsync(JoinableTask<Daemon> started)
     {
-        try { (await started.ConfigureAwait(false)).Dispose(); }
-        catch (Exception ex) when (ex is OperationCanceledException || started.IsFaulted) { }
+        try { (await started.JoinAsync().ConfigureAwait(false)).Dispose(); }
+        catch (Exception ex) when (ex is OperationCanceledException || started.Task.IsFaulted) { }
     }
 }

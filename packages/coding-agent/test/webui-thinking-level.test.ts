@@ -224,6 +224,20 @@ describe("webui thinking level across a model switch", () => {
 		expect(runtime?.session.thinkingLevel).toBe("low");
 		expect(await reportedEfforts()).toEqual({ alpha: "low", beta: null });
 	});
+
+	// PR #82: Default clears the per-model preference and restores the global level.
+	it("clears a model's override", async () => {
+		runtime?.session.settingsManager.setDefaultThinkingLevel("medium");
+		await pickLevel("alpha", "high");
+		const { status, body } = await api("/models/reasoning-effort", {
+			method: "POST",
+			body: JSON.stringify({ provider: "faux/alpha", clear_reasoning_effort: true }),
+		});
+		expect(status).toBe(200);
+		expect(body.reasoning_effort).toBe("medium");
+		expect(runtime?.session.settingsManager.getModelThinkingLevel("faux", "alpha")).toBeUndefined();
+		expect(await reportedEfforts()).toEqual({ alpha: "medium", beta: null });
+	});
 });
 
 describe("webui session detail", () => {

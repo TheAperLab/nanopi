@@ -36,7 +36,20 @@ internal sealed class Conversation
     public string? StatsUnavailable { get; set; }
     public string? Alert { get; set; }
     public bool AlertError { get; set; }
+    public Queue<ChatDraft> RejectedDrafts { get; } = new();
     public long Settlement { get; set; }
+}
+
+internal sealed class ChatDraft
+{
+    public ChatDraft(string text, Attachment[] attachments)
+    {
+        Text = text;
+        Attachments = attachments;
+    }
+
+    public string Text { get; }
+    public Attachment[] Attachments { get; }
 }
 
 internal sealed class ChatMessage

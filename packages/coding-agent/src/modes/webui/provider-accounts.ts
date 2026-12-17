@@ -473,7 +473,7 @@ export async function editAccountModel(
 		if (input.context_window) model.contextWindow = input.context_window;
 		if (input.max_tokens) model.maxTokens = input.max_tokens;
 		if (input.clear_max_tokens) delete model.maxTokens;
-		if (input.supports_vision !== undefined) model.input = ["text", "image"];
+		if (input.supports_vision !== undefined) model.input = input.supports_vision ? ["text", "image"] : ["text"];
 		if (input.clear_supports_vision) delete model.input;
 		if (input.reasoning_effort) model.reasoning = true;
 		if (input.clear_reasoning_effort) delete model.reasoning;
@@ -553,7 +553,11 @@ export async function discoverModels(input: {
 	const baseUrl = input.base_url?.trim() ?? "";
 	if (!baseUrl) throw new ProviderAccountError("base_url is required", 400);
 	try {
-		return { models: (await fetchModelListing({ ...input, baseUrl })) ?? [] };
+		return {
+			models:
+				(await fetchModelListing({ baseUrl, type: input.type, apiKey: input.api_key, headers: input.headers })) ??
+				[],
+		};
 	} catch (error) {
 		throw new ProviderAccountError(error instanceof Error ? error.message : String(error), 502);
 	}

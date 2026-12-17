@@ -14,13 +14,13 @@ export async function hashFileSha256(absolutePath: string): Promise<string> {
 }
 
 /** Skip special files before opening, then bound the read on the opened descriptor. */
-export function readFileForApproval(path: string): Buffer | undefined {
+export function readFileForApproval(path: string, maxBytes = MAX_PREVIEW_FILE_BYTES): Buffer | undefined {
 	let fd: number | undefined;
 	try {
 		if (!statSync(path).isFile()) throw new Error("The target is not a regular file");
 		fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > MAX_PREVIEW_FILE_BYTES) throw new Error("Cannot preview this file");
+		if (!stat.isFile() || stat.size > maxBytes) throw new Error("Cannot preview this file");
 		const buffer = Buffer.allocUnsafe(stat.size + 1);
 		let offset = 0;
 		while (offset < buffer.length) {

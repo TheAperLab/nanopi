@@ -13,9 +13,11 @@ namespace Nanopi.VisualStudio.Chat;
 public partial class ChatView
 {
     private static readonly HttpMethod Patch = new("PATCH");
+    private int providerFormRevision;
 
     private void RenderProviders(NanopiClient api, JObject config, CancellationToken cancel)
     {
+        var list = providerFormRevision;
         var presets = Children(config["provider_presets"]).Concat(Children(config["provider_protocols"]))
             .GroupBy(item => item.Value<string>("id")).Select(group => group.First()).ToArray();
         var accounts = Children(config["provider_accounts"]).ToArray();
@@ -34,7 +36,7 @@ public partial class ChatView
                 {
                     if (signedIn) await api.PostAsync("/extra/oauth/logout", new { provider = id }, cancel);
                     else await RunLoginAsync(api, id, name, cancel);
-                    await RefreshProviderPageAsync(api, cancel);
+                    await RefreshProviderPageAsync(api, cancel, list);
                 }));
                 DockPanel.SetDock(action, Dock.Right);
                 body.Children.Add(action);
@@ -54,7 +56,7 @@ public partial class ChatView
                 if (MessageBox.Show($"{L("Delete provider account?", "删除服务商账号？")} {name}",
                     "NanoPi", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
                 await api.RequestAsync(HttpMethod.Delete, $"/provider-accounts/{E(id)}", null, cancel);
-                await RefreshProviderPageAsync(api, cancel);
+                await RefreshProviderPageAsync(api, cancel, list);
             }));
             var edit = ButtonFor(L("Edit", "编辑"), () => ShowProviderForm(api, presets, account, cancel));
             DockPanel.SetDock(remove, Dock.Right);
@@ -103,11 +105,11 @@ public partial class ChatView
         SettingsPage.Children.Add(heading);
     }
 
-    private async Task RefreshProviderPageAsync(NanopiClient api, CancellationToken cancel)
+    private async Task RefreshProviderPageAsync(NanopiClient api, CancellationToken cancel, int viewRevision)
     {
         await RefreshModelsAsync(api, cancel);
         cancel.ThrowIfCancellationRequested();
-        SelectSettingsPage("models");
+        if (viewRevision == providerFormRevision) SelectSettingsPage("models");
     }
 
     private async Task RunProviderActionAsync(FrameworkElement controls, CancellationToken cancel, Func<Task> action, TextBlock? feedback = null)
@@ -142,6 +144,7 @@ public partial class ChatView
     private void ShowProviderForm(NanopiClient api, JObject[] presets, JObject? account, CancellationToken cancel)
     {
         if (cancel.IsCancellationRequested) return;
+        var viewRevision = ++providerFormRevision;
         var editing = account != null;
         var key = account?.Value<string>("id") ?? "";
         var endpoint = $"/provider-accounts/{E(key)}";
@@ -178,7 +181,7 @@ public partial class ChatView
             choices.SelectionChanged += (_, _) =>
             {
                 var selectedPreset = (choices.SelectedItem as ComboBoxItem)?.Tag as JObject;
-                baseUrl.Text = selectedPreset?.Value<string>("default_base_url") ?? "";
+                baseUrl.Text = selectedPreset?["site_endpoints"] is JObject ? "" : selectedPreset?.Value<string>("default_base_url") ?? "";
                 discoveries.Children.Clear();
                 detected.Clear();
             };
@@ -196,8 +199,10 @@ public partial class ChatView
             var save = AsyncButton(L("Save changes", "保存修改"), () => RunProviderActionAsync(form, cancel, async () =>
             {
                 var body = new JObject();
-                SetIfEntered(body, "display_name", name.Text);
-                SetIfEntered(body, "base_url", baseUrl.Text);
+                if (name.Text.Trim() != (account?.Value<string>("display_name") ?? ""))
+                    body["display_name"] = name.Text.Trim();
+                if (baseUrl.Text.Trim() != (account?.Value<string>("base_url") ?? ""))
+                    body["base_url"] = baseUrl.Text.Trim();
                 SetIfEntered(body, "api_key", apiKey.Password);
                 var result = await api.RequestAsync(Patch, endpoint, body, cancel);
                 cancel.ThrowIfCancellationRequested();
@@ -214,10 +219,12 @@ public partial class ChatView
         var discover = AsyncButton(L("Discover models", "从接口拉取模型"), () => RunProviderActionAsync(form, cancel, async () =>
         {
             var preset = editing ? account : (choices.SelectedItem as ComboBoxItem)?.Tag as JObject;
-            var probeSites = preset?["site_endpoints"] is JObject && (!editing || string.IsNullOrWhiteSpace(baseUrl.Text));
+            var probeSites = preset?["site_endpoints"] is JObject && string.IsNullOrWhiteSpace(baseUrl.Text);
             var body = new JObject { ["type"] = preset?.Value<string>("type") ?? "openai" };
-            if (!editing || probeSites) SetIfEntered(body, "preset", preset?.Value<string>(editing ? "provider" : "id") ?? "");
-            if (!probeSites) SetIfEntered(body, "base_url", baseUrl.Text);
+            if (probeSites) SetIfEntered(body, "preset", preset?.Value<string>(editing ? "provider" : "id") ?? "");
+            if (!probeSites)
+                SetIfEntered(body, "base_url", !editing && string.IsNullOrWhiteSpace(baseUrl.Text)
+                    ? preset?.Value<string>("default_base_url") ?? "" : baseUrl.Text);
             if (editing) body["provider_id"] = key;
             SetIfEntered(body, "api_key", apiKey.Password);
             var result = await api.PostAsync("/providers/discover-models", body, cancel);
@@ -306,7 +313,7 @@ public partial class ChatView
                 SetIfEntered(body, "base_url", baseUrl.Text);
                 SetIfEntered(body, "api_key", apiKey.Password);
                 await api.PostAsync("/provider-accounts", body, cancel);
-                await RefreshProviderPageAsync(api, cancel);
+                await RefreshProviderPageAsync(api, cancel, viewRevision);
             }, feedback), true);
         submit.HorizontalAlignment = HorizontalAlignment.Right;
         submit.Margin = new Thickness(0, 8, 0, 0);
@@ -358,14 +365,18 @@ public partial class ChatView
                     effort.Items.Add("off");
                     foreach (var value in catalog["effort_levels"]?.Values<string>().OfType<string>() ?? Enumerable.Empty<string>())
                         if (!effort.Items.Contains(value)) effort.Items.Add(value);
-                    var current = catalog.Value<string>("reasoning_effort");
+                    var current = catalog.Value<string>("reasoning_effort_override");
                     effort.SelectedIndex = current != null && effort.Items.Contains(current) ? effort.Items.IndexOf(current) : 0;
                     effort.SelectionChanged += async (_, _) => await RunProviderActionAsync(form, cancel, async () =>
                     {
-                        var body = effort.SelectedIndex == 0
-                            ? new JObject { ["clear_reasoning_effort"] = true }
-                            : new JObject { ["reasoning_effort"] = (string)effort.SelectedItem };
-                        await api.RequestAsync(Patch, $"{endpoint}/models/{E(id)}", body, cancel);
+                        var provider = $"{key}/{id}";
+                        var body = new JObject { ["provider"] = provider };
+                        if (effort.SelectedIndex == 0) body["clear_reasoning_effort"] = true;
+                        else body["reasoning_effort"] = (string)effort.SelectedItem;
+                        var chat = selected;
+                        var result = await api.PostAsync("/models/reasoning-effort", body, cancel);
+                        cancel.ThrowIfCancellationRequested();
+                        if (chat?.Model == provider) chat.ThinkingLevel = result.Value<string>("reasoning_effort");
                         await RefreshModelsAsync(api, cancel);
                     }, feedback);
                     Label(effort, L("Thinking level", "推理强度"));

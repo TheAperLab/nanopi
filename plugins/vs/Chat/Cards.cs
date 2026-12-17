@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.VisualStudio.Text;
@@ -24,6 +26,7 @@ public partial class ChatView
     private JArray? drawnPlan;
     private JArray? drawnJobs;
     private bool planStreaming;
+    private bool answeringDiff;
 
     private void RenderCards(Conversation? chat)
     {
@@ -60,7 +63,7 @@ public partial class ChatView
             drawnQuestion = question;
             questionCard.Content = question == null ? null : QuestionCard(chat!, question);
         }
-        if (diffPermission != null && (!conversations.TryGetValue(diffPermission.Value<string>("session_id") ?? "", out var source)
+        if (!answeringDiff && diffPermission != null && (!conversations.TryGetValue(diffPermission.Value<string>("session_id") ?? "", out var source)
             || !SameCard(source.Permission, diffPermission)))
             diff?.Close();
     }
@@ -168,7 +171,8 @@ public partial class ChatView
             if (change.Value<bool>("truncated"))
                 preview.Children.Add(Text(L("Only the beginning of the patch is shown.", "改动过长，只显示了前面一部分"), "Secondary", 11));
             panel.Children.Add(Capsule(preview, "Muted", false, 10));
-            panel.Children.Add(Text(L("The file will change after you approve.", "文件还没有改动：批准后才写入。"), "Secondary", 11));
+            panel.Children.Add(Text(L("After approval, NanoPi checks that the file still matches the preview before writing.",
+                "批准后，NanoPi 会在写入前检查文件是否仍与预览一致。"), "Secondary", 11));
         }
         else if (pending["arguments"]?.ToString() is string arguments && arguments.Length > 0 && arguments != "{}")
         {
@@ -189,15 +193,19 @@ public partial class ChatView
         return Capsule(panel);
     }
 
-    private async Task AnswerPermissionAsync(Conversation chat, JObject pending, string decision, string? revision = null)
+    private async Task<bool> AnswerPermissionAsync(Conversation chat, JObject pending, string decision, string? revision = null)
     {
+        var answered = false;
         await WithClientAsync(async (api, cancel) =>
         {
             if (!SameCard(chat.Permission, pending)) throw new InvalidOperationException(L("The approval has settled.", "审批已结束。"));
+            var requestId = pending.Value<long>("request_id");
+            if (pending["change"] is JObject && decision is not ("deny" or "explain"))
+                await api.RequestAsync(HttpMethod.Head, ChangePath(chat, requestId), null, cancel, requireSnapshotApproval: true);
             var body = new JObject
             {
                 ["session_id"] = chat.Id,
-                ["request_id"] = pending.Value<long>("request_id"),
+                ["request_id"] = requestId,
                 ["decision"] = decision,
             };
             if (revision != null) body["content"] = revision;
@@ -210,10 +218,14 @@ public partial class ChatView
                 throw new InvalidOperationException(result.Value<string>("error") ?? L("NanoPi could not accept the answer.", "NanoPi 未接受此回答。"));
             }
             if (SameCard(chat.Permission, pending) && decision != "explain") chat.Permission = null;
-            if (decision == "deny" && result.Value<string>("draft") is string draft) OpenDraft(draft);
+            answered = true;
             QueueRender();
         }, chat);
+        return answered;
     }
+
+    private static string ChangePath(Conversation chat, long requestId) =>
+        $"/chat/permission/change?session_id={E(chat.Id)}&request_id={requestId}";
 
     private Task ShowDiffAsync(Conversation chat, JObject pending) => WithClientAsync(async (api, cancel) =>
     {
@@ -223,7 +235,8 @@ public partial class ChatView
             return;
         }
 
-        var change = await api.GetAsync($"/chat/permission/change?session_id={E(chat.Id)}&request_id={pending.Value<long>("request_id")}", cancel);
+        var change = await api.RequestAsync(HttpMethod.Get, ChangePath(chat, pending.Value<long>("request_id")),
+            null, cancel, requireSnapshotApproval: true);
         cancel.ThrowIfCancellationRequested();
         if (!SameCard(chat.Permission, pending)) return;
 
@@ -252,12 +265,30 @@ public partial class ChatView
         layout.Children.Add(error);
         layout.Children.Add(viewer.VisualElement);
         window.Content = layout;
+        string? approved = null;
+        var submitting = false;
 
         async Task AnswerDiffAsync(string decision)
         {
+            if (submitting) return;
             var draft = right.CurrentSnapshot.GetText();
-            await AnswerPermissionAsync(chat, pending, decision, draft == after ? null : draft);
-            if (SameCard(chat.Permission, pending)) error.Text = chat.Alert ?? "";
+            submitting = true;
+            answeringDiff = true;
+            try
+            {
+                if (await AnswerPermissionAsync(chat, pending, decision, decision == "allow_once" && draft != after ? draft : null)
+                    && decision == "allow_once") approved = draft;
+            }
+            finally
+            {
+                submitting = false;
+                if (diff == window)
+                {
+                    answeringDiff = false;
+                    if (!SameCard(chat.Permission, pending)) window.Close();
+                    else error.Text = chat.Alert ?? "";
+                }
+            }
         }
 
         var accept = AsyncButton(L("Approve changes", "批准更改"), () => AnswerDiffAsync("allow_once"), true);
@@ -277,11 +308,14 @@ public partial class ChatView
         diff = window;
         window.Closed += (_, _) =>
         {
+            var edited = right.CurrentSnapshot.GetText();
             if (!viewer.IsClosed) viewer.Close();
             if (difference is IDisposable disposable) disposable.Dispose();
             if (diff != window) return;
             diff = null;
             diffPermission = null;
+            answeringDiff = false;
+            if (edited != after && edited != approved) OpenDraft(edited);
         };
         window.Show();
     }, chat);
@@ -299,9 +333,9 @@ public partial class ChatView
         return window;
     }
 
-    private void OpenDraft(string draft)
+    private void OpenDraft(string draft, string? title = null)
     {
-        var window = CreateWindow(L("Rejected change draft", "已拒绝的更改草稿"), 700, 450);
+        var window = CreateWindow(title ?? L("Rejected change draft", "已拒绝的更改草稿"), 700, 450);
         window.Content = new TextBox
         {
             Text = draft, AcceptsReturn = true, AcceptsTab = true, FontFamily = new FontFamily("Consolas"),
@@ -354,7 +388,16 @@ public partial class ChatView
             }
             answers.Add(() => new { declined = false, selected = labels.ToArray(), text = string.IsNullOrWhiteSpace(input.Text) ? null : input.Text });
             ready.Add(() => labels.Count != 0 || !string.IsNullOrWhiteSpace(input.Text) || kind == "text");
-            input.TextChanged += (_, _) => RefreshReady();
+            input.TextChanged += (_, _) =>
+            {
+                if (labels.Count > 0 && !string.IsNullOrWhiteSpace(input.Text))
+                {
+                    labels.Clear();
+                    foreach (var button in options.Children.OfType<Button>())
+                        button.SetResourceReference(Control.BackgroundProperty, "Canvas");
+                }
+                RefreshReady();
+            };
         }
 
         async Task AnswerAsync(bool skip)

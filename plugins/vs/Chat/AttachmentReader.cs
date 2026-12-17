@@ -90,19 +90,25 @@ internal static class AttachmentReader
             var doc = ReadXml(part);
             if (doc == null) continue;
             content.AppendLine($"# {part.Name}");
+            if (content.Length > MaxText) return content.ToString();
             foreach (var row in doc.Descendants(x + "row"))
             {
-                var cells = row.Elements(x + "c").Select(cell =>
+                var first = true;
+                foreach (var cell in row.Elements(x + "c"))
                 {
+                    if (!first) content.Append('\t');
+                    first = false;
                     var value = cell.Element(x + "v")?.Value ?? "";
-                    return (string?)cell.Attribute("t") switch
+                    var text = (string?)cell.Attribute("t") switch
                     {
                         "s" when int.TryParse(value, out var index) && index >= 0 && index < strings.Length => strings[index],
                         "inlineStr" => string.Concat(cell.Descendants(x + "t").Select(node => node.Value)),
                         _ => value,
                     };
-                });
-                content.AppendLine(string.Join("\t", cells));
+                    content.Append(text, 0, Math.Min(text.Length, MaxText + 1 - content.Length));
+                    if (content.Length > MaxText) return content.ToString();
+                }
+                content.AppendLine();
                 if (content.Length > MaxText) return content.ToString();
             }
         }

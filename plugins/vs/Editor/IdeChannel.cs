@@ -89,16 +89,16 @@ internal sealed class IdeChannel : IDisposable
                 {
                     string current;
                     lock (gate) current = snapshot;
-                    await WriteAsync(wire, $"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(current)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{current}", cancel).ConfigureAwait(false);
+                    await WriteAsync(client, wire, $"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(current)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{current}", cancel).ConfigureAwait(false);
                     return;
                 }
                 if (target != $"/ide/context/events?token={token}")
                 {
-                    await WriteAsync(wire, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", cancel).ConfigureAwait(false);
+                    await WriteAsync(client, wire, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", cancel).ConfigureAwait(false);
                     return;
                 }
 
-                await WriteAsync(wire, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", cancel).ConfigureAwait(false);
+                await WriteAsync(client, wire, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", cancel).ConfigureAwait(false);
                 // A snapshot may supersede an unsent update. A slow subscriber
                 // holds one socket and never queues each caret movement.
                 var previous = "";
@@ -113,13 +113,13 @@ internal sealed class IdeChannel : IDisposable
                     }
                     if (current != previous)
                     {
-                        await WriteAsync(wire, $"data: {current}\n\n", cancel).ConfigureAwait(false);
+                        await WriteAsync(client, wire, $"data: {current}\n\n", cancel).ConfigureAwait(false);
                         previous = current;
                     }
                     using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(cancel);
                     var delay = Task.Delay(TimeSpan.FromSeconds(10), heartbeat.Token);
                     if (await Task.WhenAny(update, delay).ConfigureAwait(false) == delay && !cancel.IsCancellationRequested)
-                        await WriteAsync(wire, ": keepalive\n\n", cancel).ConfigureAwait(false);
+                        await WriteAsync(client, wire, ": keepalive\n\n", cancel).ConfigureAwait(false);
                     heartbeat.Cancel();
                 }
             }
@@ -131,8 +131,10 @@ internal sealed class IdeChannel : IDisposable
         }
     }
 
-    private static async Task WriteAsync(NetworkStream wire, string output, CancellationToken cancel)
+    private static async Task WriteAsync(TcpClient client, NetworkStream wire, string output, CancellationToken cancel)
     {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var registration = deadline.Token.Register(client.Close);
         var bytes = Encoding.UTF8.GetBytes(output);
         await wire.WriteAsync(bytes, 0, bytes.Length, cancel).ConfigureAwait(false);
     }

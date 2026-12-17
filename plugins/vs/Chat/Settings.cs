@@ -55,6 +55,7 @@ public partial class ChatView
                 ask.Tag = prompt.ToString();
                 var fields = new StackPanel { Margin = new Thickness(0, 8, 0, 8) };
                 fields.Children.Add(Text(prompt.Value<string>("message") ?? ""));
+                var feedback = Text("", "Danger", 12);
                 var text = new TextBox();
                 var password = new PasswordBox();
                 var options = new ComboBox { DisplayMemberPath = "Content" };
@@ -68,13 +69,18 @@ public partial class ChatView
                     {
                         var value = type switch { "secret" => password.Password, "select" => (options.SelectedItem as ComboBoxItem)?.Tag as string, _ => text.Text };
                         if (string.IsNullOrWhiteSpace(value)) return;
+                        feedback.Text = "";
                         var answer = await api.PostAsync("/extra/oauth/prompt", new { flow, value }, stopped.Token);
-                        if (answer.Value<bool>("accepted")) ask.Content = null;
-                        else instructions.Text = answer.Value<string>("error") ?? L("The answer was refused.", "回答未被接受。");
+                        if (answer.Value<bool>("accepted"))
+                        {
+                            if (ReferenceEquals(ask.Content, fields)) ask.Content = null;
+                        }
+                        else feedback.Text = answer.Value<string>("error") ?? L("The answer was refused.", "回答未被接受。");
                     }
                     catch (Exception) when (stopped.IsCancellationRequested) { }
-                    catch (Exception error) { instructions.Text = error.Message; }
+                    catch (Exception error) { feedback.Text = error.Message; }
                 }, true));
+                fields.Children.Add(feedback);
                 ask.Content = fields;
             }
         }
@@ -82,11 +88,15 @@ public partial class ChatView
         finally
         {
             if (window.IsVisible) window.Close();
-            if (!finished && !cancel.IsCancellationRequested)
+            if (!finished)
             {
-                try { await api.PostAsync("/extra/oauth/cancel", new { flow }, cancel); }
-                catch (OperationCanceledException) { }
-                catch (NanopiApiException) { }
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await api.PostAsync("/extra/oauth/cancel", new { flow }, cleanup.Token); }
+                catch (Exception error) when (error is OperationCanceledException or System.Net.Http.HttpRequestException
+                    or NanopiApiException or ObjectDisposedException)
+                {
+                    System.Diagnostics.Trace.TraceInformation("NanoPi OAuth cleanup: {0}", error.Message);
+                }
             }
         }
     }

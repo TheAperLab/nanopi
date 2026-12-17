@@ -63,6 +63,8 @@ import {
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { captureFileChange } from "../../core/tools/change-preview.ts";
+import { fileVersion, readFileForApproval } from "../../core/tools/file-hash.ts";
+import { withFileMutationQueue } from "../../core/tools/file-mutation-queue.ts";
 import {
 	hasTrustRequiringProjectResources,
 	isMcpModuleConfigured,
@@ -77,6 +79,7 @@ import { withoutSessionEnv } from "../../utils/child-process.ts";
 import {
 	getPowerShellConfig,
 	killProcessTree,
+	POWERSHELL_UTF8_OUTPUT_PREFIX,
 	trackDetachedChildPid,
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
@@ -169,6 +172,7 @@ interface WebuiModelInfo {
 	supports_image: boolean;
 	effort_applicable: boolean;
 	reasoning_effort: string | null;
+	reasoning_effort_override?: string;
 	effort_levels: string[];
 	/** False for a catalog model whose provider has no usable credential, e.g. a models.json entry with no key. */
 	available: boolean;
@@ -764,8 +768,8 @@ interface TerminalState {
 /** Exported for tests: the scratch-shell process lifecycle is not reachable over HTTP alone. */
 export function startTerminal(cwd: string): TerminalSession {
 	const shell = process.env.SHELL;
-	const config =
-		process.platform === "win32" && !shell ? getPowerShellConfig() : { shell: shell || "/bin/sh", args: ["-c"] };
+	const usePowerShell = process.platform === "win32" && !shell;
+	const config = usePowerShell ? getPowerShellConfig() : { shell: shell || "/bin/sh", args: ["-c"] };
 	// Each command has its own shell with piped stdio. A long-lived
 	// interactive shell looked simpler, but it needs a tty to drive the command
 	// loop reliably: without one it buffers prompts and stops consuming stdin,
@@ -776,7 +780,8 @@ export function startTerminal(cwd: string): TerminalSession {
 		running: undefined,
 		exec(command) {
 			return new Promise((resolve) => {
-				const child = spawn(config.shell, [...config.args, command], {
+				const script = usePowerShell ? POWERSHELL_UTF8_OUTPUT_PREFIX + command : command;
+				const child = spawn(config.shell, [...config.args, script], {
 					cwd: session.cwd,
 					// The terminal is the user's own shell, not the editor's channel: it
 					// takes the inherited env minus this session's variables.
@@ -791,16 +796,16 @@ export function startTerminal(cwd: string): TerminalSession {
 				if (child.pid) trackDetachedChildPid(child.pid);
 				let output = "";
 				let truncated = false;
-				const collect = (data: Buffer) => {
+				const collect = (data: string) => {
 					if (truncated) return;
-					output += data.toString("utf8");
+					output += data;
 					if (output.length > MAX_TERMINAL_OUTPUT_CHARS) {
 						output = output.slice(0, MAX_TERMINAL_OUTPUT_CHARS);
 						truncated = true;
 					}
 				};
-				child.stdout.on("data", collect);
-				child.stderr.on("data", collect);
+				child.stdout.setEncoding("utf8").on("data", collect);
+				child.stderr.setEncoding("utf8").on("data", collect);
 				child.on("error", (error) => {
 					session.running = undefined;
 					if (child.pid) untrackDetachedChildPid(child.pid);
@@ -2596,9 +2601,15 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			}
 			const requested = typeof body.reasoning_effort === "string" ? body.reasoning_effort : "";
 			const levels = getSupportedThinkingLevels(model);
+			const isCurrent = session.model?.provider === model.provider && session.model?.id === model.id;
+			if (body.clear_reasoning_effort === true) {
+				session.settingsManager.removeModelThinkingLevel(model.provider, model.id);
+				if (isCurrent) session.setThinkingLevel(session.settingsManager.getDefaultThinkingLevel() ?? "off");
+				json(res, 200, { provider: key, reasoning_effort: isCurrent ? session.thinkingLevel : null });
+				return;
+			}
 			const level = requested && levels.includes(requested as never) ? requested : (levels[0] ?? "off");
 			session.settingsManager.setModelThinkingLevel(model.provider, model.id, level as ThinkingLevel);
-			const isCurrent = session.model?.provider === model.provider && session.model?.id === model.id;
 			if (isCurrent) session.setThinkingLevel(level as ThinkingLevel);
 			json(res, 200, { provider: key, reasoning_effort: level });
 			return;
@@ -2642,6 +2653,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					supports_image: model.input.includes("image"),
 					effort_applicable: levels.length > 0,
 					reasoning_effort: effective ?? (levels.length > 0 ? null : "off"),
+					reasoning_effort_override: session.settingsManager.getModelThinkingLevel(model.provider, model.id),
 					effort_levels: levels,
 					available: active || authenticated.has(model.provider),
 					is_custom: custom.has(model.provider),
@@ -3592,6 +3604,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				size: info.size,
 				binary,
 				content: binary ? "" : buffer.toString("utf8"),
+				version: fileVersion(buffer),
 				truncated: false,
 			});
 			return;
@@ -3611,8 +3624,33 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 400, { error: "content is required" });
 				return;
 			}
-			await writeFile(target, content, "utf8");
-			json(res, 200, { path: target, size: Buffer.byteLength(content) });
+			const expected = body.expected_version;
+			if (expected !== undefined && typeof expected !== "string") {
+				json(res, 400, { error: "expected_version must be a file version" });
+				return;
+			}
+			await withFileMutationQueue(target, async () => {
+				if (expected !== undefined) {
+					let current: string | null = null;
+					try {
+						current = fileVersion(readFileForApproval(target, MAX_VIEWABLE_FILE_BYTES));
+					} catch {
+						// An unreadable or oversized file cannot satisfy a versioned save.
+					}
+					if (current !== expected) {
+						json(res, 409, { error: "The file changed on disk since it was opened." });
+						return;
+					}
+				}
+				const bytes = Buffer.from(content, "utf8");
+				await writeFile(target, bytes);
+				json(res, 200, {
+					path: target,
+					size: bytes.length,
+					version: fileVersion(bytes),
+					truncated: bytes.length > MAX_VIEWABLE_FILE_BYTES,
+				});
+			});
 			return;
 		}
 		// Keep the endpoint for older clients: report success so the caller falls
@@ -3869,7 +3907,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 							context_window: typeof body.context_window === "number" ? body.context_window : undefined,
 							max_tokens: typeof body.max_tokens === "number" ? body.max_tokens : undefined,
 							clear_max_tokens: body.clear_max_tokens === true,
-							supports_vision: body.supports_vision === true,
+							supports_vision: typeof body.supports_vision === "boolean" ? body.supports_vision : undefined,
 							clear_supports_vision: body.clear_supports_vision === true,
 							reasoning_effort: str(body.reasoning_effort),
 							clear_reasoning_effort: body.clear_reasoning_effort === true,

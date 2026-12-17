@@ -30,6 +30,7 @@ public partial class ChatView
     {
         if (TerminalPane.Visibility != Visibility.Visible)
         {
+            RememberFileDraft();
             FilePane.Visibility = Visibility.Collapsed;
             TerminalPane.Visibility = Visibility.Visible;
             ComposerDock.Visibility = Visibility.Collapsed;
@@ -87,12 +88,16 @@ public partial class ChatView
                 var command = TerminalCommand.Text.Trim();
                 if (command.Length > 0 && terminalRunning == null) await RunTerminalAsync(command);
                 break;
-            case Key.Escape when terminalRunning != null:
+            case Key.Escape when terminalRunning is TerminalEntry entry:
                 args.Handled = true;
-                if (terminalSocket?.State == WebSocketState.Open && terminalLifetime != null)
+                if (!entry.CancelRequested)
                 {
-                    try { await SendTerminalAsync(terminalSocket, new { type = "cancel" }, terminalLifetime.Token); }
-                    catch (Exception error) { if (terminalLifetime != null) SetTerminalStatus(false, error.Message); }
+                    entry.CancelRequested = true;
+                    if (entry.Sent && terminalSocket?.State == WebSocketState.Open && terminalLifetime != null)
+                    {
+                        try { await SendTerminalAsync(terminalSocket, new { type = "cancel" }, terminalLifetime.Token); }
+                        catch (Exception error) { if (terminalLifetime != null) SetTerminalStatus(false, error.Message); }
+                    }
                 }
                 break;
         }
@@ -139,7 +144,18 @@ public partial class ChatView
                 _ = ReadTerminalAsync(socket, cancel);
             }
 
-            await SendTerminalAsync(terminalSocket, new { type = "exec", command, id = entry.Id }, cancel);
+            if (terminalRunning != entry) return;
+            if (entry.CancelRequested)
+            {
+                terminalRunning = null;
+                entry.SetStatus(L("Cancelled", "已取消"), failed: false);
+                return;
+            }
+            var activeSocket = terminalSocket ?? throw new IOException("The NanoPi terminal disconnected before the command was sent.");
+            await SendTerminalAsync(activeSocket, new { type = "exec", command, id = entry.Id }, cancel);
+            entry.Sent = true;
+            if (entry.CancelRequested && terminalRunning == entry)
+                await SendTerminalAsync(activeSocket, new { type = "cancel" }, cancel);
         }
         catch (Exception) when (cancel.IsCancellationRequested) { }
         catch (Exception error)
@@ -243,6 +259,8 @@ public partial class ChatView
         private readonly TextBlock output = Text("", "Ink", 12);
         private readonly TextBlock status;
         public string Id { get; } = Guid.NewGuid().ToString("N");
+        public bool CancelRequested { get; set; }
+        public bool Sent { get; set; }
         public StackPanel View { get; } = new() { Margin = new Thickness(0, 0, 0, 8) };
 
         public TerminalEntry(string command, string running)

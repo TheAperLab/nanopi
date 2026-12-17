@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -29,12 +30,16 @@ internal sealed class NanopiClient : IDisposable
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", launch.Query.Substring(7));
     }
 
-    public async Task<JToken> RequestAsync(HttpMethod method, string path, object? body, CancellationToken cancel)
+    public async Task<JToken> RequestAsync(HttpMethod method, string path, object? body, CancellationToken cancel,
+        bool requireSnapshotApproval = false)
     {
         using var request = MakeRequest(method, path, body);
         using var response = await http.SendAsync(request, cancel).ConfigureAwait(false);
-        var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        var text = response.Content == null ? "" : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new NanopiApiException(response.StatusCode, ErrorMessage(text));
+        if (requireSnapshotApproval && (!response.Headers.TryGetValues("X-NanoPi-Snapshot-Approval", out var values)
+            || !values.Contains("1")))
+            throw new InvalidOperationException(Chat.ChatView.L("Update NanoPi to approve file changes.", "请更新 NanoPi 后再批准文件更改。"));
         return string.IsNullOrWhiteSpace(text) ? new JObject() : JToken.Parse(text);
     }
 
@@ -69,15 +74,26 @@ internal sealed class NanopiClient : IDisposable
         request.Headers.Accept.ParseAdd("text/event-stream");
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
         if (allowMissing && response.StatusCode == HttpStatusCode.NotFound) return false;
+        // The Framework reader has no cancellable overload. Closing the response
+        // releases an idle SSE read and an incomplete error response body.
+        using var registration = cancel.Register(response.Dispose);
         if (!response.IsSuccessStatusCode)
         {
-            var message = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-            throw new NanopiApiException(response.StatusCode, ErrorMessage(message));
+            var status = response.StatusCode;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var deadline = timeout.Token.Register(response.Dispose);
+            string? message;
+            try
+            {
+                message = response.Content == null ? null : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
+            catch (Exception) when (timeout.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                message = null;
+            }
+            throw new NanopiApiException(status, message == null ? null : ErrorMessage(message));
         }
 
-        // .NET Framework's StreamReader has no cancellable ReadLineAsync overload.
-        // Closing the HTTP body releases an idle SSE read as well as a busy one.
-        using var registration = cancel.Register(response.Dispose);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync().ConfigureAwait(false), Encoding.UTF8);
         var data = new StringBuilder();
         while (true)
@@ -107,7 +123,13 @@ internal sealed class NanopiClient : IDisposable
     private static string? ErrorMessage(string body)
     {
         if (string.IsNullOrWhiteSpace(body)) return null;
-        try { return JObject.Parse(body).Value<string>("error") ?? body; }
+        try
+        {
+            var result = JObject.Parse(body);
+            if (result["error"] is JValue { Type: JTokenType.String } error) return (string?)error.Value;
+            if (result["message"] is JValue { Type: JTokenType.String } message) return (string?)message.Value;
+            return body;
+        }
         catch (JsonReaderException) { return body; }
     }
 
