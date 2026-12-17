@@ -2,6 +2,8 @@
 	"extends": "../../tsconfig.base.json",
 	"compilerOptions": {
 		"outDir": "./dist",
+		"module": "NodeNext",
+		"moduleResolution": "NodeNext",
 		"paths": {
 			"@nanopi/pi-agent-core": ["../agent/dist/index.d.ts"],
 			"@nanopi/pi-agent-core/*": ["../agent/dist/*.d.ts"],
