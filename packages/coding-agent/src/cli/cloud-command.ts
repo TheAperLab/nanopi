@@ -10,8 +10,9 @@ import {
 	setKeybindings,
 	stripTerminalSequences,
 } from "@nanopi/pi-tui";
+import { isBuildComponentEnabled } from "../build-components.ts";
 import { CLOUD_AUTO_MODEL, CloudChat } from "../cloud/chat.ts";
-import { countCloudContext, formatCloudContextReport, pickModelLimits } from "../cloud/context.ts";
+import { countCloudContext, pickModelLimits, showCloudContextDialog } from "../cloud/context.ts";
 import { CloudError, type CloudSession, cloudId } from "../cloud/github.ts";
 import { authenticateCloud } from "../cloud/github-auth.ts";
 import { openAICloudError } from "../cloud/openai.ts";
@@ -32,6 +33,7 @@ import { getMarkdownTheme, theme } from "../modes/interactive/theme/theme.ts";
 import { InteractiveThemeController } from "../modes/interactive/theme/theme-controller.ts";
 import { createInteractiveTui } from "../modes/interactive/tui-renderer.ts";
 import { showUsageDialog } from "../modules/builtin-commands/usage-dialog.ts";
+import { workingRowRenderer } from "../modules/pi-ui/src/working.ts";
 import { copyToClipboard } from "../utils/clipboard.ts";
 import { runOpenAICloud } from "./openai-cloud-command.ts";
 
@@ -210,6 +212,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 			const label = safeText(message || "Working…");
 			if (!working) {
 				working = new WorkingStatusIndicator(ui, label, undefined, (text) => editor.borderColor(text));
+				if (isBuildComponentEnabled("module/pi-ui")) working.setRowRenderer(workingRowRenderer());
 				editor.setWorkingStatusIndicator(working);
 			} else if (working.getMessage() !== label) working.setMessage(label);
 			report("");
@@ -518,16 +521,33 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		{
 			name: "context",
 			description: "Show cloud context usage and token totals",
-			run: (active) =>
-				openReport(
-					"Cloud Context",
-					async (signal) => {
+			run: (active) => {
+				if (reportDialog) return;
+				const dialog = new AbortController();
+				reportDialog = dialog;
+				const signal = AbortSignal.any([chatSignal, dialog.signal]);
+				report("Reading cloud context usage…");
+				void (async () => {
+					try {
 						const counted = countCloudContext(active.turns);
 						const limits = await active.modelLimits(signal);
-						return formatCloudContextReport(counted, pickModelLimits(limits, counted.model));
-					},
-					"Reading cloud context usage…",
-				),
+						signal.throwIfAborted();
+						await showCloudContextDialog(
+							ui,
+							theme,
+							bindings,
+							signal,
+							counted,
+							pickModelLimits(limits, counted.model),
+						);
+					} catch {
+						if (!signal.aborted) report("Could not read cloud context usage.", "error");
+					} finally {
+						if (reportDialog === dialog) reportDialog = undefined;
+						if (!signal.aborted) report(active.status());
+					}
+				})();
+			},
 		},
 		{
 			name: "init",
