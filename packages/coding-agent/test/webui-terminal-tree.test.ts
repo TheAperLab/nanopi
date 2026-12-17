@@ -1,8 +1,27 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { startTerminal } from "../src/modes/webui/webui-server.ts";
+import * as shell from "../src/utils/shell.ts";
+
+test("the Windows scratch terminal uses PowerShell when SHELL is unset", async () => {
+	const fallback = vi.spyOn(shell, "getPowerShellConfig").mockReturnValue({
+		shell: process.execPath,
+		args: ["-e", "process.stdout.write(process.argv[1])"],
+	});
+	vi.stubEnv("SHELL", undefined);
+	vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+	try {
+		const session = startTerminal(process.cwd());
+		await expect(session.exec("scratch terminal")).resolves.toEqual({ output: "scratch terminal", code: 0 });
+		expect(fallback).toHaveBeenCalledOnce();
+	} finally {
+		fallback.mockRestore();
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+	}
+});
 
 function waitFor(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
@@ -47,7 +66,9 @@ describe.skipIf(process.platform === "win32")("webui scratch terminal cancel", (
 	test("cancel reaps the grandchild, not just the sh -c parent", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "nanopi-terminal-tree-"));
 		const pidFile = join(dir, "pids");
+		vi.stubEnv("SHELL", "/bin/sh");
 		const session = startTerminal(process.cwd());
+		vi.unstubAllEnvs();
 		const running = session.exec(`sleep 300 & echo "$! $$" > ${pidFile}; wait`);
 		try {
 			expect(await waitFor(() => readPidFile(pidFile).length === 2, 5000)).toBe(true);

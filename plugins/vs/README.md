@@ -1,53 +1,68 @@
-# Visual Studio shell (future target)
+# NanoPi for Visual Studio
 
-A Visual Studio 2022+ extension that brings nanopi into the IDE is a future
-goal. Nothing is implemented here yet.
+The VSIX installs on x64 Visual Studio 2022 version 17.14 and later. Open a
+solution or use **File > Open > Folder**, then select **View > NanoPi**.
 
-## Native C# UI, not a hosted page
+The dialogue runs in a native WPF tool window. It shares the Web UI's palette,
+English strings, greetings, and Markdown grammars and themes. The tool window
+has the Web UI's responsive navigation, transcript, composer, model sheet,
+usage display, and in-chat cards. Conversation history and provider credentials
+are shared with the nanopi CLI. Windows text rendering determines the final
+glyph metrics.
 
-The Visual Studio shell draws its own UI in C#: WPF inside a tool window (or a
-VisualStudio.Extensibility remote UI), not a WebView2 page. The VS Code shell in
-[`../vsc`](../vsc) reuses the `nanopi webui` page because a VS Code webview and
-the browser are the same engine and the same document; Visual Studio has no
-equivalent, and hosting a browser to run a Next.js SPA inside an IDE that is
-itself a WPF shell buys both a second rendering stack and the CSP/sandbox
-trouble the VS Code panel already works around.
+## CLI and editor settings
 
-So Visual Studio's UI is C# code in this repository, built as a Visual Studio
-VSIX (`.vsix` declaring a `Microsoft.VisualStudio.*` SKU, with .NET assemblies).
-It does not reuse `plugins/vsc` or `packages/webui` components, and the two
-shells share no code: a VS Code VSIX declares `Microsoft.VisualStudio.Code` and
-carries a Node extension host, and installing one in the other fails with
-`NoApplicableSKUsException`.
+Install a current full build of nanopi. The extension finds nanopi on
+`PATH`, including the Windows npm shim `nanopi.cmd`. Set a different
+executable in **Tools > Options > NanoPi > General**.
 
-What both shells share is the daemon's HTTP API — the same surface the webui
-page reads. The C# side is a client of it:
+The daemon starts in the solution directory or open folder. Chat and inline
+completion share it. Inline suggestions appear after a typing pause when a
+completion model is available. Press **Tab** to insert or **Esc** to dismiss.
+The inline completion switch is in the same Options page. The selection and
+credentials for the completion model belong to nanopi's `completion.model`
+setting, as described in the [completion docs](../../packages/coding-agent/src/inline-completion/README.md).
 
-- start `nanopi webui -p 0` with the workspace root as cwd and parse the
-  `Open: http://127.0.0.1:<port>/?token=<hex>` line from its output,
-- call `/chat`, `/models`, `/sessions`, `/approval_mode` and the rest with
-  `Authorization: Bearer <token>`,
-- render the permission card from the `permission_request` event, which carries
-  the unified patch for an `edit`/`write` call: in non-yolo mode the C# UI shows
-  that diff and writes only after the user clicks approve, because the daemon
-  has not changed anything when it asks,
-- open a loopback listener for the editor state the CLI session reads, and pass
-  its URL in `NANOPI_IDE_ENDPOINT` (`http://127.0.0.1:<port>/?token=<uuid>`):
-  in the child's environment, and — so a `nanopi` the user types in the tool
-  window's terminals sees the editor too — in the terminals' environment
-  (`environmentVariableCollection`). The listener answers `GET /ide/context`
-  (one snapshot) and `GET /ide/context/events` (an SSE stream that pushes a new
-  snapshot on every tab, caret or selection change); a session pulls the first
-  run and then reads the pushed snapshot. A session started outside the
-  editor's environment has no editor state,
-- stop the listener when the tool window closes.
+The sidebar's **Terminal** tab opens the Web UI scratch terminal protocol in a
+WPF pane. It keeps command history and output in the pane. On Windows, commands
+use PowerShell when `SHELL` is unset. The sidebar's **Files** tab opens an
+expandable workspace tree with Markdown preview and text editing. In
+**Settings > Models**, you can sign in, add or edit provider accounts, discover
+models, and manage the models on each account.
 
-The listener outlives the CLI child and covers its terminals, so the token is
-per window rather than per child, never written to disk, and there is no lock
-directory to clean up.
+Choose **View > NanoPi Terminal** to open an interactive command prompt with
+the workspace and editor context. The extension sets
+`NANOPI_IDE_ENDPOINT` only for nanopi's daemon and the terminals it launches.
+The listener publishes workspace-relative open files, the active file, the
+caret and up to 2,000 characters of selection over loopback. Closing the chat
+releases its claim on the daemon. Completion and any terminal launched by the
+extension can keep the workspace channel alive.
 
-## Build requirement
+## Review changes
 
-The Visual Studio side needs the .NET SDK and MSBuild on Windows, neither of
-which is in this repository's CI, so it lands only together with a way to build
-and test it.
+File approval cards show the patch received from nanopi. **View in editor**
+opens it in Visual Studio's native diff control with a read-only left side and
+an editable draft on the right. **Approve changes** or **Ctrl+S** answers the
+pending card. The daemon writes the approved revision after checking that the
+file still matches the snapshot. **Deny** preserves an edited draft in an
+unsaved window.
+
+## Build and install
+
+The [Build Visual Studio VSIX](../../.github/workflows/build-visual-studio.yml)
+workflow runs on `windows-2022` for PRs that touch the extension and can be
+started manually from GitHub Actions. It exports the shared Web UI assets
+before compiling the VSIX. Download its
+`nanopi-visual-studio-vsix` artifact and open `Nanopi.VisualStudio.vsix` with
+Visual Studio's VSIX Installer.
+
+To verify an installed extension, open a solution, select an available model,
+send a turn with a fenced code block, and switch to a second conversation while
+the first streams. Compare the native chat to the Web UI at wide and narrow
+widths with the same theme. Check that code can be copied, a scratch terminal
+command completes in the pane, and a provider's discovered models can be
+added from settings. Try
+typing in a workspace file to accept an inline suggestion. For approval, review
+a proposed edit in the diff, adjust the right side, and approve. Confirm that
+the CLI wrote the edited revision. Run nanopi in **NanoPi Terminal** to check
+that the active file and selection reach the CLI.

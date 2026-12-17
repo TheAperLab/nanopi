@@ -1,0 +1,166 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace Nanopi.VisualStudio.Chat;
+
+internal static class AttachmentReader
+{
+    private const int MaxText = 60000;
+    private const int MaxDocumentBytes = 12 * 1024 * 1024;
+    private static readonly Encoding Latin1 = Encoding.GetEncoding(28591);
+
+    public static Attachment Read(string path)
+    {
+        var info = new FileInfo(path);
+        var extension = info.Extension.ToLowerInvariant();
+        var mime = extension switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            _ => null,
+        };
+        using var file = info.OpenRead();
+        var max = mime == null ? MaxDocumentBytes : 8 * 1024 * 1024;
+        if (file.Length > max) throw new IOException("The attachment is too large.");
+        using var bytes = new MemoryStream((int)file.Length);
+        file.CopyTo(bytes);
+        if (mime != null) return new Attachment(info.Name, mime, Convert.ToBase64String(bytes.ToArray()));
+
+        bytes.Position = 0;
+        var text = extension switch
+        {
+            ".docx" => ReadOffice(bytes, spreadsheet: false),
+            ".xlsx" => ReadOffice(bytes, spreadsheet: true),
+            ".pdf" => ReadPdf(bytes.ToArray()),
+            _ => ReadText(bytes),
+        };
+        if (string.IsNullOrWhiteSpace(text)) throw new IOException("No readable text was found.");
+        var name = info.Name.Replace("\r", "").Replace("\n", "");
+        return text.Length > MaxText
+            ? new Attachment(name + " (truncated)", null, text.Substring(0, MaxText))
+            : new Attachment(name, null, text);
+    }
+
+    private static string ReadText(Stream bytes)
+    {
+        using var reader = new StreamReader(bytes, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        var window = new char[MaxText + 1];
+        var n = reader.ReadBlock(window, 0, window.Length);
+        if (Array.IndexOf(window, '\0', 0, n) >= 0) throw new IOException("This file type is not supported.");
+        return new string(window, 0, n);
+    }
+
+    private static XDocument? ReadXml(ZipArchiveEntry? entry)
+    {
+        if (entry == null) return null;
+        if (entry.Length > MaxDocumentBytes) throw new IOException("The document expands beyond the attachment limit.");
+        using var part = entry.Open();
+        using var xml = XmlReader.Create(part, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = MaxDocumentBytes });
+        return XDocument.Load(xml);
+    }
+
+    private static string ReadOffice(Stream bytes, bool spreadsheet)
+    {
+        using var zip = new ZipArchive(bytes, ZipArchiveMode.Read);
+        if (!spreadsheet)
+        {
+            XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            var document = ReadXml(zip.GetEntry("word/document.xml"));
+            return string.Join("\n\n", document?.Descendants(w + "p").Select(p => string.Concat(p.Descendants()
+                .Select(node => node.Name == w + "t" ? node.Value : node.Name == w + "tab" ? "\t" : node.Name == w + "br" ? "\n" : "")))
+                .Where(line => !string.IsNullOrWhiteSpace(line)) ?? Enumerable.Empty<string>());
+        }
+
+        XNamespace x = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        var strings = ReadXml(zip.GetEntry("xl/sharedStrings.xml"))?.Descendants(x + "si")
+            .Select(item => string.Concat(item.Descendants(x + "t").Select(node => node.Value))).ToArray() ?? Array.Empty<string>();
+        var content = new StringBuilder();
+        foreach (var part in zip.Entries.Where(entry => entry.FullName.StartsWith("xl/worksheets/sheet", StringComparison.Ordinal)
+            && entry.FullName.EndsWith(".xml", StringComparison.Ordinal)))
+        {
+            var doc = ReadXml(part);
+            if (doc == null) continue;
+            content.AppendLine($"# {part.Name}");
+            foreach (var row in doc.Descendants(x + "row"))
+            {
+                var cells = row.Elements(x + "c").Select(cell =>
+                {
+                    var value = cell.Element(x + "v")?.Value ?? "";
+                    return (string?)cell.Attribute("t") switch
+                    {
+                        "s" when int.TryParse(value, out var index) && index >= 0 && index < strings.Length => strings[index],
+                        "inlineStr" => string.Concat(cell.Descendants(x + "t").Select(node => node.Value)),
+                        _ => value,
+                    };
+                });
+                content.AppendLine(string.Join("\t", cells));
+                if (content.Length > MaxText) return content.ToString();
+            }
+        }
+        return content.ToString();
+    }
+
+    private static string ReadPdf(byte[] bytes)
+    {
+        var source = Latin1.GetString(bytes);
+        var output = new StringBuilder();
+        var timeout = TimeSpan.FromSeconds(2);
+        // Same text-stream subset as the browser attachment reader. Image-only
+        // pages have no text operands and return an empty attachment.
+        var stream = new Regex(@"(?<!end)stream\r?\n", RegexOptions.CultureInvariant, timeout);
+        var operands = new Regex(@"(?:\[((?:\\.|[^\]\\])*)\]\s*TJ)|(?:\(((?:\\.|[^)\\])*)\)\s*Tj)|(?:T\*|\bT[dD]\b|\bET\b)", RegexOptions.CultureInvariant, timeout);
+        var strings = new Regex(@"\(((?:\\.|[^)\\])*)\)", RegexOptions.CultureInvariant, timeout);
+        foreach (Match match in stream.Matches(source))
+        {
+            var start = match.Index + match.Length;
+            var end = source.IndexOf("endstream", start, StringComparison.Ordinal);
+            if (end < 0) break;
+            while (end > start && (bytes[end - 1] == 10 || bytes[end - 1] == 13)) end--;
+            var raw = source.Substring(start, end - start);
+            if (end - start > 6 && bytes[start] == 0x78)
+            {
+                try
+                {
+                    using var piece = new MemoryStream(bytes, start + 2, end - start - 6);
+                    using var inflater = new DeflateStream(piece, CompressionMode.Decompress);
+                    using var reader = new StreamReader(inflater, Latin1);
+                    var text = new char[MaxDocumentBytes];
+                    var n = reader.ReadBlock(text, 0, text.Length);
+                    raw = new string(text, 0, n);
+                }
+                catch (InvalidDataException) { continue; }
+            }
+            foreach (Match op in operands.Matches(raw))
+            {
+                if (op.Groups[1].Success)
+                {
+                    foreach (Match value in strings.Matches(op.Groups[1].Value))
+                        output.Append(PdfString(value.Groups[1].Value));
+                }
+                else if (op.Groups[2].Success) output.Append(PdfString(op.Groups[2].Value));
+                else output.AppendLine();
+                if (output.Length > MaxText) return output.ToString();
+            }
+        }
+        return output.ToString();
+    }
+
+    private static string PdfString(string raw)
+    {
+        var text = Regex.Replace(raw, @"\\([nrtbf()\\])", value => value.Groups[1].Value switch
+        {
+            "n" => "\n", "r" => "\r", "t" => "\t", "b" => "\b", "f" => "\f", _ => value.Groups[1].Value,
+        });
+        return text.StartsWith("\u00fe\u00ff", StringComparison.Ordinal)
+            ? Encoding.BigEndianUnicode.GetString(Latin1.GetBytes(text.Substring(2))) : text;
+    }
+}

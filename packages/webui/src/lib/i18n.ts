@@ -28,7 +28,7 @@ export function setLocale(next: Locale): void {
 	}
 }
 
-const EN: Record<string, string> = {
+export const EN: Record<string, string> = {
 	"上一级": "Up one level",
 	"对话": "Chats",
 	"常规": "General",

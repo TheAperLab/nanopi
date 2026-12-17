@@ -16,7 +16,7 @@ shared-package part of that request does not hold:
 - Even if the two sets of assets were jammed into one archive, there is no
   line of shared code between them: a VS Code extension is JS/TS against the
   `vscode` API, a Visual Studio extension is .NET assemblies plus a pkgdef/MEF
-  or VisualStudio.Extensibility. The only shared surface is the webui page.
+  or VisualStudio.Extensibility. Both can call the daemon's webui HTTP API.
 
 So the deliverable is one frontend and two thin shells, not one VSIX.
 
@@ -70,9 +70,8 @@ to move. The extension needs the OS-assigned port: two windows on the fixed
 5335 would collide, and a panel cannot pick an arbitrary "next free" port
 without racing another process that does the same thing.
 
-`plugins/vs` holds only a README: the Visual Studio shell needs a .NET SDK and
-MSBuild on Windows, neither of which the repository's CI has, so it cannot be
-built or verified from here.
+The Visual Studio package is described in [Native NanoPi chat in Visual
+Studio](2026-12-17-visual-studio-native-chat.md).
 
 ## Alternatives considered
 

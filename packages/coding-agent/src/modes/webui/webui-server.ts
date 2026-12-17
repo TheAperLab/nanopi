@@ -74,7 +74,12 @@ import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
 import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
 import { withoutSessionEnv } from "../../utils/child-process.ts";
-import { killProcessTree, trackDetachedChildPid, untrackDetachedChildPid } from "../../utils/shell.ts";
+import {
+	getPowerShellConfig,
+	killProcessTree,
+	trackDetachedChildPid,
+	untrackDetachedChildPid,
+} from "../../utils/shell.ts";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "./model-list.ts";
 import {
 	addAccountModels,
@@ -638,11 +643,6 @@ function mcpStatusPayload(cwd: string, agentDir: string, trusted: boolean, enabl
 	return { available: true, servers, trusted, blocked };
 }
 
-/** POSIX login shell for the scratch terminal. */
-function shellPath(): string {
-	return process.env.SHELL || "/bin/sh";
-}
-
 /**
  * Incremental WebSocket text reader. One reader per connection: the handshake
  * takes the first frame and `push` continues with the rest, so no chunk is lost
@@ -763,18 +763,20 @@ interface TerminalState {
 
 /** Exported for tests: the scratch-shell process lifecycle is not reachable over HTTP alone. */
 export function startTerminal(cwd: string): TerminalSession {
-	const shell = shellPath();
-	// Each command runs in its own `sh -c` with piped stdio. A long-lived
+	const shell = process.env.SHELL;
+	const config =
+		process.platform === "win32" && !shell ? getPowerShellConfig() : { shell: shell || "/bin/sh", args: ["-c"] };
+	// Each command has its own shell with piped stdio. A long-lived
 	// interactive shell looked simpler, but it needs a tty to drive the command
 	// loop reliably: without one it buffers prompts and stops consuming stdin,
 	// so writes seem to succeed and no output ever arrives.
 	const session: TerminalSession = {
-		shell,
+		shell: config.shell,
 		cwd,
 		running: undefined,
 		exec(command) {
 			return new Promise((resolve) => {
-				const child = spawn(shell, ["-c", command], {
+				const child = spawn(config.shell, [...config.args, command], {
 					cwd: session.cwd,
 					// The terminal is the user's own shell, not the editor's channel: it
 					// takes the inherited env minus this session's variables.
@@ -1842,7 +1844,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * the session's working directory with the process environment.
 	 */
 	function runTerminalSocket(ws: Socket, cwd: string, reader: WebSocketTextReader): void {
-		const state: TerminalState = { cwd, session: startTerminal(cwd), running: undefined };
 		let buffer = "";
 
 		const write = (message: Record<string, unknown>) => {
@@ -1850,6 +1851,14 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			ws.write(encodeWebSocketText(JSON.stringify(message)));
 		};
 
+		let state: TerminalState;
+		try {
+			state = { cwd, session: startTerminal(cwd), running: undefined };
+		} catch (error) {
+			write({ type: "error", error: (error as Error).message });
+			ws.end();
+			return;
+		}
 		write({ type: "start", cwd: state.cwd, shell: state.session.shell });
 
 		// Frames carry one JSON message each. A stray newline inside a frame is
@@ -1873,9 +1882,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				}
 				if (message.type === "cd") {
 					const target = resolveWorkspacePath(message.path, state.cwd);
-					if (target) {
+					if (target && !state.running) {
+						// The executable was resolved when the socket opened.
+						state.session.cwd = target;
 						state.cwd = target;
-						state.session = startTerminal(target);
 						write({ type: "start", cwd: target, shell: state.session.shell });
 					}
 					continue;

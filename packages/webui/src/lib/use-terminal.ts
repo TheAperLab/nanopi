@@ -82,6 +82,17 @@ export function useTerminal(cwd: string) {
 						setError(null);
 						continue;
 					}
+					if (message.type === "error" && typeof message.error === "string") {
+						setError(message.error);
+						const id = pendingRef.current;
+						pendingRef.current = null;
+						setEntries((current) =>
+							current.map((entry) =>
+								entry.id === id ? { ...entry, running: false, error: String(message.error) } : entry,
+							),
+						);
+						continue;
+					}
 					if (message.type === "output" && typeof message.data === "string") {
 						const text = message.data;
 						setEntries((current) =>

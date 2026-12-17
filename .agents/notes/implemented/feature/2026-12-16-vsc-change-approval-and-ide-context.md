@@ -187,8 +187,8 @@ the shell picking a layout the user already configured.
 - **Visual Studio hosting the webui page in WebView2 (the current README).**
   Superseded by the direction in #1124: the VS shell draws a native C# UI
   (WPF/VisualStudio.Extensibility) and talks to the same daemon HTTP API, rather
-  than reusing `packages/webui` or `plugins/vsc`. `plugins/vs/README.md` now says
-  so; nothing there is implemented yet.
+  than reusing `packages/webui` or `plugins/vsc`. See [Native NanoPi chat in
+  Visual Studio](2026-12-17-visual-studio-native-chat.md).
 
 ## Consequences
 

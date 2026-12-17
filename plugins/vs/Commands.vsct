@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+  <Commands package="NanoPiPackage">
+    <Groups>
+      <Group guid="NanoPiCommands" id="WindowGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_VIEW" />
+      </Group>
+    </Groups>
+    <Buttons>
+      <Button guid="NanoPiCommands" id="OpenChat" priority="0x0100" type="Button">
+        <Parent guid="NanoPiCommands" id="WindowGroup" />
+        <Strings><ButtonText>NanoPi</ButtonText></Strings>
+      </Button>
+      <Button guid="NanoPiCommands" id="OpenTerminal" priority="0x0200" type="Button">
+        <Parent guid="NanoPiCommands" id="WindowGroup" />
+        <Strings><ButtonText>NanoPi Terminal</ButtonText></Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+  <Symbols>
+    <GuidSymbol name="NanoPiPackage" value="{6f063826-dd91-4b6e-ad87-39b7e4b530fe}" />
+    <GuidSymbol name="NanoPiCommands" value="{b245f42b-f158-42b3-9e0b-cd6ee20ea42a}">
+      <IDSymbol name="WindowGroup" value="0x1020" />
+      <IDSymbol name="OpenChat" value="0x0100" />
+      <IDSymbol name="OpenTerminal" value="0x0101" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

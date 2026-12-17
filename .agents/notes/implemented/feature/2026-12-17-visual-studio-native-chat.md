@@ -1,0 +1,64 @@
+# Agent Note: Native NanoPi chat in Visual Studio
+
+Status: implemented
+
+## Problem
+
+A Visual Studio user needs to review and edit a proposed change without
+leaving the IDE. The VS Code artifact targets a different extension host, and
+the run, permission, and completion state already lives in the daemon.
+
+## Decision
+
+`plugins/vs` uses a WPF tool window and Visual Studio's native differencing
+and editor APIs. `Workspace` owns the context listener and a single startup
+task for `nanopi webui -p 0` in the current solution or folder. Chat and editor
+completion await that startup task. The listener has its own token and
+outlives a daemon restart, so a terminal that already inherited the URL can
+continue to read editor state.
+
+The WPF sidebar uses the same file and scratch terminal APIs as the browser.
+The terminal pane sends one command at a time over `/terminal` with the
+existing daemon bearer token. The separate interactive IDE terminal takes
+editor context from its environment. Model discovery and account edits use the
+provider endpoints that persist settings for the browser and CLI.
+
+Chat turns read the HTTP event stream using their own request IDs. Changes
+carry the permission card's session and request IDs. The left diff buffer is
+the daemon's captured version, and the editable right buffer is sent as
+`content` when it differs from the proposed text. The daemon stays responsible
+for the file version check and the actual write.
+
+The Windows PR and manual workflow exports the Web UI palette, locale strings,
+greeting data, and Shiki grammars and themes before compiling the WPF VSIX.
+The native renderer reads the shared data and produces WPF elements. The
+workflow checks the packaged grammar engine and validates the manifest's
+VSPackage and MEF assets before uploading the VSIX.
+
+## Alternatives considered
+
+- An embedded WebView2 could run the browser chat directly and share its
+  renderer. Native WPF keeps the tool window in Visual Studio's rendering and
+  input stack and can host its editable diff control.
+- A daemon per feature could isolate inline completion from chat failures.
+  One process per workspace lets both use the same runtime, model settings,
+  and credentials, with one port and a single restart path.
+- A wrapper for the standard Visual Studio terminal could inherit the
+  channel. A shell launched by the extension can carry the endpoint on its
+  own environment block and can run the full interactive CLI.
+
+## Consequences
+
+The provider catalog, approval semantics, and saved conversations share the
+existing daemon contracts. Visual tokens and Markdown assets follow the
+browser definitions at build time. CSS layout and WPF measurement have their
+own implementations, so layout changes still need a Visual Studio check. The
+VSIX build verifies registration and packaging, and the installed extension
+needs an interactive Visual Studio host to verify the tool window and editor.
+
+## Verification
+
+- `.github/workflows/build-visual-studio.yml` builds the Windows package and
+  validates the manifest and packaged assets before uploading it.
+- `plugins/vs/README.md` describes the installed extension checks for the
+  conversation stream, approval, inline completion, and editor context.
