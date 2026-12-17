@@ -191,7 +191,7 @@ export function workingMessage(theme: Theme, elapsedMs: number, sweep: SweepStat
  * row its message, elapsed time, and width, so this module no longer needs to
  * drive `setWorkingMessage` on a frame timer or patch Loader.
  */
-function workingRowRenderer(): WorkingIndicatorRenderer {
+export function workingRowRenderer(): WorkingIndicatorRenderer {
   const sweep: SweepState = { phase: 0, canvas: 0 };
   return (state, theme) => {
     if (state.placement === "none") return { text: "", hidden: true };

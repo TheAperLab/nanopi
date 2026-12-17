@@ -320,13 +320,20 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		terminal.sendInput("\r");
 		await vi.waitFor(async () => {
 			const view = await screen();
-			expect(view).toContain("Cloud Context");
-			expect(view).toContain("16.0k / 200k tokens (8.0%)");
-			expect(view).toContain("Last turn: 16.0k prompt (12.0k input + 4.0k cache read)");
-			expect(view).toContain("Model: model-1");
+			expect(view).toContain("Context Usage");
+			expect(view).toContain("16.8k / 200k tokens (8.4%)");
+			expect(view).toContain("Input");
+			expect(view).toContain("Cache read");
+			expect(view).toContain("Output");
+			expect(view).toContain("Free space");
 		});
+		// Enter opens the shared preview with the host-reported detail.
+		terminal.sendInput("\r");
+		await vi.waitFor(async () => expect(await screen()).toContain("Input tokens"));
 		terminal.sendInput("\x1b");
-		await vi.waitFor(async () => expect(await screen()).not.toContain("Cloud Context"));
+		await vi.waitFor(async () => expect(await screen()).not.toContain("Input tokens"));
+		terminal.sendInput("\x1b");
+		await vi.waitFor(async () => expect(await screen()).not.toContain("Context Usage"));
 		terminal.sendInput("/copy");
 		terminal.sendInput("\r");
 		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("**Partial reply**\n\n[redacted]");
