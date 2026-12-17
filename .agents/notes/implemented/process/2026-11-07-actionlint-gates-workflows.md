@@ -45,33 +45,32 @@ curl: (22) The requested URL returned error: 504
 ```json
 "check:workflows": "node scripts/lint-workflows.mjs",
 "devDependencies": {
-  "actionlint": "2.0.6",
+  "@kjanat/actionlint": "1.17.1",
   "shellcheck-wasm": "0.3.3"
 }
 ```
 
-- **`actionlint@2.0.6`** 是 rhysd/actionlint 编译成 wasm 的版本（Go 1.21 的 wasm
-  后端，`main.wasm` 2 MB），导出 `createLinter()`，用法是
-  `lint(text, path) -> {file,line,column,message,kind}[]`。表达式上下文白名单、
-  `uses:` 的 sha 形态、`needs` 引用都在里面，与命令行版同源。
+- **`@kjanat/actionlint@1.17.1`** 是 rhysd/actionlint 维护中的 fork，npm 包本身是个
+  启动器，真正的 actionlint 二进制由各平台 optionalDependency
+  （`@kjanat-actionlint/actionlint-<os>-<cpu>`）带进来；脚本用
+  `-format '{{json .}}' -shellcheck= -pyflakes=` 一次检查全部工作流，返回
+  `{message,filepath,line,column,kind,...}[]`。表达式上下文白名单、`uses:` 的 sha
+  形态、`needs` 引用都在里面，与命令行版同源。
 - **`shellcheck-wasm@0.3.3`** 是 ShellCheck 0.11.0 的 GHC wasm 构建，
   `createShellCheck()` + `lintWithOptions(script, {shell:"bash", severity:"style"})`，
   返回的 `code` 就是 SC 编号。0.11.0 正好是 #569 钉的那个版本，所以既有的 9 条
   SC 结论、报错编号都不变。
-- **wasm 版不 spawn 外部进程**，所以 shell 检查要自己接：脚本用仓库本来就有的
-  `yaml` 依赖找出所有 `run:` 块（不管在 `jobs.<id>.steps[*]` 还是别处），按块交给
-  shellcheck；`shell: pwsh` 之类的块跳过。
+- **actionlint 调用时关掉内置 shellcheck/pyflakes 集成**（`-shellcheck=`、
+  `-pyflakes=`），所以 shell 检查要自己接：脚本用仓库本来就有的 `yaml` 依赖找出所有
+  `run:` 块（不管在 `jobs.<id>.steps[*]` 还是别处），按块交给 shellcheck；
+  `shell: pwsh` 之类的块跳过。
 - **`${{ ... }}` 先替换再检查**：GitHub 在脚本交给 bash 之前就展开了表达式，直接喂
   给 shellcheck 会把 `"${RELEASE_TAG}"` 后面的 `}}` 看成多余的括号（真实报错是
   SC2296）。脚本把每段 `${{ ... }}` 换成等长的下划线，长度不变、行号列号不变。
-- **每份输入一个子进程**（`node scripts/lint-workflows.mjs --lint-worker`）。两个
-  wasm 都有「同一实例不能连着用」的毛病，实测：
-  - shellcheck-wasm 同一实例第二次调用撞上 GHC 运行时自己的
-    `schedule: re-entered unsafely`，之后整个实例都坏；
-  - actionlint 的 JS 绑定在 `RunActionlint` 之后先 `WasmFree` 再读结果字符串，
-    读的是已释放的线性内存。下一个文件往前挪了堆，上一个文件报的错就被冲掉：实测
-    `publish-image.yml` 的错误在单独跑时出现、放在其他文件之后读到的是 0 条。
-    这个洞比前一个更危险——它会把报错静默吞掉。
+- **每个 `run:` 块一个子进程**（`node scripts/lint-workflows.mjs --lint-worker`）：
+  shellcheck-wasm 是 GHC wasm，同一实例第二次调用会撞上 GHC 运行时自己的
+  `schedule: re-entered unsafely`，之后整个实例都坏。actionlint 现在是原生二进制，
+  没有 wasm 实例状态，所有工作流一次调用即可。
 - **在 `pnpm install` 之后跑**：脚本 import 的是 node_modules 里的两个包。这是这条
   门禁唯一变慢的地方（原来几百毫秒，现在要等依赖装完），换来的是「装依赖能过、这一步
   就能过」，与任何外部地址无关。
@@ -88,6 +87,12 @@ curl: (22) The requested URL returned error: 504
 - **`node-actionlint@1.2.2`**：wasm 版，但已停更（2021），内置的 actionlint 落后
   当前语法规则（连 `docker/setup-*` 的 `@sha` 都不按现代格式解析），装上就是
   永远有假报错。仓库里没有 `ignore` 的位置给它。
+- **继续用 `actionlint@2.0.6`（wasm 封装）**：它的 JS 绑定在 `RunActionlint` 之后先
+  `WasmFree` 再读结果字符串，读的是已释放的线性内存，下一个文件往前挪了堆就把上一个
+  文件报的错冲掉（实测 `publish-image.yml` 的错误单独跑出现、排在别的文件后面读成
+  0 条），只能每份输入起一个子进程；换成 `@kjanat/actionlint` 的原生 CLI 后这个洞和
+  这份子进程开销都消失，新版规则还抓到了 `codeql.yml` 把 `node-version` 写成
+  `node_version` 的输入名错误。
 - **`shellcheck-binaries@0.8.0`**：真二进制，但包体 152 MB（7 个平台全打进去），
   为了每次 CI 跑一遍 shellcheck 让所有人装 152 MB 不划算。`shellcheck-wasm` 的
   17 MB 只多在一个 GPL-3.0 的 wasm 文件上，仓库是 MIT、只是 dev 依赖。
@@ -98,9 +103,8 @@ curl: (22) The requested URL returned error: 504
   依赖一个 Go 二进制」，现在它是 npm 依赖，这条理由消失了，所以这次不再排除。
 - **继续用 `actionlint` 的 `-ignore` 压既有报错**：`-ignore` 按消息正则过滤，既有的
   SC2086 会全被放行，包括以后新写的同类错误。这次仍然保留「全部改掉、不留 ignore」。
-- **在 JS 里复用同一个 wasm 实例、用队列串行调用**：串行解决不了内存被释放的问题
-  （actionlint）和运行时重入的问题（shellcheck）。worker_threads 也不行：
-  实例状态在模块级，坏掉只能整进程丢。
+- **在 JS 里复用同一个 wasm 实例、用队列串行调用**：串行解决不了 shellcheck 运行时
+  重入的问题。worker_threads 也不行：实例状态在模块级，坏掉只能整进程丢。
 
 ## Consequences
 
@@ -110,8 +114,8 @@ curl: (22) The requested URL returned error: 504
   （12 个工作流 + 60 个 `run:` 块，每块一个 node 进程）。失败信号也随之后移——
   workflow 写坏了要等依赖装完才红，而不是 10 秒内。装依赖本来就是这一步的前置，
   没在关键路径上新增顺序。
-- 版本升级由 Renovate 负责：`actionlint` 与 `shellcheck-wasm` 都是普通 devDependency，
-  跟着 npm 组走 automerge，不再需要人工改 URL 里的版本号和 sha256。
+- 版本升级由 Renovate 负责：`@kjanat/actionlint` 与 `shellcheck-wasm` 都是普通
+  devDependency，跟着 npm 组走 automerge，不再需要人工改 URL 里的版本号和 sha256。
 - 行为上的差异有两处，都是收紧而不是放松：
   - shellcheck 的 `--enable=all` 口径由 wasm 版默认带着，SC 编号与 0.11.0 一致；
   - `run:` 块的分行方式改为「按 step 的 `shell:` 分流」，`shell: pwsh` 的块不再喂给

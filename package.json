@@ -54,8 +54,8 @@
 	"devDependencies": {
 		"@anthropic-ai/sandbox-runtime": "0.0.83",
 		"@biomejs/biome": "2.6.9",
+		"@kjanat/actionlint": "1.17.1",
 		"@types/node": "24.19.2",
-		"actionlint": "2.0.6",
 		"esbuild": "0.28.2",
 		"husky": "9.1.7",
 		"pnpm": "12.29.0",

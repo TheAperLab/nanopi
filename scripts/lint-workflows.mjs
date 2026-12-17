@@ -13,35 +13,33 @@
 //
 // 现在两个检查器都从 npm 装，跟着 `pnpm install --frozen-lockfile` 一起进来：
 //
-//   import { createLinter } from "actionlint";          // rhysd/actionlint 编译成 wasm
-//   import { createShellCheck } from "shellcheck-wasm"; // ShellCheck 0.11.0 的 wasm
+//   @kjanat/actionlint 的预编译二进制（各平台 optionalDependency）
+//   shellcheck-wasm：ShellCheck 0.11.0 的 wasm
 //
-// 两个都是纯 wasm，runner 上不需要预装二进制、也不需要访问任何外部地址。为什么选
-// 这两个包、放弃了什么，见
+// @kjanat/actionlint 是 rhysd/actionlint 维护中的 fork，npm 包里带各平台的预编译
+// 二进制，跟着它的 platform optionalDependency 装进来；runner 上不需要预装 Go 或
+// actionlint，也不需要访问任何外部地址。shellcheck-wasm 仍是 wasm。为什么选这两个包、
+// 放弃了什么，见
 // `.agents/notes/implemented/process/2026-11-07-actionlint-gates-workflows.md`。
 //
 // 检查器自己不做的事，这里补上：
-//   1. actionlint 的 wasm 只暴露 `RunActionlint(input, path)`，不 spawn 外部进程，
-//      所以 `run:` 块要自己切出来交给 shellcheck-wasm；
+//   1. actionlint 用 `-shellcheck=`、`-pyflakes=` 关掉外部集成，`run:` 块自己切出来
+//      交给 shellcheck-wasm，口径与原来一致；
 //   2. 切块用仓库本来就有的 `yaml` 依赖，不手写缩进解析；
 //   3. 不写 `shell:` 时 GitHub 用 `bash -e {0}`，所以 `run:` 块按 bash 口径检查，
 //      `shell: pwsh` 之类的跳过；
 //   4. `${{ }}` 先换成同长的下划线，否则 shellcheck 把 `...${{ github.sha }}` 看成
 //      `${ ...`，报 SC2296。换成下划线保留长度，行号列号一一对应。
 //
-// 两个 wasm 都有「同一个实例不能连着用」的毛病，所以每份输入单独起一个 node 子进程：
-//   - shellcheck-wasm 是 GHC wasm，同一实例里第二次 lint 会撞上运行时自己的
-//     「schedule: re-entered unsafely」，之后整个实例废掉；
-//   - actionlint 的 JS 绑定在 `RunActionlint` 之后先 `WasmFree` 再读结果字符串，
-//     读的是已释放的线性内存：下一次调用往前挪了堆，上一次的结论就被冲掉（实测第一个
-//     文件报的错，第二个文件读成「无问题」）。这不是本仓库能改的，只能让每次调用
-//     拿到一块干净的内存。
-// 代价是每个文件/每个 run 块约 100ms 的进程启动；仓库现在 12 个工作流、60 个 run
-// 块，整体十几秒，与原来下载两个 tarball 是同一量级，而且不再依赖网络。
+// shellcheck-wasm 是 GHC wasm，同一实例连着用会撞上运行时自己的
+// 「schedule: re-entered unsafely」，之后整个实例废掉，所以每个 `run:` 块单独起一个
+// node 子进程拿干净内存。actionlint 的预编译二进制没有这个实例问题，所有工作流一次
+// 调用即可。
 
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 
@@ -50,26 +48,20 @@ const WORKER_FLAG = "--lint-worker";
 
 const script = fileURLToPath(import.meta.url);
 
-// 子进程一侧：从 stdin 读 JSON 任务，跑对应的 wasm 检查器，把结果打到 stdout。
-// 用子进程而不是 worker_threads：两个 wasm 的实例状态都在模块级，一旦坏掉只能整进程
-// 丢掉，worker 也救不回来。
+// 子进程一侧：从 stdin 读 JSON 任务，跑 shellcheck wasm 检查器，把结果打到 stdout。
+// 用子进程而不是 worker_threads：wasm 的实例状态在模块级，一旦坏掉只能整进程丢掉，
+// worker 也救不回来。
 if (process.argv[2] === WORKER_FLAG) {
 	const chunks = [];
 	for await (const chunk of process.stdin) chunks.push(chunk);
 	const job = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-	if (job.kind === "shellcheck") {
-		const { createShellCheck } = await import("shellcheck-wasm");
-		const shellcheck = await createShellCheck();
-		const results = await shellcheck.lintWithOptions(job.script, {
-			shell: "bash",
-			severity: "style",
-		});
-		process.stdout.write(JSON.stringify(results));
-	} else {
-		const { createLinter } = await import("actionlint");
-		const lint = await createLinter();
-		process.stdout.write(JSON.stringify(lint(job.text, job.path)));
-	}
+	const { createShellCheck } = await import("shellcheck-wasm");
+	const shellcheck = await createShellCheck();
+	const results = await shellcheck.lintWithOptions(job.script, {
+		shell: "bash",
+		severity: "style",
+	});
+	process.stdout.write(JSON.stringify(results));
 	process.exit(0);
 }
 
@@ -79,9 +71,9 @@ for (const argument of process.argv.slice(2)) {
 	else options.paths.push(argument);
 }
 
-function worker(job) {
+function shellcheckWorker(scriptText) {
 	const result = spawnSync(process.execPath, [script, WORKER_FLAG], {
-		input: JSON.stringify(job),
+		input: JSON.stringify({ script: scriptText }),
 		encoding: "utf8",
 		maxBuffer: 16 * 1024 * 1024,
 	});
@@ -91,6 +83,45 @@ function worker(job) {
 		);
 	}
 	return JSON.parse(result.stdout);
+}
+
+const require = createRequire(import.meta.url);
+
+function actionlintBinary() {
+	const manifestPath = require.resolve("@kjanat/actionlint/package.json");
+	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+	return join(dirname(manifestPath), manifest.bin.actionlint);
+}
+
+function runActionlint(paths) {
+	if (paths.length === 0) return [];
+	const result = spawnSync(
+		process.execPath,
+		[
+			actionlintBinary(),
+			"-no-color",
+			"-format",
+			"{{json .}}",
+			"-shellcheck=",
+			"-pyflakes=",
+			...paths,
+		],
+		{
+			encoding: "utf8",
+			maxBuffer: 16 * 1024 * 1024,
+		},
+	);
+	if (result.error) throw result.error;
+	if (result.status !== 0 && result.status !== 1) {
+		throw new Error(
+			`actionlint failed (exit ${result.status}): ${result.stderr.trim() || "(no stderr)"}`,
+		);
+	}
+	const output = result.stdout.trim();
+	if (!output) return [];
+	const findings = JSON.parse(output);
+	if (!Array.isArray(findings)) throw new Error("actionlint returned a non-array JSON payload");
+	return findings;
 }
 
 function workflowPaths() {
@@ -145,15 +176,16 @@ function collectRunBlocks(text) {
 }
 
 const failures = [];
+const paths = workflowPaths();
 
-for (const path of workflowPaths()) {
+for (const finding of runActionlint(paths)) {
+	failures.push(
+		`${finding.filepath}:${finding.line}:${finding.column}: ${finding.message} [${finding.kind}]`,
+	);
+}
+
+for (const path of paths) {
 	const text = readFileSync(path, "utf8");
-
-	for (const finding of worker({ kind: "actionlint", text, path })) {
-		failures.push(
-			`${finding.file}:${finding.line}:${finding.column}: ${finding.message} [${finding.kind}]`,
-		);
-	}
 
 	for (const block of collectRunBlocks(text)) {
 		if (block.dialect !== undefined && block.dialect !== "bash") continue;
@@ -163,7 +195,7 @@ for (const path of workflowPaths()) {
 		const preprocessed = block.shell.replaceAll(/\$\{\{.*?\}\}/gs, (match) =>
 			match.replaceAll(/[^\n]/g, "_"),
 		);
-		for (const result of worker({ kind: "shellcheck", script: preprocessed })) {
+		for (const result of shellcheckWorker(preprocessed)) {
 			const line = block.line + result.line - 1;
 			failures.push(
 				`${path}:${line}:${result.column}: SC${result.code}: ${result.message}`,

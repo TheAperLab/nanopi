@@ -55,11 +55,11 @@ jobs:
       # pyflakes 那一路本来就用不上（仓库里没有 Python 步骤），现在壳检查由脚本自己做，
       # 也不再需要它。
       #
-      # 两个检查器都是 npm 装进来的 wasm（`actionlint`、`shellcheck-wasm`），逻辑在
-      # scripts/lint-workflows.mjs。原来这一步是 `curl` GitHub Releases 下的两个静态
-      # 二进制，#607 里 CDN 连续回 504、重试耗尽后整条必选检查变红——而工作流一个字
-      # 都没错。下载不再发生时，「workflow 写坏了」的失败信号不再和「GitHub 发抖」的
-      # 噪声混在一起。
+      # 两个检查器都是 npm 装进来的（`@kjanat/actionlint` 的预编译二进制、
+      # `shellcheck-wasm` 的 wasm），逻辑在 scripts/lint-workflows.mjs。原来这一步是
+      # `curl` GitHub Releases 下的两个静态二进制，#607 里 CDN 连续回 504、重试耗尽后
+      # 整条必选检查变红——而工作流一个字都没错。下载不再发生时，「workflow 写坏了」的
+      # 失败信号不再和「GitHub 发抖」的噪声混在一起。
       #
       # 必须在 `pnpm install` 之后：脚本 import 的是 node_modules 里的两个包。这是这条
       # 门禁唯一变慢的地方（原来几百毫秒，现在要先装完依赖），换来的是「装依赖能过、
