@@ -77,7 +77,9 @@ which is what `ensure-model-catalogs` exists for.
 
 - The gate now runs whenever any imported shard is absent, which on a `base`
   checkout is "always". That is the point: the first `pnpm run check` after a
-  flavored run regenerates the full catalog instead of failing 16 times.
+  flavored run should regenerate the full catalog instead of failing 16 times.
+  That only holds if the regeneration itself drops `NANOPI_BUILD_FLAVOR`; see
+  [regenerating catalogs must ignore the caller's build flavor](2026-12-18-ensure-catalogs-ignore-build-flavor.md).
 - A checkout that wants to stay narrow for type checking no longer can. Nothing
   in the repo relied on that; `build:offline` selects its shards inside the
   generator, after `ensure-model-catalogs` has run.

@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { BUILD_FLAVOR_ENV, generatorEnv } from "../scripts/ensure-model-catalogs.ts";
 import { hydrateModelCatalog } from "../scripts/hydrate-model-catalog.ts";
 import {
 	assertExactModelIds,
@@ -394,6 +395,18 @@ describe("provider-capped generation", () => {
 		expect(() => hydrateModelCatalog(packageRoot, catalogPath)).toThrow(
 			"Model catalog is missing provider: test-provider",
 		);
+	});
+});
+
+describe("regenerating a trimmed catalog", () => {
+	// Issue #603: `ensure-model-catalogs` re-ran the generator with the same
+	// NANOPI_BUILD_FLAVOR that left the shards out, so it wrote only that
+	// flavor's subset again and `tsc` still saw the missing imports.
+	it("drops the build flavor from the regenerator environment", () => {
+		expect(generatorEnv({ [BUILD_FLAVOR_ENV]: "full", KEEP: "value" })).toEqual({
+			[BUILD_FLAVOR_ENV]: "",
+			KEEP: "value",
+		});
 	});
 });
 
