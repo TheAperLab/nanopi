@@ -318,11 +318,14 @@ public partial class ChatView
         var billed = chat?.StatsUnavailable != null ? $"  ·  {L(unavailable, unavailable)}"
             : stats == null ? "" : $"  ·  {FormatTokens(input + stats.Value<long>("output"))} tokens{cache}{costText}";
         var turnText = turn == null ? ""
-            : $"  ·  {L("Turn", "本轮")} {FormatDuration(turn.Value<long>("duration_ms"))} · {FormatTokens(turn.Value<long>("prompt_tokens") + turn.Value<long>("cached_tokens") + turn.Value<long>("completion_tokens"))} tokens";
+            : $"  ·  {L("Turn", "本轮")} {FormatDuration(turn.Value<long>("duration_ms"))} · {FormatTokens(TurnTokens(turn))} tokens";
         Usage.Text = stats == null && chat?.StatsUnavailable == null && turn == null ? "" : $"{context} ›{billed}{turnText}";
         UsageButton.Visibility = Usage.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (UsagePopup.IsOpen) RenderUsageDetail();
     }
+
+    private static long TurnTokens(JObject turn) =>
+        turn.Value<long>("prompt_tokens") + turn.Value<long>("cached_tokens") + turn.Value<long>("completion_tokens");
 
     private static string FormatDuration(long milliseconds)
     {
@@ -420,10 +423,22 @@ public partial class ChatView
                 $"{Math.Min(100, 100d * (stats?.Value<long>("cache_read") ?? 0) / input):0}%"));
         if (stats?.Value<long>("cache_read") is long cached && cached > 0)
             UsageDetail.Children.Add(DetailRow(L("Cache read", "Cache 读取"), FormatTokens(cached)));
-        if (segments.Length == 0)
-            UsageDetail.Children.Add(Text(chat?.StatsUnavailable != null
-                ? L("The transcript was compacted; totals cannot be rebuilt.", "上下文压缩过，会话累计无法从记录重建")
-                : L("Context estimate unavailable", "上下文估算暂不可用"), "Secondary", 11));
+        if (chat?.StatsUnavailable != null)
+            UsageDetail.Children.Add(Text(L("The transcript was compacted; totals cannot be rebuilt.", "上下文压缩过，会话累计无法从记录重建"), "Secondary", 11));
+        else if (stats != null)
+        {
+            UsageDetail.Children.Add(DetailRow(L("Session tokens", "会话累计 tokens"), FormatTokens(input + stats.Value<long>("output"))));
+            var cost = stats.Value<double>("cost");
+            if (cost > 0)
+                UsageDetail.Children.Add(DetailRow(L("Session cost", "会话累计费用"), FormatCost(cost)));
+        }
+        if (chat?.Running == false && chat.TurnStats is JObject turn)
+        {
+            UsageDetail.Children.Add(DetailRow(L("Turn duration", "本轮耗时"), FormatDuration(turn.Value<long>("duration_ms"))));
+            UsageDetail.Children.Add(DetailRow(L("Turn tokens", "本轮 tokens"), FormatTokens(TurnTokens(turn))));
+        }
+        if (segments.Length == 0 && chat?.StatsUnavailable == null)
+            UsageDetail.Children.Add(Text(L("Context estimate unavailable", "上下文估算暂不可用"), "Secondary", 11));
     }
 
     private JObject? CurrentContextEstimate(long? window) =>

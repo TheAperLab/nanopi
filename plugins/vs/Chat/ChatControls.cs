@@ -23,7 +23,7 @@ public partial class ChatView
     private JToken? filesListing;
     private string? filesError;
     private readonly Dictionary<string, JToken> openDirs = new(StringComparer.Ordinal);
-    private string? renamingId;
+    private ListBoxItem? renamingItem;
     private JObject? deletingRow;
     private bool searchOpen;
     private int fileTreeRevision;
@@ -97,23 +97,25 @@ public partial class ChatView
         return $"{diff / (365 * day)} 年前";
     }
 
-    private void RefreshSidebar()
+    private void RefreshSidebar(bool beginRename = false)
     {
+        var editing = renamingItem;
+        var restoreFocus = beginRename || editing?.IsKeyboardFocusWithin == true;
         updatingHistory = true;
         try
         {
             History.Items.Clear();
+            if (pickingFiles)
+            {
+                RenderFileTree();
+                return;
+            }
             if (TerminalPane.Visibility == Visibility.Visible)
             {
                 var note = new StackPanel { Margin = new Thickness(11, 12, 11, 0) };
                 note.Children.Add(Text(L("The terminal is open.", "终端已打开。"), "Secondary"));
                 note.Children.Add(Text(L("Commands run locally and stay out of the conversation.", "命令只在本机执行，不进入对话上下文。"), "Secondary", 11));
                 History.Items.Add(new ListBoxItem { Content = note, Focusable = false });
-                return;
-            }
-            if (pickingFiles)
-            {
-                RenderFileTree();
                 return;
             }
             var known = new HashSet<string>();
@@ -164,7 +166,22 @@ public partial class ChatView
                 History.Items.Add(new ListBoxItem { Content = empty, IsEnabled = false, Focusable = false });
             }
         }
-        finally { updatingHistory = false; }
+        finally
+        {
+            updatingHistory = false;
+            if (restoreFocus && editing?.Content is TextBox editor && History.Items.Contains(editing))
+            {
+                // Wait for the list to place the editor back in its visual tree.
+                History.LayoutUpdated += RestoreRenameFocus;
+                void RestoreRenameFocus(object? sender, EventArgs args)
+                {
+                    History.LayoutUpdated -= RestoreRenameFocus;
+                    if (renamingItem != editing || !editor.IsVisible) return;
+                    editor.Focus();
+                    if (beginRename) editor.SelectAll();
+                }
+            }
+        }
     }
 
     private static TextBlock GroupLabel(string value)
@@ -182,34 +199,9 @@ public partial class ChatView
         if (title!.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) return;
         var id = row.Value<string>("id")!;
 
-        if (renamingId == id)
+        if (renamingItem is { Tag: string editingId } && editingId == id)
         {
-            var editor = new TextBox { Text = title, Margin = new Thickness(4, 2, 4, 2), MinHeight = 30 };
-            Label(editor, L("Rename session", "重命名会话"));
-            editor.PreviewKeyDown += (_, args) =>
-            {
-                if (args.Key == Key.Enter)
-                {
-                    args.Handled = true;
-                    var name = editor.Text.Trim();
-                    renamingId = null;
-                    if (name.Length != 0 && name != title) _ = RenameSessionAsync(row, name);
-                    else RefreshSidebar();
-                }
-                else if (args.Key == Key.Escape)
-                {
-                    args.Handled = true;
-                    renamingId = null;
-                    RefreshSidebar();
-                }
-            };
-            var renamingItem = new ListBoxItem { Content = editor };
             History.Items.Add(renamingItem);
-            renamingItem.Loaded += (_, _) =>
-            {
-                editor.Focus();
-                editor.SelectAll();
-            };
             return;
         }
 
@@ -268,11 +260,7 @@ public partial class ChatView
             var context = new ContextMenu();
             var rename = new MenuItem { Header = L("Rename", "重命名") };
             var delete = new MenuItem { Header = L("Delete", "删除") };
-            rename.Click += (_, _) =>
-            {
-                renamingId = id;
-                RefreshSidebar();
-            };
+            rename.Click += (_, _) => BeginSessionRename(row, id, title!);
             delete.Click += (_, _) => AskDeleteSession(row);
             context.Items.Add(rename);
             context.Items.Add(delete);
@@ -299,6 +287,23 @@ public partial class ChatView
         };
         History.Items.Add(item);
         if (id == selected?.Id) History.SelectedItem = item;
+    }
+
+    private void BeginSessionRename(JObject row, string id, string title)
+    {
+        var editor = new TextBox { Text = title, Margin = new Thickness(4, 2, 4, 2), MinHeight = 30 };
+        Label(editor, L("Rename session", "重命名会话"));
+        editor.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key is not (Key.Enter or Key.Escape)) return;
+            args.Handled = true;
+            renamingItem = null;
+            var name = editor.Text.Trim();
+            if (args.Key == Key.Enter && name.Length != 0 && name != title) _ = RenameSessionAsync(row, name);
+            else RefreshSidebar();
+        };
+        renamingItem = new ListBoxItem { Content = editor, Tag = id };
+        RefreshSidebar(beginRename: true);
     }
 
     private Task RenameSessionAsync(JObject row, string name) => WithClientAsync(async (api, cancel) =>
@@ -511,14 +516,14 @@ public partial class ChatView
     private void UpdateSidebarTabs()
     {
         if (PanelLabel == null) return;
-        var terminal = TerminalPane.Visibility == Visibility.Visible;
+        var terminal = !pickingFiles && TerminalPane.Visibility == Visibility.Visible;
         var sessions = !terminal && !pickingFiles;
         SessionsButton.SetResourceReference(Control.BackgroundProperty, sessions ? "Selected" : "Sidebar");
-        FilesButton.SetResourceReference(Control.BackgroundProperty, !terminal && pickingFiles ? "Selected" : "Sidebar");
+        FilesButton.SetResourceReference(Control.BackgroundProperty, pickingFiles ? "Selected" : "Sidebar");
         TerminalButton.SetResourceReference(Control.BackgroundProperty, terminal ? "Selected" : "Sidebar");
         // The nav tab grows its label only while active, like the web UI pill.
         SessionsLabel.Visibility = sessions ? Visibility.Visible : Visibility.Collapsed;
-        FilesLabel.Visibility = !terminal && pickingFiles ? Visibility.Visible : Visibility.Collapsed;
+        FilesLabel.Visibility = pickingFiles ? Visibility.Visible : Visibility.Collapsed;
         TerminalLabel.Visibility = terminal ? Visibility.Visible : Visibility.Collapsed;
         PanelLabel.Text = terminal ? L("Terminal", "终端") : pickingFiles ? L("Files", "文件") : L("Recent", "最近");
         SessionSearch.Visibility = searchOpen && sessions ? Visibility.Visible : Visibility.Collapsed;
@@ -561,17 +566,15 @@ public partial class ChatView
             RefreshSidebar();
             return;
         }
+        var revision = fileTreeRevision;
         _ = WithClientAsync(async (api, cancel) =>
         {
             var result = await api.GetAsync($"/fs/list?path={E(path)}", cancel);
-            if (cancel.IsCancellationRequested || !pickingFiles) return;
-            openDirs[result.Value<string>("path") ?? path] = result;
+            if (cancel.IsCancellationRequested || !pickingFiles || revision != fileTreeRevision) return;
+            openDirs[path] = result;
             RefreshSidebar();
         });
     }
-
-    private static string JoinPath(string root, string name) =>
-        Path.Combine(root.TrimEnd('/', '\\'), name);
 
     private static readonly HashSet<string> CodeExtensions = new(StringComparer.Ordinal)
     {
@@ -608,23 +611,26 @@ public partial class ChatView
     private void RenderFileTree()
     {
         var root = new StackPanel();
-        var up = ButtonFor("←", () =>
-        {
-            if (filesPath == null) return;
-            var parent = Path.GetDirectoryName(filesPath.TrimEnd('/', '\\'));
-            if (parent != null) EnterDirectory(parent);
-        });
-        up.MinHeight = 28;
-        up.Padding = new Thickness(4, 0, 4, 0);
-        Label(up, L("Parent directory", "上一级"));
         var location = Text(filesPath ?? directory, "Secondary", 12);
         location.TextTrimming = TextTrimming.CharacterEllipsis;
         location.TextWrapping = TextWrapping.NoWrap;
         location.VerticalAlignment = VerticalAlignment.Center;
         location.ToolTip = filesPath ?? directory;
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        DockPanel.SetDock(up, Dock.Left);
-        top.Children.Add(up);
+        var workspaceRoot = directory.TrimEnd('/', '\\');
+        if (filesListing != null && filesPath != null
+            && !string.Equals(workspaceRoot, filesPath.TrimEnd('/', '\\'), StringComparison.OrdinalIgnoreCase)
+            && Path.GetDirectoryName(filesPath) is string parent
+            && (string.Equals(workspaceRoot, parent.TrimEnd('/', '\\'), StringComparison.OrdinalIgnoreCase)
+                || Workspace.RelativePath(directory, parent) != null))
+        {
+            var up = ButtonFor("←", () => EnterDirectory(parent));
+            up.MinHeight = 28;
+            up.Padding = new Thickness(4, 0, 4, 0);
+            Label(up, L("Parent directory", "上一级"));
+            DockPanel.SetDock(up, Dock.Left);
+            top.Children.Add(up);
+        }
         top.Children.Add(location);
         root.Children.Add(top);
 
@@ -634,9 +640,9 @@ public partial class ChatView
         {
             var basePath = filesListing.Value<string>("path") ?? filesPath ?? directory;
             foreach (var folder in (filesListing["dirs"] as JArray ?? new JArray()).Values<string>().OfType<string>())
-                AddDirectoryRow(root, JoinPath(basePath, folder), folder);
+                AddDirectoryRow(root, Path.Combine(basePath, folder), folder);
             foreach (var file in (filesListing["files"] as JArray ?? new JArray()).Values<string>().OfType<string>())
-                root.Children.Add(FileRow(JoinPath(basePath, file), file, 0));
+                root.Children.Add(FileRow(Path.Combine(basePath, file), file, 0));
         }
         History.Items.Add(new ListBoxItem { Content = root, Focusable = false });
     }
@@ -673,14 +679,15 @@ public partial class ChatView
         var basePath = content.Value<string>("path") ?? path;
         foreach (var child in (content["dirs"] as JArray ?? new JArray()).Values<string>().OfType<string>())
         {
-            var entry = ButtonFor(child, () => EnterDirectory(JoinPath(basePath, child)));
+            var childPath = Path.Combine(basePath, child);
+            var entry = ButtonFor(child, () => EnterDirectory(childPath));
             entry.HorizontalContentAlignment = HorizontalAlignment.Left;
             entry.MinHeight = 30;
-            entry.ToolTip = JoinPath(basePath, child);
+            entry.ToolTip = childPath;
             nested.Children.Add(entry);
         }
         foreach (var file in (content["files"] as JArray ?? new JArray()).Values<string>().OfType<string>())
-            nested.Children.Add(FileRow(JoinPath(basePath, file), file, 0));
+            nested.Children.Add(FileRow(Path.Combine(basePath, file), file, 0));
         if (nested.Children.Count == 0)
             nested.Children.Add(Text(L("Empty directory", "空目录"), "Secondary", 11));
         var indented = new Border

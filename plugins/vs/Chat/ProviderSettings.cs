@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -33,13 +34,47 @@ public partial class ChatView
 
     private sealed class OAuthFlow
     {
-        public OAuthFlow(string provider, string flowId) { Provider = provider; FlowId = flowId; }
+        public OAuthFlow(string provider, string flowId, bool owned)
+        {
+            Provider = provider;
+            FlowId = flowId;
+            Owned = owned;
+        }
         public string Provider { get; }
         public string FlowId { get; }
+        public bool Owned { get; }
         public JObject? Latest { get; set; }
-        public string? Error { get; set; }
-        public bool Polling { get; set; }
-        public ContentControl? Host { get; set; }
+        public string? PollError { get; set; }
+        public string? CancelError { get; set; }
+        public bool Cancelling { get; set; }
+        public bool TimedOut { get; set; }
+        public CancellationTokenSource? Poll { get; set; }
+        public OAuthFlowView? View { get; set; }
+    }
+
+    private sealed class OAuthFlowView
+    {
+        public OAuthFlowView(ContentControl host, Button login, Button cancel)
+        {
+            Host = host;
+            Login = login;
+            Cancel = cancel;
+            var box = new StackPanel();
+            box.Children.Add(Instructions);
+            box.Children.Add(Info);
+            box.Children.Add(Prompt);
+            box.Children.Add(Cancel);
+            box.Children.Add(Error);
+            Host.Content = box;
+        }
+        public ContentControl Host { get; }
+        public Button Login { get; }
+        public Button Cancel { get; }
+        public ContentPresenter Instructions { get; } = new();
+        public TextBlock Info { get; } = Text("", "Secondary", 11);
+        public ContentPresenter Prompt { get; } = new();
+        public TextBlock Error { get; } = Text("", "Danger", 11);
+        public JToken? State { get; set; }
     }
 
     private void RenderProviders(NanopiClient api, JObject config, CancellationToken cancel)
@@ -234,14 +269,28 @@ public partial class ChatView
         var confirm = new Border { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 0) };
         panel.Children.Add(confirm);
 
-        var login = AsyncButton(entry.Value<string>("login_label") ?? L("Sign in", "登录"), () =>
-            RunProviderActionAsync(main, cancel, async () =>
+        var flowHost = new ContentControl { Margin = new Thickness(0, 8, 0, 0) };
+        Button? login = null;
+        login = ButtonFor(entry.Value<string>("login_label") ?? L("Sign in", "登录"), () =>
+            _ = RunProviderActionAsync(panel, cancel, async () =>
             {
+                oauthFlows.TryGetValue(id, out var previous);
+                if (previous != null && (!previous.TimedOut || previous.Cancelling)) return;
                 var result = await api.PostAsync("/extra/oauth/login", new { provider = id }, cancel);
-                var flowId = result.Value<string>("flow_id");
-                if (flowId == null) return;
-                oauthFlows[id] = new OAuthFlow(id, flowId);
-                await RefreshProviderPageAsync(api, cancel, viewRevision);
+                cancel.ThrowIfCancellationRequested();
+                var flowId = result.Value<string>("flow_id") ?? throw new InvalidOperationException("Missing OAuth flow ID.");
+                var started = previous != null && previous.FlowId == flowId
+                    ? previous : new OAuthFlow(id, flowId, !result.Value<bool>("reused"));
+                started.TimedOut = false;
+                started.CancelError = null;
+                started.PollError = null;
+                oauthFlows[id] = started;
+                if (started.View?.Host == flowHost)
+                {
+                    PaintOAuthFlow(api, started);
+                    ObserveOAuthFlow(api, started);
+                }
+                else BindOAuthFlow(api, started, flowHost, login!);
             }));
         login.SetResourceReference(Control.BackgroundProperty, "Ink");
         login.SetResourceReference(Control.ForegroundProperty, "Canvas");
@@ -268,24 +317,52 @@ public partial class ChatView
             logout.ToolTip = L("Sign out", "退出登录");
             actions.Children.Add(logout);
         }
-        if (oauthFlows.ContainsKey(id)) login.IsEnabled = false;
-
-        var flowHost = new ContentControl { Margin = new Thickness(0, 8, 0, 0) };
         panel.Children.Add(flowHost);
         if (oauthFlows.TryGetValue(id, out var flow))
-        {
-            flow.Host = flowHost;
-            PaintOAuthFlow(api, flow);
-            if (!flow.Polling) _ = PollOAuthAsync(api, flow);
-        }
+            BindOAuthFlow(api, flow, flowHost, login);
         return Capsule(panel);
+    }
+
+    private bool IsCurrentOAuthFlow(OAuthFlow flow) =>
+        oauthFlows.TryGetValue(flow.Provider, out var current) && current == flow;
+
+    private void DetachOAuthCards()
+    {
+        foreach (var flow in oauthFlows.Values) flow.View = null;
+    }
+
+    private void BindOAuthFlow(NanopiClient api, OAuthFlow flow, ContentControl host, Button login)
+    {
+        var cancel = ButtonFor(L("Cancel", "取消"), () => _ = CancelOAuthFlowAsync(api, flow, timedOut: false));
+        flow.View = new OAuthFlowView(host, login, cancel);
+        PaintOAuthFlow(api, flow);
+        ObserveOAuthFlow(api, flow);
     }
 
     private void PaintOAuthFlow(NanopiClient api, OAuthFlow flow)
     {
-        if (flow.Host == null) return;
-        var box = new StackPanel();
+        if (!IsCurrentOAuthFlow(flow) || flow.View is not { } view) return;
         var state = flow.Latest;
+        if (!JToken.DeepEquals(view.State?["device_code"], state?["device_code"])
+            || !JToken.DeepEquals(view.State?["url"], state?["url"]))
+            view.Instructions.Content = OAuthInstructions(state);
+        if (view.Prompt.Content == null || !JToken.DeepEquals(view.State?["prompt"], state?["prompt"]))
+            view.Prompt.Content = state?["prompt"] is JObject prompt
+                ? OAuthPrompt(api, flow, prompt)
+                : Text(L("Waiting for the browser…", "等待浏览器完成…"), "Secondary", 11);
+        view.State = state;
+        view.Info.Text = state?.Value<string>("info") ?? "";
+        view.Info.Visibility = view.Info.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        view.Error.Text = flow.CancelError ?? flow.PollError ?? "";
+        view.Error.Visibility = view.Error.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        view.Prompt.IsEnabled = !flow.Cancelling;
+        view.Cancel.IsEnabled = !flow.Cancelling;
+        view.Login.IsEnabled = flow.TimedOut && !flow.Cancelling;
+    }
+
+    private static StackPanel? OAuthInstructions(JToken? state)
+    {
+        var box = new StackPanel();
         if (state?["device_code"] is JObject device)
         {
             box.Children.Add(Text(L("Open the address below and enter the code:", "打开下面的地址并输入代码："), "Ink", 11));
@@ -311,115 +388,195 @@ public partial class ChatView
             box.Children.Add(ButtonFor(L("Open the authorization page", "打开授权页面"),
                 () => MarkdownView.OpenWebLink(url), true));
         }
-        if (state?.Value<string>("info") is string info && info.Length != 0)
-            box.Children.Add(Text(info, "Secondary", 11));
-        if (state?["prompt"] is JObject prompt)
-        {
-            box.Children.Add(Text(prompt.Value<string>("message") ?? "", "Ink", 11));
-            var feedback = Text("", "Danger", 11);
-            async Task AnswerAsync(string value)
-            {
-                try
-                {
-                    var answer = await api.PostAsync("/extra/oauth/prompt", new { flow = flow.FlowId, value }, Token);
-                    flow.Error = answer.Value<bool>("accepted") ? null
-                        : answer.Value<string>("error") ?? L("The answer was refused.", "回答未被接受。");
-                }
-                catch (Exception error) { flow.Error = error.Message; }
-                PaintOAuthFlow(api, flow);
-            }
-            if (prompt.Value<string>("type") == "select")
-            {
-                var options = new WrapPanel();
-                foreach (var option in Children(prompt["options"]))
-                {
-                    var optionId = option.Value<string>("id") ?? "";
-                    options.Children.Add(AsyncButton(option.Value<string>("label") ?? optionId,
-                        () => AnswerAsync(optionId), true));
-                }
-                box.Children.Add(options);
-            }
-            else
-            {
-                var row = new DockPanel();
-                var text = new TextBox();
-                var secret = new PasswordBox();
-                var isSecret = prompt.Value<string>("type") == "secret";
-                Control input = isSecret ? secret : text;
-                if (prompt.Value<string>("placeholder") is string placeholder) Label(input, placeholder);
-                var submit = AsyncButton(L("Submit", "提交"), () => AnswerAsync(isSecret ? secret.Password : text.Text));
-                submit.SetResourceReference(Control.BackgroundProperty, "Ink");
-                submit.SetResourceReference(Control.ForegroundProperty, "Canvas");
-                DockPanel.SetDock(submit, Dock.Right);
-                row.Children.Add(submit);
-                input.Margin = new Thickness(0, 0, 6, 0);
-                row.Children.Add(input);
-                box.Children.Add(row);
-            }
-            box.Children.Add(feedback);
-        }
-        else box.Children.Add(Text(L("Waiting for the browser…", "等待浏览器完成…"), "Secondary", 11));
-        box.Children.Add(AsyncButton(L("Cancel", "取消"), async () =>
-        {
-            oauthFlows.Remove(flow.Provider);
-            if (flow.Host != null) flow.Host.Content = null;
-            try { await api.PostAsync("/extra/oauth/cancel", new { flow = flow.FlowId }, Token); }
-            catch (Exception) { /* the daemon drops a cancelled flow on its own */ }
-        }));
-        if (flow.Error != null) box.Children.Add(Text(flow.Error, "Danger", 11));
-        flow.Host.Content = box;
+        return box.Children.Count == 0 ? null : box;
     }
 
-    private async Task PollOAuthAsync(NanopiClient api, OAuthFlow flow)
+    private StackPanel OAuthPrompt(NanopiClient api, OAuthFlow flow, JObject prompt)
     {
-        flow.Polling = true;
-        var started = DateTime.UtcNow;
+        var box = new StackPanel();
+        box.Children.Add(Text(prompt.Value<string>("message") ?? "", "Ink", 11));
+        var feedback = Text("", "Danger", 11);
+        async Task AnswerAsync(string value)
+        {
+            if (!IsCurrentOAuthFlow(flow) || flow.Cancelling
+                || !JToken.DeepEquals(flow.Latest?["prompt"], prompt)) return;
+            var cancel = Token;
+            try
+            {
+                var answer = await api.PostAsync("/extra/oauth/prompt", new { flow = flow.FlowId, value }, cancel);
+                feedback.Text = answer.Value<bool>("accepted") ? ""
+                    : answer.Value<string>("error") ?? L("The answer was refused.", "回答未被接受。");
+            }
+            catch (Exception) when (cancel.IsCancellationRequested) { }
+            catch (Exception error) { feedback.Text = error.Message; }
+        }
+        if (prompt.Value<string>("type") == "select")
+        {
+            var options = new WrapPanel();
+            foreach (var option in Children(prompt["options"]))
+            {
+                var optionId = option.Value<string>("id") ?? "";
+                options.Children.Add(AsyncButton(option.Value<string>("label") ?? optionId,
+                    () => AnswerAsync(optionId), true));
+            }
+            box.Children.Add(options);
+        }
+        else
+        {
+            var row = new DockPanel();
+            var text = new TextBox();
+            var secret = new PasswordBox();
+            var isSecret = prompt.Value<string>("type") == "secret";
+            Control input = isSecret ? secret : text;
+            if (prompt.Value<string>("placeholder") is string placeholder) Label(input, placeholder);
+            var submit = AsyncButton(L("Submit", "提交"), () => AnswerAsync(isSecret ? secret.Password : text.Text));
+            submit.SetResourceReference(Control.BackgroundProperty, "Ink");
+            submit.SetResourceReference(Control.ForegroundProperty, "Canvas");
+            DockPanel.SetDock(submit, Dock.Right);
+            row.Children.Add(submit);
+            input.Margin = new Thickness(0, 0, 6, 0);
+            row.Children.Add(input);
+            box.Children.Add(row);
+        }
+        box.Children.Add(feedback);
+        return box;
+    }
+
+    private void ObserveOAuthFlow(NanopiClient api, OAuthFlow flow)
+    {
+        if (settingsLifetime == null || flow.Cancelling || flow.TimedOut
+            || flow.Poll?.IsCancellationRequested == false) return;
+        _ = PollOAuthAsync(api, flow, settingsLifetime.Token);
+    }
+
+    private async Task PollOAuthAsync(NanopiClient api, OAuthFlow flow, CancellationToken settings)
+    {
+        var connection = Token;
+        using var poll = CancellationTokenSource.CreateLinkedTokenSource(settings, connection);
+        flow.Poll = poll;
+        poll.CancelAfter(TimeSpan.FromMinutes(15));
+        var cancel = poll.Token;
         try
         {
-            while (true)
+            while (IsCurrentOAuthFlow(flow))
             {
-                if (settingsLifetime is not { } lifetime || lifetime.IsCancellationRequested) return;
+                cancel.ThrowIfCancellationRequested();
                 JObject state;
                 try
                 {
                     // The server long-polls; 20s matches the browser page.
-                    state = (JObject)await api.GetAsync($"/extra/oauth/status?flow={E(flow.FlowId)}&wait_s=20", lifetime.Token);
+                    state = (JObject)await api.GetAsync($"/extra/oauth/status?flow={E(flow.FlowId)}&wait_s=20", cancel);
                 }
-                catch (Exception) when (lifetime.IsCancellationRequested) { return; }
-                catch (Exception error)
+                catch (NanopiApiException error) when (error.Status == HttpStatusCode.NotFound && !cancel.IsCancellationRequested)
                 {
-                    // A failed poll is not a failed login: retry within the cap.
-                    flow.Error = error.Message;
+                    await CompleteOAuthFlowAsync(api, flow);
+                    return;
+                }
+                catch (Exception error) when (!cancel.IsCancellationRequested)
+                {
+                    flow.PollError = error.Message;
                     PaintOAuthFlow(api, flow);
-                    if (DateTime.UtcNow - started >= TimeSpan.FromMinutes(15)) return;
-                    try { await Task.Delay(2000, lifetime.Token); }
-                    catch (OperationCanceledException) { return; }
+                    await Task.Delay(2000, cancel);
                     continue;
                 }
-                if (state.Value<string>("status") == "pending")
+                cancel.ThrowIfCancellationRequested();
+                if (!IsCurrentOAuthFlow(flow)) return;
+                var status = state.Value<string>("status");
+                if (status is "done" or "error")
                 {
-                    flow.Latest = state;
-                    flow.Error = null;
-                    PaintOAuthFlow(api, flow);
-                    if (DateTime.UtcNow - started >= TimeSpan.FromMinutes(15))
-                    {
-                        oauthFlows.Remove(flow.Provider);
-                        try { await api.PostAsync("/extra/oauth/cancel", new { flow = flow.FlowId }, lifetime.Token); }
-                        catch (Exception) { }
-                        return;
-                    }
-                    continue;
+                    if (status == "error")
+                        SetAlert(selected, state.Value<string>("error") ?? L("Sign-in failed.", "登录失败。"), true);
+                    await CompleteOAuthFlowAsync(api, flow);
+                    return;
                 }
-                oauthFlows.Remove(flow.Provider);
-                if (state.Value<string>("status") == "error")
-                    SetAlert(selected, state.Value<string>("error") ?? L("Sign-in failed.", "登录失败。"), true);
-                await RefreshModelsAsync(api, lifetime.Token);
-                if (settingsSection == "models" && settingsLifetime != null) SelectSettingsPage("models");
-                return;
+                flow.Latest = state;
+                flow.PollError = null;
+                PaintOAuthFlow(api, flow);
             }
         }
-        catch (Exception) { /* the overlay closed or the daemon went away */ }
-        finally { flow.Polling = false; }
+        catch (Exception) when (cancel.IsCancellationRequested)
+        {
+            if (!settings.IsCancellationRequested && !connection.IsCancellationRequested && flow.Poll == poll)
+                await CancelOAuthFlowAsync(api, flow, timedOut: true);
+        }
+        finally
+        {
+            if (flow.Poll == poll) flow.Poll = null;
+        }
+    }
+
+    private async Task CancelOAuthFlowAsync(NanopiClient api, OAuthFlow flow, bool timedOut)
+    {
+        if (!IsCurrentOAuthFlow(flow) || flow.Cancelling) return;
+        flow.Cancelling = true;
+        flow.TimedOut |= timedOut;
+        flow.CancelError = null;
+        flow.Poll?.Cancel();
+        PaintOAuthFlow(api, flow);
+        var connection = Token;
+        try
+        {
+            if (flow.Owned)
+            {
+                using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(connection);
+                cleanup.CancelAfter(TimeSpan.FromSeconds(5));
+                await api.PostAsync("/extra/oauth/cancel", new { flow = flow.FlowId }, cleanup.Token);
+                // The cancel response acknowledges the request. The provider can still finish first.
+                while (true)
+                {
+                    var state = await api.GetAsync($"/extra/oauth/status?flow={E(flow.FlowId)}&wait_s=1", cleanup.Token);
+                    if (state.Value<string>("status") is "done" or "error") break;
+                    cleanup.Token.ThrowIfCancellationRequested();
+                }
+            }
+            await CompleteOAuthFlowAsync(api, flow);
+        }
+        catch (NanopiApiException error) when (error.Status == HttpStatusCode.NotFound)
+        {
+            await CompleteOAuthFlowAsync(api, flow);
+        }
+        catch (Exception) when (connection.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            flow.CancelError = L("Could not confirm cancellation.", "无法确认登录已取消。") + $" {error.Message}";
+        }
+        finally
+        {
+            flow.Cancelling = false;
+            if (IsCurrentOAuthFlow(flow) && !connection.IsCancellationRequested)
+            {
+                PaintOAuthFlow(api, flow);
+                ObserveOAuthFlow(api, flow);
+            }
+        }
+    }
+
+    private async Task CompleteOAuthFlowAsync(NanopiClient api, OAuthFlow flow)
+    {
+        if (!IsCurrentOAuthFlow(flow)) return;
+        oauthFlows.Remove(flow.Provider);
+        var view = flow.View;
+        flow.View = null;
+        if (view != null)
+        {
+            view.Host.Content = null;
+            view.Login.IsEnabled = true;
+        }
+        var connection = Token;
+        var page = settingsPageLifetime?.Token;
+        var revision = providerFormRevision;
+        try
+        {
+            await RefreshModelsAsync(api, connection);
+        }
+        catch (Exception) when (connection.IsCancellationRequested) { return; }
+        catch (Exception error)
+        {
+            SetAlert(selected, error.Message, true);
+            return;
+        }
+        if (view?.Login.IsEnabled == true && page is { IsCancellationRequested: false } && revision == providerFormRevision
+            && !oauthFlows.ContainsKey(flow.Provider)) SelectSettingsPage("models");
     }
 
     private FrameworkElement AccountCard(NanopiClient api, JObject[] presets, JObject account, CancellationToken cancel, int viewRevision)
@@ -510,6 +667,7 @@ public partial class ChatView
         var editing = account != null;
         var key = account?.Value<string>("id") ?? "";
         var endpoint = $"/provider-accounts/{E(key)}";
+        DetachOAuthCards();
         SettingsPage.Children.Clear();
         SettingsScroll.ScrollToHome();
         var back = ButtonFor(L("← Back", "← 返回"), () => SelectSettingsPage("models"));

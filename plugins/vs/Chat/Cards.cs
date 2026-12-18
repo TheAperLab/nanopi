@@ -25,6 +25,7 @@ public partial class ChatView
     private JObject? drawnQuestion;
     private JArray? drawnPlan;
     private JArray? drawnJobs;
+    private Conversation? drawnJobsConversation;
     private bool planStreaming;
     private bool answeringDiff;
 
@@ -48,10 +49,11 @@ public partial class ChatView
             planStreaming = streaming;
             planCard.Content = plan?.Count > 0 ? PlanCard(plan, streaming) : null;
         }
-        if (!JToken.DeepEquals(drawnJobs, jobs))
+        if (drawnJobsConversation != chat || !JToken.DeepEquals(drawnJobs, jobs))
         {
+            drawnJobsConversation = chat;
             drawnJobs = jobs;
-            jobsCard.Content = jobs?.Count > 0 ? JobsCard(jobs) : null;
+            jobsCard.Content = jobs?.Count > 0 ? JobsCard(chat!, jobs) : null;
         }
         if (!JToken.DeepEquals(drawnPermission, permission))
         {
@@ -119,7 +121,7 @@ public partial class ChatView
         return Capsule(steps);
     }
 
-    private Border JobsCard(JArray jobs)
+    private Border JobsCard(Conversation chat, JArray jobs)
     {
         var rows = new StackPanel();
         var active = Children(jobs).Where(job => job.Value<string>("status") is "running" or "queued").ToArray();
@@ -164,8 +166,14 @@ public partial class ChatView
         {
             Header = header,
             Content = rows,
-            IsExpanded = active.Length > 0,
+            IsExpanded = chat.JobsExpanded ?? active.Length > 0,
         };
+        void RememberDisclosure(object sender, RoutedEventArgs args)
+        {
+            if (args.Source == disclosure) chat.JobsExpanded = disclosure.IsExpanded;
+        }
+        disclosure.Expanded += RememberDisclosure;
+        disclosure.Collapsed += RememberDisclosure;
         disclosure.SetResourceReference(StyleProperty, "TranscriptExpander");
         return Capsule(disclosure);
     }

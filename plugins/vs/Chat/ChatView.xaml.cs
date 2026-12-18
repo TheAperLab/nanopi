@@ -123,7 +123,7 @@ public partial class ChatView : UserControl
         filesListing = null;
         filesError = null;
         openDirs.Clear();
-        renamingId = null;
+        renamingItem = null;
         deletingRow = null;
         DeleteConfirm.Visibility = Visibility.Collapsed;
         oauthFlows.Clear();

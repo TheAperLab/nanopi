@@ -77,11 +77,24 @@ jobs:
           if ($vsix.Count -ne 1) { throw "Expected one VSIX, found $($vsix.Count)" }
           $zip = [IO.Compression.ZipFile]::OpenRead($vsix[0].FullName)
           try {
-            foreach ($entry in @('extension.vsixmanifest', 'Markdig.Signed.dll', 'TextMateSharp.dll', 'Onigwrap.dll', 'x64/libonigwrap.dll', 'logo.png')) {
+            foreach ($entry in @('extension.vsixmanifest', 'Markdig.Signed.dll', 'TextMateSharp.dll', 'Onigwrap.dll', 'logo.png')) {
               if (-not $zip.GetEntry($entry)) { throw "VSIX is missing $entry" }
             }
             $reader = [IO.StreamReader]::new($zip.GetEntry('extension.vsixmanifest').Open())
             try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            $targets = $manifest.PackageManifest.Installation.InstallationTarget
+            $nativeLibraries = @{amd64 = 'x64/libonigwrap.dll'; arm64 = 'arm64/libonigwrap.dll'}
+            foreach ($architecture in $nativeLibraries.Keys) {
+              foreach ($edition in @('Community', 'Pro', 'Enterprise')) {
+                $id = "Microsoft.VisualStudio.$edition"
+                if (-not ($targets | Where-Object { $_.Id -eq $id -and $_.ProductArchitecture -eq $architecture })) {
+                  throw "VSIX is missing the $architecture installation target for $id"
+                }
+              }
+              if (-not $zip.GetEntry($nativeLibraries[$architecture])) {
+                throw "VSIX is missing $($nativeLibraries[$architecture])"
+              }
+            }
             $assets = @{'Microsoft.VisualStudio.VsPackage' = 'Nanopi.VisualStudio.pkgdef'; 'Microsoft.VisualStudio.MefComponent' = 'Nanopi.VisualStudio.dll'}
             foreach ($type in $assets.Keys) {
               $asset = $manifest.PackageManifest.Assets.Asset | Where-Object Type -eq $type

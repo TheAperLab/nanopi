@@ -28,6 +28,8 @@ public partial class ChatView
 
     private void TerminalClick(object sender, RoutedEventArgs args)
     {
+        pickingFiles = false;
+        fileTreeRevision++;
         if (TerminalPane.Visibility != Visibility.Visible)
         {
             RememberFileDraft();

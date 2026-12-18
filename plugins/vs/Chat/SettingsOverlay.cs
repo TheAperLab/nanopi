@@ -35,7 +35,11 @@ public partial class ChatView
 
     private void SettingsClick(object sender, RoutedEventArgs args)
     {
-        if (settingsLifetime == null) settingsLifetime = new CancellationTokenSource();
+        if (settingsLifetime == null)
+        {
+            settingsLifetime = new CancellationTokenSource();
+            foreach (var flow in oauthFlows.Values) flow.TimedOut = false;
+        }
         drawer = false;
         ApplyNavigation();
         settingsDetail = !narrow;
@@ -63,6 +67,7 @@ public partial class ChatView
         settingsLifetime.Cancel();
         settingsLifetime.Dispose();
         settingsLifetime = null;
+        DetachOAuthCards();
         SettingsOverlay.Visibility = Visibility.Collapsed;
         SettingsPage.Children.Clear();
     }
@@ -83,7 +88,8 @@ public partial class ChatView
         SettingsContent.Visibility = !narrow || settingsDetail ? Visibility.Visible : Visibility.Collapsed;
         SettingsBack.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
         SettingsClose.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
-        SettingsBackBottom.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        SettingsBackBottom.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
+        SettingsBackBottom.VerticalAlignment = narrow ? VerticalAlignment.Bottom : VerticalAlignment.Stretch;
     }
 
     private void SelectSettingsPage(string section)
@@ -124,6 +130,7 @@ public partial class ChatView
         }
         SettingsBackBottom.Content = $"←  {L("Back", "返回")}";
         SetSettingsLayout();
+        DetachOAuthCards();
         SettingsPage.Children.Clear();
         SettingsScroll.ScrollToHome();
         var heading = Text(SettingsSections().First(item => item.Id == section).Name, "Ink", 24);

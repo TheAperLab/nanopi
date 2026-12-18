@@ -31,6 +31,7 @@ internal sealed class Conversation
     public JObject? Question { get; set; }
     public JArray? Plan { get; set; }
     public JArray? Jobs { get; set; }
+    public bool? JobsExpanded { get; set; }
     public JObject? Stats { get; set; }
     public JObject? TurnStats { get; set; }
     public string? StatsUnavailable { get; set; }
