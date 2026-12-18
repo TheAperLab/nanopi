@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	commentContextItem,
+	pickWorkspaceTerminal,
 	selectionContextItem,
 	selectionLineRange,
 	tailOutput,
 	terminalContextItem,
-	workspaceTerminalPayload,
 } from "../src/context-item.ts";
 
 test("selection line ranges are one-based and include the end line", () => {
@@ -66,15 +66,33 @@ test("terminal items keep the newest 8000 characters and metadata", () => {
 	assert.equal(item.truncated, true);
 });
 
-// PR #84: listing terminals exposes labels, and selection resolves only within the bound workspace.
-test("terminal lists omit output and only an in-workspace selection returns a snapshot", () => {
-	const local = { id: "local", name: "zsh", cwd: "/work/one", active: true, output: "selected output" };
-	const other = { id: "other", name: "pwsh", cwd: "/work/two", output: "other output" };
+// PR #84: only confirmation in the editor's picker can release a workspace terminal snapshot.
+test("terminal output is read for the confirmed choice and rechecked against the workspace", async () => {
+	const local = { id: "local", name: "zsh", cwd: "/work/one", shellIntegration: true, output: "selected output" };
+	const other = { id: "other", name: "pwsh", cwd: "/work/two", shellIntegration: true, output: "other output" };
 	const unknown = { id: "unknown", name: "sh", output: "unknown output" };
 	const terminals = [local, other, unknown];
 	const inWorkspace = (cwd: string) => cwd === "/work/one";
-	assert.deepEqual(workspaceTerminalPayload(terminals, inWorkspace), [{ id: "local", name: "zsh", active: true }]);
-	assert.deepEqual(workspaceTerminalPayload(terminals, inWorkspace, "local"), [local]);
-	assert.deepEqual(workspaceTerminalPayload(terminals, inWorkspace, "other"), []);
-	assert.deepEqual(workspaceTerminalPayload(terminals, inWorkspace, "unknown"), []);
+	let reads = 0;
+	const snapshot = () => {
+		reads++;
+		return terminals;
+	};
+	assert.equal(
+		await pickWorkspaceTerminal(snapshot, inWorkspace, async (choices) => {
+			assert.deepEqual(choices, [{ id: "local", label: "zsh", description: "/work/one" }]);
+			return undefined;
+		}),
+		undefined,
+	);
+	assert.equal(reads, 1);
+
+	const selected = await pickWorkspaceTerminal(snapshot, inWorkspace, async (choices) => choices[0]);
+	assert.equal(selected?.output, "selected output");
+
+	const moved = await pickWorkspaceTerminal(snapshot, inWorkspace, async (choices) => {
+		local.cwd = other.cwd;
+		return choices[0];
+	});
+	assert.equal(moved, undefined);
 });

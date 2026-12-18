@@ -32,15 +32,16 @@ normalizes incoming items, keeps terminal output to the newest 8,000
 characters, fences quoted text with at least four backticks, and renders
 localized sections. `packages/webui/src/components/composer.tsx` shows
 removable cards; comment cards have an inline editable instruction; typing
-`@terminal` lists terminals in the panel's workspace. Choosing one requests
-its output and adds a terminal card. The composer asks the user to choose a
-terminal if the typed mention is still present at send time.
+`@terminal` offers to open VS Code's native picker for the panel's workspace.
+Choosing a terminal sends its output to the composer as a card. The composer
+asks the user to choose a terminal if the typed mention is still present at
+send time.
 
 **VS Code extension supplies editor context over the existing webview bridge.**
 `plugins/vsc/src/panel-html.ts` already forwarded the permission card's
 `nanopi:open-diff` message. The bridge now also forwards
-`nanopi:embed-ready` and `nanopi:request-terminals` from the iframe, and
-relays host-tagged payloads (`nanopi:add-context`, `nanopi:terminals`) back
+`nanopi:embed-ready` and `nanopi:pick-terminal` from the iframe, and
+relays host-tagged payloads (`nanopi:add-context`, `nanopi:terminal-picked`) back
 into the iframe with the webui origin as the message target. The extension queues host messages until the SPA announces it is ready, so a
 command invoked before the panel opens still reaches the composer. It answers
 `nanopi:embed-ready` with `nanopi:host-ready`; the webui keeps the context cards

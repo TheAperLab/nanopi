@@ -766,7 +766,7 @@ export function useChat({
 	);
 
 	const send = useCallback(
-		async (text: string, images: ImageData[] = []) => {
+		async (text: string, images: ImageData[] = [], onAccepted?: () => void) => {
 			const message = text.trim() ? text : "";
 			if ((!message && images.length === 0) || !canStartSend()) return;
 			const generation = generationRef.current + 1;
@@ -820,6 +820,7 @@ export function useChat({
 			abortRef.current = controller;
 			const requestId = randomId();
 			requestIdRef.current = requestId;
+			let accepted = false;
 
 			try {
 				await streamChat(
@@ -832,7 +833,14 @@ export function useChat({
 						images: images.length ? images : undefined,
 						approval_mode: approvalMode,
 					},
-					(event: SSEEvent) => onSseEvent(event, generation),
+					(event: SSEEvent) => {
+						if (generationRef.current !== generation) return;
+						if (!accepted && event.type === "session_assigned") {
+							accepted = true;
+							onAccepted?.();
+						}
+						onSseEvent(event, generation);
+					},
 					controller.signal,
 				);
 			} catch (cause) {
@@ -849,11 +857,11 @@ export function useChat({
 						setMessages((current) => current.slice(0, -2));
 					} else {
 						setError(turnErrorFrom(cause));
-						setMessages((current) =>
-							updateLastAssistant(current, (blocks) =>
+						setMessages((current) => accepted
+							? updateLastAssistant(current, (blocks) =>
 								appendStreamBlock(blocks, "text", `\n\n${t("连接中断：")}${message}`),
-							),
-						);
+							)
+							: current.slice(0, -2));
 					}
 				}
 			} finally {

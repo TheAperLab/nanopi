@@ -46,6 +46,7 @@ export function Composer({
 	onFiles,
 	contextItems,
 	onContextItems,
+	draftId,
 	hostReady,
 	focusSignal,
 	onNotice,
@@ -78,6 +79,7 @@ export function Composer({
 	/** Queued editor selections, terminal output and code comments. */
 	contextItems?: ContextItem[];
 	onContextItems?: EditorPluginClient["updateContextItems"];
+	draftId?: string;
 	/** True only after an editor host answers the embed handshake. */
 	hostReady?: boolean;
 	/** Bump to focus the textarea after the host adds a context item. */
@@ -102,7 +104,7 @@ export function Composer({
 		onChange,
 		contextItems,
 		onContextItems,
-		onNotice,
+		draftId,
 		hostReady,
 		textareaRef: ref,
 	});

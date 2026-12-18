@@ -77,6 +77,17 @@ test("the extension restores panels, offers a side bar view and accepts diffs", 
 	assert.match(source, /registerCommand\("nanopi\.diff\.cancel"/);
 });
 
+// PR #84: a new command can bind to the draft advertised after a failed child restarts.
+test("panel failure invalidates the old draft and ignores further announcements from it", () => {
+	const failure = source.slice(
+		source.indexOf("function showPanelFailure"),
+		source.indexOf("function postHostPayload"),
+	);
+	assert.match(failure, /session\.failed = true/);
+	assert.match(failure, /session\.draftId = undefined/);
+	assert.match(source, /if \(session\.failed\) return;\s*if \(data\.type === "nanopi:embed-ready"/);
+});
+
 test("a remote window forwards the webui port before it loads it", () => {
 	assert.match(source, /asExternalUri\(/);
 	assert.match(source, /needsForwarding\(vscode\.env\.remoteName\)/);

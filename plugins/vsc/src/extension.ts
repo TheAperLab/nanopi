@@ -20,10 +20,10 @@ import { promptAround, requestCompletion } from "./completion.ts";
 import {
 	type ContextItem,
 	commentContextItem,
+	pickWorkspaceTerminal,
 	selectionContextItem,
 	selectionLineRange,
 	terminalContextItem,
-	workspaceTerminalPayload,
 } from "./context-item.ts";
 import { IDE_ENDPOINT_ENV, type IdeChannel, startIdeChannel } from "./ide-channel.ts";
 import { buildIdeContext, type IdeContextSnapshot, type IdeCursor } from "./ide-context.ts";
@@ -99,6 +99,7 @@ interface WorkspaceSession {
 	/** The webui SPA inside the iframe has announced it is listening. */
 	webuiReady?: boolean;
 	draftId?: string;
+	terminalPicker?: vscode.CancellationTokenSource;
 	/** Keep context across view reloads until the composer acknowledges it. */
 	pendingContext: Map<string, { item: ContextItem; draftId?: string; finish: (added: boolean) => void }>;
 }
@@ -448,6 +449,7 @@ async function closeSession(key: string, surface?: Surface): Promise<void> {
 }
 
 async function releaseSession(key: string, session: WorkspaceSession, disposeSurface: boolean): Promise<void> {
+	session.terminalPicker?.cancel();
 	for (const delivery of session.pendingContext.values()) delivery.finish(false);
 	for (const subscription of session.subscriptions) subscription.dispose();
 	if (disposeSurface) session.surface.dispose();
@@ -466,6 +468,8 @@ const WEBVIEW_OPTIONS: vscode.WebviewOptions = { enableScripts: true };
 function showPanelFailure(session: WorkspaceSession, message: string): void {
 	session.failed = true;
 	session.webuiReady = false;
+	session.draftId = undefined;
+	session.terminalPicker?.cancel();
 	for (const delivery of session.pendingContext.values()) delivery.finish(false);
 	session.surface.webview.html = statusDocument(message, { folderUri: session.folderUri, retry: true }).html;
 }
@@ -531,13 +535,14 @@ async function showPanel(surface: Surface, key: string, kind: "editor" | "sideba
 				requestId?: unknown;
 				draftId?: unknown;
 				accepted?: unknown;
-				terminalId?: unknown;
 			};
 			if (data.type === "retry" && kind === "editor" && session.failed) {
 				void showPanel(surface, key, kind);
 				return;
 			}
+			if (session.failed) return;
 			if (data.type === "nanopi:embed-ready" && typeof data.draftId === "string") {
+				if (session.draftId !== data.draftId) session.terminalPicker?.cancel();
 				session.draftId = data.draftId;
 				session.webuiReady = true;
 				postHostPayload(session, { type: "nanopi:host-ready", draftId: data.draftId });
@@ -549,17 +554,10 @@ async function showPanel(surface: Surface, key: string, kind: "editor" | "sideba
 				if (entry?.draftId && entry.draftId === data.draftId) entry.finish(data.accepted === true);
 				return;
 			}
-			if (data.type === "nanopi:request-terminals") {
-				if (typeof data.requestId !== "string") return;
-				if (data.terminalId !== undefined && typeof data.terminalId !== "string") return;
-				postHostPayload(session, {
-					type: "nanopi:terminals",
-					requestId: data.requestId,
-					terminals: workspaceTerminalPayload(
-						terminalTracker?.snapshot() ?? [],
-						(cwd) => workspaceFolderForCwd(cwd)?.uri.toString() === folderUri,
-						data.terminalId,
-					),
+			if (data.type === "nanopi:pick-terminal") {
+				if (typeof data.requestId !== "string" || typeof data.draftId !== "string") return;
+				void pickTerminalForDraft(session, data.requestId, data.draftId).catch((error: unknown) => {
+					void vscode.window.showErrorMessage(`NanoPi: could not choose a terminal: ${String(error)}`);
 				});
 				return;
 			}
@@ -655,6 +653,37 @@ function workspaceFolderForTerminal(terminal: vscode.Terminal): vscode.Workspace
 function workspaceFolderForCwd(cwd: string): vscode.WorkspaceFolder | undefined {
 	const uri = /^[a-z][a-z\d+.-]*:\/\//i.test(cwd) ? vscode.Uri.parse(cwd) : vscode.Uri.file(cwd);
 	return vscode.workspace.getWorkspaceFolder(uri);
+}
+
+async function pickTerminalForDraft(session: WorkspaceSession, requestId: string, draftId: string): Promise<void> {
+	if (!session.webuiReady || session.draftId !== draftId || session.failed) return;
+	session.terminalPicker?.cancel();
+	const picker = new vscode.CancellationTokenSource();
+	session.terminalPicker = picker;
+	let item: ContextItem | undefined;
+	try {
+		item = await pickWorkspaceTerminal(
+			() => terminalTracker?.snapshot() ?? [],
+			(cwd) => workspaceFolderForCwd(cwd)?.uri.toString() === session.folderUri,
+			(choices) => {
+				if (choices.length) {
+					return vscode.window.showQuickPick(
+						choices,
+						{ placeHolder: "NanoPi: choose a terminal to attach" },
+						picker.token,
+					);
+				}
+				void vscode.window.showInformationMessage("NanoPi: no terminal output is available in this workspace.");
+				return Promise.resolve(undefined);
+			},
+		);
+	} finally {
+		if (session.terminalPicker === picker) session.terminalPicker = undefined;
+		if (!picker.token.isCancellationRequested && session.draftId === draftId && session.webuiReady) {
+			postHostPayload(session, { type: "nanopi:terminal-picked", requestId, draftId, item });
+		}
+		picker.dispose();
+	}
 }
 
 async function pushContextToChat(
@@ -878,7 +907,10 @@ function showSidebar(): void {
 	const { surface } = sidebar;
 	const existing = [...sessions].find(([, session]) => session.surface === surface);
 	if (!sidebar.view.visible) {
-		if (existing) existing[1].webuiReady = false;
+		if (existing) {
+			existing[1].webuiReady = false;
+			existing[1].terminalPicker?.cancel();
+		}
 		return;
 	}
 	if (existing && !existing[1].failed) postHostPayload(existing[1], { type: "nanopi:host-probe" });

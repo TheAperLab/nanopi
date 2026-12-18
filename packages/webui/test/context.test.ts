@@ -9,7 +9,7 @@ import {
 	tailOf,
 } from "@/lib/context";
 import { prepareEditorPrompt, receiveEditorContext } from "@/lib/editor-plugin-client";
-import { type HostPayload, isEmbedded, postToHost, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
+import { type HostPayload, isEmbedded, pickHostTerminal, postToHost } from "@/lib/host-bridge";
 import { setLocale } from "@/lib/i18n";
 
 setLocale("en");
@@ -104,7 +104,7 @@ describe("context formatting", () => {
 
 	it("requires a selected terminal snapshot in the editor and leaves a standalone mention literal", () => {
 		const draft = "Explain @terminal";
-		const snapshot = normalizeContextItem(toTerminalContextItem({ id: "t1", name: "zsh", output: "chosen output" }));
+		const snapshot = normalizeContextItem({ kind: "terminal", name: "zsh", output: "chosen output" });
 		if (!snapshot) throw new Error("invalid terminal fixture");
 		expect(prepareEditorPrompt(draft, [], [], true)).toBeUndefined();
 		expect(prepareEditorPrompt(draft, [], [], false)).toBe(draft);
@@ -132,7 +132,7 @@ describe("context formatting", () => {
 
 	it("keeps the editor bridge idle in a standalone webui page", async () => {
 		expect(isEmbedded()).toBe(false);
-		await expect(requestHostTerminals()).resolves.toEqual([]);
+		await expect(pickHostTerminal("draft", new AbortController().signal)).resolves.toBeUndefined();
 	});
 
 	// PR #84: session and request IDs go only to the exact editor origin.
@@ -153,20 +153,18 @@ describe("context formatting", () => {
 	});
 
 	it("builds a tail-limited terminal context item", () => {
-		const item = toTerminalContextItem({
-			id: "t1",
+		const item = normalizeContextItem({
+			kind: "terminal",
 			name: "zsh",
 			cwd: "/repo",
 			command: "pnpm test",
 			exitCode: 2,
 			output: "x".repeat(9000),
-			active: true,
 		});
-		expect(item.kind).toBe("terminal");
-		if (item.kind !== "terminal") return;
+		if (item?.kind !== "terminal") throw new Error("invalid terminal fixture");
 		expect(item.output).toHaveLength(8000);
 		expect(item.truncated).toBe(true);
 		expect(item.exitCode).toBe(2);
-		expect(toTerminalContextItem({ id: "t2", name: "zsh", output: "tail", truncated: true }).truncated).toBe(true);
+		expect(normalizeContextItem({ kind: "terminal", name: "zsh", output: "tail", truncated: true })?.truncated).toBe(true);
 	});
 });

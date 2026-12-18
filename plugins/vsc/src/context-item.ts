@@ -42,14 +42,20 @@ export interface CommentContextItem {
 
 export type ContextItem = SelectionContextItem | TerminalContextItem | CommentContextItem;
 
-export function workspaceTerminalPayload(
-	terminals: HostTerminal[],
+export async function pickWorkspaceTerminal(
+	snapshot: () => HostTerminal[],
 	inWorkspace: (cwd: string) => boolean,
-	selectedId?: string,
-): HostTerminal[] {
-	const scoped = terminals.filter(({ cwd }) => cwd !== undefined && inWorkspace(cwd));
-	if (selectedId !== undefined) return scoped.filter(({ id }) => id === selectedId);
-	return scoped.map(({ id, name, active }) => ({ id, name, active }));
+	pick: (items: { id: string; label: string; description: string }[]) => PromiseLike<{ id: string } | undefined>,
+): Promise<TerminalContextItem | undefined> {
+	const available = (terminal: HostTerminal): terminal is HostTerminal & { cwd: string } =>
+		!!terminal.cwd && terminal.shellIntegration === true && inWorkspace(terminal.cwd);
+	const items = snapshot()
+		.filter(available)
+		.map(({ id, name, cwd }) => ({ id, label: name, description: cwd }));
+	const selected = await pick(items);
+	if (!selected || !items.some((item) => item.id === selected.id)) return undefined;
+	const terminal = snapshot().find((item) => item.id === selected.id && available(item));
+	return terminal && terminalContextItem(terminal);
 }
 
 export function tailOutput(text: string, limit = MAX_TERMINAL_OUTPUT_CHARS): { text: string; truncated: boolean } {

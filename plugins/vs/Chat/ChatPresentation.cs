@@ -468,10 +468,10 @@ public partial class ChatView
             && CurrentModel() != null && (!string.IsNullOrWhiteSpace(Prompt.Text) || attachments.Count != 0 || contextItems.Count != 0));
         AttachButton.IsEnabled = client != null;
         ModelButton.IsEnabled = client != null;
-        if (connectionError == null && selected is Conversation chat && chat.RejectedDrafts.Count != 0)
+        if (connectionError == null && CurrentRejectedDrafts() is { Count: > 0 })
         {
             Alert.Visibility = Visibility.Visible;
-            AlertText.Text = chat.Alert ?? L("A message was not sent.", "有一条消息未发送。");
+            AlertText.Text = (selected == null ? notice : selected.Alert) ?? L("A message was not sent.", "有一条消息未发送。");
             AlertAction.Content = L("Restore draft", "恢复草稿");
             AlertAction.IsEnabled = CanRestoreDraft();
         }

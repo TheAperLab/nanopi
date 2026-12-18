@@ -54,6 +54,8 @@ interface ComposerDraft {
 	contextItems: ContextItem[];
 }
 
+const emptyComposerDraft: ComposerDraft = { composer: "", images: [], files: [], contextItems: [] };
+
 function readStoredTheme(): ThemeChoice {
 	try {
 		const value = localStorage.getItem("nanopi.theme");
@@ -151,8 +153,18 @@ export function AppClient() {
 	});
 	const draftKey = chat.sessionId ? `session:${chat.sessionId}` : `new:${projectHash}`;
 	const savedDrafts = useRef(new Map<string, ComposerDraft>());
+	const draftRevision = useRef(0);
 	const visibleDraft = useRef({ draftKey, composer, images, files });
 	visibleDraft.current = { draftKey, composer, images, files };
+
+	const showComposerDraft = useCallback((draft: ComposerDraft, key = visibleDraft.current.draftKey) => {
+		draftRevision.current++;
+		visibleDraft.current = { draftKey: key, composer: draft.composer, images: draft.images, files: draft.files };
+		setComposer(draft.composer);
+		setImages(draft.images);
+		setFiles(draft.files);
+		replaceDraft(draft.contextItems);
+	}, [replaceDraft]);
 
 	const openComposerDraft = useCallback((nextKey: string, keepCurrent = true) => {
 		const { draftKey: currentKey, ...draft } = visibleDraft.current;
@@ -163,14 +175,10 @@ export function AppClient() {
 		} else {
 			savedDrafts.current.delete(currentKey);
 		}
-		const next = savedDrafts.current.get(nextKey) ?? { composer: "", images: [], files: [], contextItems: [] };
+		const next = savedDrafts.current.get(nextKey) ?? emptyComposerDraft;
 		savedDrafts.current.delete(nextKey);
-		visibleDraft.current = { draftKey: nextKey, ...next };
-		setComposer(next.composer);
-		setImages(next.images);
-		setFiles(next.files);
-		replaceDraft(next.contextItems);
-	}, [getContextItems, replaceDraft]);
+		showComposerDraft(next, nextKey);
+	}, [getContextItems, showComposerDraft]);
 
 	// Boot: project + model catalog.
 	useEffect(() => {
@@ -406,12 +414,17 @@ export function AppClient() {
 		if (!chat.canStartSend()) return;
 		const prompt = prepareSend(composer, files, chat.setNotice);
 		if (prompt === undefined || (!prompt.trim() && images.length === 0)) return;
-		void chat.send(prompt, images);
-		setComposer("");
-		setImages([]);
-		setFiles([]);
-		replaceDraft([]);
-	}, [chat, composer, files, images, prepareSend, replaceDraft]);
+		const revision = draftRevision.current;
+		const sentContext = hostReady ? getContextItems() : [];
+		void chat.send(prompt, images, () => {
+			if (draftRevision.current !== revision) return;
+			draftRevision.current++;
+			setComposer((current) => current === composer ? "" : current);
+			setImages((current) => current.filter((image) => !images.includes(image)));
+			setFiles((current) => current.filter((file) => !files.includes(file)));
+			replaceDraft(getContextItems().filter((item) => !sentContext.includes(item)));
+		});
+	}, [chat, composer, files, getContextItems, hostReady, images, prepareSend, replaceDraft]);
 
 	const closePanes = useCallback(() => {
 		setOpenFile(null);
@@ -419,11 +432,13 @@ export function AppClient() {
 	}, []);
 
 	const onNew = useCallback(() => {
-		openComposerDraft(`new:${projectHash}`);
+		const key = `new:${projectHash}`;
+		if (visibleDraft.current.draftKey === key) showComposerDraft(emptyComposerDraft);
+		else openComposerDraft(key);
 		chat.newSession();
 		setNavOpen(false);
 		closePanes();
-	}, [chat, closePanes, openComposerDraft, projectHash]);
+	}, [chat, closePanes, openComposerDraft, projectHash, showComposerDraft]);
 
 	const onSelectSession = useCallback(
 		(session: SessionMetaWithProject) => {

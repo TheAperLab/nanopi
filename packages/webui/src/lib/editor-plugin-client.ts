@@ -103,7 +103,7 @@ export function useEditorPluginClient(options: { onContextAdded?: () => void } =
 
 	const prepareSend = useCallback<EditorPluginClient["prepareSend"]>((draft, files, notice) => {
 		const prompt = prepareEditorPrompt(draft, files, hostReady ? currentItems.current : [], hostReady);
-		if (prompt === undefined) notice(t("请在发送前从列表选择终端"));
+		if (prompt === undefined) notice(t("请在发送前从编辑器选择终端"));
 		return prompt;
 	}, [hostReady]);
 

@@ -22,6 +22,7 @@ public partial class ChatView : UserControl
     private readonly IComponentModel components;
     private readonly DispatcherTimer paint;
     private readonly Dictionary<string, Conversation> conversations = new();
+    private readonly Dictionary<string, Queue<ChatDraft>> rejectedNewDrafts = new();
     private readonly List<Attachment> attachments = new();
     private CancellationTokenSource? connected;
     private NanopiClient? client;
@@ -657,8 +658,33 @@ public partial class ChatView : UserControl
         var message = files.Length == 0 ? typed : $"{typed.Trim()}\n\n{L("Attachments", "附件")}:\n{string.Join("\n\n", files)}".TrimStart();
         message = ContextPrompt(message, context);
         var selectedAtSend = selected;
+        var projectAtSend = project;
         var revision = draftRevision;
         var edits = draftEdits;
+        void RecoverDraft(Conversation? chat)
+        {
+            if (selected == chat && draftRevision == revision && draftEdits == edits)
+            {
+                if (terminal == null) return;
+                Prompt.Text = typed;
+                contextItems.Add(terminal);
+                RenderContextItems();
+                return;
+            }
+            var draft = new ChatDraft(typed, attached, context.ToArray());
+            if (chat != null)
+            {
+                chat.RejectedDrafts.Enqueue(draft);
+                RefreshSidebar();
+            }
+            else
+            {
+                if (!rejectedNewDrafts.TryGetValue(projectAtSend, out var newDrafts))
+                    rejectedNewDrafts[projectAtSend] = newDrafts = new Queue<ChatDraft>();
+                newDrafts.Enqueue(draft);
+                QueueRender();
+            }
+        }
         var modelId = current.Value<string>("provider");
         var approvalMode = mode;
         sending = true;
@@ -668,7 +694,13 @@ public partial class ChatView : UserControl
             var chat = selectedAtSend;
             if (chat == null)
             {
-                var result = await api.PostAsync("/sessions", new { working_dir = directory }, cancel);
+                JToken result;
+                try { result = await api.PostAsync("/sessions", new { working_dir = directory }, cancel); }
+                catch (Exception) when (!cancel.IsCancellationRequested)
+                {
+                    RecoverDraft(null);
+                    throw;
+                }
                 cancel.ThrowIfCancellationRequested();
                 chat = new Conversation(result.Value<string>("id")!, result.Value<string>("project_hash")!, result.Value<string>("working_dir")!)
                 {
@@ -707,20 +739,7 @@ public partial class ChatView : UserControl
                         RenderSend();
                     }
                 }
-            }, rejected: () =>
-            {
-                if (selected != chat || draftRevision != revision || draftEdits != edits)
-                {
-                    chat.RejectedDrafts.Enqueue(new ChatDraft(typed, attached, context.ToArray()));
-                    RefreshSidebar();
-                }
-                else if (terminal != null)
-                {
-                    Prompt.Text = typed;
-                    contextItems.Add(terminal);
-                    RenderContextItems();
-                }
-            });
+            }, rejected: () => RecoverDraft(chat));
         }
         finally
         {
@@ -804,23 +823,25 @@ public partial class ChatView : UserControl
         if (connectionError != null) _ = ConnectAsync();
         else
         {
-            if (selected != null)
+            if (CurrentRejectedDrafts() is { Count: > 0 } drafts && CanRestoreDraft())
             {
-                if (selected.RejectedDrafts.Count != 0 && CanRestoreDraft())
-                {
-                    var rejected = selected.RejectedDrafts.Dequeue();
-                    Prompt.Text = rejected.Text;
-                    attachments.AddRange(rejected.Attachments);
-                    RenderAttachments();
-                    contextItems.AddRange(rejected.Context);
-                    RenderContextItems();
-                }
-                selected.Alert = null;
+                var rejected = drafts.Dequeue();
+                if (selected == null && drafts.Count == 0) rejectedNewDrafts.Remove(project);
+                Prompt.Text = rejected.Text;
+                attachments.AddRange(rejected.Attachments);
+                RenderAttachments();
+                contextItems.AddRange(rejected.Context);
+                RenderContextItems();
             }
+            if (selected != null) selected.Alert = null;
             notice = null;
             RenderConversation();
         }
     }
+
+    private Queue<ChatDraft>? CurrentRejectedDrafts() =>
+        selected is Conversation chat ? chat.RejectedDrafts
+            : rejectedNewDrafts.TryGetValue(project, out var drafts) ? drafts : null;
 
     private bool CanRestoreDraft() => !sending && attachmentReads == 0 && attachments.Count == 0
         && contextItems.Count == 0 && Prompt.Text.Length == 0;

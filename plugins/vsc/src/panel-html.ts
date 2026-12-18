@@ -88,10 +88,8 @@ function bridgeScript(webui: string, nonce: string, folderUri?: string): string 
 				API.postMessage({ type: "nanopi:embed-ready", draftId: data.draftId });
 				return;
 			}
-			if (data.type === "nanopi:request-terminals") {
-				if (typeof data.requestId !== "string") return;
-				if (data.terminalId !== undefined && typeof data.terminalId !== "string") return;
-				API.postMessage({ type: "nanopi:request-terminals", requestId: data.requestId, terminalId: data.terminalId });
+			if (data.type === "nanopi:pick-terminal" && typeof data.requestId === "string" && typeof data.draftId === "string") {
+				API.postMessage({ type: "nanopi:pick-terminal", requestId: data.requestId, draftId: data.draftId });
 			}
 			if (data.type === "nanopi:context-received" && typeof data.requestId === "string" && typeof data.draftId === "string") {
 				API.postMessage({ type: "nanopi:context-received", requestId: data.requestId, draftId: data.draftId, accepted: data.accepted === true });

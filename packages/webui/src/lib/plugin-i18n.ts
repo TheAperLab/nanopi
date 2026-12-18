@@ -15,8 +15,6 @@ Object.assign(EN, {
 	"为 NanoPi 添加批注": "Add a comment for NanoPi",
 	"输入代码批注…": "Add a comment…",
 	"选择终端": "Select terminal",
-	"请在发送前从列表选择终端": "Choose a terminal from the list before sending",
-	"没有可用的终端": "No terminals available",
-	"未找到可用的终端": "No open terminal to mention",
+	"请在发送前从编辑器选择终端": "Choose a terminal in the editor before sending",
 	"在编辑器中查看": "Open in editor",
 });

@@ -254,6 +254,7 @@ export function ChatPane({
 
 						<Composer
 							key={draftId}
+							draftId={draftId}
 							value={composer}
 							onChange={onComposer}
 							onSend={onSend}
