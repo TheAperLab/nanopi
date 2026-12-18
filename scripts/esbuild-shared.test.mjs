@@ -25,12 +25,21 @@ describe("buildDefines", () => {
 			"NANOPI_BUILD_COMPONENTS",
 			"NANOPI_BUILD_FLAVOR",
 			"NANOPI_BUILD_GRAMMARS",
+			"NANOPI_BUILD_PLUGIN",
 			"NANOPI_BUILD_PROVIDERS",
 			"NANOPI_BUILD_TOOLS",
 			"NANOPI_BUILD_TOOLSET",
 			"NANOPI_BUNDLED_NODE",
 			"esbuildDetection",
 		]);
+	});
+
+	it("folds the plugin-only guard to a real boolean define", () => {
+		strictEqual(buildDefines(selection).NANOPI_BUILD_PLUGIN, "true");
+		strictEqual(
+			buildDefines({ ...selection, components: { ...selection.components, plugin: false } }).NANOPI_BUILD_PLUGIN,
+			"false",
+		);
 	});
 
 	it("tells undici the graph is bundled, dropping the unused Milo parser", () => {

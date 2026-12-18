@@ -75,6 +75,19 @@ function fixture({
 	const pluginSource = "export function createEditorPlugin(): unknown {\n\treturn {};\n}\n";
 	writeFileSync(join(dir, "src/modes/webui/editor-plugin.ts"), pluginSource);
 	writeFileSync(join(dir, "src/modes/webui/editor-plugin-disabled.ts"), pluginSource);
+	const webuiSource = "export const DEFAULT_WEBUI_PORT = 5335;\n";
+	writeFileSync(join(dir, "src/modes/webui/webui-server.ts"), webuiSource);
+	writeFileSync(join(dir, "src/modes/webui/webui-server-disabled.ts"), webuiSource);
+	mkdirSync(join(dir, "src/core/export-html"), { recursive: true });
+	const htmlSource = "export function exportFromFile(): Promise<void> {\n\treturn Promise.resolve();\n}\n";
+	writeFileSync(join(dir, "src/core/export-html/index.ts"), htmlSource);
+	writeFileSync(join(dir, "src/core/export-html/index-disabled.ts"), htmlSource);
+	const rendererSource = "export function createToolHtmlRenderer(): unknown {\n\treturn {};\n}\n";
+	writeFileSync(join(dir, "src/core/export-html/tool-renderer.ts"), rendererSource);
+	writeFileSync(join(dir, "src/core/export-html/tool-renderer-disabled.ts"), rendererSource);
+	const embeddedSource = "export const EMBEDDED_CODE_ENABLED = false;\n";
+	writeFileSync(join(dir, "src/utils/shell-embedded-code.ts"), embeddedSource);
+	writeFileSync(join(dir, "src/utils/shell-embedded-code-disabled.ts"), embeddedSource);
 	return dir;
 }
 

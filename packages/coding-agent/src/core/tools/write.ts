@@ -1,5 +1,9 @@
 import type { AgentTool } from "@nanopi/pi-agent-core";
 import { extraBridge } from "@nanopi/pi-extra";
+
+declare const NANOPI_BUILD_PLUGIN: boolean | undefined;
+
+// Inlined at build time when NANOPI_BUILD_PLUGIN is defined.
 import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
@@ -59,7 +63,12 @@ export function createWriteToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(_toolCallId, input: WriteToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ModuleContext) {
 			const { path, content } = input;
-			const approval = extraBridge.available ? extraBridge.takeFileApproval(input) : undefined;
+			const approval =
+				(typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && extraBridge.available
+					? extraBridge.takeFileApproval(input)
+					: undefined;
+			const approvedContent =
+				typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN ? approval?.content : undefined;
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
 			const dir = dirname(absolutePath);
 			return withFileMutationQueue(absolutePath, async () => {
@@ -77,8 +86,9 @@ export function createWriteToolDefinition(
 				throwIfAborted();
 
 				// Write the file contents.
-				if (approval) verifyFileApproval(absolutePath, approval);
-				await ops.writeFile(absolutePath, approval?.content ?? content);
+				if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && approval)
+					verifyFileApproval(absolutePath, approval);
+				await ops.writeFile(absolutePath, approvedContent ?? content);
 				throwIfAborted();
 				clearReadViewsForPath(absolutePath);
 

@@ -1,5 +1,9 @@
 import type { AgentTool } from "@nanopi/pi-agent-core";
 import { extraBridge } from "@nanopi/pi-extra";
+
+declare const NANOPI_BUILD_PLUGIN: boolean | undefined;
+
+// Inlined at build time when NANOPI_BUILD_PLUGIN is defined.
 import type { TSchema } from "typebox";
 import type { ModuleToolContext, ToolDefinition } from "../modules/types.ts";
 
@@ -32,7 +36,13 @@ export function wrapToolDefinition<TParams extends TSchema, TDetails>(
 		prepareArguments: definition.prepareArguments,
 		executionMode: definition.executionMode,
 		execute: async (toolCallId, params, signal, onUpdate, ctx?: ModuleToolContext) => {
-			if (!handlesFileApproval && extraBridge.available && params !== null && typeof params === "object") {
+			if (
+				(typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) &&
+				!handlesFileApproval &&
+				extraBridge.available &&
+				params !== null &&
+				typeof params === "object"
+			) {
 				const approval = extraBridge.takeFileApproval(params);
 				if (approval?.content !== undefined) {
 					throw new Error(

@@ -1,0 +1,80 @@
+# Agent Note: trimmed flavors leaked component code
+
+Status: implemented
+
+## Problem
+
+The resolved component maps in `buildconfig.json` were correct, but several
+components had no build-time substitution, so trimmed flavors still shipped the
+larger flavor's code:
+
+- `webui` was checked only by the `webui` subcommand in `main.ts` and by the
+  single-file asset packer; `modes/index.ts` statically re-exported
+  `webui-server.ts`, so base and minimal still bundled the whole server.
+- `export-html` was checked at runtime inside `export-html/index.ts`, and
+  `main.ts`, `agent-session.ts`, and `tool-renderer.ts` imported it
+  statically; minimal still bundled the renderer and tool renderer.
+- `embedded-code` was guarded by a runtime constant in
+  `shell-embedded-code.ts`; base and minimal still carried the scanner.
+- `plugin` draft approval in `packages/extra` (`acceptContent`,
+  `takeAcceptedContent`, `stageFileApproval`, `takeFileApproval`) and the
+  coding-agent tool hooks were runtime-only or unguarded, so full/base still
+  carried editable-draft code.
+
+## Decision
+
+Give every code-carrying component a build-time substitution or a foldable
+boolean guard:
+
+- `scripts/build-components.mjs` maps `webui` to
+  `webui-server-disabled.ts`, `export-html` to both
+  `export-html/index-disabled.ts` and `tool-renderer-disabled.ts`, and
+  `embedded-code` to `shell-embedded-code-disabled.ts`. A component may now
+  map to an array of module/stub pairs; `validateComponentStubExports` checks
+  every pair.
+- `scripts/esbuild-shared.mjs` injects `NANOPI_BUILD_PLUGIN` as a real boolean
+  define (`"true"`/`"false"`). Extra and coding-agent guard editable-draft
+  blocks with the inline expression
+  `typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN`; esbuild
+  folds the condition and removes the draft methods/branches from full, base,
+  and minimal single-file artifacts. Source/npm builds have the define absent,
+  so behavior stays enabled.
+- The extra draft methods and file-approval state are installed conditionally on
+  the prototypes; class types use erasable `declare` fields instead of
+  interface merging (Biome rejects unsafe declaration merging).
+
+## Alternatives considered
+
+- **Only add runtime flags for the missing components.** Rejected: the static
+  imports still keep the webui server, export-html renderer, embedded-code
+  scanner, and draft methods in trimmed artifacts; this is the leak being fixed.
+- **One shared `PLUGIN_ENABLED` top-level constant in extra.** Rejected: esbuild
+  minification folded the value to `!1` but did not eliminate branches that
+  referenced the top-level binding in the bundled extra chunks; the inline
+  boolean expression is folded at each condition.
+- **Strip the draft state with a whole extra-module stub.** Rejected: the extra
+  module also owns run modes and permission gating that base keeps; only the
+  draft methods and tool hooks are plugin-only.
+
+## Consequences
+
+- Full no longer bundles `inline-completion`, `plugin` draft methods/routes, or
+  webui plugin helpers; base drops `webui`, plugin, cloud, OAuth, sidecars, and
+  `embedded-code` code; minimal additionally drops `export-html` renderers,
+  export-markdown, syntax highlighting, jiti, and the extra module.
+- Source and npm builds (no `NANOPI_BUILD_PLUGIN` define) remain fully enabled.
+- `scripts/build-components.test.mjs` still checks the real stubs against their
+  modules; `scripts/buildconfig.test.mjs` pins the full/base/minimal isolation
+  invariants and `scripts/esbuild-shared.test.mjs` pins the boolean define.
+
+## Verification
+
+`node --test scripts/build-components.test.mjs scripts/esbuild-shared.test.mjs`,
+`node --import ./ts-import.mjs scripts/buildconfig.test.mjs`,
+`packages/extra` 211 tests, `packages/coding-agent` `webui-ide-context.test.ts`
+and `tools.test.ts` (133 tests), and `pnpm run check`. Built
+`full`/`base`/`minimal`/`plugin` single-file artifacts and grepped for
+`acceptContent`, `takeAcceptedContent`, `nanopi webui listening`,
+`exportFromFile`, `splitShellCommand`, and `/chat/permission/change`: only the
+plugin artifact keeps the plugin routes/helpers, while full/base/minimal keep
+only the expected stubs' error text.

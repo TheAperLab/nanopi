@@ -92,6 +92,9 @@ export function buildDefines({
 		NANOPI_BUNDLED_NODE: "true",
 		NANOPI_BUILD_COMMIT: JSON.stringify(buildCommit),
 		NANOPI_BUILD_COMPONENTS: JSON.stringify(components),
+		// A real boolean (not an object lookup) so esbuild folds plugin-only
+		// branches away in full/base/minimal builds, including in packages/extra.
+		NANOPI_BUILD_PLUGIN: components.plugin !== false ? "true" : "false",
 		NANOPI_BUILD_FLAVOR: JSON.stringify(flavor),
 		NANOPI_BUILD_TOOLSET: JSON.stringify(toolset),
 		// A full provider set arrives as undefined (meaning "every catalog");

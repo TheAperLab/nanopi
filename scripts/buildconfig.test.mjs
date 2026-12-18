@@ -588,6 +588,46 @@ describe("real flavors", () => {
 		strictEqual(minimal["export-html"], false);
 	});
 
+	// The trimmed SKUs must not inherit the bigger flavor's components through a
+	// wildcard or an unlisted group: base is terminal-first without the browser
+	// UI/cloud/OAuth/sidecars/plugin features, and minimal drops base's exports,
+	// highlighting, embedded-code decoding, jiti, and the extra module too.
+	it("keeps full features out of base and base features out of minimal", () => {
+		const base = resolveFlavorComponents(config, "base");
+		for (const component of [
+			"webui",
+			"cloud",
+			"inline-completion",
+			"plugin",
+			"docs",
+			"examples",
+			"sidecar/photon-wasm",
+			"sidecar/tui-native",
+			"oauth/xai",
+		]) {
+			strictEqual(base[component], false, `base still carries ${component}`);
+		}
+
+		const minimal = resolveFlavorComponents(config, "minimal");
+		for (const component of [
+			"webui",
+			"export-html",
+			"export-markdown",
+			"syntax-highlight",
+			"embedded-code",
+			"jiti-modules",
+			"module/extra",
+			"module/websearch",
+			"cloud",
+			"inline-completion",
+			"plugin",
+			"tools/read",
+			"tools/edit",
+		]) {
+			strictEqual(minimal[component], false, `minimal still carries ${component}`);
+		}
+	});
+
 	// Issue #1120: cloud is a full-flavor CLI feature. Editor inline completion
 	// and the rest of the editor plugin integration belong to the plugin SKU and
 	// stay out of full, base and minimal.

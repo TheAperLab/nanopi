@@ -64,7 +64,39 @@ const COMPONENT_MODULES = {
 		module: "src/modes/webui/editor-plugin.ts",
 		stub: "src/modes/webui/editor-plugin-disabled.ts",
 	},
+	// The browser server is imported statically through modes/index.ts, so the
+	// command gate in main.ts alone leaves its code and exports in full/base/
+	// minimal; the stub removes the whole server module from flavors without webui.
+	webui: {
+		module: "src/modes/webui/webui-server.ts",
+		stub: "src/modes/webui/webui-server-disabled.ts",
+	},
+	// HTML export is imported by both main.ts and agent-session.ts; two modules
+	// carry the renderer and its tool renderer. Both are swapped when minimal
+	// drops export-html.
+	"export-html": [
+		{
+			module: "src/core/export-html/index.ts",
+			stub: "src/core/export-html/index-disabled.ts",
+		},
+		{
+			module: "src/core/export-html/tool-renderer.ts",
+			stub: "src/core/export-html/tool-renderer-disabled.ts",
+		},
+	],
+	// The shell embedded-code scanner is display-only and has a clear runtime
+	// fallback; the stub keeps its path table and scanner out of flavors that
+	// disable it.
+	"embedded-code": {
+		module: "src/utils/shell-embedded-code.ts",
+		stub: "src/utils/shell-embedded-code-disabled.ts",
+	},
 };
+
+/** Normalizes a component entry to its one-or-more module/stub pairs. */
+function componentEntries(definition) {
+	return Array.isArray(definition) ? definition : [definition];
+}
 
 /**
  * The components whose install is a lazily imported package rather than a
@@ -165,12 +197,14 @@ function exportedNames(source) {
 /** Throws when a stub no longer exports every name its module exports. */
 export function validateComponentStubExports(codingAgentDir) {
 	const details = [];
-	for (const [component, { module, stub }] of Object.entries(COMPONENT_MODULES)) {
-		const moduleNames = exportedNames(readFileSync(join(codingAgentDir, module), "utf8"));
-		const stubNames = exportedNames(readFileSync(join(codingAgentDir, stub), "utf8"));
-		const missing = [...moduleNames].filter((name) => !stubNames.has(name));
-		if (missing.length > 0) {
-			details.push(`component "${component}": ${stub} is missing exports of ${module}: ${missing.join(", ")}`);
+	for (const [component, definition] of Object.entries(COMPONENT_MODULES)) {
+		for (const { module, stub } of componentEntries(definition)) {
+			const moduleNames = exportedNames(readFileSync(join(codingAgentDir, module), "utf8"));
+			const stubNames = exportedNames(readFileSync(join(codingAgentDir, stub), "utf8"));
+			const missing = [...moduleNames].filter((name) => !stubNames.has(name));
+			if (missing.length > 0) {
+				details.push(`component "${component}": ${stub} is missing exports of ${module}: ${missing.join(", ")}`);
+			}
 		}
 	}
 	if (details.length > 0) {
@@ -185,7 +219,11 @@ export function validateComponentStubExports(codingAgentDir) {
  * @returns {{ plugin: import("esbuild").Plugin, disabledModules: string[] }}
  */
 export function createComponentStubPlugin({ components, codingAgentDir }) {
-	const disabled = Object.entries(COMPONENT_MODULES).filter(([component]) => components[component] === false);
+	const disabled = Object.entries(COMPONENT_MODULES)
+		.filter(([component]) => components[component] === false)
+		.flatMap(([component, definition]) =>
+			componentEntries(definition).map((entry) => ({ component, ...entry })),
+		);
 	if (disabled.length === 0) return { plugin: inertPlugin(), disabledModules: [] };
 
 	// Imports are matched by the file they resolve to, not by the specifier they
@@ -194,7 +232,7 @@ export function createComponentStubPlugin({ components, codingAgentDir }) {
 	// `dist/modes/interactive/theme`. esbuild has no "after resolving" hook, so
 	// the plugin resolves the candidate itself and compares the paths.
 	const modulePaths = new Map(
-		disabled.map(([, { module, stub }]) => [
+		disabled.map(({ module, stub }) => [
 			join(codingAgentDir, "dist", module.replace(/^src\//, "").replace(/\.ts$/, "")),
 			join(codingAgentDir, "dist", stub.replace(/^src\//, "").replace(/\.ts$/, ".js")),
 		]),
@@ -212,7 +250,7 @@ export function createComponentStubPlugin({ components, codingAgentDir }) {
 				});
 			},
 		},
-		disabledModules: disabled.map(([component, { module }]) => `${component} (${module})`),
+		disabledModules: disabled.map(({ component, module }) => `${component} (${module})`),
 	};
 }
 

@@ -1,5 +1,9 @@
 import type { AgentTool } from "@nanopi/pi-agent-core";
 import { extraBridge } from "@nanopi/pi-extra";
+
+declare const NANOPI_BUILD_PLUGIN: boolean | undefined;
+
+// Inlined at build time when NANOPI_BUILD_PLUGIN is defined.
 import { constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile, stat as fsStat, writeFile as fsWriteFile } from "fs/promises";
 import { type Static, Type } from "typebox";
@@ -155,7 +159,12 @@ export function createEditToolDefinition(
 		prepareArguments: prepareEditArguments,
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ModuleContext) {
 			const { path, edits } = validateEditInput(input);
-			const approval = extraBridge.available ? extraBridge.takeFileApproval(input) : undefined;
+			const approval =
+				(typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && extraBridge.available
+					? extraBridge.takeFileApproval(input)
+					: undefined;
+			const approvedContent =
+				typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN ? approval?.content : undefined;
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
 
 			return withFileMutationQueue(absolutePath, async () => {
@@ -168,7 +177,8 @@ export function createEditToolDefinition(
 				};
 
 				throwIfAborted();
-				if (approval) verifyFileApproval(absolutePath, approval);
+				if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && approval)
+					verifyFileApproval(absolutePath, approval);
 
 				// Check if file exists.
 				try {
@@ -198,11 +208,11 @@ export function createEditToolDefinition(
 				const { bom, text: content } = splitBom(rawContent);
 				const normalizedContent = normalizeToLF(content);
 				const applied =
-					approval?.content === undefined
+					approvedContent === undefined
 						? applyEditsToNormalizedContent(normalizedContent, edits, path)
 						: undefined;
 				const baseContent = applied?.baseContent ?? rawContent;
-				const newContent = applied?.newContent ?? approval?.content ?? rawContent;
+				const newContent = applied?.newContent ?? approvedContent ?? rawContent;
 				throwIfAborted();
 
 				// Write through the original text so lines the edits did not touch keep their own
@@ -210,7 +220,8 @@ export function createEditToolDefinition(
 				const finalContent = applied
 					? bom + applyReplacementsToOriginal(content, applied.replacementBaseContent, applied.replacements)
 					: newContent;
-				if (approval) verifyFileApproval(absolutePath, approval);
+				if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && approval)
+					verifyFileApproval(absolutePath, approval);
 				await ops.writeFile(absolutePath, finalContent);
 				throwIfAborted();
 				// The model now knows exactly what this file contains, so a later
