@@ -23,6 +23,7 @@ public partial class ChatView
     private JToken? filesListing;
     private string? filesError;
     private readonly Dictionary<string, JToken> openDirs = new(StringComparer.Ordinal);
+    private readonly HashSet<(int Revision, string Path)> pendingDirectoryExpansions = new();
     private ListBoxItem? renamingItem;
     private JObject? deletingRow;
     private bool searchOpen;
@@ -566,13 +567,18 @@ public partial class ChatView
             RefreshSidebar();
             return;
         }
-        var revision = fileTreeRevision;
+        var request = (Revision: fileTreeRevision, Path: path);
         _ = WithClientAsync(async (api, cancel) =>
         {
-            var result = await api.GetAsync($"/fs/list?path={E(path)}", cancel);
-            if (cancel.IsCancellationRequested || !pickingFiles || revision != fileTreeRevision) return;
-            openDirs[path] = result;
-            RefreshSidebar();
+            if (!pendingDirectoryExpansions.Add(request)) return;
+            try
+            {
+                var result = await api.GetAsync($"/fs/list?path={E(path)}", cancel);
+                if (cancel.IsCancellationRequested || !pickingFiles || request.Revision != fileTreeRevision) return;
+                openDirs[path] = result;
+                RefreshSidebar();
+            }
+            finally { pendingDirectoryExpansions.Remove(request); }
         });
     }
 

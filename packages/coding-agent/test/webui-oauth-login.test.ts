@@ -334,11 +334,20 @@ describe("webui oauth login", () => {
 
 		// Selecting the pasted-code method is what makes the flow ask for the code:
 		// that second question is the one the CLI-only prompt used to swallow.
-		expect((await post("/extra/oauth/prompt", { flow: flowId, value: "code" })).status).toBe(200);
+		const select = { flow: flowId, prompt_id: asking.prompt.id, value: "code" };
+		expect((await post("/extra/oauth/prompt", select)).body).toEqual({ accepted: true });
 		const coding = await waitForStatus(flowId, (status) => status.prompt?.type === "manual_code");
 		expect(coding.prompt).toMatchObject({ message: "Paste the code", placeholder: "abc-123" });
+		expect(coding.prompt.id).not.toBe(asking.prompt.id);
+		// PR #83: a repeat of the first answer cannot consume the next prompt.
+		expect((await post("/extra/oauth/prompt", select)).body).toMatchObject({ accepted: false });
+		expect((await post("/extra/oauth/prompt", { flow: flowId, value: "abc-123" })).body).toMatchObject({
+			accepted: false,
+		});
+		expect((await api(`/extra/oauth/status?flow=${flowId}`)).body.prompt).toEqual(coding.prompt);
 
-		expect((await post("/extra/oauth/prompt", { flow: flowId, value: "abc-123" })).status).toBe(200);
+		const code = { flow: flowId, prompt_id: coding.prompt.id, value: "abc-123" };
+		expect((await post("/extra/oauth/prompt", code)).body).toEqual({ accepted: true });
 		const done = await waitForStatus(flowId, (status) => status.status !== "pending");
 		expect(done).toMatchObject({ status: "done", provider: PROVIDER });
 
@@ -357,8 +366,8 @@ describe("webui oauth login", () => {
 		await waitForStatus(first.body.flow_id, (status) => status.status === "error");
 
 		const second = await post("/extra/oauth/login", { provider: PROVIDER });
-		await waitForStatus(second.body.flow_id, (status) => status.prompt?.type === "select");
-		await post("/extra/oauth/prompt", { flow: second.body.flow_id, value: "browser" });
+		const asking = await waitForStatus(second.body.flow_id, (status) => status.prompt?.type === "select");
+		await post("/extra/oauth/prompt", { flow: second.body.flow_id, prompt_id: asking.prompt.id, value: "browser" });
 		await waitForStatus(second.body.flow_id, (status) => status.status === "done");
 
 		expect(seen.deviceIds).toHaveLength(2);
@@ -388,8 +397,8 @@ describe("webui oauth login", () => {
 		// Finish a login so there is a credential to remove.
 		const second = await post("/extra/oauth/login", { provider: PROVIDER });
 		const liveId = second.body.flow_id as string;
-		await waitForStatus(liveId, (status) => status.prompt?.type === "select");
-		await post("/extra/oauth/prompt", { flow: liveId, value: "browser" });
+		const asking = await waitForStatus(liveId, (status) => status.prompt?.type === "select");
+		await post("/extra/oauth/prompt", { flow: liveId, prompt_id: asking.prompt.id, value: "browser" });
 		await waitForStatus(liveId, (status) => status.status === "done");
 		expect((await api("/config")).body.oauth_providers.find((e: any) => e.id === PROVIDER).logged_in).toBe(true);
 

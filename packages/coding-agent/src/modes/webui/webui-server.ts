@@ -855,6 +855,7 @@ interface OAuthFlowState {
 	info: string | undefined;
 	error: string | undefined;
 	prompt?: {
+		id: string;
 		type: "text" | "secret" | "manual_code" | "select";
 		message: string;
 		placeholder?: string;
@@ -3410,7 +3411,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 									reject(new Error("login prompt cancelled"));
 									return;
 								}
+								const promptId = randomBytes(8).toString("hex");
 								flow.prompt = {
+									id: promptId,
 									type: prompt.type,
 									message: prompt.message,
 									...("placeholder" in prompt && prompt.placeholder
@@ -3422,7 +3425,13 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 								};
 								// A provider that races the prompt against its own callback aborts the
 								// prompt when the browser wins; the flow keeps running.
-								const onPromptAbort = () => reject(new Error("login prompt cancelled"));
+								const onPromptAbort = () => {
+									if (flow.prompt?.id === promptId) {
+										flow.answer = undefined;
+										flow.prompt = undefined;
+									}
+									reject(new Error("login prompt cancelled"));
+								};
 								prompt.signal?.addEventListener("abort", onPromptAbort, { once: true });
 								flow.answer = (value) => {
 									prompt.signal?.removeEventListener("abort", onPromptAbort);
@@ -3473,12 +3482,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const answer = flow.answer;
-			if (!answer) {
-				json(res, 200, { accepted: false, error: "the login is not waiting for an answer" });
+			if (!answer || !flow.prompt || body.prompt_id !== flow.prompt.id) {
+				json(res, 200, { accepted: false, error: "the login is no longer waiting for this answer" });
 				return;
 			}
-			flow.answer = undefined;
-			flow.prompt = undefined;
 			answer(loginAnswer(body.value));
 			json(res, 200, { accepted: true });
 			return;

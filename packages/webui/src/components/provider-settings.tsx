@@ -271,11 +271,12 @@ function OAuthProviderCard({
 	const [status, setStatus] = useState<OAuthFlowStatus | null>(null);
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [draft, setDraft] = useState("");
+	const [draft, setDraft] = useState<{ promptId: string; value: string } | null>(null);
 	const [confirming, setConfirming] = useState(false);
 	// The poll loop reads the flow id through a ref: the state value captured
 	// when the effect ran would keep polling a flow the user already cancelled.
 	const flowRef = useRef<string | null>(null);
+	const answeredPrompt = useRef<string | null>(null);
 
 	const usable = models.filter((model) => model.provider_type === entry.id && model.available);
 
@@ -302,7 +303,7 @@ function OAuthProviderCard({
 				return;
 			}
 			if (cancelled) return;
-			setStatus(next);
+			setStatus(next.prompt?.id === answeredPrompt.current ? { ...next, prompt: undefined } : next);
 			if (next.status !== "pending") {
 				// A credential was stored (or the flow failed): the provider list and
 				// the model picker both changed underneath the settings page.
@@ -323,7 +324,8 @@ function OAuthProviderCard({
 		setPending(true);
 		setError(null);
 		setStatus(null);
-		setDraft("");
+		setDraft(null);
+		answeredPrompt.current = null;
 		try {
 			const result = await startOAuthLogin(entry.id);
 			setFlow(result.flow_id);
@@ -334,14 +336,17 @@ function OAuthProviderCard({
 		}
 	}
 
-	async function answer(value: string) {
+	async function answer(promptId: string, value: string) {
 		const active = flowRef.current;
-		if (!active) return;
+		if (!active || pending || answeredPrompt.current === promptId) return;
 		setPending(true);
 		setError(null);
 		try {
-			await answerOAuthPrompt(active, value);
-			setDraft("");
+			await answerOAuthPrompt(active, promptId, value);
+			if (flowRef.current !== active) return;
+			answeredPrompt.current = promptId;
+			setStatus((current) => current?.prompt?.id === promptId ? { ...current, prompt: undefined } : current);
+			setDraft((current) => current?.promptId === promptId ? null : current);
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
@@ -374,6 +379,7 @@ function OAuthProviderCard({
 
 	const running = flow !== null;
 	const prompt = running ? status?.prompt : undefined;
+	const promptValue = draft && draft.promptId === prompt?.id ? draft.value : "";
 	const device = running ? status?.device_code : undefined;
 
 	return (
@@ -505,7 +511,7 @@ function OAuthProviderCard({
 											key={option.id}
 											type="button"
 											disabled={pending}
-											onClick={() => void answer(option.id)}
+											onClick={() => void answer(prompt.id, option.id)}
 											className="h-7 rounded-lg border border-border px-2.5 text-[11.5px] text-foreground transition-colors hover:bg-overlay-hover disabled:opacity-40"
 										>
 											{option.label}
@@ -516,14 +522,14 @@ function OAuthProviderCard({
 								<form
 									onSubmit={(event) => {
 										event.preventDefault();
-										void answer(draft);
+										void answer(prompt.id, promptValue);
 									}}
 									className="flex items-center gap-1.5"
 								>
 									<input
 										type={prompt.type === "secret" ? "password" : "text"}
-										value={draft}
-										onChange={(event) => setDraft(event.target.value)}
+										value={promptValue}
+										onChange={(event) => setDraft({ promptId: prompt.id, value: event.target.value })}
 										placeholder={prompt.placeholder}
 										autoComplete="off"
 										className="h-8 w-full rounded-lg border border-border bg-background px-2 text-[12px] text-foreground outline-none placeholder:text-muted-foreground focus:border-foreground/30"

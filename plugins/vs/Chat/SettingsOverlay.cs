@@ -496,6 +496,9 @@ public partial class ChatView
         var form = new StackPanel();
         var field = new TextBox { Text = current.Value<string>("working_dir") ?? directory };
         var error = Text("", "Danger", 12);
+        var notice = Text(workspaceNotice ?? "", "Success", 11);
+        notice.VerticalAlignment = VerticalAlignment.Center;
+        notice.Visibility = workspaceNotice == null ? Visibility.Collapsed : Visibility.Visible;
         AddSettingField(form, L("Current directory", "当前目录"), field);
         var actions = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
         var submit = AsyncButton(L("Change directory", "切换目录"), async () =>
@@ -505,6 +508,8 @@ public partial class ChatView
             if (path.Length == 0 || changingDirectory || connection.IsCancellationRequested) return;
             changingDirectory = true;
             workspaceNotice = null;
+            notice.Visibility = Visibility.Collapsed;
+            error.Text = "";
             RenderSend();
             try
             {
@@ -557,12 +562,7 @@ public partial class ChatView
         }, true);
         DockPanel.SetDock(submit, Dock.Right);
         actions.Children.Add(submit);
-        if (workspaceNotice != null)
-        {
-            var notice = Text(workspaceNotice, "Success", 11);
-            notice.VerticalAlignment = VerticalAlignment.Center;
-            actions.Children.Add(notice);
-        }
+        actions.Children.Add(notice);
         actions.Children.Add(error);
         form.Children.Add(actions);
         SettingsPage.Children.Add(Capsule(form, "Muted", false));
