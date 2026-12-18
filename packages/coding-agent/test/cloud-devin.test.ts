@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectDevinCloud, DevinCloud, DevinCloudError } from "../src/cloud/devin.ts";
+import { connectDevinCloud, DevinCloud, DevinCloudError, type DevinCloudEvent } from "../src/cloud/devin.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 
@@ -163,6 +163,33 @@ describe("DevinCloud ACP client", () => {
 			{ kind: "state", turnId: "", state: "idle", stopReason: "end_turn" },
 		]);
 		cloud.close();
+	});
+
+	it("yields the disconnect notice after a remote socket close", async () => {
+		const cloud = clientWith();
+		const opened = cloud.open({}, signal);
+		const socket = FakeSocket.last;
+		if (!socket) throw new Error("No WebSocket was constructed");
+		await vi.waitFor(() => expect(socket.listeners.has("open")).toBe(true));
+		socket.emit("open");
+		await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+		socket.reply(1, { protocolVersion: 2 });
+		await vi.waitFor(() => expect(socket.sent[1]).toMatchObject({ method: "session/new" }));
+		socket.reply(2, { sessionId: "devin-123" });
+		expect(await opened).toEqual({ id: "devin-123" });
+
+		const events: DevinCloudEvent[] = [];
+		const reading = (async () => {
+			for await (const event of cloud.events(signal)) events.push(event);
+		})();
+		// Let the generator park on waitForChange before the socket closes.
+		await vi.waitFor(() => expect(socket.listeners.has("close")).toBe(true));
+		// Emit close directly to simulate the remote end dropping the connection
+		// without calling close() on the socket object (which re-emits "close").
+		for (const listener of socket.listeners.get("close") ?? []) listener({});
+		await reading;
+		expect(events).toEqual([{ kind: "notice", message: "Devin Cloud disconnected." }]);
+		await expect(cloud.closed).resolves.toBeUndefined();
 	});
 
 	it("rejects a free plan with the upgrade message", async () => {

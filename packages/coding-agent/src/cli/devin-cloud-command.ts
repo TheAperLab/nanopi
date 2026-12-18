@@ -209,10 +209,13 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 		ui.start();
 		try {
 			themes.apply();
-			const stopped = new Promise<void>((resolve) => {
-				if (chatSignal.aborted) resolve();
-				else chatSignal.addEventListener("abort", () => resolve(), { once: true });
-			});
+			const stopped = Promise.race([
+				client.closed,
+				new Promise<void>((resolve) => {
+					if (chatSignal.aborted) resolve();
+					else chatSignal.addEventListener("abort", () => resolve(), { once: true });
+				}),
+			]);
 			const watching = monitor().catch((error: unknown) => {
 				if (!chatSignal.aborted) statusText(error instanceof Error ? error.message : "Devin Cloud error.", true);
 			});

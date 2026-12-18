@@ -127,6 +127,7 @@ export class DevinCloud {
 	#turn = "";
 	#requestId = 0;
 	#ended = false;
+	#drained = false;
 
 	constructor(token: string, plan: string) {
 		this.#token = token;
@@ -147,8 +148,13 @@ export class DevinCloud {
 	}
 
 	close(): void {
+		this.#close(false);
+	}
+
+	#close(remote: boolean): void {
 		if (this.#ended) return;
 		this.#ended = true;
+		if (remote) this.#push({ kind: "notice", message: "Devin Cloud disconnected." });
 		this.#failPending();
 		this.#signalEvents();
 		this.#socket?.close();
@@ -195,13 +201,17 @@ export class DevinCloud {
 	}
 
 	async *events(signal: AbortSignal): AsyncGenerator<DevinCloudEvent> {
-		while (!this.#ended && !signal.aborted) {
+		// Drain queued events even after close(): the disconnect notice is
+		// enqueued just before the socket closes and must still reach the UI.
+		while (!this.#drained && !signal.aborted) {
 			if (this.#queue.length === 0) {
+				if (this.#ended) break;
 				await this.#waitForChange(signal);
 				continue;
 			}
 			for (const event of this.#queue.splice(0)) yield event;
 		}
+		this.#drained = true;
 	}
 
 	async #waitForChange(signal: AbortSignal): Promise<void> {
@@ -229,10 +239,7 @@ export class DevinCloud {
 		socket.addEventListener("open", () => opened.resolve());
 		socket.addEventListener("error", () => failed.reject(new DevinCloudError("Devin Cloud connection failed.")));
 		socket.addEventListener("close", () => {
-			if (this.#ended) return;
-			this.#push({ kind: "notice", message: "Devin Cloud disconnected." });
-			this.#failPending();
-			this.close();
+			this.#close(true);
 		});
 		socket.addEventListener("message", ({ data }) => {
 			if (typeof data === "string") this.#receive(data);
