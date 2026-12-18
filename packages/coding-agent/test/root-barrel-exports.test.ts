@@ -123,13 +123,13 @@ describe("package root barrel", () => {
 	});
 
 	it("stays inside the entry graph budget the root now has", () => {
-		// 551 counted files: the budget counts the sources the root reaches, not the generated model
-		// catalogs, whose number follows models.dev and the last build flavor (#761). The extra file
-		// over 550 is `modes/webui/editor-plugin.ts`, split out so the full bundle can swap it for its
-		// inert stand-in.
+		// 553 counted files: the budget counts the sources the root reaches, not the generated model
+		// catalogs, whose number follows models.dev and the last build flavor (#761). One file over
+		// 550 is `modes/webui/editor-plugin.ts`, split out so the full bundle can swap it for its
+		// inert stand-in; the other two are the Devin cloud client and CLI command (#1143).
 		expect(
 			findViolations({
-				"packages/coding-agent": { ".": { maxFiles: 551 } },
+				"packages/coding-agent": { ".": { maxFiles: 553 } },
 			}),
 		).toEqual([]);
 	});

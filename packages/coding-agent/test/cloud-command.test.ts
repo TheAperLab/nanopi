@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	open: vi.fn(),
 	authenticate: vi.fn(),
 	connectOpenAI: vi.fn(),
+	runDevin: vi.fn(),
 	copy: vi.fn(),
 	writes: [] as string[],
 }));
@@ -38,6 +39,7 @@ vi.mock("../src/cloud/openai.ts", async (original) => ({
 	...(await original<typeof OpenAI>()),
 	connectOpenAICloud: mocks.connectOpenAI,
 }));
+vi.mock("../src/cli/devin-cloud-command.ts", () => ({ runDevinCloud: mocks.runDevin }));
 vi.mock("../src/utils/clipboard.ts", () => ({ copyToClipboard: mocks.copy }));
 vi.mock("../src/cloud/chat.ts", async (original) => ({
 	...(await original<typeof Chat>()),
@@ -63,13 +65,21 @@ it("requires an explicit cloud provider before authenticating", async () => {
 	const error = vi.spyOn(console, "error").mockImplementation(() => {});
 	try {
 		await runCloudCommand([], false);
-		expect(error).toHaveBeenCalledWith("--provider is required. Choose openai or github-copilot.");
+		expect(error).toHaveBeenCalledWith("--provider is required. Choose github-copilot, openai, or devin.");
 		expect(process.exitCode).toBe(1);
 		expect(mocks.authenticate).not.toHaveBeenCalled();
 	} finally {
 		process.exitCode = previousExitCode;
 		error.mockRestore();
 	}
+});
+
+it("dispatches the devin provider with --org and --resume options", async () => {
+	mocks.runDevin.mockResolvedValueOnce(undefined);
+	await runCloudCommand(["--provider=devin", "--org", "org-123"], false);
+	expect(mocks.runDevin).toHaveBeenCalledWith({ org: "org-123", resume: undefined }, expect.any(AbortSignal));
+	await runCloudCommand(["--provider=devin", "--resume", "devin-abc"], false);
+	expect(mocks.runDevin).toHaveBeenLastCalledWith({ resume: "devin-abc", org: undefined }, expect.any(AbortSignal));
 });
 
 it("renders OpenAI Cloud in the nanopi composer and displays live output", async () => {
