@@ -17,7 +17,7 @@ import { CloudError, type CloudSession, cloudId } from "../cloud/github.ts";
 import { authenticateCloud } from "../cloud/github-auth.ts";
 import { openAICloudError } from "../cloud/openai.ts";
 import { detectGitHubRepository, isGitHubRepository } from "../cloud/repository.ts";
-import { cloudUsageReport } from "../cloud/usage.ts";
+import { cloudTokenStatsReport, cloudUsageReport } from "../cloud/usage.ts";
 import { APP_NAME, getAgentDir } from "../config.ts";
 import { KeybindingsManager } from "../core/keybindings.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
@@ -512,6 +512,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 							`Model for the next message: ${modelLabel()}`,
 							`Mode: ${active.mode || "Unknown"}`,
 							`Permissions: ${active.approvalMode || "Unknown"}`,
+							"",
+							"Token usage",
+							cloudTokenStatsReport(countCloudContext(active.turns)),
 							"",
 							await loadUsage(signal),
 						].join("\n"),

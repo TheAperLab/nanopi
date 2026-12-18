@@ -64,7 +64,19 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 										},
 									},
 								],
-								usage: { inputTokens: 1_200, outputTokens: 80, cacheReadTokens: 400, model: "hidden-model" },
+								usage: {
+									inputTokens: 1_200,
+									outputTokens: 80,
+									cacheReadTokens: 400,
+									model: "hidden-model",
+									contextInfo: {
+										currentTokens: 32_000,
+										tokenLimit: 128_000,
+										systemTokens: 3_000,
+										conversationTokens: 25_000,
+										toolDefinitionsTokens: 4_000,
+									},
+								},
 							},
 						],
 					},
@@ -85,6 +97,7 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 									},
 									{ id: "prompt-only", name: "Prompt only", maxPromptTokens: 64_000 },
 									{ id: "unbounded", name: "Unbounded" },
+									{ id: "alias-window", name: "Alias", maxContextWindowTokens: 64_000 },
 								],
 							},
 						],
@@ -121,6 +134,7 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 			{ id: "test-model", name: "Host model", maxContextWindow: 200_000, maxPromptTokens: 180_000 },
 			{ id: "prompt-only", name: "Prompt only", maxPromptTokens: 64_000 },
 			{ id: "unbounded", name: "Unbounded" },
+			{ id: "alias-window", name: "Alias", maxContextWindow: 64_000 },
 		]);
 		expect(catalog).not.toHaveBeenCalled();
 		// The model catalog is the only source of window limits for /context, so the
@@ -130,12 +144,25 @@ it("reads remote settings, uses server-confirmed changes, and sends shell comman
 			new Map([
 				["test-model", { maxContextWindow: 200_000, maxPromptTokens: 180_000 }],
 				["prompt-only", { maxPromptTokens: 64_000 }],
+				["alias-window", { maxContextWindow: 64_000 }],
 			]),
 		);
 		expect(chat.turns.get("previous")).toMatchObject({
 			stopReason: "error",
 			errorMessage: '[query] Execution failed: Model "hidden-model" is not available.',
-			usage: { input: 1_200, output: 80, cacheRead: 400, model: "hidden-model" },
+			usage: {
+				input: 1_200,
+				output: 80,
+				cacheRead: 400,
+				model: "hidden-model",
+				context: {
+					currentTokens: 32_000,
+					tokenLimit: 128_000,
+					systemTokens: 3_000,
+					conversationTokens: 25_000,
+					toolDefinitionsTokens: 4_000,
+				},
+			},
 		});
 		expect(chat.approvalModes).toEqual(["manual", "assisted"]);
 		expect(() => chat.setApprovalMode("allow-all")).toThrow(/does not offer/);
