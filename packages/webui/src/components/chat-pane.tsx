@@ -84,6 +84,7 @@ export function ChatPane({
 	onFiles,
 	contextItems,
 	onContextItems,
+	hostReady,
 	focusSignal,
 	onNotice,
 	sessionName,
@@ -127,6 +128,7 @@ export function ChatPane({
 	onFiles: (files: TextAttachment[]) => void;
 	contextItems?: ContextItem[];
 	onContextItems?: (items: ContextItem[]) => void;
+	hostReady?: boolean;
 	focusSignal?: number;
 	/** One-shot line for something the turn swallowed (a rejected attachment). */
 	onNotice: (message: string) => void;
@@ -264,6 +266,7 @@ export function ChatPane({
 							onFiles={onFiles}
 							contextItems={contextItems}
 							onContextItems={onContextItems}
+							hostReady={hostReady}
 							focusSignal={focusSignal}
 							onNotice={onNotice}
 							disabled={loading || models.length === 0}

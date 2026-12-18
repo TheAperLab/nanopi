@@ -155,8 +155,7 @@ internal sealed class Workspace
         }
         if (span.Length == 0) return null;
         var startLine = span.Start.GetContainingLine().LineNumber + 1;
-        var endPoint = span.Snapshot.GetPoint(span.End.Position - 1);
-        var endLine = endPoint.GetContainingLine().LineNumber + 1;
+        var endLine = span.Snapshot.GetLineFromPosition(span.End.Position - 1).LineNumber + 1;
         const int limit = 60_000;
         var length = Math.Min(span.Length, limit);
         var text = span.Snapshot.GetText(span.Start.Position, length);

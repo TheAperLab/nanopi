@@ -42,9 +42,12 @@ attaches the active terminal.
 `nanopi:open-diff` message. The bridge now also forwards
 `nanopi:embed-ready` and `nanopi:request-terminals` from the iframe, and
 relays host-tagged payloads (`nanopi:add-context`, `nanopi:terminals`) back
-into the iframe with the webui origin as the message target. The extension
-queues host messages until the SPA announces it is ready, so a command invoked
-before the panel opens still reaches the composer.
+into the iframe with the webui origin as the message target. The extension queues host messages until the SPA announces it is ready, so a
+command invoked before the panel opens still reaches the composer. It answers
+`nanopi:embed-ready` with `nanopi:host-ready`; the webui keeps the context cards
+and `@terminal` picker disabled until that handshake, so a standalone browser or
+unrelated iframe exposes no editor affordances and a typed `@terminal` sends as
+ordinary text without probing terminals.
 
 `plugins/vsc/src/terminal-tracker.ts` listens to VS Code shell-integration
 events (`onDidStartTerminalShellExecution`,
@@ -108,8 +111,10 @@ integration API like VS Code's.
 
 ## Consequences
 
-- `@terminal` and queued context only work when the webui is embedded in an
-  editor host; the standalone browser UI shows an empty terminal picker.
+- `@terminal` and queued context only work when the webui receives the editor
+  host's ready handshake; the standalone browser UI hides the `@terminal` picker
+  and context cards, and a typed `@terminal` sends as ordinary text without
+  waiting on a terminal request.
 - Terminal context depends on VS Code shell integration for the command, exit
   code and output; selecting text still works without it.
 - VS Code's gutter comment thread is created through the Comments API, so its

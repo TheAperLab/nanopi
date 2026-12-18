@@ -19,7 +19,7 @@ export interface HostTerminal {
 }
 
 export interface HostPayload {
-	type: "nanopi:add-context" | "nanopi:terminals";
+	type: "nanopi:add-context" | "nanopi:terminals" | "nanopi:host-ready";
 	item?: unknown;
 	requestId?: string;
 	terminals?: unknown;
@@ -73,7 +73,7 @@ function installListener(): void {
 		const data: unknown = event.data;
 		if (!data || typeof data !== "object") return;
 		const payload = data as HostPayload;
-		if (payload.type !== "nanopi:add-context" && payload.type !== "nanopi:terminals") return;
+		if (payload.type !== "nanopi:add-context" && payload.type !== "nanopi:terminals" && payload.type !== "nanopi:host-ready") return;
 		if (payload.type === "nanopi:terminals" && typeof payload.requestId === "string") {
 			const pending = pendingTerminals.get(payload.requestId);
 			if (pending) {

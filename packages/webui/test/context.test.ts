@@ -8,7 +8,7 @@ import {
 	stripTerminalMention,
 	tailOf,
 } from "@/lib/context";
-import { toTerminalContextItem } from "@/lib/host-bridge";
+import { isEmbedded, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
 import { setLocale } from "@/lib/i18n";
 
 setLocale("en");
@@ -87,6 +87,11 @@ describe("context formatting", () => {
 		expect(hasTerminalMention("why did @terminal fail?")).toBe(true);
 		expect(hasTerminalMention("mail me at a@terminal.dev")).toBe(false);
 		expect(stripTerminalMention("why did @terminal fail?")).toBe("why did fail?");
+	});
+
+	it("keeps the editor bridge idle in a standalone webui page", async () => {
+		expect(isEmbedded()).toBe(false);
+		await expect(requestHostTerminals()).resolves.toEqual([]);
 	});
 
 	it("builds a tail-limited terminal context item", () => {

@@ -54,6 +54,7 @@ export function Composer({
 	onFiles,
 	contextItems,
 	onContextItems,
+	hostReady,
 	focusSignal,
 	onNotice,
 	disabled,
@@ -85,6 +86,8 @@ export function Composer({
 	/** Queued editor selections, terminal output and code comments. */
 	contextItems?: ContextItem[];
 	onContextItems?: (items: ContextItem[]) => void;
+	/** True only after an editor host answers the embed handshake. */
+	hostReady?: boolean;
 	/** Bump to focus the textarea after the host adds a context item. */
 	focusSignal?: number;
 	/** Surface a rejected attachment without a banner of its own. */
@@ -106,13 +109,19 @@ export function Composer({
 	const [terminals, setTerminals] = useState<HostTerminal[]>([]);
 	const [mentionIndex, setMentionIndex] = useState(0);
 	const [loadingTerminals, setLoadingTerminals] = useState(false);
-	const items = contextItems ?? [];
-	const mentionOpen = mention !== null;
+	const contextEnabled = hostReady === true;
+	const items = contextEnabled ? (contextItems ?? []) : [];
+	const mentionOpen = contextEnabled && mention !== null;
 
 	useEffect(() => {
 		if (focusSignal === undefined) return;
 		ref.current?.focus();
 	}, [focusSignal]);
+
+	useEffect(() => {
+		if (contextEnabled) return;
+		setMention(null);
+	}, [contextEnabled]);
 
 	useEffect(() => {
 		if (!mentionOpen) return;
@@ -130,9 +139,9 @@ export function Composer({
 		};
 	}, [mentionOpen]);
 
-	const mentionTerminals = mention ? terminals : [];
+	const mentionTerminals = mentionOpen && mention ? terminals : [];
 	const chooseTerminal = (terminal: HostTerminal) => {
-		if (!mention) return;
+		if (!contextEnabled || !mention) return;
 		const item = normalizeContextItem(toTerminalContextItem(terminal));
 		if (item) onContextItems?.([...items, item]);
 		const before = value.slice(0, mention.start);
@@ -259,7 +268,7 @@ export function Composer({
 				) : null}
 
 				<div className="relative">
-					{mention ? (
+					{mentionOpen ? (
 						<div className="absolute bottom-full left-2 z-30 mb-1 w-72 max-w-[calc(100%-1rem)] overflow-hidden rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg">
 							<div className="px-2 py-1 text-caption text-muted-foreground">
 								{loadingTerminals
@@ -304,7 +313,9 @@ export function Composer({
 						onChange={(event) => {
 							const next = event.target.value;
 							onChange(next);
-							setMention(terminalMentionAt(next, event.target.selectionStart ?? next.length));
+							setMention(
+								contextEnabled ? terminalMentionAt(next, event.target.selectionStart ?? next.length) : null,
+							);
 						}}
 						onKeyDown={(event) => {
 							if (mention && mentionTerminals.length > 0) {
@@ -321,7 +332,7 @@ export function Composer({
 									return;
 								}
 							}
-							if (event.key === "Escape" && mention) {
+							if (event.key === "Escape" && mentionOpen) {
 								event.preventDefault();
 								setMention(null);
 								return;

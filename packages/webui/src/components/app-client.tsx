@@ -76,6 +76,7 @@ export function AppClient() {
 	const [images, setImages] = useState<ImageData[]>([]);
 	const [files, setFiles] = useState<TextAttachment[]>([]);
 	const [contextItems, setContextItems] = useState<ContextItem[]>([]);
+	const [hostReady, setHostReady] = useState(false);
 	const [composerFocus, setComposerFocus] = useState(0);
 	const [bootError, setBootError] = useState<string | null>(null);
 	const [booted, setBooted] = useState(false);
@@ -329,7 +330,12 @@ export function AppClient() {
 
 	useEffect(() => {
 		const unsubscribe = onHostMessage((payload) => {
+			if (payload.type === "nanopi:host-ready" || payload.type === "nanopi:terminals") {
+				setHostReady(true);
+				return;
+			}
 			if (payload.type !== "nanopi:add-context") return;
+			setHostReady(true);
 			const item = normalizeContextItem(payload.item);
 			if (!item) return;
 			setContextItems((current) => [...current, item]);
@@ -389,13 +395,13 @@ export function AppClient() {
 		// in the composer next to the error banner.
 		const draft = promptWithAttachments(composer, files);
 		const pendingImages = images;
-		const pendingContext = contextItems;
+		const pendingContext = hostReady ? contextItems : [];
 		if (!draft.trim() && pendingImages.length === 0 && pendingContext.length === 0) return;
 		setComposer("");
 		setImages([]);
 		setFiles([]);
 		setContextItems([]);
-		if (!hasTerminalMention(draft)) {
+		if (!hostReady || !hasTerminalMention(draft)) {
 			void chat.send(promptWithContext(draft, pendingContext), pendingImages);
 			return;
 		}
@@ -407,7 +413,7 @@ export function AppClient() {
 			const text = terminal ? stripTerminalMention(draft) : draft;
 			void chat.send(promptWithContext(text, items), pendingImages);
 		});
-	}, [chat, composer, files, images, contextItems]);
+	}, [chat, composer, files, images, contextItems, hostReady]);
 
 	const closePanes = useCallback(() => {
 		setOpenFile(null);
@@ -658,6 +664,7 @@ export function AppClient() {
 						onFiles={setFiles}
 						contextItems={contextItems}
 						onContextItems={setContextItems}
+						hostReady={hostReady}
 						focusSignal={composerFocus}
 						onNotice={chat.setNotice}
 						sessionName={sessionTitle}

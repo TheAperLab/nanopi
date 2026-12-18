@@ -529,6 +529,7 @@ async function showPanel(surface: Surface, key: string, kind: "editor" | "sideba
 			}
 			if (data.type === "nanopi:embed-ready") {
 				session.webuiReady = true;
+				sendToWebui(session, { type: "nanopi:host-ready" });
 				flushHostMessages(session);
 				return;
 			}
