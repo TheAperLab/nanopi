@@ -51,9 +51,11 @@ const BUDGETS = {
 		// here to catch the next subsystem that hangs itself off the root, not to forbid what is
 		// already there.
 		//
-		// The 300-odd generated catalogs the root also reaches are not in that number, see
-		// `GENERATED_MODEL_CATALOG`. The headroom (10%) is the one the 780 carried over 707.
-		".": { maxFiles: 550 },
+			// The 300-odd generated catalogs the root also reaches are not in that number, see
+			// `GENERATED_MODEL_CATALOG`. The headroom (10%) is the one the 780 carried over 707.
+			// +1: the editor plugin module (modes/webui/editor-plugin.ts) is a separate file so
+			// the full bundle can swap it for its inert stand-in.
+			".": { maxFiles: 551 },
 		"./modules": { maxFiles: 110, forbid: ["coding-agent/src/index.ts"] },
 		"./ui": { maxFiles: 170, forbid: ["coding-agent/src/index.ts"] },
 		// Not an entry point, so no `exports` lookup: `sourcePath` budgets the source file itself.

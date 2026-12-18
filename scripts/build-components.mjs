@@ -57,6 +57,13 @@ const COMPONENT_MODULES = {
 		module: "src/inline-completion/index.ts",
 		stub: "src/inline-completion/index-disabled.ts",
 	},
+	// Editor shell integration in the webui server: permission change snapshots,
+	// the editor diff/approval endpoints and inline completion route. Only the
+	// plugin SKU ships it; a full build links the inert stand-in.
+	plugin: {
+		module: "src/modes/webui/editor-plugin.ts",
+		stub: "src/modes/webui/editor-plugin-disabled.ts",
+	},
 };
 
 /**

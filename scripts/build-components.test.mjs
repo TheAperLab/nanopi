@@ -71,6 +71,10 @@ function fixture({
 	writeFileSync(join(dir, "src/inline-completion/index-disabled.ts"), completionStub);
 	writeFileSync(join(dir, "dist/inline-completion/index.js"), completionSource);
 	writeFileSync(join(dir, "dist/inline-completion/index-disabled.js"), completionSource);
+	mkdirSync(join(dir, "src/modes/webui"), { recursive: true });
+	const pluginSource = "export function createEditorPlugin(): unknown {\n\treturn {};\n}\n";
+	writeFileSync(join(dir, "src/modes/webui/editor-plugin.ts"), pluginSource);
+	writeFileSync(join(dir, "src/modes/webui/editor-plugin-disabled.ts"), pluginSource);
 	return dir;
 }
 

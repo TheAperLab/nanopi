@@ -63,7 +63,6 @@ import {
 	type SessionMetadata,
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
-import { captureFileChange } from "../../core/tools/change-preview.ts";
 import { decodeFileForEdit } from "../../core/tools/edit-diff.ts";
 import { fileVersion, saveVersionedFile, VersionedSaveConflict } from "../../core/tools/file-hash.ts";
 import { withFileMutationQueue } from "../../core/tools/file-mutation-queue.ts";
@@ -73,7 +72,6 @@ import {
 	ProjectTrustStore,
 } from "../../core/trust-manager.ts";
 import { addUsageToTotals, createUsageTotals, getSessionEntryUsage } from "../../core/usage-totals.ts";
-import { completeInline } from "../../inline-completion/index.ts";
 import { loadMcpConfig } from "../../modules/mcp-lite/src/config.ts";
 import { commandAvailable } from "../../modules/mcp-lite/src/executables.ts";
 import { SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../modules/shared-channels.ts";
@@ -85,6 +83,7 @@ import {
 	trackDetachedChildPid,
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
+import { createEditorPlugin } from "./editor-plugin.ts";
 import { dropUnauthenticated, mergeModelLists, modelsWithinAllowlist } from "./model-list.ts";
 import {
 	addAccountModels,
@@ -1736,31 +1735,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	}
 
 	/**
-	 * Each pending card's change preview, computed once.
-	 *
-	 * `pendingCards` runs on every `/chat/active` poll, and a browser with a card
-	 * on screen re-polls once a second until it is answered. Recomputing the
-	 * preview there would `readFileSync` and diff the target file on every poll of
-	 * every open tab while the call waits on the gate. A card's diff cannot change
-	 * while it is up - the gate holds the write and the arguments are fixed - so
-	 * it is computed when the prompt is emitted and dropped when the card settles.
+	 * Each pending card's change preview, computed once by the editor plugin
+	 * module and dropped when the card settles. Kept out of this file so a full
+	 * build can swap the plugin module for its inert stand-in.
 	 */
-	const cardChanges = new Map<string, ReturnType<typeof captureFileChange>>();
-
-	function cardChange(sessionId: string, requestId: number, info: PermissionCallInfo) {
-		const key = `${sessionId}\u0000${requestId}`;
-		if (cardChanges.has(key)) return cardChanges.get(key);
-		const change = captureFileChange(info.toolName, info.args, cwdForSession(sessionId));
-		cardChanges.set(key, change);
-		return change;
-	}
+	const editorPlugin = createEditorPlugin({ cwdForSession });
 
 	function permissionEvent(sessionId: string, requestId: number, info: PermissionCallInfo, explaining = false) {
 		// An `edit`/`write` call shows the change it would make before the user
 		// approves it: the raw arguments of a replacement list or a whole file body
 		// are not something anyone can approve with confidence. Absent when the call
 		// changes no single file, or its arguments no longer match the file.
-		const change = isBuildComponentEnabled("plugin") ? cardChange(sessionId, requestId, info)?.preview : undefined;
+		const change = editorPlugin.preview(sessionId, requestId, info);
 		return {
 			type: "permission_request",
 			session_id: sessionId,
@@ -1799,7 +1785,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				);
 			} else {
 				// The card is gone (answered, dismissed, cancelled): so is its preview.
-				if (event.type === "resolved") cardChanges.delete(`${sessionId}\u0000${event.requestId}`);
+				if (event.type === "resolved") editorPlugin.drop(sessionId, event.requestId);
 				turn?.emitPrompt(
 					event.type === "prompt"
 						? permissionEvent(sessionId, event.requestId, event.info)
@@ -2548,6 +2534,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL, path: string): Promise<void> {
 		const session = currentSession();
 		const services = runtime.services;
+		if (await editorPlugin.handleRoute({ path, url, req, res, readBody, json, services, session })) return;
 
 		/**
 		 * Providers known to authenticate, from stored credentials, the
@@ -3141,27 +3128,13 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const { decision, content } = body;
-			if (content !== undefined && (typeof content !== "string" || content.length > extraBridge.maxAcceptedChars)) {
-				json(res, 400, { success: false, error: "invalid permission decision or revised text" });
-				return;
-			}
 			const pending = extraBridge.findSessionPrompts(sessionId)?.permissions.pending;
-			const snapshot = pending?.requestId === requestId ? cardChange(sessionId, requestId, pending.info) : undefined;
-			const file =
-				snapshot && decision !== "explain" && decision !== "deny"
-					? { path: snapshot.absolutePath, version: snapshot.version }
-					: undefined;
-			if (pending?.requestId === requestId && decision !== "deny" && content !== undefined && !file) {
-				json(res, 409, { success: false, error: "there is no file snapshot for this correction" });
+			const prepared = editorPlugin.preparePermissionAnswer({ sessionId, requestId, decision, content, pending });
+			if (prepared.error) {
+				json(res, prepared.error.status, prepared.error.body);
 				return;
 			}
-			const answered = extraBridge.answerPermission(
-				sessionId,
-				requestId,
-				decision,
-				decision === "deny" ? undefined : content,
-				file,
-			);
+			const answered = extraBridge.answerPermission(sessionId, requestId, decision, prepared.content, prepared.file);
 			const entry = sessionRuntimes.get(sessionId);
 			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
 				entry.keepAlive = true;
@@ -3170,74 +3143,13 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				res,
 				200,
 				answered
-					? { success: true, ...(decision === "deny" && content !== undefined ? { draft: content } : {}) }
+					? { success: true, ...(prepared.draft !== undefined ? { draft: prepared.draft } : {}) }
 					: {
 							success: false,
 							code: pending?.requestId === requestId ? "REJECTED_ANSWER" : "STALE_PERMISSION",
 							error: "permission answer did not take effect",
 						},
 			);
-			return;
-		}
-		// A client can stage text by call id while the file's permission card is pending.
-		if (path === "/chat/permission/content" && req.method === "POST") {
-			if (!isBuildComponentEnabled("plugin")) {
-				json(res, 404, { error: "editor plugin support is not included in this build" });
-				return;
-			}
-			if (!extraBridge.available) {
-				json(res, 404, { error: "permissions are not included in this build" });
-				return;
-			}
-			const body = await readBody(req);
-			const sessionId = typeof body.session_id === "string" ? body.session_id : undefined;
-			const callId = typeof body.call_id === "string" ? body.call_id : undefined;
-			if (
-				!sessionId ||
-				!callId ||
-				typeof body.content !== "string" ||
-				body.content.length > extraBridge.maxAcceptedChars
-			) {
-				json(res, 400, { error: "session_id, call_id and content are required" });
-				return;
-			}
-			const pending = extraBridge.findSessionPrompts(sessionId)?.permissions.pending;
-			const stored =
-				pending?.info.callId === callId &&
-				cardChange(sessionId, pending.requestId, pending.info) &&
-				extraBridge.acceptContent(sessionId, callId, body.content);
-			json(res, stored ? 200 : 404, stored ? { success: true } : { error: "no matching file approval is pending" });
-			return;
-		}
-		// Both surfaces use the snapshot captured when the card appeared. HEAD checks whether it can still be answered.
-		if (path === "/chat/permission/change" && (req.method === "GET" || req.method === "HEAD")) {
-			if (!isBuildComponentEnabled("plugin")) {
-				json(res, 404, { error: "editor plugin support is not included in this build" });
-				return;
-			}
-			if (!extraBridge.available) {
-				json(res, 404, { error: "permissions are not included in this build" });
-				return;
-			}
-			// Advertise snapshot approvals on both live and settled card responses.
-			res.setHeader("X-NanoPi-Snapshot-Approval", "1");
-			const sessionId = url.searchParams.get("session_id");
-			const requestId = Number(url.searchParams.get("request_id"));
-			const pending = sessionId ? extraBridge.findSessionPrompts(sessionId)?.permissions.pending : undefined;
-			if (!sessionId || !pending || pending.requestId !== requestId) {
-				json(res, 404, { error: "no matching permission request is pending" });
-				return;
-			}
-			const change = cardChange(sessionId, requestId, pending.info)?.sides;
-			if (!change) {
-				json(res, 404, { error: "this call has no change to show" });
-				return;
-			}
-			if (req.method === "HEAD") {
-				res.writeHead(204).end();
-				return;
-			}
-			json(res, 200, { ...change, call_id: pending.info.callId });
 			return;
 		}
 		if (path === "/chat/user-input" && req.method === "POST") {
@@ -3782,43 +3694,6 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const { agentDir, resourceLoader, settingsManager } = scoped.services;
 			const loaded = resourceLoader.getModules().modules.some((module) => module.name === "mcp-lite");
 			json(res, 200, mcpStatusPayload(sessionCwdOf(scoped), agentDir, settingsManager.isProjectTrusted(), loaded));
-			return;
-		}
-		if (path === "/completions" && req.method === "POST") {
-			// Editor inline completion. A failure is an empty suggestion plus an
-			// `error` string: an editor asking on every keystroke cannot show a
-			// dialog for each one, and the extension logs the reason instead.
-			if (/^(1|true|yes)$/i.test(process.env.NANOPI_OFFLINE ?? "")) {
-				json(res, 200, { text: "", error: "Inline completion is disabled in offline mode." });
-				return;
-			}
-			const body = await readBody(req);
-			const prefix = str(body.prefix) ?? "";
-			const suffix = str(body.suffix) ?? "";
-			const maxTokens = typeof body.max_tokens === "number" ? body.max_tokens : undefined;
-			// Kiro's completions route wants the file name and language; the generic
-			// FIM endpoints ignore both.
-			const filename = str(body.filename);
-			const language = str(body.language);
-			const controller = new AbortController();
-			const abort = () => controller.abort();
-			if (res.destroyed) return;
-			res.once("close", abort);
-			try {
-				const result = await completeInline(
-					{ prefix, suffix, filename, language, maxTokens, signal: controller.signal },
-					{
-						modelRuntime: services.modelRuntime,
-						settings: services.settingsManager.getCompletionSettings(),
-						preferredProvider: session.model?.provider,
-					},
-				);
-				if (!res.destroyed) json(res, 200, { text: result.text, source: result.source });
-			} catch (error) {
-				if (!res.destroyed) json(res, 200, { text: "", error: (error as Error).message });
-			} finally {
-				res.off("close", abort);
-			}
 			return;
 		}
 		if (path === "/command" && req.method === "POST") {
