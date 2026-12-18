@@ -28,10 +28,13 @@ public sealed class NanopiPackage : AsyncPackage
 
     protected override async Task InitializeAsync(CancellationToken cancel, IProgress<ServiceProgressData> progress)
     {
-        var components = (IComponentModel)await GetServiceAsync(typeof(SComponentModel));
-        var commands = (OleMenuCommandService)await GetServiceAsync(typeof(IMenuCommandService));
+        var components = await GetServiceAsync(typeof(SComponentModel)) as IComponentModel
+            ?? throw new InvalidOperationException("Component model service is unavailable.");
+        var commands = await GetServiceAsync(typeof(IMenuCommandService)) as OleMenuCommandService
+            ?? throw new InvalidOperationException("Menu command service is unavailable.");
         await JoinableTaskFactory.SwitchToMainThreadAsync(cancel);
-        var current = components.GetService<Workspace>();
+        var current = components.GetService<Workspace>()
+            ?? throw new InvalidOperationException("Workspace service is unavailable.");
         var settings = (NanopiOptions)GetDialogPage(typeof(NanopiOptions));
         workspace = current;
         options = settings;
@@ -40,7 +43,8 @@ public sealed class NanopiPackage : AsyncPackage
         ApplyOptions();
 
         commands.AddCommand(new MenuCommand((_, _) =>
-            JoinableTaskFactory.RunAsync(async () =>
+        {
+            _ = JoinableTaskFactory.RunAsync(async () =>
             {
                 try { await ShowToolWindowAsync(typeof(ChatWindow), 0, true, DisposalToken); }
                 catch (OperationCanceledException) { }
@@ -49,7 +53,8 @@ public sealed class NanopiPackage : AsyncPackage
                     await JoinableTaskFactory.SwitchToMainThreadAsync();
                     MessageBox.Show(error.Message, "NanoPi", MessageBoxButton.OK, MessageBoxImage.Error);
                 }
-            }), new CommandID(CommandSet, 0x100)));
+            });
+        }, new CommandID(CommandSet, 0x100)));
         commands.AddCommand(new MenuCommand((_, _) =>
         {
             ThreadHelper.ThrowIfNotOnUIThread();
@@ -144,9 +149,9 @@ public sealed class ChatWindow : ToolWindowPane, IVsWindowFrameNotify
 
     protected override void Dispose(bool disposing)
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         if (disposing && view != null)
         {
-            ThreadHelper.ThrowIfNotOnUIThread();
             frameEvents?.Unadvise(frameCookie);
             view.Close();
         }

@@ -51,9 +51,13 @@ public partial class ChatView
                 var userCode = state["device_code"]?.Value<string>("userCode");
                 code.Visibility = userCode == null ? Visibility.Collapsed : Visibility.Visible;
                 if (userCode != null && userCode != code.Text) code.Text = userCode;
-                if (state["prompt"] is not JObject prompt) { ask.Content = null; continue; }
-                if (ask.Tag as string == prompt.ToString() && ask.Content != null) continue;
-                ask.Tag = prompt.ToString();
+                if (state["prompt"] is not JObject prompt || prompt.Value<string>("id") is not string promptId)
+                {
+                    ask.Content = null;
+                    continue;
+                }
+                if (ask.Tag as string == promptId) continue;
+                ask.Tag = promptId;
                 var fields = new StackPanel { Margin = new Thickness(0, 8, 0, 8) };
                 fields.Children.Add(Text(prompt.Value<string>("message") ?? ""));
                 var feedback = Text("", "Danger", 12);
@@ -71,7 +75,7 @@ public partial class ChatView
                         var value = type switch { "secret" => password.Password, "select" => (options.SelectedItem as ComboBoxItem)?.Tag as string, _ => text.Text };
                         if (string.IsNullOrWhiteSpace(value)) return;
                         feedback.Text = "";
-                        var answer = await api.PostAsync("/extra/oauth/prompt", new { flow, value }, stopped.Token);
+                        var answer = await api.PostAsync("/extra/oauth/prompt", new { flow, prompt_id = promptId, value }, stopped.Token);
                         if (answer.Value<bool>("accepted"))
                         {
                             if (ReferenceEquals(ask.Content, fields)) ask.Content = null;

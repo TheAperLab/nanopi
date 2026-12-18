@@ -28,6 +28,8 @@ public partial class ChatView
 
     private void TerminalClick(object sender, RoutedEventArgs args)
     {
+        pickingFiles = false;
+        fileTreeRevision++;
         if (TerminalPane.Visibility != Visibility.Visible)
         {
             RememberFileDraft();
@@ -71,7 +73,15 @@ public partial class ChatView
         TerminalEmpty.Visibility = Visibility.Visible;
     }
 
-    private async void TerminalCommandKeyDown(object sender, KeyEventArgs args)
+    private void TerminalCommandChanged(object sender, TextChangedEventArgs args)
+    {
+        if (TerminalPlaceholder != null)
+            TerminalPlaceholder.Visibility = TerminalCommand.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void TerminalCommandKeyDown(object sender, KeyEventArgs args) => _ = TerminalCommandKeyDownAsync(args);
+
+    private async Task TerminalCommandKeyDownAsync(KeyEventArgs args)
     {
         switch (args.Key)
         {
@@ -188,7 +198,7 @@ public partial class ChatView
                 if (result.MessageType == WebSocketMessageType.Close) break;
                 if (result.MessageType != WebSocketMessageType.Text)
                     throw new IOException("NanoPi sent a non-text terminal frame.");
-                message.Write(buffer, 0, result.Count);
+                await message.WriteAsync(buffer, 0, result.Count, cancel);
                 // A 200,000-character result can expand in UTF-8 and JSON.
                 if (message.Length > 1_250_000) throw new IOException("NanoPi sent an oversized terminal frame.");
                 if (!result.EndOfMessage) continue;
@@ -275,9 +285,18 @@ public partial class ChatView
             output.Opacity = 0.75;
             output.Visibility = Visibility.Collapsed;
             View.Children.Add(output);
+            var line = new DockPanel();
+            spinner = Spinner();
+            spinner.VerticalAlignment = VerticalAlignment.Center;
+            spinner.Margin = new Thickness(0, 0, 6, 0);
+            DockPanel.SetDock(spinner, Dock.Left);
+            line.Children.Add(spinner);
             status = Text(running, "Secondary", 11);
-            View.Children.Add(status);
+            line.Children.Add(status);
+            View.Children.Add(line);
         }
+
+        private readonly System.Windows.Shapes.Path spinner;
 
         public void AppendOutput(string content)
         {
@@ -291,6 +310,7 @@ public partial class ChatView
         {
             status.Text = message;
             status.SetResourceReference(TextBlock.ForegroundProperty, failed ? "Danger" : "Secondary");
+            spinner.Visibility = Visibility.Collapsed;
         }
     }
 }

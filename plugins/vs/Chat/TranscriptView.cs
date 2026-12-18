@@ -23,6 +23,16 @@ public partial class ChatView
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex ChineseCharacters = new(@"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", RegexOptions.Compiled);
 
+    private static TextBlock Shimmer(TextBlock text)
+    {
+        // The browser's shimmer sweep, approximated with an opacity pulse.
+        text.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.45, 1, TimeSpan.FromMilliseconds(1100))
+        {
+            AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
+        });
+        return text;
+    }
+
     private void FillMessage(Panel content, ChatMessage message, bool streaming)
     {
         content.Children.Clear();
@@ -49,7 +59,7 @@ public partial class ChatView
         {
             var working = new StackPanel { Orientation = Orientation.Horizontal, Height = 28 };
             working.Children.Add(Spinner());
-            var label = Text(L("Thinking", "正在思考"), "Secondary");
+            var label = Shimmer(Text(L("Thinking", "正在思考"), "Secondary"));
             label.Margin = new Thickness(8, 0, 0, 0);
             working.Children.Add(label);
             content.Children.Add(working);
@@ -194,10 +204,14 @@ public partial class ChatView
             {
                 var job = block.Job!;
                 summary = job.Value<string>("scope") ?? job.Value<string>("id") ?? L("Subagent", "子代理");
+                var facts = new List<string>();
+                if (job.Value<string>("status") is string state) facts.Add(state);
+                if (job.Value<string>("elapsed") is string elapsed && elapsed.Length != 0) facts.Add(elapsed);
+                if (job.Value<long?>("toolUses") is long toolUses) facts.Add($"{toolUses} tools");
+                if (job.Value<long?>("tokens") is long tokens) facts.Add($"{tokens} tokens");
                 var details = new[]
                 {
-                    job.Value<string>("status"),
-                    job.Value<string>("elapsed"),
+                    string.Join(" · ", facts),
                     job["recentActivities"]?.Last?.Value<string>(),
                     job.Value<string>("prompt"),
                     job.Value<string>("report"),
@@ -242,7 +256,9 @@ public partial class ChatView
         var wrapper = Capsule(processes, "Muted", false, 12);
         wrapper.Padding = new Thickness(6);
         wrapper.Margin = new Thickness(0, 4, 0, 0);
-        var disclosure = Disclosure(message, $"process:{index}", Text(label, "Secondary", 14), wrapper, active);
+        var title = Text(label, "Secondary", 14);
+        if (active) Shimmer(title);
+        var disclosure = Disclosure(message, $"process:{index}", title, wrapper, active);
         disclosure.Margin = new Thickness(0, 0, 0, 14);
         return disclosure;
     }
@@ -286,7 +302,7 @@ public partial class ChatView
         return compact.Length > 120 ? compact.Substring(0, 120) : compact;
     }
 
-    private static Path Spinner()
+    private static Path Spinner(string color = "Secondary")
     {
         var rotation = new RotateTransform(0, 7, 7);
         rotation.BeginAnimation(RotateTransform.AngleProperty,
@@ -297,7 +313,7 @@ public partial class ChatView
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
             RenderTransform = rotation,
         };
-        path.SetResourceReference(Shape.StrokeProperty, "Secondary");
+        path.SetResourceReference(Shape.StrokeProperty, color);
         return path;
     }
 

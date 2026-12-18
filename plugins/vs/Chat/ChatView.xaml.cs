@@ -120,6 +120,14 @@ public partial class ChatView : UserControl
         runningIds.Clear();
         pickingFiles = false;
         filesPath = null;
+        filesListing = null;
+        filesError = null;
+        openDirs.Clear();
+        renamingItem = null;
+        deletingRow = null;
+        DeleteConfirm.Visibility = Visibility.Collapsed;
+        oauthFlows.Clear();
+        workspaceNotice = null;
         sessions = new JArray();
         models = new JArray();
         mode = null;
@@ -165,14 +173,19 @@ public partial class ChatView : UserControl
             var projectRequest = api.GetAsync("/project", cancel);
             var catalogRequest = api.GetAsync("/models", cancel);
             var modeRequest = GetModeAsync(api, cancel);
-            await Task.WhenAll(projectRequest, catalogRequest, modeRequest);
-            project = projectRequest.Result.Value<string>("project_hash") ?? "";
-            directory = projectRequest.Result.Value<string>("working_dir") ?? run.Root;
-            ProjectName.Text = projectRequest.Result.Value<string>("name") ?? Path.GetFileName(run.Root.TrimEnd('\\'));
-            models = (JArray)catalogRequest.Result;
-            model = AvailableModels().FirstOrDefault(row => row.Value<bool>("is_default"))?.Value<string>("provider")
+            await Task.WhenAll(new Task[] { projectRequest, catalogRequest, modeRequest });
+            var projectSnapshot = await projectRequest;
+            project = projectSnapshot.Value<string>("project_hash") ?? "";
+            directory = projectSnapshot.Value<string>("working_dir") ?? run.Root;
+            ProjectName.Text = projectSnapshot.Value<string>("name") ?? Path.GetFileName(run.Root.TrimEnd('\\'));
+            models = (JArray)await catalogRequest;
+            // The last picked model wins while its provider still has a credential.
+            var savedModel = ReadUiPreference("Provider");
+            model = savedModel != null && AvailableModels().Any(row => row.Value<string>("provider") == savedModel)
+                ? savedModel
+                : AvailableModels().FirstOrDefault(row => row.Value<bool>("is_default"))?.Value<string>("provider")
                 ?? AvailableModels().FirstOrDefault()?.Value<string>("provider");
-            if (modeRequest.Result is JToken modeSnapshot) ApplyMode(modeSnapshot);
+            if (await modeRequest is JToken modeSnapshot) ApplyMode(modeSnapshot);
             await RefreshSessionsAsync(api, cancel);
             cancel.ThrowIfCancellationRequested();
             client = api;
@@ -530,6 +543,7 @@ public partial class ChatView : UserControl
             case "done":
                 chat.TurnStats = evt["stats"] as JObject;
                 if (evt.Value<string>("stop_reason") == "error") SetAlert(chat, evt.Value<string>("message"), true);
+                NotifyTurnDone();
                 break;
             case "error":
                 SetAlert(chat, evt.Value<string>("message"), true);
@@ -588,17 +602,17 @@ public partial class ChatView : UserControl
         catch (Exception error) { SetAlert(chat, error.Message, true); }
     }
 
-    private async void SendClick(object sender, RoutedEventArgs args)
+    private void SendClick(object sender, RoutedEventArgs args)
     {
-        if (selected?.Running == true) await StopAsync();
-        else await SendAsync();
+        if (selected?.Running == true) _ = StopAsync();
+        else _ = SendAsync();
     }
 
-    private async void PromptKeyDown(object sender, KeyEventArgs args)
+    private void PromptKeyDown(object sender, KeyEventArgs args)
     {
         if (args.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
         args.Handled = true;
-        await SendAsync();
+        _ = SendAsync();
     }
 
     private Task SendAsync() => WithClientAsync(async (api, cancel) =>
@@ -689,8 +703,21 @@ public partial class ChatView : UserControl
             await api.PostAsync("/chat/stop", new { session_id = chat.Id, request_id = chat.Turn }, cancel);
     });
 
-    private async void StopAllClick(object sender, RoutedEventArgs args) =>
-        await WithClientAsync(async (api, cancel) => { await api.PostAsync("/chat/stop-all", null, cancel); });
+    private void StopAllClick(object sender, RoutedEventArgs args)
+    {
+        StopAllButton.IsEnabled = false;
+        StopAllLabel.Text = L("Stopping…", "正在停止…");
+        _ = StopAllAsync();
+        async Task StopAllAsync()
+        {
+            try { await WithClientAsync(async (api, cancel) => { await api.PostAsync("/chat/stop-all", null, cancel); }); }
+            finally
+            {
+                StopAllButton.IsEnabled = true;
+                StopAllLabel.Text = L("Stop all", "停止全部");
+            }
+        }
+    }
 
     private void NewChatClick(object sender, RoutedEventArgs args)
     {
@@ -706,10 +733,18 @@ public partial class ChatView : UserControl
         Prompt.Focus();
     }
 
-    private async void HistoryChanged(object sender, SelectionChangedEventArgs args)
+    private void HistoryChanged(object sender, SelectionChangedEventArgs args)
     {
+        if (pickingFiles && !updatingHistory)
+        {
+            // The file tree lives in the list too; never mark its host selected.
+            updatingHistory = true;
+            History.SelectedItem = null;
+            updatingHistory = false;
+            return;
+        }
         if (updatingHistory || pickingFiles || History.SelectedItem is not ListBoxItem { Tag: JObject row }) return;
-        await WithClientAsync(async (api, cancel) =>
+        _ = WithClientAsync(async (api, cancel) =>
         {
             var id = row.Value<string>("id")!;
             if (!conversations.TryGetValue(id, out var chat))
@@ -751,4 +786,41 @@ public partial class ChatView : UserControl
     }
 
     private bool CanRestoreDraft() => !sending && attachmentReads == 0 && attachments.Count == 0 && Prompt.Text.Length == 0;
+
+    private void NotifyTurnDone()
+    {
+        if (!notificationsEnabled) return;
+        try
+        {
+            var main = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+            // Only a turn that finishes while the IDE is in the background notifies.
+            if (main == IntPtr.Zero || GetForegroundWindow() == main) return;
+            var info = new FlashInfo
+            {
+                Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(FlashInfo)),
+                Window = main,
+                Flags = 0x3 | 0xC, // FLASHW_ALL | FLASHW_TIMERNOFG
+                Count = 0,
+                Timeout = 0,
+            };
+            FlashWindowEx(ref info);
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct FlashInfo
+    {
+        public uint Size;
+        public IntPtr Window;
+        public uint Flags;
+        public uint Count;
+        public uint Timeout;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool FlashWindowEx(ref FlashInfo info);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
 }

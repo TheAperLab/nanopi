@@ -86,7 +86,7 @@ internal sealed class IdeChannel : IDisposable
             while (!cancel.IsCancellationRequested)
             {
                 var client = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
-                if (slots.Wait(0)) _ = ServeAsync(client, cancel);
+                if (await slots.WaitAsync(0)) _ = ServeAsync(client, cancel);
                 else client.Dispose();
             }
         }

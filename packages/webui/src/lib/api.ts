@@ -124,6 +124,7 @@ export interface OAuthProviderInfo {
 
 /** A login step the provider is waiting on the browser to answer. */
 export interface OAuthPromptInfo {
+	id: string;
 	type: "text" | "secret" | "manual_code" | "select";
 	message: string;
 	placeholder?: string;
@@ -170,8 +171,13 @@ export async function getOAuthStatus(flow: string, waitSeconds = 0): Promise<OAu
 }
 
 /** Answer the prompt the flow is waiting on; `value` is the option id for a select. */
-export async function answerOAuthPrompt(flow: string, value: string): Promise<{ accepted: boolean }> {
-	return postJson<{ accepted: boolean }>("/extra/oauth/prompt", { flow, value });
+export async function answerOAuthPrompt(flow: string, promptId: string, value: string): Promise<void> {
+	const result = await postJson<{ accepted: boolean; error?: string }>("/extra/oauth/prompt", {
+		flow,
+		prompt_id: promptId,
+		value,
+	});
+	if (!result.accepted) throw new Error(result.error ?? "the login did not accept the answer");
 }
 
 /** Cancel the flow, including the callback server or device poll behind it. */

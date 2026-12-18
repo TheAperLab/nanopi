@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -15,7 +16,8 @@ public partial class ChatView
     private void RenderComposer()
     {
         var item = CurrentModel();
-        var level = DisplayedThinkingLevel(item);
+        // Only a model that can think earns a level on the readout.
+        var level = item?.Value<bool>("effort_applicable") == true ? DisplayedThinkingLevel(item) : null;
         var name = item?.Value<string>("model") ?? L("Select model", "选择模型");
         ModelLabel.Text = $"{name}{(string.IsNullOrEmpty(level) || level == "off" ? "" : $"  ·  {EffortLabel(level)}")}  ⌄";
         ModelButton.ToolTip = ModelLabel.Text;
@@ -43,7 +45,7 @@ public partial class ChatView
         _ => level,
     };
 
-    private async void ToggleModelPicker(object sender, RoutedEventArgs args)
+    private void ToggleModelPicker(object sender, RoutedEventArgs args)
     {
         if (ModelPicker.Visibility == Visibility.Visible) { CloseModelPicker(); return; }
         ModelPicker.Visibility = Visibility.Visible;
@@ -53,7 +55,7 @@ public partial class ChatView
         ModelPickerScroll.ScrollToHome();
         RenderModelPicker();
         ModelPickerClose.Focus();
-        await WithClientAsync(RefreshModelsAsync);
+        _ = WithClientAsync(RefreshModelsAsync);
     }
 
     private void SetModelPickerSize()
@@ -132,7 +134,9 @@ public partial class ChatView
                 {
                     var key = row.Value<string>("provider") ?? "";
                     var name = row.Value<string>("model") ?? key;
-                    var button = SheetRow(name, key == currentId, key.Split('/')[0], () =>
+                    var available = row.Value<bool>("available");
+                    var button = SheetRow(name, key == currentId,
+                        available ? key : $"{key} · {L("No credentials", "未配置凭证")}", () =>
                     {
                         if (selected == null) model = key;
                         else
@@ -140,10 +144,13 @@ public partial class ChatView
                             selected.Model = key;
                             selected.ThinkingLevel = null;
                         }
+                        WriteUiPreference("Provider", key);
                         CloseModelPicker();
                         RenderComposer();
                     });
-                    button.IsEnabled = row.Value<bool>("available");
+                    button.IsEnabled = available;
+                    if (!available)
+                        button.ToolTip = L("No credential configured; add an API Key to use it.", "未配置凭证，补上 API Key 后可用");
                     group.Children.Add(button);
                 }
                 if (options.Length == 0)
@@ -188,20 +195,24 @@ public partial class ChatView
             AddSheetLabel(L("Thinking level", "思考强度"));
             foreach (var value in levels)
             {
-                ModelRows.Children.Add(SheetRow(EffortLabel(value), value == level, null, async () =>
+                ModelRows.Children.Add(SheetRow(EffortLabel(value), value == level, null, () =>
                 {
-                    CloseModelPicker();
-                    await WithClientAsync(async (api, cancel) =>
+                    _ = ApplyEffortAsync();
+                    async Task ApplyEffortAsync()
                     {
-                        var chat = selected;
-                        var result = await api.PostAsync("/models/reasoning-effort", new { provider = currentId, reasoning_effort = value }, cancel);
-                        cancel.ThrowIfCancellationRequested();
-                        var applied = result.Value<string>("reasoning_effort") ?? value;
-                        current["reasoning_effort_override"] = applied;
-                        current["reasoning_effort"] = applied;
-                        if (chat != null && chat.Model == currentId) chat.ThinkingLevel = applied;
-                        RenderComposer();
-                    });
+                        CloseModelPicker();
+                        await WithClientAsync(async (api, cancel) =>
+                        {
+                            var chat = selected;
+                            var result = await api.PostAsync("/models/reasoning-effort", new { provider = currentId, reasoning_effort = value }, cancel);
+                            cancel.ThrowIfCancellationRequested();
+                            var applied = result.Value<string>("reasoning_effort") ?? value;
+                            current["reasoning_effort_override"] = applied;
+                            current["reasoning_effort"] = applied;
+                            if (chat != null && chat.Model == currentId) chat.ThinkingLevel = applied;
+                            RenderComposer();
+                        });
+                    }
                 }));
             }
         }
@@ -215,29 +226,33 @@ public partial class ChatView
             ("minimal", L("Minimal", "最小"), L("Minimal exposes only shell tools", "最小模式只有 shell 工具")),
         })
         {
-            ModelRows.Children.Add(SheetRow(label, value == mode, hint, async () =>
+            ModelRows.Children.Add(SheetRow(label, value == mode, hint, () =>
             {
-                if (changingMode) return;
-                CloseModelPicker();
-                await WithClientAsync(async (api, cancel) =>
+                _ = ApplyModeAsync();
+                async Task ApplyModeAsync()
                 {
-                    changingMode = true;
-                    RenderSend();
-                    try
+                    if (changingMode) return;
+                    CloseModelPicker();
+                    await WithClientAsync(async (api, cancel) =>
                     {
-                        var result = await api.PostAsync("/approval_mode", new { mode = value }, cancel);
-                        cancel.ThrowIfCancellationRequested();
-                        ApplyMode(result);
-                    }
-                    finally
-                    {
-                        if (!cancel.IsCancellationRequested)
+                        changingMode = true;
+                        RenderSend();
+                        try
                         {
-                            changingMode = false;
-                            RenderComposer();
+                            var result = await api.PostAsync("/approval_mode", new { mode = value }, cancel);
+                            cancel.ThrowIfCancellationRequested();
+                            ApplyMode(result);
                         }
-                    }
-                });
+                        finally
+                        {
+                            if (!cancel.IsCancellationRequested)
+                            {
+                                changingMode = false;
+                                RenderComposer();
+                            }
+                        }
+                    });
+                }
             }));
         }
     }

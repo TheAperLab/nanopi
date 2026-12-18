@@ -25,6 +25,7 @@ public partial class ChatView
     private JObject? drawnQuestion;
     private JArray? drawnPlan;
     private JArray? drawnJobs;
+    private Conversation? drawnJobsConversation;
     private bool planStreaming;
     private bool answeringDiff;
 
@@ -48,10 +49,11 @@ public partial class ChatView
             planStreaming = streaming;
             planCard.Content = plan?.Count > 0 ? PlanCard(plan, streaming) : null;
         }
-        if (!JToken.DeepEquals(drawnJobs, jobs))
+        if (drawnJobsConversation != chat || !JToken.DeepEquals(drawnJobs, jobs))
         {
+            drawnJobsConversation = chat;
             drawnJobs = jobs;
-            jobsCard.Content = jobs?.Count > 0 ? JobsCard(jobs) : null;
+            jobsCard.Content = jobs?.Count > 0 ? JobsCard(chat!, jobs) : null;
         }
         if (!JToken.DeepEquals(drawnPermission, permission))
         {
@@ -68,7 +70,7 @@ public partial class ChatView
             diff?.Close();
     }
 
-    private static Border? PlanCard(JArray plan, bool streaming)
+    private Border? PlanCard(JArray plan, bool streaming)
     {
         var items = Children(plan).ToArray();
         var current = items.FirstOrDefault(step => step.Value<string>("status") == "in_progress")
@@ -81,17 +83,26 @@ public partial class ChatView
         glyph.Margin = new Thickness(0, 0, 8, 0);
         DockPanel.SetDock(glyph, Dock.Left);
         title.Children.Add(glyph);
-        var heading = Text($"{done}/{items.Length} {L("steps", "步骤")}  {current.Value<string>("text")}", "Ink", 13);
+        var heading = Text($"{done}/{items.Length} {L("steps", "步骤")}", "Ink", 13);
+        heading.FontWeight = FontWeights.Medium;
         heading.TextTrimming = TextTrimming.CharacterEllipsis;
         heading.TextWrapping = TextWrapping.NoWrap;
         title.Children.Add(heading);
+        var currentText = Text(current.Value<string>("text") ?? "", "Secondary", 13);
+        currentText.Margin = new Thickness(6, 0, 0, 0);
+        currentText.TextTrimming = TextTrimming.CharacterEllipsis;
+        currentText.TextWrapping = TextWrapping.NoWrap;
+        currentText.VerticalAlignment = VerticalAlignment.Center;
+        title.Children.Add(currentText);
         steps.Children.Add(title);
         foreach (var step in items)
         {
             var status = step.Value<string>("status");
             var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-            var mark = status switch { "completed" => "✓", "in_progress" => "◉", "cancelled" => "×", _ => "●" };
-            FrameworkElement icon = status == "in_progress" && streaming ? Spinner() : Text(mark, status == "completed" ? "Success" : "Secondary", 12);
+            // An in-progress step spins whether or not the reply still streams.
+            FrameworkElement icon = status == "in_progress" ? Spinner("Brand")
+                : Text(status switch { "completed" => "✓", "cancelled" => "×", _ => "●" },
+                    status == "completed" ? "Success" : "Secondary", 12);
             icon.Width = 16;
             icon.Margin = new Thickness(0, 0, 6, 0);
             DockPanel.SetDock(icon, Dock.Left);
@@ -110,80 +121,201 @@ public partial class ChatView
         return Capsule(steps);
     }
 
-    private static Border JobsCard(JArray jobs)
+    private Border JobsCard(Conversation chat, JArray jobs)
     {
         var rows = new StackPanel();
+        var active = Children(jobs).Where(job => job.Value<string>("status") is "running" or "queued").ToArray();
+        var completed = Children(jobs).Count(job => job.Value<string>("status") == "completed");
         foreach (var job in Children(jobs))
         {
-            var body = new StackPanel();
+            var body = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+            var meta = new WrapPanel();
+            meta.Children.Add(Text(job.Value<string>("id") ?? "", "Secondary", 11));
+            meta.Children.Add(Text($"  {job.Value<string>("status")}", "Secondary", 11));
+            if (job.Value<string>("elapsed") is string elapsed && elapsed.Length != 0)
+                meta.Children.Add(Text($"  {elapsed}", "Secondary", 11));
+            if (job.Value<long?>("toolUses") is long tools) meta.Children.Add(Text($"  {tools} tools", "Secondary", 11));
+            if (job.Value<long?>("tokens") is long tokens) meta.Children.Add(Text($"  {tokens} tokens", "Secondary", 11));
+            body.Children.Add(meta);
             body.Children.Add(Text(job.Value<string>("scope") ?? "", "Ink"));
+            if (job["recentActivities"]?.Last?.Value<string>() is string activity && activity.Length != 0)
+                body.Children.Add(Text(activity, "Secondary", 11));
             var description = job.Value<string>("report") ?? job.Value<string>("detail");
-            if (!string.IsNullOrEmpty(description)) body.Children.Add(Text(description!, "Secondary", 12));
-            rows.Children.Add(Capsule(new Expander
-            {
-                Header = Text($"{job.Value<string>("id")}  ·  {job.Value<string>("status")}  {job.Value<string>("elapsed")}", "Secondary"),
-                Content = body,
-            }, "Muted", false, 10));
+            if (!string.IsNullOrEmpty(description))
+                body.Children.Add(new ScrollViewer
+                {
+                    Content = Text(description!, "Secondary", 11),
+                    MaxHeight = 192,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                });
+            rows.Children.Add(Capsule(body, "Muted", false, 12));
         }
-        return Capsule(new Expander
+        var header = new DockPanel();
+        if (active.Length != 0)
         {
-            Header = Text($"{L("Subagents", "子代理")}  {jobs.Count}", "Secondary"),
+            var dot = new System.Windows.Shapes.Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
+            dot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Brand");
+            dot.Margin = new Thickness(0, 0, 8, 0);
+            DockPanel.SetDock(dot, Dock.Left);
+            header.Children.Add(dot);
+        }
+        header.Children.Add(Text(active.Length > 0
+            ? $"{L("Subagents", "子代理")}  {string.Join(" · ", active.Select(job => job.Value<string>("scope") ?? job.Value<string>("id")))}"
+            : $"{L("Subagents", "子代理")}  {completed}/{jobs.Count} {L("tasks succeeded", "个任务成功")}", "Secondary"));
+        var disclosure = new Expander
+        {
+            Header = header,
             Content = rows,
-        });
+            IsExpanded = chat.JobsExpanded ?? active.Length > 0,
+        };
+        void RememberDisclosure(object sender, RoutedEventArgs args)
+        {
+            if (args.Source == disclosure) chat.JobsExpanded = disclosure.IsExpanded;
+        }
+        disclosure.Expanded += RememberDisclosure;
+        disclosure.Collapsed += RememberDisclosure;
+        disclosure.SetResourceReference(StyleProperty, "TranscriptExpander");
+        return Capsule(disclosure);
+    }
+
+    private Brush Tint(string resource, byte alpha)
+    {
+        if (TryFindResource(resource) is SolidColorBrush brush)
+            return new SolidColorBrush(Color.FromArgb(alpha, brush.Color.R, brush.Color.G, brush.Color.B));
+        return Brushes.Transparent;
     }
 
     private Border PermissionCard(Conversation chat, JObject pending)
     {
         var change = pending["change"] as JObject;
+        var explaining = pending.Value<bool>("explaining");
         var panel = new StackPanel();
-        panel.Children.Add(Text($"{(change == null ? L("Confirmation required", "需要确认") : L("Approve changes", "批准更改"))}  ·  {pending.Value<string>("tool_name")}"));
-        panel.Children.Add(Text(pending.Value<string>("reason") ?? "", "Secondary", 12));
+
+        var heading = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        // ShieldAlert in a muted circle, as the browser card leads with.
+        var shield = new Border
+        {
+            Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 0, 10, 0),
+            Child = new System.Windows.Shapes.Path
+            {
+                Width = 15, Height = 15, Stretch = Stretch.Uniform, StrokeThickness = 1.6,
+                Data = Geometry.Parse(
+                    "M20,13 C20,18 16.5,20.5 12.34,21.95 A1,1 0 0 1 11.67,21.94 C7.5,20.5 4,18 4,13 V6 A1,1 0 0 1 5,5 C7,5 9.5,3.8 11.24,2.28 A1,1 0 0 1 12.76,2.28 C14.51,3.81 17,5 19,5 A1,1 0 0 1 20,6 Z M12,8 V12 M12,16 L12.01,16"),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        shield.SetResourceReference(Border.BackgroundProperty, "Muted");
+        ((System.Windows.Shapes.Path)shield.Child).SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "Secondary");
+        DockPanel.SetDock(shield, Dock.Left);
+        heading.Children.Add(shield);
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var titleLine = new DockPanel();
+        var titleText = Text(change == null ? L("Confirmation required", "需要确认") : L("Approve changes", "批准更改"));
+        titleText.FontWeight = FontWeights.Medium;
+        DockPanel.SetDock(titleText, Dock.Left);
+        titleLine.Children.Add(titleText);
+        var toolName = Text(pending.Value<string>("tool_name") ?? "", "Secondary", 11);
+        toolName.Margin = new Thickness(8, 0, 0, 0);
+        toolName.VerticalAlignment = VerticalAlignment.Center;
+        titleLine.Children.Add(toolName);
+        titles.Children.Add(titleLine);
+        titles.Children.Add(Text(pending.Value<string>("reason") ?? "", "Secondary", 12));
+        heading.Children.Add(titles);
+        panel.Children.Add(heading);
+
         if (change != null)
         {
             var preview = new StackPanel();
-            var header = new DockPanel();
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
             var edit = AsyncButton(L("View in editor", "在编辑器中查看"), () => ShowDiffAsync(chat, pending));
             DockPanel.SetDock(edit, Dock.Right);
             header.Children.Add(edit);
-            var name = Text($"{change.Value<string>("path")}    +{change.Value<int>("additions")}  −{change.Value<int>("deletions")}", "Secondary", 11);
+            var deletions = Text($"-{change.Value<int>("deletions")}", "Danger", 11);
+            deletions.VerticalAlignment = VerticalAlignment.Center;
+            deletions.Margin = new Thickness(6, 0, 8, 0);
+            DockPanel.SetDock(deletions, Dock.Right);
+            header.Children.Add(deletions);
+            var additions = Text($"+{change.Value<int>("additions")}", "Success", 11);
+            additions.VerticalAlignment = VerticalAlignment.Center;
+            additions.Margin = new Thickness(6, 0, 0, 0);
+            DockPanel.SetDock(additions, Dock.Right);
+            header.Children.Add(additions);
+            if (change.Value<bool>("created"))
+            {
+                var created = new Border
+                {
+                    CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 0), Margin = new Thickness(6, 0, 0, 0),
+                    Child = Text(L("New file", "新文件"), "Success", 11), VerticalAlignment = VerticalAlignment.Center,
+                };
+                DockPanel.SetDock(created, Dock.Right);
+                header.Children.Add(created);
+            }
+            var name = Text(change.Value<string>("path") ?? "", "Ink", 11);
+            name.FontFamily = new FontFamily("Cascadia Mono, Consolas");
             name.VerticalAlignment = VerticalAlignment.Center;
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            name.TextWrapping = TextWrapping.NoWrap;
+            name.ToolTip = change.Value<string>("path");
             header.Children.Add(name);
             preview.Children.Add(header);
-            var lines = new TextBlock { FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11 };
+
+            var patchLines = new StackPanel();
             var patch = (change.Value<string>("patch") ?? "").TrimEnd('\n').Split('\n');
             for (var i = 0; i < patch.Length; i++)
             {
-                var line = patch[i];
-                var added = i >= 2 && line.StartsWith("+", StringComparison.Ordinal);
-                var removed = i >= 2 && line.StartsWith("-", StringComparison.Ordinal);
-                var run = new Run(line.TrimEnd('\r'));
-                run.SetResourceReference(TextElement.ForegroundProperty, added ? "Success" : removed ? "Danger" : "Secondary");
-                lines.Inlines.Add(run);
-                if (i + 1 < patch.Length) lines.Inlines.Add(new LineBreak());
+                var line = patch[i].TrimEnd('\r');
+                // Only the first two lines are the ---/+++ file headers; a
+                // content line such as "++i;" still reads as an addition.
+                var headerLine = i < 2 || line.StartsWith("@@", StringComparison.Ordinal);
+                var added = !headerLine && line.StartsWith("+", StringComparison.Ordinal);
+                var removed = !headerLine && line.StartsWith("-", StringComparison.Ordinal);
+                var text = new TextBlock
+                {
+                    Text = line.Length == 0 ? " " : line,
+                    FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11,
+                    TextWrapping = TextWrapping.NoWrap,
+                };
+                text.SetResourceReference(TextBlock.ForegroundProperty, added ? "Success" : removed ? "Danger" : "Secondary");
+                if (headerLine) text.Opacity = 0.7;
+                var row = new Border { Padding = new Thickness(4, 0, 4, 0) };
+                if (added) row.Background = Tint("Success", 24);
+                else if (removed) row.Background = Tint("Danger", 24);
+                row.Child = text;
+                patchLines.Children.Add(row);
             }
             preview.Children.Add(new ScrollViewer
             {
-                Content = lines,
-                MaxHeight = 220,
+                Content = patchLines,
+                MaxHeight = 288,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             });
             if (change.Value<bool>("truncated"))
                 preview.Children.Add(Text(L("Only the beginning of the patch is shown.", "改动过长，只显示了前面一部分"), "Secondary", 11));
             panel.Children.Add(Capsule(preview, "Muted", false, 10));
-            panel.Children.Add(Text(L("After approval, NanoPi checks that the file still matches the preview before writing.",
-                "批准后，NanoPi 会在写入前检查文件是否仍与预览一致。"), "Secondary", 11));
         }
         else if (pending["arguments"]?.ToString() is string arguments && arguments.Length > 0 && arguments != "{}")
         {
             var detail = Text(arguments.Substring(0, Math.Min(2000, arguments.Length)), "Secondary", 11);
             detail.FontFamily = new FontFamily("Cascadia Mono, Consolas");
-            panel.Children.Add(Capsule(new ScrollViewer { Content = detail, MaxHeight = 110 }, "Muted", false, 8));
+            panel.Children.Add(Capsule(new ScrollViewer { Content = detail, MaxHeight = 128 }, "Muted", false, 8));
         }
+        panel.Children.Add(Text(explaining
+            ? change != null
+                ? L("The explanation follows; decide here afterwards: approve, allow for the session, or deny.",
+                    "解释如下，读完后在这里决定：批准更改、本次会话允许，或拒绝。")
+                : L("The explanation follows; decide here afterwards: allow once, allow for the session, or deny.",
+                    "解释如下，读完后在这里决定：只允许这一次、本次会话允许，或拒绝。")
+            : change != null
+                ? L("Nothing is written yet: approval writes it. Deny and approve apply to this call only.",
+                    "文件还没有改动：批准后才写入。拒绝和批准更改都只针对这一次调用。")
+                : L("Deny and allow once cover this call only; allow for the session remembers the tool; let AI decide hands this kind of call to the model.",
+                    "拒绝和只允许这一次都只针对这一次调用；本次会话允许会记住这个工具；让 AI 决定则由模型裁决这一类调用。"), "Secondary", 11));
+
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 5, 0, 0) };
         void Add(string title, string decision, bool outline = false) =>
             buttons.Children.Add(AsyncButton(title, () => AnswerPermissionAsync(chat, pending, decision), outline));
-        if (pending.Value<bool>("explainable") && !pending.Value<bool>("explaining"))
+        if (pending.Value<bool>("explainable") && !explaining)
             Add(L("Explain this call", "解释这次调用"), "explain");
         Add(L("Deny", "拒绝"), "deny");
         Add(L("Let AI decide", "让 AI 决定"), "ai_decide");
@@ -346,16 +478,46 @@ public partial class ChatView
         var panel = new StackPanel();
         var answers = new List<Func<object>>();
         var ready = new List<Func<bool>>();
-        Button? submit = null;
-        void RefreshReady() { if (submit != null) submit.IsEnabled = ready.All(hasValue => hasValue()); }
+        var submit = ButtonFor(L("Submit", "提交"), () => { }, true);
+        void RefreshReady()
+        {
+            var complete = ready.All(hasValue => hasValue());
+            submit.IsEnabled = complete;
+            submit.SetResourceReference(Control.BackgroundProperty, complete ? "Ink" : "Muted");
+            submit.SetResourceReference(Control.ForegroundProperty, complete ? "Canvas" : "Secondary");
+        }
         foreach (var question in questions)
         {
+            var index = answers.Count;
             var labels = new HashSet<string>(StringComparer.Ordinal);
             var options = new WrapPanel { Margin = new Thickness(0, 4, 0, 4) };
             var kind = question.Value<string>("mode");
             var input = new TextBox { Margin = new Thickness(0, 2, 0, 7) };
-            panel.Children.Add(Text(question.Value<string>("header") ?? L("Your input is needed", "需要你的输入"), "Brand", 11));
+            var header = new DockPanel();
+            var heading = Text(question.Value<string>("header") ?? L("Your input is needed", "需要你的输入"), "Brand", 11);
+            heading.FontWeight = FontWeights.Medium;
+            DockPanel.SetDock(heading, Dock.Left);
+            header.Children.Add(heading);
+            if (questions.Length > 1)
+            {
+                var counter = Text($"{index + 1}/{questions.Length}", "Secondary", 11);
+                counter.Margin = new Thickness(8, 0, 0, 0);
+                DockPanel.SetDock(counter, Dock.Left);
+                header.Children.Add(counter);
+            }
+            panel.Children.Add(header);
             panel.Children.Add(Text(question.Value<string>("question") ?? ""));
+            var optionButtons = new List<Button>();
+            void PaintOptions()
+            {
+                foreach (var button in optionButtons)
+                {
+                    var chosen = labels.Contains((string)button.Tag);
+                    button.SetResourceReference(Control.BackgroundProperty, chosen ? "Brand" : "Canvas");
+                    button.SetResourceReference(Control.ForegroundProperty, chosen ? "BrandInk" : "Ink");
+                    button.SetResourceReference(Control.BorderBrushProperty, chosen ? "Brand" : "Hairline");
+                }
+            }
             foreach (var option in Children(question["options"]))
             {
                 var label = option.Value<string>("label") ?? "";
@@ -368,17 +530,18 @@ public partial class ChatView
                         input.Clear();
                     }
                     else if (!labels.Add(label)) labels.Remove(label);
-                    foreach (var button in options.Children.OfType<Button>())
-                        button.SetResourceReference(Control.BackgroundProperty, labels.Contains((string)button.Content) ? "Selected" : "Canvas");
+                    PaintOptions();
                     RefreshReady();
                 }, true);
+                choice.Tag = label;
                 choice.ToolTip = option.Value<string>("description");
+                optionButtons.Add(choice);
                 options.Children.Add(choice);
             }
             panel.Children.Add(options);
             if (kind == "text" || question.Value<bool?>("custom") != false)
             {
-                Label(input, L("Enter an answer", "输入回答"));
+                Label(input, kind == "text" ? L("Enter an answer", "输入回答") : L("Or enter a custom answer", "或输入自定义回答"));
                 panel.Children.Add(input);
             }
             answers.Add(() => new { declined = false, selected = labels.ToArray(), text = string.IsNullOrWhiteSpace(input.Text) ? null : input.Text });
@@ -388,8 +551,7 @@ public partial class ChatView
                 if (labels.Count > 0 && !string.IsNullOrWhiteSpace(input.Text))
                 {
                     labels.Clear();
-                    foreach (var button in options.Children.OfType<Button>())
-                        button.SetResourceReference(Control.BackgroundProperty, "Canvas");
+                    PaintOptions();
                 }
                 RefreshReady();
             };
@@ -416,12 +578,16 @@ public partial class ChatView
 
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(AsyncButton(L("Skip", "跳过"), () => AnswerAsync(true)));
-        submit = ButtonFor(L("Submit", "提交"), async () =>
+        submit.Click += (_, _) =>
         {
-            submit!.IsEnabled = false;
-            try { await AnswerAsync(false); }
-            finally { RefreshReady(); }
-        }, true);
+            submit.IsEnabled = false;
+            _ = SubmitAsync();
+            async Task SubmitAsync()
+            {
+                try { await AnswerAsync(false); }
+                finally { RefreshReady(); }
+            }
+        };
         RefreshReady();
         buttons.Children.Add(submit);
         panel.Children.Add(buttons);
