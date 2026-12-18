@@ -35,6 +35,7 @@ import { createInteractiveTui } from "../modes/interactive/tui-renderer.ts";
 import { showUsageDialog } from "../modules/builtin-commands/usage-dialog.ts";
 import { workingRowRenderer } from "../modules/pi-ui/src/working.ts";
 import { copyToClipboard } from "../utils/clipboard.ts";
+import { runDevinCloud } from "./devin-cloud-command.ts";
 import { runOpenAICloud } from "./openai-cloud-command.ts";
 
 function showHelp(): void {
@@ -42,14 +43,17 @@ function showHelp(): void {
 
 Usage: ${APP_NAME} cloud --provider github-copilot [--repo owner/name | --no-repo | --resume task-id]
        ${APP_NAME} cloud --provider openai [--env environment-id | --resume session-id]
+       ${APP_NAME} cloud --provider devin [--org org-id | --resume session-id]
 
   --repo owner/name       Select a GitHub Copilot repository
   --no-repo               Open a GitHub Copilot sandbox without a repository
   --env environment-id    Select a saved Codex Cloud environment
+  --org org-id            Target a Devin organization
   --resume id             Reopen a cloud session by ID
   --help, -h              Show this help
 
-OpenAI sign-in: ${APP_NAME} auth login --provider openai --cloud`);
+OpenAI sign-in: ${APP_NAME} auth login --provider openai --cloud
+Devin sign-in: ${APP_NAME} auth login --provider devin`);
 }
 
 async function openCloud(args: string[], offline: boolean, signal: AbortSignal): Promise<void> {
@@ -58,6 +62,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		repo?: string;
 		"no-repo"?: boolean;
 		env?: string;
+		org?: string;
 		resume?: string;
 		help?: boolean;
 	};
@@ -69,6 +74,7 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 				repo: { type: "string" },
 				"no-repo": { type: "boolean" },
 				env: { type: "string" },
+				org: { type: "string" },
 				resume: { type: "string" },
 				help: { type: "boolean", short: "h" },
 			},
@@ -80,9 +86,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		showHelp();
 		return;
 	}
-	if (!options.provider) throw new CloudError("--provider is required. Choose openai or github-copilot.");
-	if (options.provider !== "openai" && options.provider !== "github-copilot")
-		throw new CloudError("Unknown cloud provider. Choose openai or github-copilot.");
+	if (!options.provider) throw new CloudError("--provider is required. Choose github-copilot, openai, or devin.");
+	if (options.provider !== "openai" && options.provider !== "github-copilot" && options.provider !== "devin")
+		throw new CloudError("Unknown cloud provider. Choose github-copilot, openai, or devin.");
 	if (offline) throw new CloudError("Cloud chat requires network access.");
 	if (options.resume !== undefined && !cloudId(options.resume))
 		throw new CloudError("--resume requires a cloud session ID.");
@@ -95,7 +101,16 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		await runOpenAICloud(options, signal);
 		return;
 	}
+	if (options.provider === "devin") {
+		if (options.env !== undefined || options.repo !== undefined || options["no-repo"])
+			throw new CloudError("Devin Cloud uses --org and --resume only.");
+		if (options.org !== undefined && !options.org.trim()) throw new CloudError("--org requires an organization ID.");
+		if (options.org !== undefined && options.resume) throw new CloudError("Choose only one of --org and --resume.");
+		await runDevinCloud({ org: options.org, resume: options.resume }, signal);
+		return;
+	}
 	if (options.env !== undefined) throw new CloudError("--env requires --provider openai.");
+	if (options.org !== undefined) throw new CloudError("--org requires --provider devin.");
 	if (options.repo !== undefined && !isGitHubRepository(options.repo)) {
 		throw new CloudError("--repo requires a GitHub repository in owner/name form.");
 	}

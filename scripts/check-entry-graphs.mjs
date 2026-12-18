@@ -55,7 +55,9 @@ const BUDGETS = {
 			// `GENERATED_MODEL_CATALOG`. The headroom (10%) is the one the 780 carried over 707.
 			// +1: the editor plugin module (modes/webui/editor-plugin.ts) is a separate file so
 			// the full bundle can swap it for its inert stand-in.
-			".": { maxFiles: 551 },
+			// +2: the Devin cloud provider and its CLI command (src/cloud/devin.ts and
+			// src/cli/devin-cloud-command.ts) are reached from main.ts through the cloud command.
+			".": { maxFiles: 553 },
 		"./modules": { maxFiles: 110, forbid: ["coding-agent/src/index.ts"] },
 		"./ui": { maxFiles: 170, forbid: ["coding-agent/src/index.ts"] },
 		// Not an entry point, so no `exports` lookup: `sourcePath` budgets the source file itself.
