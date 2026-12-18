@@ -21,6 +21,7 @@ public partial class ChatView
     private ClientWebSocket? terminalSocket;
     private CancellationTokenSource? terminalLifetime;
     private TerminalEntry? terminalRunning;
+    private TerminalEntry? lastTerminalEntry;
     private readonly List<string> terminalHistory = new();
     private int terminalCursor;
     private string terminalDraft = "";
@@ -127,8 +128,9 @@ public partial class ChatView
         terminalDraft = "";
         TerminalCommand.Clear();
         TerminalEmpty.Visibility = Visibility.Collapsed;
-        var entry = new TerminalEntry(command, L("Running…", "运行中…"));
+        var entry = new TerminalEntry(command, L("Running…", "运行中…")) { Cwd = terminalDirectory };
         terminalRunning = entry;
+        lastTerminalEntry = entry;
         TerminalEntries.Children.Add(entry.View);
         if (TerminalEntries.Children.Count > TerminalLimit) TerminalEntries.Children.RemoveAt(0);
         TerminalScroll.ScrollToEnd();
@@ -235,7 +237,9 @@ public partial class ChatView
         switch (frame.Value<string>("type"))
         {
             case "start":
-                TerminalDirectory.Text = frame.Value<string>("cwd") ?? terminalDirectory;
+                terminalDirectory = frame.Value<string>("cwd") ?? terminalDirectory;
+                TerminalDirectory.Text = terminalDirectory;
+                if (terminalRunning != null) terminalRunning.Cwd = terminalDirectory;
                 SetTerminalStatus(true);
                 break;
             case "error":
@@ -249,12 +253,42 @@ public partial class ChatView
                 break;
             case "exit" when terminalRunning is TerminalEntry running && running.Id == frame.Value<string>("id"):
                 var code = frame.Value<int?>("code");
+                running.ExitCode = code;
                 running.SetStatus(frame.Value<string>("error") ?? $"{L("Exit code", "退出码")} {code?.ToString() ?? "?"}", failed: code != 0);
+                lastTerminalEntry = running;
                 terminalRunning = null;
                 break;
         }
         TerminalScroll.ScrollToEnd();
     }
+
+    private ContextItem? CurrentTerminalContext()
+    {
+        var entry = terminalRunning ?? lastTerminalEntry;
+        if (entry == null) return null;
+        if (entry.OutputText.Length == 0 && string.IsNullOrEmpty(entry.Command)) return null;
+        return ContextItem.CreateTerminal(
+            L("NanoPi Terminal", "NanoPi 终端"),
+            entry.Cwd.Length != 0 ? entry.Cwd : terminalDirectory,
+            entry.Command,
+            entry.ExitCode,
+            entry.OutputText,
+            terminalRunning == entry,
+            selection: false);
+    }
+
+    internal void AddTerminalOutputToChat()
+    {
+        var context = CurrentTerminalContext();
+        if (context == null)
+        {
+            SetAlert(selected, L("Run a command in the terminal first.", "请先在终端中运行命令。"), false);
+            return;
+        }
+        AddContext(context);
+    }
+
+    private void AddTerminalOutputClick(object sender, RoutedEventArgs args) => AddTerminalOutputToChat();
 
     private void SetTerminalStatus(bool connected, string? error = null)
     {
@@ -269,12 +303,17 @@ public partial class ChatView
         private readonly TextBlock output = Text("", "Ink", 12);
         private readonly TextBlock status;
         public string Id { get; } = Guid.NewGuid().ToString("N");
+        public string Command { get; }
+        public string Cwd { get; set; } = "";
+        public int? ExitCode { get; set; }
+        public string OutputText { get; private set; } = "";
         public bool CancelRequested { get; set; }
         public bool Sent { get; set; }
         public StackPanel View { get; } = new() { Margin = new Thickness(0, 0, 0, 8) };
 
         public TerminalEntry(string command, string running)
         {
+            Command = command;
             var row = new DockPanel();
             var prefix = Text("$", "Brand", 12);
             prefix.Margin = new Thickness(0, 0, 6, 0);
@@ -303,6 +342,7 @@ public partial class ChatView
             if (content.Length == 0) return;
             var combined = output.Text + content;
             output.Text = combined.Length > TerminalOutputLimit ? combined.Substring(combined.Length - TerminalOutputLimit) : combined;
+            OutputText = output.Text;
             output.Visibility = Visibility.Visible;
         }
 

@@ -291,6 +291,20 @@ export const EN: Record<string, string> = {
 		"The context was compacted, so the session total cannot be rebuilt from the transcript",
 	"子代理": "Agents",
 	"个任务成功": "jobs succeeded",
+	"附加上下文": "Context",
+	"选中的代码": "Selected code",
+	"代码批注": "Code comment",
+	"说明": "Instruction",
+	"终端输出": "Terminal output",
+	"终端选中内容": "Terminal selection",
+	"工作目录": "Working directory",
+	"最后命令": "Last command",
+	"移除上下文": "Remove context",
+	"为 NanoPi 添加批注": "Add a comment for NanoPi",
+	"输入代码批注…": "Add a comment…",
+	"选择终端": "Select terminal",
+	"没有可用的终端": "No terminals available",
+	"未找到可用的终端": "No open terminal to mention",
 };
 
 export function t(zh: string): string {

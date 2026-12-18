@@ -23,10 +23,19 @@
 		"onStartupFinished",
 		"onCommand:nanopi.openWebUi",
 		"onCommand:nanopi.openWebUiSidebar",
+		"onCommand:nanopi.addSelectionToChat",
+		"onCommand:nanopi.addTerminalSelectionToChat",
+		"onCommand:nanopi.commentForSelection",
 		"onWebviewPanel:nanopi.webui",
 		"onView:nanopi.webui.sidebar"
 	],
 	"contributes": {
+		"submenus": [
+			{
+				"id": "nanopi.editorContext",
+				"label": "NanoPi"
+			}
+		],
 		"jsonValidation": [
 			{
 				"fileMatch": "**/.nanopi/settings.json",
@@ -74,6 +83,26 @@
 				"command": "nanopi.diff.cancel",
 				"title": "NanoPi: Reject Change",
 				"icon": "$(close)"
+			},
+			{
+				"command": "nanopi.addSelectionToChat",
+				"title": "NanoPi: Add Selection to Chat"
+			},
+			{
+				"command": "nanopi.addTerminalSelectionToChat",
+				"title": "NanoPi: Add Terminal Selection or Output to Chat"
+			},
+			{
+				"command": "nanopi.commentForSelection",
+				"title": "NanoPi: Comment for Selection"
+			},
+			{
+				"command": "nanopi.addCommentToChat",
+				"title": "Add Comment to Chat"
+			},
+			{
+				"command": "nanopi.deleteCommentThread",
+				"title": "Delete Comment"
 			}
 		],
 		"menus": {
@@ -85,6 +114,51 @@
 				{
 					"command": "nanopi.diff.cancel",
 					"when": "nanopi.diff.focused"
+				},
+				{
+					"command": "nanopi.addCommentToChat",
+					"when": "false"
+				},
+				{
+					"command": "nanopi.deleteCommentThread",
+					"when": "false"
+				}
+			],
+			"editor/context": [
+				{
+					"submenu": "nanopi.editorContext",
+					"when": "editorTextFocus",
+					"group": "nanopi"
+				}
+			],
+			"nanopi.editorContext": [
+				{
+					"command": "nanopi.addSelectionToChat",
+					"when": "editorHasSelection"
+				},
+				{
+					"command": "nanopi.commentForSelection",
+					"when": "editorTextFocus"
+				}
+			],
+			"terminal/context": [
+				{
+					"command": "nanopi.addTerminalSelectionToChat",
+					"group": "nanopi"
+				}
+			],
+			"comments/commentThread/context": [
+				{
+					"command": "nanopi.addCommentToChat",
+					"group": "inline",
+					"when": "commentController == nanopi"
+				}
+			],
+			"comments/commentThread/title": [
+				{
+					"command": "nanopi.deleteCommentThread",
+					"group": "navigation",
+					"when": "commentController == nanopi"
 				}
 			],
 			"editor/title": [
@@ -112,6 +186,24 @@
 				"key": "ctrl+s",
 				"mac": "cmd+s",
 				"when": "nanopi.diff.focused && editorTextFocus"
+			},
+			{
+				"command": "nanopi.addSelectionToChat",
+				"key": "ctrl+l",
+				"mac": "cmd+l",
+				"when": "editorTextFocus && editorHasSelection"
+			},
+			{
+				"command": "nanopi.addTerminalSelectionToChat",
+				"key": "ctrl+l",
+				"mac": "cmd+l",
+				"when": "terminalFocus"
+			},
+			{
+				"command": "nanopi.commentForSelection",
+				"key": "ctrl+alt+m",
+				"mac": "cmd+alt+m",
+				"when": "editorTextFocus"
 			}
 		],
 		"configuration": {

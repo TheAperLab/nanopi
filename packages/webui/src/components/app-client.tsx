@@ -32,6 +32,14 @@ import {
 	stopAllChat,
 } from "@/lib/api";
 import { type TextAttachment, promptWithAttachments } from "@/lib/attachments";
+import {
+	type ContextItem,
+	hasTerminalMention,
+	normalizeContextItem,
+	promptWithContext,
+	stripTerminalMention,
+} from "@/lib/context";
+import { notifyEmbedReady, onHostMessage, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
 import { useChat } from "@/lib/use-chat";
 import { getLocale } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -67,6 +75,8 @@ export function AppClient() {
 	const [composer, setComposer] = useState("");
 	const [images, setImages] = useState<ImageData[]>([]);
 	const [files, setFiles] = useState<TextAttachment[]>([]);
+	const [contextItems, setContextItems] = useState<ContextItem[]>([]);
+	const [composerFocus, setComposerFocus] = useState(0);
 	const [bootError, setBootError] = useState<string | null>(null);
 	const [booted, setBooted] = useState(false);
 	const [authRequired, setAuthRequired] = useState(false);
@@ -317,6 +327,27 @@ export function AppClient() {
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [navOpen, settingsOpen]);
 
+	useEffect(() => {
+		const unsubscribe = onHostMessage((payload) => {
+			if (payload.type !== "nanopi:add-context") return;
+			const item = normalizeContextItem(payload.item);
+			if (!item) return;
+			setContextItems((current) => [...current, item]);
+			setComposerFocus((current) => current + 1);
+			setSettingsOpen(false);
+			setNavOpen(false);
+			setOpenFile(null);
+			setTerminalOpen(false);
+		});
+		notifyEmbedReady();
+		// The panel shell may still be wiring its listener when the SPA mounts.
+		const timer = window.setTimeout(notifyEmbedReady, 300);
+		return () => {
+			window.clearTimeout(timer);
+			unsubscribe();
+		};
+	}, []);
+
 	const usableModels = models.filter((model) => model.provider_type !== "unknown");
 
 	// Branch label next to the folder icon. Best-effort: the sidebar still works
@@ -356,14 +387,27 @@ export function AppClient() {
 		// The prompt carries the documents; only images have a wire type of their
 		// own. Both are cleared now, so a failed send does not leave them stranded
 		// in the composer next to the error banner.
-		const text = promptWithAttachments(composer, files);
+		const draft = promptWithAttachments(composer, files);
 		const pendingImages = images;
-		if (!text.trim() && pendingImages.length === 0) return;
+		const pendingContext = contextItems;
+		if (!draft.trim() && pendingImages.length === 0 && pendingContext.length === 0) return;
 		setComposer("");
 		setImages([]);
 		setFiles([]);
-		void chat.send(text, pendingImages);
-	}, [chat, composer, files, images]);
+		setContextItems([]);
+		if (!hasTerminalMention(draft)) {
+			void chat.send(promptWithContext(draft, pendingContext), pendingImages);
+			return;
+		}
+		void requestHostTerminals().then((terminals) => {
+			const terminal = terminals.find((entry) => entry.active) ?? terminals[0];
+			if (!terminal) chat.setNotice(t("未找到可用的终端"));
+			const extra = terminal ? normalizeContextItem(toTerminalContextItem(terminal)) : undefined;
+			const items = extra ? [...pendingContext, extra] : pendingContext;
+			const text = terminal ? stripTerminalMention(draft) : draft;
+			void chat.send(promptWithContext(text, items), pendingImages);
+		});
+	}, [chat, composer, files, images, contextItems]);
 
 	const closePanes = useCallback(() => {
 		setOpenFile(null);
@@ -375,6 +419,7 @@ export function AppClient() {
 		setComposer("");
 		setImages([]);
 		setFiles([]);
+		setContextItems([]);
 		setNavOpen(false);
 		closePanes();
 	}, [chat, closePanes]);
@@ -385,6 +430,7 @@ export function AppClient() {
 			setComposer("");
 			setImages([]);
 			setFiles([]);
+			setContextItems([]);
 			void chat.loadSession(session.id);
 			// A pane replaces the chat, so picking a session while one is open
 			// must also reveal the chat it just loaded; otherwise the selection
@@ -431,6 +477,7 @@ export function AppClient() {
 				name: result.current_dir.split("/").filter(Boolean).pop() || "",
 			});
 			setSessions([]);
+			setContextItems([]);
 			chat.newSession();
 		},
 		[chat],
@@ -609,6 +656,9 @@ export function AppClient() {
 						onImages={setImages}
 						files={files}
 						onFiles={setFiles}
+						contextItems={contextItems}
+						onContextItems={setContextItems}
+						focusSignal={composerFocus}
 						onNotice={chat.setNotice}
 						sessionName={sessionTitle}
 						modelSheetOpen={modelSheetOpen}

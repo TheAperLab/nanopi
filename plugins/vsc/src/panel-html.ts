@@ -3,13 +3,14 @@ import { randomBytes } from "node:crypto";
 // The panel is a single iframe of the local webui. CSP is what makes that
 // work: `frame-src` allows only the loopback origin the supervisor started.
 //
-// The document carries one small script of its own, and only for one job: the
-// webui's permission card can ask the editor to open a change in its diff view,
-// and a webview's iframe cannot reach the extension host except through a
-// `postMessage` bridge in this document. The script reads a request id from a
-// message whose origin is the webui's own, and forwards it; it never reads the
-// iframe's URL, so the launch token stays out of a script context here. The
-// iframe's own script is the webui's document and is subject to its own policy.
+// The document carries one small script of its own: a webview's iframe cannot
+// reach the extension host except through a postMessage bridge in this
+// document. It forwards the webui's permission-card diff request, ready
+// announcement and terminal request with origin checks, and relays
+// host-tagged payloads (queued context items, terminal snapshots) into the
+// iframe. It never reads the iframe's URL, so the launch token stays out of a
+// script context here. The iframe's own script is the webui's document and is
+// subject to its own policy.
 
 /** Origin of a webui launch URL, e.g. `http://127.0.0.1:5335`. */
 export function webuiOrigin(url: string): string {
@@ -72,13 +73,29 @@ function bridgeScript(webui: string, nonce: string, folderUri?: string): string 
 	${folderUri === undefined ? "" : `API.setState({ folderUri: ${scriptValue(folderUri)} });`}
 	const ORIGIN = ${JSON.stringify(webui)};
 	const TYPE = ${JSON.stringify(OPEN_DIFF_MESSAGE)};
+	const FRAME = document.getElementById("frame");
 	window.addEventListener("message", (event) => {
-		if (event.origin !== ORIGIN) return;
-		if (event.source !== document.getElementById("frame").contentWindow) return;
 		const data = event.data;
-		if (!data || typeof data !== "object" || data.type !== TYPE) return;
-		if (typeof data.sessionId !== "string" || typeof data.requestId !== "number") return;
-		API.postMessage({ type: TYPE, sessionId: data.sessionId, requestId: data.requestId });
+		if (!data || typeof data !== "object" || !FRAME || !FRAME.contentWindow) return;
+		if (event.source === FRAME.contentWindow) {
+			if (event.origin !== ORIGIN) return;
+			if (data.type === TYPE) {
+				if (typeof data.sessionId !== "string" || typeof data.requestId !== "number") return;
+				API.postMessage({ type: TYPE, sessionId: data.sessionId, requestId: data.requestId });
+				return;
+			}
+			if (data.type === "nanopi:embed-ready") {
+				API.postMessage({ type: "nanopi:embed-ready" });
+				return;
+			}
+			if (data.type === "nanopi:request-terminals") {
+				if (typeof data.requestId !== "string" && typeof data.requestId !== "number") return;
+				API.postMessage({ type: "nanopi:request-terminals", requestId: data.requestId });
+			}
+			return;
+		}
+		if (data.source !== "nanopi-host") return;
+		FRAME.contentWindow.postMessage(data.payload, ORIGIN);
 	});
 })();
 </script>`;

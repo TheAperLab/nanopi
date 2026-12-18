@@ -47,6 +47,20 @@ pending card. The daemon writes the approved revision after checking that the
 file still matches the snapshot. **Deny** preserves an edited draft in an
 unsaved window.
 
+## Editor and terminal context
+
+Select code and press **Ctrl+L** or right-click and choose **NanoPi: Add
+Selection to Chat** to queue the selection in the chat composer. **Ctrl+Alt+M**
+or **NanoPi: Comment for Selection** adds an editable comment draft for the
+selection. Queued selections, terminal output and comments appear as cards
+above the composer, can be edited or removed there, and clear when the next
+message is sent.
+
+In the sidebar **Terminal** tab, **Add to chat** queues the latest command's
+working directory, command line, exit code and the last 8,000 characters of
+output. Typing `@terminal` in a chat message attaches that same snapshot
+automatically.
+
 ## Build and install
 
 The [Build Visual Studio VSIX](../../.github/workflows/build-visual-studio.yml)

@@ -26,6 +26,26 @@ deactivates. The panel offers **Retry** if startup fails or the child exits.
 built `packages/coding-agent` bundle or a wrapper script when `nanopi` is not
 on `PATH`.
 
+## Editor and terminal context
+
+- Select code and press `ctrl+l` / `cmd+l`, or right-click and choose
+  **NanoPi > Add Selection to Chat**, to queue the file path, line range and
+  selected text in the composer. The card stays editable/removable until the
+  next message is sent.
+- Focus a terminal and press `ctrl+l` / `cmd+l`, or right-click and choose
+  **NanoPi: Add Terminal Selection or Output to Chat**, to queue the selected
+  terminal text or the terminal's latest shell-integration execution (working
+  directory, last command, exit code and the last 8,000 characters of output).
+  Type `@terminal` in the composer to pick an open terminal with the same
+  metadata. The extension tracks terminal output through VS Code's shell
+  integration events; a terminal without shell integration can still attach a
+  selected region.
+- For code annotations, click the **+** comment button on any line's gutter,
+  select lines and press `ctrl+alt+m` / `cmd+alt+m`, or run
+  **NanoPi: Comment for Selection** (also under **NanoPi** in the editor context
+  menu). Type the instruction in the comment box and click **Add Comment to
+  Chat**; the queued annotation can be edited or removed in the composer.
+
 ## Remote windows
 
 In a remote window (SSH, Dev Container, WSL, tunnels) the webview renders on the

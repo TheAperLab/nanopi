@@ -20,6 +20,7 @@ import {
 	isActiveSubagent,
 } from "@/lib/api";
 import type { TextAttachment } from "@/lib/attachments";
+import type { ContextItem } from "@/lib/context";
 import { type Poem, randomPoem } from "@/lib/greeting";
 import type {
 	PendingPermission,
@@ -81,6 +82,9 @@ export function ChatPane({
 	onImages,
 	files,
 	onFiles,
+	contextItems,
+	onContextItems,
+	focusSignal,
 	onNotice,
 	sessionName,
 	modelSheetOpen,
@@ -121,6 +125,9 @@ export function ChatPane({
 	onImages: (images: ImageData[]) => void;
 	files: TextAttachment[];
 	onFiles: (files: TextAttachment[]) => void;
+	contextItems?: ContextItem[];
+	onContextItems?: (items: ContextItem[]) => void;
+	focusSignal?: number;
 	/** One-shot line for something the turn swallowed (a rejected attachment). */
 	onNotice: (message: string) => void;
 	sessionName: string;
@@ -255,6 +262,9 @@ export function ChatPane({
 							onImages={onImages}
 							files={files}
 							onFiles={onFiles}
+							contextItems={contextItems}
+							onContextItems={onContextItems}
+							focusSignal={focusSignal}
 							onNotice={onNotice}
 							disabled={loading || models.length === 0}
 							modelLabel={modelLabel}

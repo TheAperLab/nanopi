@@ -187,6 +187,7 @@
             <DockPanel>
               <Button x:Name="CloseTerminalButton" DockPanel.Dock="Right" Width="32" Height="32" Content="×" Click="BackToChatClick" />
               <Button x:Name="ClearTerminalButton" DockPanel.Dock="Right" Width="32" Height="32" Content="⌫" Click="ClearTerminalClick" />
+              <Button x:Name="AddTerminalToChatButton" DockPanel.Dock="Right" Padding="8,4" Margin="0,0,4,0" Click="AddTerminalOutputClick" />
               <Ellipse x:Name="TerminalStatus" DockPanel.Dock="Right" Width="6" Height="6" Margin="6,0" VerticalAlignment="Center" />
               <TextBlock x:Name="TerminalDirectory" VerticalAlignment="Center" FontFamily="Consolas" FontSize="11"
                          Foreground="{DynamicResource Secondary}" TextTrimming="CharacterEllipsis" />
@@ -228,6 +229,7 @@
         <Border x:Name="ComposerFrame" CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource FieldEdge}"
                 Background="{DynamicResource ComposerBackground}" Padding="12" IsKeyboardFocusWithinChanged="ComposerFocusChanged">
           <StackPanel>
+            <StackPanel x:Name="ContextCards" />
             <WrapPanel x:Name="Attachments" />
             <Grid>
               <TextBox x:Name="Prompt" Padding="8,8,4,6" MinHeight="48" MaxHeight="208" FontSize="16"

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.Design;
 using System.Runtime.InteropServices;
@@ -61,6 +62,62 @@ public sealed class NanopiPackage : AsyncPackage
             try { current.OpenTerminal(); }
             catch (Exception error) { MessageBox.Show(error.Message, "NanoPi", MessageBoxButton.OK, MessageBoxImage.Error); }
         }, new CommandID(CommandSet, 0x101)));
+        commands.AddCommand(new MenuCommand((_, _) =>
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                var selection = current.ActiveSelection();
+                if (selection == null)
+                {
+                    MessageBox.Show("Select code in an editor inside the open solution or folder.", "NanoPi",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                var item = ContextItem.CreateSelection(selection.Path, selection.StartLine, selection.EndLine,
+                    selection.Text, selection.Truncated);
+                _ = JoinableTaskFactory.RunAsync(() => WithChatAsync(view => view.AddContext(item)));
+            }
+            catch (Exception error) { MessageBox.Show(error.Message, "NanoPi", MessageBoxButton.OK, MessageBoxImage.Error); }
+        }, new CommandID(CommandSet, 0x102)));
+        commands.AddCommand(new MenuCommand((_, _) =>
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                var selection = current.ActiveSelection();
+                if (selection == null)
+                {
+                    MessageBox.Show("Select code in an editor inside the open solution or folder.", "NanoPi",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                var item = ContextItem.CreateComment(selection.Path, selection.StartLine, selection.EndLine,
+                    selection.Text, selection.Truncated);
+                _ = JoinableTaskFactory.RunAsync(() => WithChatAsync(view => view.AddContext(item)));
+            }
+            catch (Exception error) { MessageBox.Show(error.Message, "NanoPi", MessageBoxButton.OK, MessageBoxImage.Error); }
+        }, new CommandID(CommandSet, 0x103)));
+        commands.AddCommand(new MenuCommand((_, _) =>
+        {
+            _ = JoinableTaskFactory.RunAsync(() => WithChatAsync(view => view.AddTerminalOutputToChat()));
+        }, new CommandID(CommandSet, 0x104)));
+    }
+
+    private async Task WithChatAsync(Action<ChatView> action)
+    {
+        try
+        {
+            await ShowToolWindowAsync(typeof(ChatWindow), 0, true, DisposalToken);
+            await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+            if (ChatWindow.Current is ChatWindow window) window.Run(action);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            MessageBox.Show(error.Message, "NanoPi", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void ApplyOptions()
@@ -109,11 +166,25 @@ public sealed class NanopiOptions : DialogPage
 [Guid("4a817c14-e910-4244-841d-d2834fbbb965")]
 public sealed class ChatWindow : ToolWindowPane, IVsWindowFrameNotify
 {
+    private readonly Queue<Action<ChatView>> pending = new();
     private ChatView? view;
     private IVsWindowFrame2? frameEvents;
     private uint frameCookie;
 
-    public ChatWindow() : base(null) => Caption = "NanoPi";
+    internal static ChatWindow? Current { get; private set; }
+
+    public ChatWindow() : base(null)
+    {
+        Caption = "NanoPi";
+        Current = this;
+    }
+
+    internal void Run(Action<ChatView> action)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (view != null) action(view);
+        else pending.Enqueue(action);
+    }
 
     public override void OnToolWindowCreated()
     {
@@ -122,6 +193,7 @@ public sealed class ChatWindow : ToolWindowPane, IVsWindowFrameNotify
         var components = (IComponentModel)GetService(typeof(SComponentModel));
         view = new ChatView(components.GetService<Workspace>(), components);
         Content = view;
+        while (pending.Count != 0) pending.Dequeue()(view);
         if (Frame is IVsWindowFrame2 events && ErrorHandler.Succeeded(events.Advise(this, out frameCookie)))
             frameEvents = events;
     }
@@ -155,6 +227,7 @@ public sealed class ChatWindow : ToolWindowPane, IVsWindowFrameNotify
             frameEvents?.Unadvise(frameCookie);
             view.Close();
         }
+        if (ReferenceEquals(Current, this)) Current = null;
         base.Dispose(disposing);
     }
 }

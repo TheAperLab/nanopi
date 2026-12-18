@@ -19,6 +19,24 @@ using Microsoft.VisualStudio.Workspace.VSIntegration.Contracts;
 
 namespace Nanopi.VisualStudio.Editor;
 
+internal sealed class EditorSelection
+{
+    public EditorSelection(string path, int startLine, int endLine, string text, bool truncated)
+    {
+        Path = path;
+        StartLine = startLine;
+        EndLine = endLine;
+        Text = text;
+        Truncated = truncated;
+    }
+
+    public string Path { get; }
+    public int StartLine { get; }
+    public int EndLine { get; }
+    public string Text { get; }
+    public bool Truncated { get; }
+}
+
 [Export]
 [PartCreationPolicy(CreationPolicy.Shared)]
 internal sealed class Workspace
@@ -119,6 +137,30 @@ internal sealed class Workspace
         return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && path.Length > prefix.Length
             ? path.Substring(prefix.Length).Replace('\\', '/')
             : null;
+    }
+
+    public EditorSelection? ActiveSelection()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        Initialize();
+        if (active == null || !editors.TryGetValue(active, out var document)) return null;
+        if (Root is not string root) return null;
+        var path = RelativePath(root, document.FilePath);
+        if (path == null) return null;
+        var span = active.Selection.StreamSelectionSpan.SnapshotSpan;
+        if (span.Length == 0)
+        {
+            var line = active.Caret.Position.BufferPosition.GetContainingLine();
+            span = new SnapshotSpan(line.Start, line.End);
+        }
+        if (span.Length == 0) return null;
+        var startLine = span.Start.GetContainingLine().LineNumber + 1;
+        var endPoint = span.Snapshot.GetPoint(span.End.Position - 1);
+        var endLine = endPoint.GetContainingLine().LineNumber + 1;
+        const int limit = 60_000;
+        var length = Math.Min(span.Length, limit);
+        var text = span.Snapshot.GetText(span.Start.Position, length);
+        return new EditorSelection(path, startLine, endLine, text, span.Length > length);
     }
 
     public void Track(IWpfTextView view, ITextDocument document)

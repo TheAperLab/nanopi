@@ -72,6 +72,8 @@ public partial class ChatView
         Label(BackToChat, L("Close file", "关闭文件"));
         Label(CloseTerminalButton, L("Close terminal", "关闭终端"));
         Label(ClearTerminalButton, L("Clear terminal", "清空终端"));
+        AddTerminalToChatButton.Content = L("Add to chat", "添加到对话");
+        Label(AddTerminalToChatButton, L("Add terminal output to chat", "将终端输出添加到对话"));
         Label(TerminalCommand, L("Enter a command", "输入命令，回车执行"));
         Label(SearchSessionsButton, L("Search sessions", "搜索会话"));
         Label(CloseNavigation, L("Close navigation", "关闭导航"));
@@ -463,7 +465,7 @@ public partial class ChatView
         Label(SendButton, running ? L("Stop", "停止") : L("Send", "发送"));
         SendButton.IsEnabled = client != null && (running || !booting && !sending && !changingMode && !changingDirectory
             && attachmentReads == 0 && selected?.Loaded != false
-            && CurrentModel() != null && (!string.IsNullOrWhiteSpace(Prompt.Text) || attachments.Count != 0));
+            && CurrentModel() != null && (!string.IsNullOrWhiteSpace(Prompt.Text) || attachments.Count != 0 || contextItems.Count != 0));
         AttachButton.IsEnabled = client != null;
         ModelButton.IsEnabled = client != null;
         if (connectionError == null && selected is Conversation chat && chat.RejectedDrafts.Count != 0)

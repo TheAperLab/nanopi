@@ -51,6 +51,14 @@ test("the bridge's origin is the webui's, not anything the page can set", () => 
 	assert.match(html, /const ORIGIN = "http:\/\/127\.0\.0\.1:41001"/);
 });
 
+test("the bridge forwards ready and terminal requests and relays host payloads to the iframe", () => {
+	const { html } = buildPanelDocument(URL, { nonce: "test" });
+	assert.match(html, /nanopi:embed-ready/);
+	assert.match(html, /nanopi:request-terminals/);
+	assert.match(html, /nanopi-host/);
+	assert.match(html, /FRAME\.contentWindow\.postMessage\(data\.payload, ORIGIN\)/);
+});
+
 test("the style nonce appears on the style element and in the CSP", () => {
 	const { html, nonce } = buildPanelDocument(URL);
 	assert.match(html, new RegExp(`<style nonce="${nonce}">`));

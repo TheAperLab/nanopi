@@ -359,7 +359,9 @@ public partial class ChatView
         attachmentReads = 0;
         Prompt.Clear();
         attachments.Clear();
+        contextItems.Clear();
         RenderAttachments();
+        RenderContextItems();
     }
 
     private void RenderAttachments()
