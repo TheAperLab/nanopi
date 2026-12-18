@@ -63,10 +63,7 @@ export function createWriteToolDefinition(
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(_toolCallId, input: WriteToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ModuleContext) {
 			const { path, content } = input;
-			const approval =
-				(typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && extraBridge.available
-					? extraBridge.takeFileApproval(input)
-					: undefined;
+			const approval = extraBridge.available ? extraBridge.takeFileApproval(input) : undefined;
 			const approvedContent =
 				typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN ? approval?.content : undefined;
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
@@ -86,8 +83,7 @@ export function createWriteToolDefinition(
 				throwIfAborted();
 
 				// Write the file contents.
-				if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && approval)
-					verifyFileApproval(absolutePath, approval);
+				if (approval) verifyFileApproval(absolutePath, approval);
 				await ops.writeFile(absolutePath, approvedContent ?? content);
 				throwIfAborted();
 				clearReadViewsForPath(absolutePath);

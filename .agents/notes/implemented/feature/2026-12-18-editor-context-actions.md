@@ -23,8 +23,8 @@ message text instead.
 ## Decision
 
 Both shells keep a queue of context items above the composer and serialize the
-queue into the next user message on send. The queue clears when the message is
-sent or the session/draft resets.
+queue into the next user message on send. The WebUI keeps unsent cards with
+the conversation's draft while the panel stays open.
 
 **Webui owns the formatting and the composer UI.** A context item is a
 selection, a terminal snapshot, or a comment draft. `packages/webui/src/lib/context.ts`
@@ -32,10 +32,9 @@ normalizes incoming items, keeps terminal output to the newest 8,000
 characters, fences quoted text with at least four backticks, and renders
 localized sections. `packages/webui/src/components/composer.tsx` shows
 removable cards; comment cards have an inline editable instruction; typing
-`@terminal` picks an open terminal from the editor host and turns it into a
-terminal item. A literal `@terminal` left in the sent text is resolved once
-more in `app-client.tsx` so pressing Send without using the picker still
-attaches the active terminal.
+`@terminal` lists terminals in the panel's workspace. Choosing one requests
+its output and adds a terminal card. The composer asks the user to choose a
+terminal if the typed mention is still present at send time.
 
 **VS Code extension supplies editor context over the existing webview bridge.**
 `plugins/vsc/src/panel-html.ts` already forwarded the permission card's
@@ -55,9 +54,8 @@ events (`onDidStartTerminalShellExecution`,
 keeps the latest command line, cwd, exit code and rolling 8,000-character
 output per terminal. The runtime API is probed so older VS Code hosts simply
 report no execution data. Terminal selection uses the direct selection API
-when a host exposes it, otherwise copies the active selection with a sentinel
-so an empty selection cannot pick up stale clipboard text, and always restores
-the clipboard.
+when a host exposes it. On older hosts, users can copy text and explicitly
+attach it as a Clipboard card, or choose to attach the latest shell output.
 
 Commands and keybindings in `plugins/vsc/package.json`:
 
@@ -99,11 +97,11 @@ integration API like VS Code's.
   terminals; shell-integration events live in the extension host. The webui
   asks its embedding host over the existing bridge and standalone browsers
   simply have no terminals to offer.
-- **Use VS Code's clipboard-only terminal selection workaround without a
-  sentinel.** Rejected: `workbench.action.terminal.copySelection` leaves the
-  old clipboard untouched when there is no selection, so the previous clipboard
-  would be attached as terminal text. The sentinel distinguishes the two cases
-  and the original clipboard is restored.
+- **Use the clipboard to simulate reading a terminal selection.** It can
+  capture a selection on older hosts. The clipboard is shared across
+  applications, so another copy can replace the text before it is read or be
+  lost when the old value is restored. The user can explicitly attach the
+  clipboard contents as its own card.
 - **Model code annotations as persisted editor comments.** Rejected: the queued
   annotation belongs to the next chat turn, not to the repository; keeping it
   in the composer lets the user edit or delete it and lets send clear it in one

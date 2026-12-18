@@ -7,6 +7,7 @@ import { useComposerPlugin } from "@/components/composer-plugin";
 import type { ApprovalMode, ImageData, ModelInfo } from "@/lib/api";
 import { ACCEPTED_FILES, type TextAttachment, readAttachments } from "@/lib/attachments";
 import type { ContextItem } from "@/lib/context";
+import type { EditorPluginClient } from "@/lib/editor-plugin-client";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 
@@ -76,7 +77,7 @@ export function Composer({
 	onFiles: (files: TextAttachment[]) => void;
 	/** Queued editor selections, terminal output and code comments. */
 	contextItems?: ContextItem[];
-	onContextItems?: (items: ContextItem[]) => void;
+	onContextItems?: EditorPluginClient["updateContextItems"];
 	/** True only after an editor host answers the embed handshake. */
 	hostReady?: boolean;
 	/** Bump to focus the textarea after the host adds a context item. */
@@ -101,6 +102,7 @@ export function Composer({
 		onChange,
 		contextItems,
 		onContextItems,
+		onNotice,
 		hostReady,
 		textareaRef: ref,
 	});

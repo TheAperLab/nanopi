@@ -13,27 +13,35 @@ if the view disappeared before rendering it.
 
 ## Decision
 
-The WebUI resolves terminal mentions in typed input before formatting any
-file attachments. A deferred send checks the session revision captured at
-submit time. Selecting a different session invalidates the revision, including
-when the user returns to the original session before the terminal replies.
-A background transcript refresh for the same session preserves it.
+The [editor context feature note](../feature/2026-12-18-editor-context-actions.md)
+describes the shared composer and prompt format. In the VS Code composer,
+`@terminal` opens a list of terminal names from the panel's workspace. The
+host checks the execution's working directory and returns output only for the
+terminal the user chooses. The composer attaches the snapshot as a card before
+the user can send it. A terminal lookup never clears the draft. Switching
+conversations saves unsent text, files, images and cards under the old
+conversation. The first send also reserves the composer while it allocates
+a session, then releases it on failure or hands it over to the active turn.
 
 The VS Code iframe restricts editor messages to the parent window and its
-recognized Webview origin. It acknowledges context by request ID after
-queuing the card. The extension retries after a reload until acknowledgment
-or timeout, and leaves a comment thread open if delivery fails.
+recognized Webview origin. The extension binds its request to the advertised
+draft ID. The composer validates that ID before adding the card and acknowledges
+the request and draft together. A later draft declines pending deliveries to the
+old draft. A comment thread stays open when delivery fails. VS Code retains the
+sidebar document while hidden, so accepted cards return with the composer.
 
-Visual Studio snapshots the context list at send time. Rejected drafts restore
-that list with the original files and the resolved terminal snapshot. The
+Visual Studio snapshots the context list at send time. A failure before
+`session_assigned` preserves the original text, files and resolved terminal
+output for a manual retry. If the draft is still open and unchanged, the
+resolved terminal card replaces the typed mention in place. The
 terminal connection continues while the chat pane is visible, and the scratch
 terminal retains the actual output tail with a separate truncation flag.
 
 ## Alternatives considered
 
-- **Freeze session navigation during a terminal request.** This simplifies
-  dispatch ownership. Users can navigate immediately when a revision check
-  cancels the pending send.
+- **Resolve a typed terminal reference during send.** This saves a click, but
+  the request can outlive the draft and choose output the user has never seen.
+  A picker attaches the selected output as a card before the send.
 - **Treat Webview post success as delivery.** It avoids an acknowledgment
   message. VS Code can post before the iframe installs its listener, so the
   extension needs the composer to confirm receipt before closing an annotation.
@@ -44,7 +52,9 @@ terminal retains the actual output tail with a separate truncation flag.
   then reports delivery failure and the annotation remains available to retry.
 - A long output shows its newest data plus a truncation marker. The terminal
   display and both IDE context formats carry the flag through their own limits.
-- The submit boundary and truncation are covered by
-  `packages/webui/test/context.test.ts` and
+- The submit boundary, workspace filtering, bridge and truncation are covered by
+  `packages/webui/test/context.test.ts`,
+  `plugins/vsc/test/context-item.test.ts`, `plugins/vsc/test/panel-html.test.ts`,
+  `plugins/vsc/test/panel-options.test.ts`, and
   `packages/coding-agent/test/webui-terminal-tree.test.ts`. The Visual Studio
   panel behavior still needs a Windows IDE run.

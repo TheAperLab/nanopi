@@ -84,16 +84,17 @@ function bridgeScript(webui: string, nonce: string, folderUri?: string): string 
 				API.postMessage({ type: TYPE, sessionId: data.sessionId, requestId: data.requestId });
 				return;
 			}
-			if (data.type === "nanopi:embed-ready") {
-				API.postMessage({ type: "nanopi:embed-ready" });
+			if (data.type === "nanopi:embed-ready" && typeof data.draftId === "string") {
+				API.postMessage({ type: "nanopi:embed-ready", draftId: data.draftId });
 				return;
 			}
 			if (data.type === "nanopi:request-terminals") {
-				if (typeof data.requestId !== "string" && typeof data.requestId !== "number") return;
-				API.postMessage({ type: "nanopi:request-terminals", requestId: data.requestId });
+				if (typeof data.requestId !== "string") return;
+				if (data.terminalId !== undefined && typeof data.terminalId !== "string") return;
+				API.postMessage({ type: "nanopi:request-terminals", requestId: data.requestId, terminalId: data.terminalId });
 			}
-			if (data.type === "nanopi:context-received" && typeof data.requestId === "string") {
-				API.postMessage({ type: "nanopi:context-received", requestId: data.requestId });
+			if (data.type === "nanopi:context-received" && typeof data.requestId === "string" && typeof data.draftId === "string") {
+				API.postMessage({ type: "nanopi:context-received", requestId: data.requestId, draftId: data.draftId, accepted: data.accepted === true });
 			}
 			return;
 		}

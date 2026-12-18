@@ -8,8 +8,8 @@ import {
 	stripTerminalMention,
 	tailOf,
 } from "@/lib/context";
-import { dispatchEditorPrompt } from "@/lib/editor-plugin-client";
-import { type HostTerminal, isEmbedded, postToHost, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
+import { prepareEditorPrompt, receiveEditorContext } from "@/lib/editor-plugin-client";
+import { type HostPayload, isEmbedded, postToHost, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
 import { setLocale } from "@/lib/i18n";
 
 setLocale("en");
@@ -96,25 +96,38 @@ describe("context formatting", () => {
 		expect(stripTerminalMention(`${code}@terminal`)).toBe(code);
 	});
 
-	// PR #84: terminal requests belong to the typed draft and its original session.
-	it("keeps attachment text literal and skips the IDE lookup", () => {
-		const request = vi.fn(async () => []);
-		const target = { dispatch: vi.fn(), notice: vi.fn(), isCurrent: () => true };
+	// PR #84: terminal mentions in quoted files are literal.
+	it("keeps attachment text literal in an editor draft", () => {
 		const text = "    print('a  b')\n@terminal";
-		dispatchEditorPrompt("Explain this", [{ kind: "text", name: "note.txt", text }], [], [], target, request);
-		expect(request).not.toHaveBeenCalled();
-		expect(target.dispatch).toHaveBeenCalledWith(expect.stringContaining(text), []);
+		expect(prepareEditorPrompt("Explain this", [{ kind: "text", name: "note.txt", text }], [], true)).toContain(text);
 	});
 
-	it("discards a pending terminal send after the target changes, even on timeout", async () => {
-		const { promise, resolve } = Promise.withResolvers<HostTerminal[]>();
-		const target = { dispatch: vi.fn(), notice: vi.fn(), isCurrent: vi.fn(() => true) };
-		const send = dispatchEditorPrompt("Explain @terminal", [], [], [], target, () => promise);
-		target.isCurrent.mockReturnValue(false);
-		resolve([]);
-		await send;
-		expect(target.dispatch).not.toHaveBeenCalled();
-		expect(target.notice).not.toHaveBeenCalled();
+	it("requires a selected terminal snapshot in the editor and leaves a standalone mention literal", () => {
+		const draft = "Explain @terminal";
+		const snapshot = normalizeContextItem(toTerminalContextItem({ id: "t1", name: "zsh", output: "chosen output" }));
+		if (!snapshot) throw new Error("invalid terminal fixture");
+		expect(prepareEditorPrompt(draft, [], [], true)).toBeUndefined();
+		expect(prepareEditorPrompt(draft, [], [], false)).toBe(draft);
+		expect(prepareEditorPrompt(stripTerminalMention(draft), [], [snapshot], true)).toContain("chosen output");
+	});
+
+	// PR #84: a late or replayed annotation may only be acknowledged for its original draft.
+	it("binds context delivery and acknowledgement to the receiving draft", () => {
+		const payload: HostPayload = {
+			type: "nanopi:add-context",
+			requestId: "request",
+			draftId: "original",
+			item: { kind: "comment", path: "note.txt", startLine: 1, endLine: 1, text: "sample", comment: "review" },
+		};
+		const received = new Map<string, string>();
+		expect(receiveEditorContext(payload, "next", received)).toMatchObject({ accepted: false, item: undefined });
+		expect(receiveEditorContext(payload, "original", received)).toMatchObject({
+			accepted: true, item: { kind: "comment", comment: "review" },
+		});
+		expect(receiveEditorContext(payload, "next", received)).toMatchObject({ accepted: true, item: undefined });
+		expect(receiveEditorContext({ ...payload, draftId: "next" }, "next", received)).toMatchObject({
+			accepted: false, item: undefined,
+		});
 	});
 
 	it("keeps the editor bridge idle in a standalone webui page", async () => {

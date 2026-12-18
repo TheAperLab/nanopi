@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { MAX_TERMINAL_OUTPUT_CHARS, tailOutput } from "./context-item.ts";
 
@@ -101,51 +100,6 @@ export function terminalSelectionText(terminal: vscode.Terminal): string | undef
 	return typeof direct === "string" && direct.length > 0 ? direct : undefined;
 }
 
-let capturingTerminalSelection = false;
-
-/**
- * The terminal selection API has not shipped in every supported VS Code
- * release: fall back to the terminal copy command for one round trip, using a
- * sentinel so an absent selection does not surface an old clipboard value.
- * Restore the saved clipboard when it still contains the capture's value.
- */
-export async function readTerminalSelection(terminal: vscode.Terminal): Promise<string | undefined> {
-	const direct = terminalSelectionText(terminal);
-	if (direct !== undefined) return direct;
-	if (capturingTerminalSelection || vscode.window.activeTerminal !== terminal) return undefined;
-	capturingTerminalSelection = true;
-	let terminalChanged = false;
-	const activeTerminal = vscode.window.onDidChangeActiveTerminal((active) => {
-		terminalChanged ||= active !== terminal;
-	});
-	const sentinel = `nanopi-terminal-selection-${randomUUID()}`;
-	let previous: string | undefined;
-	let expected: string | undefined;
-	try {
-		previous = await vscode.env.clipboard.readText();
-		if (terminalChanged || vscode.window.activeTerminal !== terminal) return undefined;
-		await vscode.env.clipboard.writeText(sentinel);
-		expected = sentinel;
-		if (terminalChanged || vscode.window.activeTerminal !== terminal) return undefined;
-		await vscode.commands.executeCommand("workbench.action.terminal.copySelection");
-		const selected = await vscode.env.clipboard.readText();
-		expected = selected;
-		if (terminalChanged || vscode.window.activeTerminal !== terminal) return undefined;
-		return selected && selected !== sentinel ? selected : undefined;
-	} catch {
-		return undefined;
-	} finally {
-		try {
-			if (previous !== undefined && expected !== undefined && (await vscode.env.clipboard.readText()) === expected)
-				await vscode.env.clipboard.writeText(previous);
-		} catch {
-			// Restoring the clipboard is best effort.
-		}
-		activeTerminal.dispose();
-		capturingTerminalSelection = false;
-	}
-}
-
 export function startTerminalTracker(): TerminalTracker {
 	const tracked = new Map<vscode.Terminal, TrackedTerminal>();
 	const disposables: vscode.Disposable[] = [];
@@ -193,7 +147,7 @@ export function startTerminalTracker(): TerminalTracker {
 		if (integration !== undefined) {
 			track.shellIntegration = true;
 			const cwd = uriPath(integration.cwd);
-			if (cwd) track.cwd = cwd;
+			if (cwd && !track.currentExecution) track.cwd = cwd;
 		}
 	};
 
@@ -207,7 +161,7 @@ export function startTerminalTracker(): TerminalTracker {
 			const track = ensure(event.terminal);
 			track.shellIntegration = true;
 			const cwd = uriPath(event.shellIntegration?.cwd);
-			if (cwd) track.cwd = cwd;
+			if (cwd && !track.currentExecution) track.cwd = cwd;
 		}) ?? { dispose: () => {} },
 	);
 	disposables.push(
@@ -215,10 +169,12 @@ export function startTerminalTracker(): TerminalTracker {
 			const track = ensure(event.terminal);
 			track.shellIntegration = true;
 			const revision = ++track.revision;
-			track.command = commandLineValue(event.execution) ?? track.command;
-			track.cwd =
-				uriPath(event.execution.cwd ?? event.shellIntegration?.cwd ?? liveIntegration(event.terminal)?.cwd) ??
-				track.cwd;
+			track.command = commandLineValue(event.execution);
+			// Bind the output to this execution's directory. A later shell
+			// integration update cannot move old output into another workspace.
+			track.cwd = uriPath(
+				event.execution.cwd ?? event.shellIntegration?.cwd ?? liveIntegration(event.terminal)?.cwd,
+			);
 			track.exitCode = null;
 			track.running = true;
 			track.output = "";

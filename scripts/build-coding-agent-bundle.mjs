@@ -31,6 +31,7 @@ import { createModuleStubPlugin } from "./build-modules.mjs";
 import { createToolStubPlugin, validateToolSet } from "./build-tools.mjs";
 import { readBuiltinModuleNames, resolveModuleBundles } from "./module-registry.mjs";
 import { OAUTH_FLOWS, oauthComponentName, validateOAuthFlowRegistry } from "./oauth-flows.mjs";
+import { ensureWebuiExport, syncPackagedWebui } from "./webui-assets.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
@@ -61,6 +62,7 @@ validateFlavorModules(repoRoot, readBuiltinModuleNames(repoRoot));
 // when a set and the generated catalogs in packages/ai disagree.
 validateFlavorProviders(repoRoot, readProviderCatalogIds(repoRoot), flavor);
 validateComponentStubExports(codingAgentDir);
+if (components.webui !== false) ensureWebuiExport(repoRoot, flavor);
 const { plugin: componentStubPlugin, disabledModules: disabledComponentModules } = createComponentStubPlugin({
 	components,
 	codingAgentDir,
@@ -252,6 +254,10 @@ import { createRequire, enableCompileCache } from "node:module";
 enableCompileCache();
 createRequire(import.meta.url)("./cli-runtime.js");
 `;
+syncPackagedWebui(repoRoot, join(codingAgentDistDir, "webui"), flavor, {
+	enabled: components.webui !== false,
+	required: true,
+});
 writeFileSync(join(bundleDir, "cli.js"), cliLauncher);
 chmodSync(join(bundleDir, "cli.js"), 0o755);
 chmodSync(join(bundleDir, "rpc-entry.js"), 0o755);

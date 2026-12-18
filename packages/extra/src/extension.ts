@@ -57,9 +57,6 @@ import {
 import { analyzeFileInspection, shellGuardNotice } from "./shell-guard.ts";
 import { type RunMode, SUBSYSTEM_KEYS, type SubsystemKey, type SubsystemStatus } from "./types.ts";
 
-declare const NANOPI_BUILD_PLUGIN: boolean | undefined;
-// Inlined at build time when NANOPI_BUILD_PLUGIN is defined; source/npm builds keep true.
-
 const SHELL_TOOL_NAMES = new Set(["bash", "powershell"]);
 /**
  * Tools that prompt for permission when not in yolo or plan mode.
@@ -1439,15 +1436,14 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		const outcome = await gate.check(info, webuiSessionId ? ctx.signal : undefined);
 		if (outcome.action === "deny") {
 			// Rejected edits stay in the editor's draft. Release any staged server text.
-			if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && webuiSessionId)
-				extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId);
+			if (webuiSessionId) extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId);
 			// The model has to learn the rule from the refusal itself: prompt text
 			// alone is what let this happen in the first place.
 			return { block: true, reason: hazard ? `${outcome.reason}\n\n${hazard}` : outcome.reason };
 		}
 		// Carry the snapshot on the validated argument object so the file tool can
 		// check it after acquiring the mutation queue.
-		if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && webuiSessionId) {
+		if (webuiSessionId) {
 			const accepted = extraBridge.takeAcceptedContent(webuiSessionId, event.toolCallId);
 			if (accepted !== undefined) {
 				if (!accepted.file || !event.input || typeof event.input !== "object") {

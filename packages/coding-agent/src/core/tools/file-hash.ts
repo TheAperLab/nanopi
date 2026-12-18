@@ -10,6 +10,7 @@ import type { FileApproval } from "@nanopi/pi-extra";
 import { withoutSessionEnv } from "../../utils/child-process.ts";
 import { getPowerShellConfig } from "../../utils/shell.ts";
 import { decodeFileForEdit } from "./edit-diff.ts";
+import { resolveToCwd } from "./path-utils.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -50,6 +51,21 @@ export function fileVersion(bytes: Buffer | undefined): string | null {
 	return bytes === undefined ? null : createHash("sha256").update(bytes).digest("hex");
 }
 
+/** Bind a plain file approval to the version present when its prompt appears. */
+export function captureFileApproval(toolName: string, args: unknown, cwd: string): FileApproval | undefined {
+	if ((toolName !== "write" && toolName !== "edit") || !args || typeof args !== "object" || !("path" in args)) {
+		return undefined;
+	}
+	if (typeof args.path !== "string" || !args.path) return undefined;
+	try {
+		const path = resolveToCwd(args.path, cwd);
+		return { path, version: fileVersion(readFileForApproval(path)) };
+	} catch {
+		// As with a change preview, the tool handles unreadable and unsupported targets.
+		return undefined;
+	}
+}
+
 /** Called with the mutation queue held, immediately before using the approved arguments. */
 export function verifyFileApproval(path: string, approval: FileApproval): void {
 	try {
@@ -57,7 +73,7 @@ export function verifyFileApproval(path: string, approval: FileApproval): void {
 	} catch {
 		// An unreadable or oversized target cannot be verified either.
 	}
-	throw new Error("The approved change was not applied: the file changed on disk since the diff was shown.");
+	throw new Error("The approved change was not applied: the file changed on disk since approval was requested.");
 }
 
 export class VersionedSaveConflict extends Error {}

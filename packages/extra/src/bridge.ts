@@ -57,14 +57,12 @@ export class ExtraBridge {
 	readonly available = true as const;
 	/** Accepted text limit for editor draft corrections; installed only in plugin builds. */
 	declare readonly maxAcceptedChars: number;
-	declare stageFileApproval: (input: object, approval: FileApproval) => void;
-	declare takeFileApproval: (input: object) => FileApproval | undefined;
-	declare takeAcceptedContent: (sessionId: string, callId: string) => AcceptedText | undefined;
 	declare acceptContent: (sessionId: string, callId: string, content: string) => boolean;
 	readonly engine: ModeEngine = modeEngine;
 	private nextPromptId = 1;
 	private readonly prompts = new Map<string, SessionPrompts & { unsubscribe(): void }>();
 	private readonly promptListeners = new Set<(event: SessionPromptEvent) => void>();
+	private readonly fileApprovals = new WeakMap<object, FileApproval>();
 
 	/** Whether a webui server is running and can answer asks/permission cards. */
 	webuiServerActive = false;
@@ -160,11 +158,25 @@ export class ExtraBridge {
 		file?: FileApproval,
 	): boolean {
 		if (decision !== "explain" && !isPermissionDecision(decision)) return false;
-		if (typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) {
-			const accepted = typeof acceptedContent === "string" ? { content: acceptedContent } : undefined;
-			return this.findSessionPrompts(sessionId)?.permissions.answer(requestId, decision, accepted, file) ?? false;
-		}
-		return this.findSessionPrompts(sessionId)?.permissions.answer(requestId, decision) ?? false;
+		const accepted =
+			(typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && typeof acceptedContent === "string"
+				? { content: acceptedContent }
+				: undefined;
+		return this.findSessionPrompts(sessionId)?.permissions.answer(requestId, decision, accepted, file) ?? false;
+	}
+
+	stageFileApproval(input: object, approval: FileApproval): void {
+		this.fileApprovals.set(input, approval);
+	}
+
+	takeFileApproval(input: object): FileApproval | undefined {
+		const approval = this.fileApprovals.get(input);
+		this.fileApprovals.delete(input);
+		return approval;
+	}
+
+	takeAcceptedContent(sessionId: string, callId: string): AcceptedText | undefined {
+		return this.findSessionPrompts(sessionId)?.permissions.takeAcceptedContent(callId);
 	}
 
 	clearSessionPrompts(sessionId: string): void {
@@ -212,20 +224,8 @@ export class ExtraBridge {
 // Editable-draft approval state exists only in the plugin flavor; the block is
 // folded out of full/base/minimal bundles by NANOPI_BUILD_PLUGIN.
 if (typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) {
-	const fileApprovals = new WeakMap<object, FileApproval>();
 	Object.defineProperty(ExtraBridge.prototype, "maxAcceptedChars", { value: MAX_ACCEPTED_CHARS });
 	Object.assign(ExtraBridge.prototype, {
-		stageFileApproval(this: ExtraBridge, input: object, approval: FileApproval): void {
-			fileApprovals.set(input, approval);
-		},
-		takeFileApproval(this: ExtraBridge, input: object): FileApproval | undefined {
-			const approval = fileApprovals.get(input);
-			fileApprovals.delete(input);
-			return approval;
-		},
-		takeAcceptedContent(this: ExtraBridge, sessionId: string, callId: string): AcceptedText | undefined {
-			return this.findSessionPrompts(sessionId)?.permissions.takeAcceptedContent(callId);
-		},
 		acceptContent(this: ExtraBridge, sessionId: string, callId: string, content: string): boolean {
 			const prompts = this.findSessionPrompts(sessionId);
 			if (prompts?.permissions.pending?.info.callId !== callId) return false;

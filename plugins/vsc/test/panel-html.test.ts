@@ -53,9 +53,12 @@ test("the bridge's origin is the webui's, not anything the page can set", () => 
 
 test("the bridge forwards ready and terminal requests and relays host payloads to the iframe", () => {
 	const { html } = buildPanelDocument(URL, { nonce: "test" });
-	assert.match(html, /nanopi:embed-ready/);
-	assert.match(html, /nanopi:request-terminals/);
-	assert.match(html, /nanopi:context-received/);
+	assert.match(html, /type: "nanopi:embed-ready", draftId: data\.draftId/);
+	assert.match(html, /type: "nanopi:request-terminals", requestId: data\.requestId, terminalId: data\.terminalId/);
+	assert.match(
+		html,
+		/type: "nanopi:context-received", requestId: data\.requestId, draftId: data\.draftId, accepted: data\.accepted === true/,
+	);
 	assert.match(html, /nanopi-host/);
 	assert.match(html, /FRAME\.contentWindow\.postMessage\(data\.payload, ORIGIN\)/);
 });

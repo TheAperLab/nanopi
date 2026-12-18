@@ -245,19 +245,14 @@ export interface AcceptedText {
 	file?: FileApproval;
 }
 
-// Editable-draft staging exists only in the plugin flavor. Kept outside the class
-// so esbuild can drop it in full/base/minimal builds via NANOPI_BUILD_PLUGIN.
-const acceptedDrafts =
-	typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN
-		? new WeakMap<PermissionBroker, Map<string, AcceptedText>>()
-		: undefined;
+// Ordinary approvals and IDE corrections both carry the approved file version.
+const acceptedDrafts = new WeakMap<PermissionBroker, Map<string, AcceptedText>>();
 
 /**
  * A session's permission prompts for the webui. Only one is outstanding at a time.
  */
 export class PermissionBroker {
 	declare acceptContent: (callId: string, content: string) => void;
-	declare takeAcceptedContent: (callId: string) => AcceptedText | undefined;
 	private queue: BrokerEntry[] = [];
 	private active: BrokerEntry | undefined;
 	private readonly listeners = new Set<(event: PermissionBrokerEvent) => void>();
@@ -347,14 +342,15 @@ export class PermissionBroker {
 		if (!active || active.requestId !== requestId) return false;
 		// An explicit empty string is an approved empty file. An approval without
 		// inline text can still carry a correction staged before the answer.
+		let text: AcceptedText | undefined;
 		if (typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) {
-			if (acceptedContent !== undefined || file !== undefined) {
-				const map = acceptedDrafts!.get(this) ?? new Map<string, AcceptedText>();
-				acceptedDrafts!.set(this, map);
-				const text = typeof acceptedContent === "string" ? { content: acceptedContent } : acceptedContent;
-				const saved = text ?? map.get(active.info.callId);
-				map.set(active.info.callId, file ? { ...saved, file } : (saved ?? {}));
-			}
+			text = typeof acceptedContent === "string" ? { content: acceptedContent } : acceptedContent;
+		}
+		if (text !== undefined || file !== undefined) {
+			const map = acceptedDrafts.get(this) ?? new Map<string, AcceptedText>();
+			acceptedDrafts.set(this, map);
+			const saved = text ?? map.get(active.info.callId);
+			map.set(active.info.callId, file ? { ...saved, file } : (saved ?? {}));
 		}
 		if (decision === "explain") {
 			// One explanation per prompt: asking twice would stack two turns on the
@@ -384,7 +380,7 @@ export class PermissionBroker {
 		const all = this.active ? [this.active, ...this.queue] : [...this.queue];
 		this.active = undefined;
 		this.queue = [];
-		if (typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) acceptedDrafts!.get(this)?.clear();
+		acceptedDrafts.delete(this);
 		for (const entry of all) this.settle(entry, undefined);
 	}
 
@@ -398,21 +394,21 @@ export class PermissionBroker {
 	private emit(event: PermissionBrokerEvent): void {
 		for (const listener of this.listeners) listener(event);
 	}
+
+	takeAcceptedContent(callId: string): AcceptedText | undefined {
+		const map = acceptedDrafts.get(this);
+		const accepted = map?.get(callId);
+		map?.delete(callId);
+		return accepted;
+	}
 }
 
 if (typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) {
 	Object.assign(PermissionBroker.prototype, {
 		acceptContent(this: PermissionBroker, callId: string, content: string): void {
-			const map = acceptedDrafts!.get(this) ?? new Map<string, AcceptedText>();
-			acceptedDrafts!.set(this, map);
+			const map = acceptedDrafts.get(this) ?? new Map<string, AcceptedText>();
+			acceptedDrafts.set(this, map);
 			map.set(callId, { content });
-		},
-		takeAcceptedContent(this: PermissionBroker, callId: string): AcceptedText | undefined {
-			const map = acceptedDrafts!.get(this);
-			const accepted = map?.get(callId);
-			if (accepted === undefined) return undefined;
-			map!.delete(callId);
-			return accepted;
 		},
 	});
 }

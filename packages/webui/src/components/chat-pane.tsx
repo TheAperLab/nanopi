@@ -21,6 +21,7 @@ import {
 } from "@/lib/api";
 import type { TextAttachment } from "@/lib/attachments";
 import type { ContextItem } from "@/lib/context";
+import type { EditorPluginClient } from "@/lib/editor-plugin-client";
 import { type Poem, randomPoem } from "@/lib/greeting";
 import type {
 	PendingPermission,
@@ -86,6 +87,7 @@ export function ChatPane({
 	onContextItems,
 	hostReady,
 	focusSignal,
+	draftId,
 	preparingSend,
 	onNotice,
 	sessionName,
@@ -128,9 +130,10 @@ export function ChatPane({
 	files: TextAttachment[];
 	onFiles: (files: TextAttachment[]) => void;
 	contextItems?: ContextItem[];
-	onContextItems?: (items: ContextItem[]) => void;
+	onContextItems?: EditorPluginClient["updateContextItems"];
 	hostReady?: boolean;
 	focusSignal?: number;
+	draftId?: string;
 	preparingSend?: boolean;
 	/** One-shot line for something the turn swallowed (a rejected attachment). */
 	onNotice: (message: string) => void;
@@ -250,6 +253,7 @@ export function ChatPane({
 						) : null}
 
 						<Composer
+							key={draftId}
 							value={composer}
 							onChange={onComposer}
 							onSend={onSend}

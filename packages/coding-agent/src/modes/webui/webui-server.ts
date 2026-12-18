@@ -31,7 +31,13 @@ import {
 } from "@nanopi/pi-ai";
 import { countTextTokens, getCurrentSystemMessage } from "@nanopi/pi-ai/module-surface";
 import { collapseOpenAILoginProviders, openAILoginDisplay } from "@nanopi/pi-ai/providers/openai-auth-group";
-import { type AskBrokerAnswer, type AskBrokerQuestion, extraBridge, type PermissionCallInfo } from "@nanopi/pi-extra";
+import {
+	type AskBrokerAnswer,
+	type AskBrokerQuestion,
+	extraBridge,
+	type FileApproval,
+	type PermissionCallInfo,
+} from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../../build-components.ts";
 import { createProjectTrustContext } from "../../cli/project-trust.ts";
 import { getPackageDir } from "../../config.ts";
@@ -64,7 +70,12 @@ import {
 } from "../../core/session-manager.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { decodeFileForEdit } from "../../core/tools/edit-diff.ts";
-import { fileVersion, saveVersionedFile, VersionedSaveConflict } from "../../core/tools/file-hash.ts";
+import {
+	captureFileApproval,
+	fileVersion,
+	saveVersionedFile,
+	VersionedSaveConflict,
+} from "../../core/tools/file-hash.ts";
 import { withFileMutationQueue } from "../../core/tools/file-mutation-queue.ts";
 import {
 	hasTrustRequiringProjectResources,
@@ -1741,6 +1752,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * build can swap the plugin module for its inert stand-in.
 	 */
 	const editorPlugin = createEditorPlugin({ cwdForSession });
+	const plainFileApprovals = new Map<number, FileApproval | undefined>();
 
 	function permissionEvent(sessionId: string, requestId: number, info: PermissionCallInfo, explaining = false) {
 		// An `edit`/`write` call shows the change it would make before the user
@@ -1748,6 +1760,9 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// are not something anyone can approve with confidence. Absent when the call
 		// changes no single file, or its arguments no longer match the file.
 		const change = editorPlugin.preview(sessionId, requestId, info);
+		if (!isBuildComponentEnabled("plugin") && !plainFileApprovals.has(requestId)) {
+			plainFileApprovals.set(requestId, captureFileApproval(info.toolName, info.args, cwdForSession(sessionId)));
+		}
 		return {
 			type: "permission_request",
 			session_id: sessionId,
@@ -1786,12 +1801,19 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				);
 			} else {
 				// The card is gone (answered, dismissed, cancelled): so is its preview.
-				if (event.type === "resolved") editorPlugin.drop(sessionId, event.requestId);
-				turn?.emitPrompt(
-					event.type === "prompt"
-						? permissionEvent(sessionId, event.requestId, event.info)
-						: { type: event.type === "explain" ? "permission_explained" : "permission_resolved", ...identity },
-				);
+				if (event.type === "prompt") {
+					const card = permissionEvent(sessionId, event.requestId, event.info);
+					turn?.emitPrompt(card);
+				} else {
+					if (event.type === "resolved") {
+						editorPlugin.drop(sessionId, event.requestId);
+						plainFileApprovals.delete(event.requestId);
+					}
+					turn?.emitPrompt({
+						type: event.type === "explain" ? "permission_explained" : "permission_resolved",
+						...identity,
+					});
+				}
 			}
 			notifyTurnChange(sessionId);
 		});
@@ -3139,7 +3161,17 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, prepared.error.status, prepared.error.body);
 				return;
 			}
-			const answered = extraBridge.answerPermission(sessionId, requestId, decision, prepared.content, prepared.file);
+			const plainApproval =
+				pending?.requestId === requestId && decision !== "deny" && decision !== "explain"
+					? plainFileApprovals.get(requestId)
+					: undefined;
+			const answered = extraBridge.answerPermission(
+				sessionId,
+				requestId,
+				decision,
+				prepared.content,
+				prepared.file ?? plainApproval,
+			);
 			const entry = sessionRuntimes.get(sessionId);
 			if (answered && entry && (body.decision === "allow_session" || body.decision === "ai_decide")) {
 				entry.keepAlive = true;

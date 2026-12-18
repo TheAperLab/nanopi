@@ -1,65 +1,44 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ImageData } from "@/lib/api";
+import { type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import { type TextAttachment, promptWithAttachments } from "@/lib/attachments";
 import { isPluginComponentEnabled } from "@/lib/build-components";
-import {
-	type ContextItem,
-	hasTerminalMention,
-	normalizeContextItem,
-	promptWithContext,
-	stripTerminalMention,
-} from "@/lib/context";
-import { notifyEmbedReady, onHostMessage, postToHost, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
+import { type ContextItem, hasTerminalMention, normalizeContextItem, promptWithContext } from "@/lib/context";
+import { type HostPayload, notifyEmbedReady, onHostMessage, postToHost } from "@/lib/host-bridge";
 import { t } from "@/lib/i18n";
 import "@/lib/plugin-i18n";
-
-interface EditorSendTarget {
-	isCurrent: () => boolean;
-	dispatch: (text: string, images: ImageData[]) => void;
-	notice: (message: string) => void;
-}
+import { randomId } from "@/lib/utils";
 
 export interface EditorPluginClient {
 	contextItems: ContextItem[];
-	setContextItems: (items: ContextItem[]) => void;
+	updateContextItems: (update: SetStateAction<ContextItem[]>) => boolean;
+	getContextItems: () => ContextItem[];
 	hostReady: boolean;
 	focusSignal: number;
-	preparingSend: boolean;
-	clearContext: () => void;
-	canSend: (draft: string, fileCount: number, imageCount: number) => boolean;
-	send: (
-		draft: string,
-		files: TextAttachment[],
-		images: ImageData[],
-		target: EditorSendTarget,
-	) => void;
+	draftId: string;
+	replaceDraft: (items: ContextItem[]) => void;
+	prepareSend: (draft: string, files: TextAttachment[], notice: (message: string) => void) => string | undefined;
 }
 
-/** Resolve mentions in the typed draft before appending quoted documents. */
-export function dispatchEditorPrompt(
+/** Resolve editor affordances in the typed draft before quoting documents. */
+export function prepareEditorPrompt(
 	draft: string,
 	files: TextAttachment[],
-	images: ImageData[],
 	context: ContextItem[],
-	target: EditorSendTarget,
-	requestTerminals?: typeof requestHostTerminals,
-): Promise<void> | undefined {
-	const dispatch = (text: string, items: ContextItem[]) => {
-		target.dispatch(promptWithContext(promptWithAttachments(text, files), items), images);
-	};
-	if (!requestTerminals || !hasTerminalMention(draft)) {
-		dispatch(draft, context);
-		return;
-	}
-	return requestTerminals().then((terminals) => {
-		if (!target.isCurrent()) return;
-		const terminal = terminals.find((entry) => entry.active) ?? terminals[0];
-		const extra = terminal ? normalizeContextItem(toTerminalContextItem(terminal)) : undefined;
-		dispatch(extra ? stripTerminalMention(draft) : draft, extra ? [...context, extra] : context);
-		if (!terminal) target.notice(t("未找到可用的终端"));
-	});
+	hostReady: boolean,
+): string | undefined {
+	if (hostReady && hasTerminalMention(draft)) return undefined;
+	return promptWithContext(promptWithAttachments(draft, files), context);
+}
+
+/** A retry can acknowledge an item already added to its draft without adding it twice. */
+export function receiveEditorContext(payload: HostPayload, currentDraftId: string, received: Map<string, string>) {
+	const { requestId, draftId } = payload;
+	if (typeof requestId !== "string" || typeof draftId !== "string") return undefined;
+	const previousDraft = received.get(requestId);
+	const item = previousDraft === undefined && draftId === currentDraftId ? normalizeContextItem(payload.item) : undefined;
+	if (item) received.set(requestId, draftId);
+	return { requestId, draftId, accepted: !!item || previousDraft === draftId, item };
 }
 
 export function useEditorPluginClient(options: { onContextAdded?: () => void } = {}): EditorPluginClient {
@@ -67,88 +46,66 @@ export function useEditorPluginClient(options: { onContextAdded?: () => void } =
 	const [contextItems, setContextItems] = useState<ContextItem[]>([]);
 	const [hostReady, setHostReady] = useState(false);
 	const [composerFocus, setComposerFocus] = useState(0);
-	const [preparingSend, setPreparingSend] = useState(false);
-	const pendingSend = useRef<(() => boolean) | null>(null);
-	const receivedContext = useRef(new Set<string>());
+	const [draftId, setDraftId] = useState(randomId);
+	const currentDraftId = useRef(draftId);
+	const currentItems = useRef<ContextItem[]>([]);
+	const receivedContext = useRef(new Map<string, string>());
+	const getContextItems = useCallback(() => currentItems.current, []);
+	const saveContextItems = useCallback((items: ContextItem[]) => {
+		currentItems.current = items;
+		setContextItems(items);
+	}, []);
+	const updateContextItems = useCallback<EditorPluginClient["updateContextItems"]>((update) => {
+		if (currentDraftId.current !== draftId) return false;
+		saveContextItems(typeof update === "function" ? update(currentItems.current) : update);
+		return true;
+	}, [draftId, saveContextItems]);
 
 	useEffect(() => {
 		if (!isPluginComponentEnabled()) return;
+		const announceDraft = () => notifyEmbedReady(currentDraftId.current);
 		const unsubscribe = onHostMessage((payload) => {
 			if (payload.type === "nanopi:host-probe") {
-				notifyEmbedReady();
+				announceDraft();
 				return;
 			}
-			if (payload.type === "nanopi:host-ready" || payload.type === "nanopi:terminals") {
+			if (payload.type === "nanopi:host-ready" && payload.draftId === currentDraftId.current) {
 				setHostReady(true);
 				return;
 			}
 			if (payload.type !== "nanopi:add-context") return;
-			setHostReady(true);
-			const item = normalizeContextItem(payload.item);
-			if (!item) return;
-			const requestId = payload.requestId;
-			if (!requestId || !receivedContext.current.has(requestId)) {
-				if (requestId) receivedContext.current.add(requestId);
-				setContextItems((current) => [...current, item]);
+			const result = receiveEditorContext(payload, currentDraftId.current, receivedContext.current);
+			if (!result) return;
+			const { item, ...receipt } = result;
+			if (item) {
+				saveContextItems([...currentItems.current, item]);
 				setComposerFocus((current) => current + 1);
 				onContextAdded?.();
 			}
-			if (requestId) postToHost({ type: "nanopi:context-received", requestId });
+			postToHost({ type: "nanopi:context-received", ...receipt });
 		});
-		notifyEmbedReady();
+		announceDraft();
 		// The panel shell may still be wiring its listener when the SPA mounts.
-		const timer = window.setTimeout(notifyEmbedReady, 300);
+		const timer = window.setTimeout(announceDraft, 300);
 		return () => {
-			pendingSend.current = null;
 			window.clearTimeout(timer);
 			unsubscribe();
 		};
-	}, [onContextAdded]);
+	}, [onContextAdded, saveContextItems]);
 
-	const clearContext = useCallback(() => {
-		pendingSend.current = null;
-		setPreparingSend(false);
-		setContextItems([]);
-	}, []);
+	const replaceDraft = useCallback((items: ContextItem[]) => {
+		const next = randomId();
+		currentDraftId.current = next;
+		setDraftId(next);
+		saveContextItems(items);
+		if (isPluginComponentEnabled()) notifyEmbedReady(next);
+	}, [saveContextItems]);
 
-	const canSend = useCallback(
-		(draft: string, fileCount: number, imageCount: number) =>
-			pendingSend.current?.() !== true &&
-			(draft.trim().length > 0 || fileCount > 0 || imageCount > 0 || (hostReady && contextItems.length > 0)),
-		[contextItems.length, hostReady],
-	);
+	const prepareSend = useCallback<EditorPluginClient["prepareSend"]>((draft, files, notice) => {
+		const prompt = prepareEditorPrompt(draft, files, hostReady ? currentItems.current : [], hostReady);
+		if (prompt === undefined) notice(t("请在发送前从列表选择终端"));
+		return prompt;
+	}, [hostReady]);
 
-	const send = useCallback<EditorPluginClient["send"]>(
-		(draft, files, images, target) => {
-			const pendingContext = hostReady ? contextItems : [];
-			setContextItems([]);
-			pendingSend.current = target.isCurrent;
-			const pending = dispatchEditorPrompt(draft, files, images, pendingContext, {
-				...target,
-				isCurrent: () => pendingSend.current === target.isCurrent && target.isCurrent(),
-			}, hostReady ? requestHostTerminals : undefined);
-			if (!pending) {
-				pendingSend.current = null;
-				return;
-			}
-			setPreparingSend(true);
-			void pending.finally(() => {
-				if (pendingSend.current !== target.isCurrent) return;
-				pendingSend.current = null;
-				setPreparingSend(false);
-			});
-		},
-		[contextItems, hostReady],
-	);
-
-	return {
-		contextItems,
-		setContextItems,
-		hostReady,
-		focusSignal: composerFocus,
-		preparingSend,
-		clearContext,
-		canSend,
-		send,
-	};
+	return { contextItems, updateContextItems, getContextItems, hostReady, focusSignal: composerFocus, draftId, replaceDraft, prepareSend };
 }

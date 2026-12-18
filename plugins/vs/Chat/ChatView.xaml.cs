@@ -425,12 +425,14 @@ public partial class ChatView : UserControl
                 throw new IOException("The NanoPi stream closed before the turn settled.");
         }
         catch (Exception) when (cancel.IsCancellationRequested) { }
-        catch (NanopiApiException error)
+        catch (Exception error)
         {
             if (!started) rejected?.Invoke();
-            SetAlert(chat, error.Message, true);
+            var message = !started && prompt != null && error is not NanopiApiException
+                ? $"{L("Delivery is unconfirmed. Check the transcript before sending again.", "发送结果未确认。再次发送前请检查会话记录。")} {error.Message}"
+                : error.Message;
+            SetAlert(chat, message, true);
         }
-        catch (Exception error) { SetAlert(chat, error.Message, true); }
         finally
         {
             chat.Running = false;
@@ -625,9 +627,10 @@ public partial class ChatView : UserControl
         var attached = attachments.ToArray();
         var queuedAtSend = contextItems.Select(item => (Item: item, Comment: item.Comment)).ToArray();
         var context = queuedAtSend.Select(entry => entry.Item.Snapshot()).ToList();
+        ContextItem? terminal = null;
         if (HasTerminalMention(typed))
         {
-            var terminal = CurrentTerminalContext();
+            terminal = CurrentTerminalContext();
             if (terminal != null)
             {
                 context.Add(terminal);
@@ -710,6 +713,12 @@ public partial class ChatView : UserControl
                 {
                     chat.RejectedDrafts.Enqueue(new ChatDraft(typed, attached, context.ToArray()));
                     RefreshSidebar();
+                }
+                else if (terminal != null)
+                {
+                    Prompt.Text = typed;
+                    contextItems.Add(terminal);
+                    RenderContextItems();
                 }
             });
         }

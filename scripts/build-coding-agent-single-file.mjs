@@ -15,7 +15,6 @@
  * Requires the workspace packages to be built first (pnpm run build).
  */
 
-import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -56,6 +55,7 @@ import { createToolStubPlugin, validateToolSet } from "./build-tools.mjs";
 import { readBuiltinModuleNames, resolveModuleBundles } from "./module-registry.mjs";
 import { createCompressedO200kPlugin } from "./o200k-compressed.mjs";
 import { OAUTH_FLOWS, oauthComponentName, validateOAuthFlowRegistry } from "./oauth-flows.mjs";
+import { ensureWebuiExport, webuiExportDir } from "./webui-assets.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
@@ -70,8 +70,7 @@ const defaultOutput = join(codingAgentDir, "binaries", "nanopi.js");
 // loaders (see the partial shim below).
 const resolved = resolveBuildFlavor(repoRoot);
 const { flavor, toolset, toolNames, providers, apis, grammars } = resolved;
-const webuiDir = join(repoRoot, "packages", "webui");
-const webuiDistDir = join(webuiDir, "dist", flavor);
+const webuiDistDir = webuiExportDir(repoRoot, flavor);
 // The single file never loads disk modules: it keeps jiti external so the
 // artifact stays zero-dependency, so the component is off here whatever the
 // flavor says.
@@ -284,10 +283,7 @@ for (const required of requiredInputs) {
 		fail(`Bundle input is missing: ${relative(repoRoot, required)}. Build the workspace packages first.`);
 	}
 }
-if (isComponentEnabled("webui") && !existsSync(join(webuiDistDir, "index.html"))) {
-	execFileSync(process.execPath, [join(webuiDir, "scripts", "build.mjs"), "--flavor", flavor], { stdio: "inherit" });
-	if (!existsSync(join(webuiDistDir, "index.html"))) fail(`WebUI export is missing for flavor ${flavor}`);
-}
+if (isComponentEnabled("webui")) ensureWebuiExport(repoRoot, flavor);
 
 const { payload: assetsPayload, rawBytes: assetCount, skipped: assetsSkipped } = buildAssetsPayload();
 const collectedSidecars = collectSidecarFiles();

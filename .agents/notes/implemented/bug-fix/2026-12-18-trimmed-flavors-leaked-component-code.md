@@ -17,7 +17,7 @@ larger flavor's code:
 - `embedded-code` was guarded by a runtime constant in
   `shell-embedded-code.ts`; base and minimal still carried the scanner.
 - `plugin` draft approval in `packages/extra` (`acceptContent`,
-  `takeAcceptedContent`, `stageFileApproval`, `takeFileApproval`) and the
+  revised-content handling and preview routes) and the
   coding-agent tool hooks were runtime-only or unguarded, so full/base still
   carried editable-draft code.
 
@@ -39,9 +39,11 @@ boolean guard:
   folds the condition and removes the draft methods/branches from full, base,
   and minimal single-file artifacts. Source execution leaves the define absent.
   The npm CLI selects the `plugin` flavor so its bundle defines the flag as true.
-- The extra draft methods and file-approval state are installed conditionally on
-  the prototypes; class types use erasable `declare` fields instead of
-  interface merging (Biome rejects unsafe declaration merging).
+- The extra draft-staging methods are installed conditionally on the prototypes.
+  Ordinary approvals in `full` carry the path and version of a supported file
+  from the permission prompt. The write or edit checks that version inside the
+  file's mutation queue. This path uses the bounded file read and hash without
+  generating a diff.
 
 ## Alternatives considered
 
@@ -63,8 +65,10 @@ boolean guard:
   `embedded-code` code; minimal additionally drops `export-html` renderers,
   export-markdown, syntax highlighting, jiti, and the extra module.
 - Source execution and default npm bundles keep the editor capabilities.
-  Each CLI takes WebUI assets from its own flavor directory. Standalone
-  packaging builds that WebUI export when the matching assets are absent.
+  Each CLI takes WebUI assets from its own flavor directory. Standalone and npm
+  bundle packaging build the matching WebUI export when it is absent. The npm
+  bundle replaces the installed WebUI before publishing the launcher for the
+  selected flavor.
 - A build without plugin support returns HTTP 409 for a permission answer with
   revised text. The associated permission remains pending for another answer.
 - `scripts/build-components.test.mjs` still checks the real stubs against their
@@ -78,7 +82,10 @@ boolean guard:
 `packages/extra` 211 tests, `packages/coding-agent/test/webui-ide-context.test.ts`
 and `packages/coding-agent/test/tools.test.ts` (133 tests), and `pnpm run check`. Built
 `full`/`base`/`minimal`/`plugin` single-file artifacts and grepped for
-`acceptContent`, `takeAcceptedContent`, `nanopi webui listening`,
+`acceptContent`, `nanopi webui listening`,
 `exportFromFile`, `splitShellCommand`, and `/chat/permission/change`: only the
 plugin artifact keeps the plugin routes/helpers, while full/base/minimal keep
 only the expected stubs' error text.
+
+The PR #84 follow-up is covered by `scripts/webui-assets.test.mjs` and the
+ordinary approval cases in `packages/coding-agent/test/webui-ide-context.test.ts`.

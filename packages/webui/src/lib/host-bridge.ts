@@ -23,6 +23,7 @@ export interface HostPayload {
 	type: "nanopi:add-context" | "nanopi:terminals" | "nanopi:host-ready" | "nanopi:host-probe";
 	item?: unknown;
 	requestId?: string;
+	draftId?: string;
 	terminals?: unknown;
 }
 
@@ -105,9 +106,9 @@ function installListener(): void {
 	});
 }
 
-export function notifyEmbedReady(): void {
+export function notifyEmbedReady(draftId: string): void {
 	installListener();
-	postToHost({ type: "nanopi:embed-ready" });
+	postToHost({ type: "nanopi:embed-ready", draftId });
 }
 
 export function onHostMessage(listener: HostListener): () => void {
@@ -118,8 +119,8 @@ export function onHostMessage(listener: HostListener): () => void {
 	};
 }
 
-/** Ask the extension host for its open terminals and their latest execution. */
-export function requestHostTerminals(timeoutMs = 2_000): Promise<HostTerminal[]> {
+/** List workspace terminals, or read the snapshot of one explicitly chosen terminal. */
+export function requestHostTerminals(terminalId?: string): Promise<HostTerminal[]> {
 	if (!editorHostOrigin()) return Promise.resolve([]);
 	installListener();
 	const requestId = `terminals-${++requestCounter}-${Date.now().toString(36)}`;
@@ -127,9 +128,9 @@ export function requestHostTerminals(timeoutMs = 2_000): Promise<HostTerminal[]>
 		const timer = setTimeout(() => {
 			pendingTerminals.delete(requestId);
 			resolve([]);
-		}, timeoutMs);
+		}, 2_000);
 		pendingTerminals.set(requestId, { resolve, timer });
-		if (!postToHost({ type: "nanopi:request-terminals", requestId })) {
+		if (!postToHost({ type: "nanopi:request-terminals", requestId, terminalId })) {
 			clearTimeout(timer);
 			pendingTerminals.delete(requestId);
 			resolve([]);

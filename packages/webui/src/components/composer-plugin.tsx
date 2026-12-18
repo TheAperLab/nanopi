@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { isPluginComponentEnabled } from "@/lib/build-components";
 import { type ContextItem, lineRangeLabel, normalizeContextItem } from "@/lib/context";
+import type { EditorPluginClient } from "@/lib/editor-plugin-client";
 import { type HostTerminal, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
 import { t } from "@/lib/i18n";
 import "@/lib/plugin-i18n";
@@ -22,7 +23,8 @@ export interface ComposerPluginOptions {
 	value: string;
 	onChange: (value: string) => void;
 	contextItems?: ContextItem[];
-	onContextItems?: (items: ContextItem[]) => void;
+	onContextItems?: EditorPluginClient["updateContextItems"];
+	onNotice: (message: string) => void;
 	hostReady?: boolean;
 	textareaRef: RefObject<HTMLTextAreaElement | null>;
 }
@@ -40,6 +42,7 @@ export function useComposerPlugin({
 	onChange,
 	contextItems,
 	onContextItems,
+	onNotice,
 	hostReady,
 	textareaRef,
 }: ComposerPluginOptions): ComposerPluginController {
@@ -48,6 +51,7 @@ export function useComposerPlugin({
 	const [mentionIndex, setMentionIndex] = useState(0);
 	const [loadingTerminals, setLoadingTerminals] = useState(false);
 	const activeTerminalButton = useRef<HTMLButtonElement>(null);
+	const terminalSelection = useRef<symbol | undefined>(undefined);
 	const contextEnabled = isPluginComponentEnabled() && hostReady === true;
 	const items = contextEnabled ? (contextItems ?? []) : [];
 	const mentionOpen = contextEnabled && mention !== null && mention.value === value;
@@ -78,10 +82,18 @@ export function useComposerPlugin({
 		activeTerminalButton.current?.scrollIntoView({ block: "nearest" });
 	}, [activeIndex, mentionOpen, terminals]);
 
-	const chooseTerminal = (terminal: HostTerminal) => {
+	const chooseTerminal = async (terminal: HostTerminal) => {
 		if (!mentionOpen || !mention || textareaRef.current?.value !== mention.value) return;
-		const item = normalizeContextItem(toTerminalContextItem(terminal));
-		if (item) onContextItems?.([...items, item]);
+		const selection = Symbol();
+		terminalSelection.current = selection;
+		const [snapshot] = await requestHostTerminals(terminal.id);
+		if (terminalSelection.current !== selection || textareaRef.current?.value !== mention.value) return;
+		if (!snapshot || snapshot.id !== terminal.id) {
+			onNotice(t("未找到可用的终端"));
+			return;
+		}
+		const item = normalizeContextItem(toTerminalContextItem(snapshot));
+		if (!item || !onContextItems?.((current) => [...current, item])) return;
 		const before = value.slice(0, mention.start);
 		const after = value.slice(mention.end);
 		const removeSpace = /\S $/.test(before) && /^ \S/.test(after);
@@ -122,7 +134,7 @@ export function useComposerPlugin({
 								aria-label={t("为 NanoPi 添加批注")}
 								onChange={(event) =>
 									onContextItems?.(
-										items.map((entry) =>
+										(current) => current.map((entry) =>
 											entry.id === item.id && entry.kind === "comment"
 												? { ...entry, comment: event.target.value }
 												: entry,
@@ -141,7 +153,7 @@ export function useComposerPlugin({
 							aria-label={t("移除上下文")}
 							onClick={(event) => {
 								event.stopPropagation();
-								onContextItems?.(items.filter((entry) => entry.id !== item.id));
+								onContextItems?.((current) => current.filter((entry) => entry.id !== item.id));
 							}}
 							className="absolute right-1 top-1 grid size-4 place-items-center rounded-full text-muted-foreground hover:text-foreground"
 						>
@@ -165,7 +177,7 @@ export function useComposerPlugin({
 					type="button"
 					ref={index === activeIndex ? activeTerminalButton : undefined}
 					onMouseDown={(event) => event.preventDefault()}
-					onClick={() => chooseTerminal(terminal)}
+					onClick={() => void chooseTerminal(terminal)}
 					className={cn(
 						"flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-label",
 						index === activeIndex && "bg-muted",
@@ -188,6 +200,7 @@ export function useComposerPlugin({
 	) : null;
 
 	const onValueChange = (next: string, cursor: number) => {
+		terminalSelection.current = undefined;
 		setMention(contextEnabled ? terminalMentionAt(next, cursor) : null);
 	};
 
@@ -201,12 +214,13 @@ export function useComposerPlugin({
 			}
 			if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.nativeEvent.isComposing) {
 				event.preventDefault();
-				chooseTerminal(mentionTerminals[activeIndex] ?? mentionTerminals[0]);
+				void chooseTerminal(mentionTerminals[activeIndex] ?? mentionTerminals[0]);
 				return true;
 			}
 		}
 		if (event.key === "Escape" && mentionOpen) {
 			event.preventDefault();
+			terminalSelection.current = undefined;
 			setMention(null);
 			return true;
 		}

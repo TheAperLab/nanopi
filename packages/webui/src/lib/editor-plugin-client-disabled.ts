@@ -8,14 +8,12 @@ import type { EditorPluginClient } from "@/lib/editor-plugin-client";
 export function useEditorPluginClient(_options?: { onContextAdded?: () => void }): EditorPluginClient {
 	return {
 		contextItems: [],
-		setContextItems: () => {},
+		updateContextItems: () => false,
+		getContextItems: () => [],
 		hostReady: false,
 		focusSignal: 0,
-		preparingSend: false,
-		clearContext: () => {},
-		canSend: (draft, fileCount, imageCount) => draft.trim().length > 0 || fileCount > 0 || imageCount > 0,
-		send: (draft, files, images, { dispatch }) => {
-			dispatch(promptWithAttachments(draft, files), images);
-		},
+		draftId: "",
+		replaceDraft: () => {},
+		prepareSend: promptWithAttachments,
 	};
 }

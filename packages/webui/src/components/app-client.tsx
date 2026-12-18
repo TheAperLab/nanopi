@@ -32,6 +32,7 @@ import {
 	stopAllChat,
 } from "@/lib/api";
 import type { TextAttachment } from "@/lib/attachments";
+import type { ContextItem } from "@/lib/context";
 import { useEditorPluginClient } from "@/lib/editor-plugin-client";
 import { useChat } from "@/lib/use-chat";
 import { getLocale } from "@/lib/i18n";
@@ -44,6 +45,13 @@ function readNotifications(): boolean {
 	} catch {
 		return false;
 	}
+}
+
+interface ComposerDraft {
+	composer: string;
+	images: ImageData[];
+	files: TextAttachment[];
+	contextItems: ContextItem[];
 }
 
 function readStoredTheme(): ThemeChoice {
@@ -89,13 +97,13 @@ export function AppClient() {
 	}, []);
 	const {
 		contextItems,
-		setContextItems,
+		updateContextItems,
+		getContextItems,
 		hostReady,
 		focusSignal: composerFocus,
-		preparingSend,
-		clearContext,
-		canSend: canSendWithPlugin,
-		send: sendWithPlugin,
+		draftId,
+		replaceDraft,
+		prepareSend,
 	} = useEditorPluginClient({ onContextAdded });
 
 	useEffect(() => {
@@ -141,6 +149,28 @@ export function AppClient() {
 		onTurnDone: notifyTurnDone,
 		onThinkingLevel: restoreThinkingLevel,
 	});
+	const draftKey = chat.sessionId ? `session:${chat.sessionId}` : `new:${projectHash}`;
+	const savedDrafts = useRef(new Map<string, ComposerDraft>());
+	const visibleDraft = useRef({ draftKey, composer, images, files });
+	visibleDraft.current = { draftKey, composer, images, files };
+
+	const openComposerDraft = useCallback((nextKey: string, keepCurrent = true) => {
+		const { draftKey: currentKey, ...draft } = visibleDraft.current;
+		if (currentKey === nextKey) return;
+		const contextItems = getContextItems();
+		if (keepCurrent && (draft.composer || draft.images.length || draft.files.length || contextItems.length)) {
+			savedDrafts.current.set(currentKey, { ...draft, contextItems });
+		} else {
+			savedDrafts.current.delete(currentKey);
+		}
+		const next = savedDrafts.current.get(nextKey) ?? { composer: "", images: [], files: [], contextItems: [] };
+		savedDrafts.current.delete(nextKey);
+		visibleDraft.current = { draftKey: nextKey, ...next };
+		setComposer(next.composer);
+		setImages(next.images);
+		setFiles(next.files);
+		replaceDraft(next.contextItems);
+	}, [getContextItems, replaceDraft]);
 
 	// Boot: project + model catalog.
 	useEffect(() => {
@@ -238,9 +268,11 @@ export function AppClient() {
 			void resolveSession(id).then((meta) => {
 				if (cancelled || !meta) return;
 				if (meta.project_hash === projectHash) {
+					openComposerDraft(`session:${meta.id}`);
 					void chat.loadSession(meta.id);
 					return;
 				}
+				openComposerDraft(`new:${meta.project_hash}`);
 				setProject({
 					working_dir: meta.working_dir,
 					project_hash: meta.project_hash,
@@ -260,6 +292,7 @@ export function AppClient() {
 	useEffect(() => {
 		if (!pendingSession || !projectHash) return;
 		setPendingSession(null);
+		openComposerDraft(`session:${pendingSession}`);
 		void chat.loadSession(pendingSession);
 		// Run once per pending session.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -370,17 +403,15 @@ export function AppClient() {
 	}, [sessionTitle]);
 
 	const onSend = useCallback(() => {
-		if (!canSendWithPlugin(composer, files.length, images.length)) return;
-		const isCurrent = chat.captureSendTarget();
+		if (!chat.canStartSend()) return;
+		const prompt = prepareSend(composer, files, chat.setNotice);
+		if (prompt === undefined || (!prompt.trim() && images.length === 0)) return;
+		void chat.send(prompt, images);
 		setComposer("");
 		setImages([]);
 		setFiles([]);
-		sendWithPlugin(composer, files, images, {
-			isCurrent,
-			dispatch: chat.send,
-			notice: chat.setNotice,
-		});
-	}, [canSendWithPlugin, chat, composer, files, images, sendWithPlugin]);
+		replaceDraft([]);
+	}, [chat, composer, files, images, prepareSend, replaceDraft]);
 
 	const closePanes = useCallback(() => {
 		setOpenFile(null);
@@ -388,29 +419,23 @@ export function AppClient() {
 	}, []);
 
 	const onNew = useCallback(() => {
+		openComposerDraft(`new:${projectHash}`);
 		chat.newSession();
-		setComposer("");
-		setImages([]);
-		setFiles([]);
-		clearContext();
 		setNavOpen(false);
 		closePanes();
-	}, [chat, clearContext, closePanes]);
+	}, [chat, closePanes, openComposerDraft, projectHash]);
 
 	const onSelectSession = useCallback(
 		(session: SessionMetaWithProject) => {
 			setNavOpen(false);
-			setComposer("");
-			setImages([]);
-			setFiles([]);
-			clearContext();
+			openComposerDraft(`session:${session.id}`);
 			void chat.loadSession(session.id);
 			// A pane replaces the chat, so picking a session while one is open
 			// must also reveal the chat it just loaded; otherwise the selection
 			// looks ignored.
 			closePanes();
 		},
-		[chat, clearContext, closePanes],
+		[chat, closePanes, openComposerDraft],
 	);
 
 	const onRenameSession = useCallback(
@@ -431,13 +456,17 @@ export function AppClient() {
 			if (!projectHash) return;
 			try {
 				await deleteSession(projectHash, session.id);
-				if (chat.sessionId === session.id) chat.newSession();
+				savedDrafts.current.delete(`session:${session.id}`);
+				if (visibleDraft.current.draftKey === `session:${session.id}`) {
+					openComposerDraft(`new:${projectHash}`, false);
+					chat.newSession();
+				}
 				await refreshSessions();
 			} catch (cause) {
 				setBootError(cause instanceof Error ? cause.message : String(cause));
 			}
 		},
-		[chat, projectHash, refreshSessions],
+		[chat, openComposerDraft, projectHash, refreshSessions],
 	);
 
 	const onWorkspaceChange = useCallback(
@@ -450,10 +479,10 @@ export function AppClient() {
 				name: result.current_dir.split("/").filter(Boolean).pop() || "",
 			});
 			setSessions([]);
-			clearContext();
+			openComposerDraft(`new:${result.project_hash}`);
 			chat.newSession();
 		},
-		[chat, clearContext],
+		[chat, openComposerDraft],
 	);
 
 	const toggleNotifications = useCallback(async () => {
@@ -630,10 +659,11 @@ export function AppClient() {
 						files={files}
 						onFiles={setFiles}
 						contextItems={contextItems}
-						onContextItems={setContextItems}
+						onContextItems={updateContextItems}
 						hostReady={hostReady}
 						focusSignal={composerFocus}
-						preparingSend={preparingSend}
+						draftId={draftId}
+						preparingSend={chat.creatingSession}
 						onNotice={chat.setNotice}
 						sessionName={sessionTitle}
 						modelSheetOpen={modelSheetOpen}

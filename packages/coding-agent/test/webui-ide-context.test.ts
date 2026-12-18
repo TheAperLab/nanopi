@@ -571,6 +571,47 @@ describe("webui change preview in the permission card", () => {
 		}
 	}, 40_000);
 
+	// PR #84: plain file approvals in the full flavor still refer to the version at the prompt.
+	it.each([false, true])(
+		"checks file versions without the plugin component (changed: %s)",
+		async (changed) => {
+			vi.stubGlobal("NANOPI_BUILD_COMPONENTS", { plugin: false });
+			vi.stubGlobal("NANOPI_BUILD_PLUGIN", false);
+			try {
+				if (!faux) throw new Error("no faux provider");
+				const file = join(cwd, "note.txt");
+				await writeFile(file, "original\n");
+				faux.setResponses([
+					fauxAssistantMessage([fauxToolCall("write", { path: "note.txt", content: "replacement\n" })], {
+						stopReason: "toolUse",
+					}),
+					fauxAssistantMessage("done"),
+				]);
+
+				const turn = await startTurn("replace text");
+				const prompt = await waitFor(turn, "permission_request");
+				expect(prompt.change).toBeUndefined();
+				if (changed) await writeFile(file, "saved in the editor\n");
+				const answered = await api("/chat/permission", {
+					method: "POST",
+					body: JSON.stringify({
+						session_id: prompt.session_id,
+						request_id: prompt.request_id,
+						decision: "allow_once",
+					}),
+				});
+				expect(answered.body.success).toBe(true);
+				await turn.done;
+
+				expect(await readFile(file, "utf8")).toBe(changed ? "saved in the editor\n" : "replacement\n");
+				expect(turn.events.find((event) => event.type === "tool_result")?.success).toBe(!changed);
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		},
+		40_000,
+	);
+
 	it("sends no change for a call that is not a single-file change", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([
@@ -827,7 +868,7 @@ describe("webui change preview in the permission card", () => {
 		}
 		await turn.done;
 		expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("first\n");
-		expect(JSON.stringify(turn.events)).toContain("changed on disk since the diff was shown");
+		expect(JSON.stringify(turn.events)).toContain("changed on disk since approval was requested");
 	}, 40_000);
 
 	it("serves the original preview and rejects an approval over changed file bytes", async () => {

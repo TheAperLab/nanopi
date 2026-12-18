@@ -23,13 +23,14 @@ import {
 	selectionContextItem,
 	selectionLineRange,
 	terminalContextItem,
+	workspaceTerminalPayload,
 } from "./context-item.ts";
 import { IDE_ENDPOINT_ENV, type IdeChannel, startIdeChannel } from "./ide-channel.ts";
 import { buildIdeContext, type IdeContextSnapshot, type IdeCursor } from "./ide-context.ts";
 import { buildPanelDocument, loadingDocument, OPEN_DIFF_MESSAGE, statusDocument } from "./panel-html.ts";
 import { externalWebuiUrl, needsForwarding } from "./remote-url.ts";
 import { startWebui, type WebuiServer } from "./supervisor.ts";
-import { readTerminalSelection, startTerminalTracker, type TerminalTracker } from "./terminal-tracker.ts";
+import { startTerminalTracker, type TerminalTracker, terminalSelectionText } from "./terminal-tracker.ts";
 import { WorkspaceServers } from "./workspace-servers.ts";
 
 // One `nanopi webui` child per workspace folder, shared by the webview panel,
@@ -97,8 +98,9 @@ interface WorkspaceSession {
 	startup?: Promise<void>;
 	/** The webui SPA inside the iframe has announced it is listening. */
 	webuiReady?: boolean;
+	draftId?: string;
 	/** Keep context across view reloads until the composer acknowledges it. */
-	pendingContext: Map<string, { item: ContextItem; finish: (added: boolean) => void }>;
+	pendingContext: Map<string, { item: ContextItem; draftId?: string; finish: (added: boolean) => void }>;
 }
 
 const sessions = new Map<string, WorkspaceSession>();
@@ -474,9 +476,15 @@ function postHostPayload(session: WorkspaceSession, payload: unknown): void {
 }
 
 function flushContext(session: WorkspaceSession): void {
-	if (!session.webuiReady) return;
-	for (const [requestId, { item }] of session.pendingContext) {
-		postHostPayload(session, { type: "nanopi:add-context", requestId, item });
+	const draftId = session.draftId;
+	if (!session.webuiReady || !draftId) return;
+	for (const [requestId, entry] of session.pendingContext) {
+		entry.draftId ??= draftId;
+		if (entry.draftId !== draftId) {
+			entry.finish(false);
+			continue;
+		}
+		postHostPayload(session, { type: "nanopi:add-context", requestId, draftId, item: entry.item });
 	}
 }
 
@@ -517,27 +525,41 @@ async function showPanel(surface: Surface, key: string, kind: "editor" | "sideba
 	session.subscriptions.push(
 		surface.webview.onDidReceiveMessage((message: unknown) => {
 			if (!message || typeof message !== "object") return;
-			const data = message as { type?: unknown; sessionId?: unknown; requestId?: unknown };
+			const data = message as {
+				type?: unknown;
+				sessionId?: unknown;
+				requestId?: unknown;
+				draftId?: unknown;
+				accepted?: unknown;
+				terminalId?: unknown;
+			};
 			if (data.type === "retry" && kind === "editor" && session.failed) {
 				void showPanel(surface, key, kind);
 				return;
 			}
-			if (data.type === "nanopi:embed-ready") {
+			if (data.type === "nanopi:embed-ready" && typeof data.draftId === "string") {
+				session.draftId = data.draftId;
 				session.webuiReady = true;
-				postHostPayload(session, { type: "nanopi:host-ready" });
+				postHostPayload(session, { type: "nanopi:host-ready", draftId: data.draftId });
 				flushContext(session);
 				return;
 			}
 			if (data.type === "nanopi:context-received" && typeof data.requestId === "string") {
-				session.pendingContext.get(data.requestId)?.finish(true);
+				const entry = session.pendingContext.get(data.requestId);
+				if (entry?.draftId && entry.draftId === data.draftId) entry.finish(data.accepted === true);
 				return;
 			}
 			if (data.type === "nanopi:request-terminals") {
-				if (typeof data.requestId !== "string" && typeof data.requestId !== "number") return;
+				if (typeof data.requestId !== "string") return;
+				if (data.terminalId !== undefined && typeof data.terminalId !== "string") return;
 				postHostPayload(session, {
 					type: "nanopi:terminals",
 					requestId: data.requestId,
-					terminals: terminalTracker?.snapshot() ?? [],
+					terminals: workspaceTerminalPayload(
+						terminalTracker?.snapshot() ?? [],
+						(cwd) => workspaceFolderForCwd(cwd)?.uri.toString() === folderUri,
+						data.terminalId,
+					),
 				});
 				return;
 			}
@@ -630,7 +652,16 @@ function workspaceFolderForTerminal(terminal: vscode.Terminal): vscode.Workspace
 	return targetFolder();
 }
 
-async function pushContextToChat(folder: vscode.WorkspaceFolder, item: ContextItem): Promise<boolean> {
+function workspaceFolderForCwd(cwd: string): vscode.WorkspaceFolder | undefined {
+	const uri = /^[a-z][a-z\d+.-]*:\/\//i.test(cwd) ? vscode.Uri.parse(cwd) : vscode.Uri.file(cwd);
+	return vscode.workspace.getWorkspaceFolder(uri);
+}
+
+async function pushContextToChat(
+	folder: vscode.WorkspaceFolder,
+	item: ContextItem,
+	target = { draftId: sessions.get(folder.uri.fsPath)?.draftId },
+): Promise<boolean> {
 	const session = await openWebUiForFolder(folder, vscode.ViewColumn.Beside);
 	if (session === undefined) {
 		void vscode.window.showErrorMessage("NanoPi needs an open workspace folder.");
@@ -648,7 +679,7 @@ async function pushContextToChat(folder: vscode.WorkspaceFolder, item: ContextIt
 			resolve(received);
 		};
 		const timer = setTimeout(() => finish(false), 5_000);
-		session.pendingContext.set(requestId, { item, finish });
+		session.pendingContext.set(requestId, { item, finish, draftId: target.draftId });
 		flushContext(session);
 	});
 	if (!added)
@@ -690,13 +721,35 @@ async function addTerminalSelectionToChat(): Promise<void> {
 		void vscode.window.showInformationMessage("NanoPi: focus a terminal first.");
 		return;
 	}
-	const folder = workspaceFolderForTerminal(terminal);
+	const snapshot = terminalTracker?.snapshotFor(terminal);
+	const folder =
+		(snapshot?.cwd ? workspaceFolderForCwd(snapshot.cwd) : undefined) ?? workspaceFolderForTerminal(terminal);
 	if (folder === undefined) {
 		void vscode.window.showErrorMessage("NanoPi needs an open workspace folder.");
 		return;
 	}
-	const snapshot = terminalTracker?.snapshotFor(terminal);
-	const selection = await readTerminalSelection(terminal);
+	const target = { draftId: sessions.get(folder.uri.fsPath)?.draftId };
+	let selection = terminalSelectionText(terminal);
+	let fromClipboard = false;
+	if (selection === undefined && !("selection" in terminal)) {
+		// Older hosts provide no read-only terminal selection API. The user can
+		// copy it themselves and explicitly choose to attach the clipboard text.
+		const takeClipboard = "Attach Clipboard Text";
+		const choice = await vscode.window.showInformationMessage(
+			"NanoPi: copy terminal text first to attach it from the clipboard.",
+			takeClipboard,
+			...(snapshot?.shellIntegration ? ["Attach Latest Output"] : []),
+		);
+		if (!choice) return;
+		if (choice === takeClipboard) {
+			selection = await Promise.resolve(vscode.env.clipboard.readText()).catch(() => "");
+			if (!selection) {
+				void vscode.window.showWarningMessage("NanoPi: the clipboard has no text to attach.");
+				return;
+			}
+			fromClipboard = true;
+		}
+	}
 	if (selection === undefined && !snapshot?.shellIntegration) {
 		void vscode.window.showWarningMessage(
 			"NanoPi: terminal shell integration is not available in this terminal, so its output cannot be captured. Select terminal text to attach it instead.",
@@ -704,16 +757,16 @@ async function addTerminalSelectionToChat(): Promise<void> {
 		return;
 	}
 	const item = terminalContextItem({
-		name: terminal.name,
-		cwd: snapshot?.cwd,
-		command: snapshot?.command,
-		exitCode: snapshot?.exitCode,
+		name: fromClipboard ? "Clipboard" : terminal.name,
+		cwd: fromClipboard ? undefined : snapshot?.cwd,
+		command: fromClipboard ? undefined : snapshot?.command,
+		exitCode: fromClipboard ? undefined : snapshot?.exitCode,
 		output: selection ?? snapshot?.output ?? "",
-		running: snapshot?.running,
+		running: fromClipboard ? undefined : snapshot?.running,
 		truncated: selection === undefined && snapshot?.truncated === true,
 		source: selection === undefined ? "output" : "selection",
 	});
-	await pushContextToChat(folder, item);
+	await pushContextToChat(folder, item, target);
 }
 
 function commentForSelection(): void {
@@ -739,6 +792,12 @@ async function addCommentToChat(reply: vscode.CommentReply | undefined): Promise
 		void vscode.window.showInformationMessage("NanoPi: type a comment before adding it to chat.");
 		return;
 	}
+	const folder = vscode.workspace.getWorkspaceFolder(reply.thread.uri) ?? targetFolder();
+	if (folder === undefined) {
+		void vscode.window.showErrorMessage("NanoPi needs an open workspace folder.");
+		return;
+	}
+	const target = { draftId: sessions.get(folder.uri.fsPath)?.draftId };
 	let document: vscode.TextDocument;
 	try {
 		document = await vscode.workspace.openTextDocument(reply.thread.uri);
@@ -753,11 +812,6 @@ async function addCommentToChat(reply: vscode.CommentReply | undefined): Promise
 		const lineIndex = Math.max(0, Math.min(range.start.line, Math.max(0, document.lineCount - 1)));
 		range = document.lineAt(lineIndex).range;
 	}
-	const folder = vscode.workspace.getWorkspaceFolder(reply.thread.uri) ?? targetFolder();
-	if (folder === undefined) {
-		void vscode.window.showErrorMessage("NanoPi needs an open workspace folder.");
-		return;
-	}
 	const lines = selectionLineRange(range.start, range.end);
 	const item = commentContextItem({
 		path: vscode.workspace.asRelativePath(reply.thread.uri, false),
@@ -766,7 +820,7 @@ async function addCommentToChat(reply: vscode.CommentReply | undefined): Promise
 		text: document.getText(range),
 		comment: instruction,
 	});
-	if (await pushContextToChat(folder, item)) {
+	if (await pushContextToChat(folder, item, target)) {
 		try {
 			reply.thread.dispose();
 		} catch {
@@ -937,7 +991,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand("nanopi.deleteCommentThread", (thread?: vscode.CommentThread) => {
 			thread?.dispose();
 		}),
-		vscode.window.registerWebviewViewProvider("nanopi.webui.sidebar", sidebarProvider),
+		vscode.window.registerWebviewViewProvider("nanopi.webui.sidebar", sidebarProvider, {
+			webviewOptions: { retainContextWhenHidden: true },
+		}),
 		// A panel restored after a window reload comes back as a bare panel: it
 		// gets the same startup a fresh `Open Web UI` does, instead of an empty tab.
 		vscode.window.registerWebviewPanelSerializer("nanopi.webui", {

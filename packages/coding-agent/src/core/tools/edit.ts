@@ -159,10 +159,7 @@ export function createEditToolDefinition(
 		prepareArguments: prepareEditArguments,
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ModuleContext) {
 			const { path, edits } = validateEditInput(input);
-			const approval =
-				(typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && extraBridge.available
-					? extraBridge.takeFileApproval(input)
-					: undefined;
+			const approval = extraBridge.available ? extraBridge.takeFileApproval(input) : undefined;
 			const approvedContent =
 				typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN ? approval?.content : undefined;
 			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
@@ -177,8 +174,7 @@ export function createEditToolDefinition(
 				};
 
 				throwIfAborted();
-				if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && approval)
-					verifyFileApproval(absolutePath, approval);
+				if (approval) verifyFileApproval(absolutePath, approval);
 
 				// Check if file exists.
 				try {
@@ -220,8 +216,7 @@ export function createEditToolDefinition(
 				const finalContent = applied
 					? bom + applyReplacementsToOriginal(content, applied.replacementBaseContent, applied.replacements)
 					: newContent;
-				if ((typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN) && approval)
-					verifyFileApproval(absolutePath, approval);
+				if (approval) verifyFileApproval(absolutePath, approval);
 				await ops.writeFile(absolutePath, finalContent);
 				throwIfAborted();
 				// The model now knows exactly what this file contains, so a later

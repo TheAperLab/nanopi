@@ -376,17 +376,19 @@ export function useChat({
 	const attachAbortRef = useRef<AbortController | null>(null);
 	const requestIdRef = useRef<string | null>(null);
 	const sessionIdRef = useRef<string | null>(null);
-	const sendTargetRevision = useRef(0);
+	const creatingSessionRef = useRef(false);
+	const [creatingSession, setCreatingSession] = useState(false);
 	const generationRef = useRef(0);
 	const loadedTurnRevisionRef = useRef(0);
 	const artifactRef = useRef<{ lang: string; buffer: string } | null>(null);
 	const setCurrentSession = useCallback((id: string | null) => {
-		if (sessionIdRef.current !== id) sendTargetRevision.current++;
 		sessionIdRef.current = id;
 		setSessionId(id);
 	}, []);
 
 	const detachStream = useCallback(() => {
+		creatingSessionRef.current = false;
+		setCreatingSession(false);
 		const alias = requestIdRef.current;
 		const owner = sessionIdRef.current;
 		abortRef.current?.abort();
@@ -506,7 +508,6 @@ export function useChat({
 	);
 
 	const newSession = useCallback(() => {
-		sendTargetRevision.current++;
 		generationRef.current += 1;
 		loadedTurnRevisionRef.current = 0;
 		detachStream();
@@ -759,17 +760,15 @@ export function useChat({
 			.catch((cause: unknown) => setError(turnErrorFrom(cause)));
 	}, []);
 
-	// A switch away and back invalidates the draft waiting for the IDE. A
-	// background transcript refresh within the same session can finish normally.
-	const captureSendTarget = () => {
-		const revision = sendTargetRevision.current;
-		return () => sendTargetRevision.current === revision;
-	};
+	const canStartSend = useCallback(
+		() => !loading && !streaming && !creatingSessionRef.current && !abortRef.current && !attachAbortRef.current,
+		[loading, streaming],
+	);
 
 	const send = useCallback(
 		async (text: string, images: ImageData[] = []) => {
 			const message = text.trim() ? text : "";
-			if ((!message && images.length === 0) || streaming) return;
+			if ((!message && images.length === 0) || !canStartSend()) return;
 			const generation = generationRef.current + 1;
 			generationRef.current = generation;
 			setError(null);
@@ -781,6 +780,8 @@ export function useChat({
 
 			let targetSession = sessionIdRef.current;
 			if (!targetSession) {
+				creatingSessionRef.current = true;
+				setCreatingSession(true);
 				try {
 					const created = await createSession(workingDir || undefined);
 					if (generationRef.current !== generation) return;
@@ -791,8 +792,13 @@ export function useChat({
 					window.history.replaceState(null, "", url.toString());
 					onSessionsChanged();
 				} catch (cause) {
-					setError(turnErrorFrom(cause));
+					if (generationRef.current === generation) setError(turnErrorFrom(cause));
 					return;
+				} finally {
+					if (generationRef.current === generation) {
+						creatingSessionRef.current = false;
+						setCreatingSession(false);
+					}
 				}
 			}
 
@@ -860,11 +866,11 @@ export function useChat({
 		},
 		[
 			approvalMode,
+			canStartSend,
 			onSessionsChanged,
 			onTurnDone,
 			provider,
 			setCurrentSession,
-			streaming,
 			workingDir,
 		],
 	);
@@ -1009,7 +1015,8 @@ export function useChat({
 		setNotice,
 		loadSession,
 		newSession,
-		captureSendTarget,
+		canStartSend,
+		creatingSession,
 		send,
 		stop,
 		answerPermission,

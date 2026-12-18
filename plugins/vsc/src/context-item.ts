@@ -2,6 +2,8 @@
 // composer. The webui renders them into the next chat prompt; the extension
 // never needs to know the prompt format.
 
+import type { HostTerminal } from "./terminal-tracker.ts";
+
 export const MAX_TERMINAL_OUTPUT_CHARS = 8_000;
 export const MAX_SELECTION_CHARS = 60_000;
 
@@ -39,6 +41,16 @@ export interface CommentContextItem {
 }
 
 export type ContextItem = SelectionContextItem | TerminalContextItem | CommentContextItem;
+
+export function workspaceTerminalPayload(
+	terminals: HostTerminal[],
+	inWorkspace: (cwd: string) => boolean,
+	selectedId?: string,
+): HostTerminal[] {
+	const scoped = terminals.filter(({ cwd }) => cwd !== undefined && inWorkspace(cwd));
+	if (selectedId !== undefined) return scoped.filter(({ id }) => id === selectedId);
+	return scoped.map(({ id, name, active }) => ({ id, name, active }));
+}
 
 export function tailOutput(text: string, limit = MAX_TERMINAL_OUTPUT_CHARS): { text: string; truncated: boolean } {
 	if (text.length <= limit) return { text, truncated: false };

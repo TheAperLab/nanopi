@@ -67,7 +67,11 @@ test("every CLI child is started with the folder's IDE channel in its environmen
 // command, diff accept/cancel, and the terminal environment.
 test("the extension restores panels, offers a side bar view and accepts diffs", () => {
 	assert.match(source, /registerWebviewPanelSerializer\("nanopi\.webui"/);
-	assert.match(source, /registerWebviewViewProvider\("nanopi\.webui\.sidebar"/);
+	// PR #84: acknowledged context cards must survive hiding the sidebar.
+	assert.match(
+		source,
+		/registerWebviewViewProvider\(\s*"nanopi\.webui\.sidebar",\s*sidebarProvider,\s*\{\s*webviewOptions: \{ retainContextWhenHidden: true \}/,
+	);
 	assert.match(source, /registerCommand\("nanopi\.showLogs"/);
 	assert.match(source, /registerCommand\("nanopi\.diff\.accept"/);
 	assert.match(source, /registerCommand\("nanopi\.diff\.cancel"/);

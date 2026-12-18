@@ -34,10 +34,10 @@ includes editor support. For a standalone CLI, use the `plugin` flavor.
   **NanoPi: Add Terminal Selection or Output to Chat**, to queue the selected
   terminal text or the terminal's latest shell-integration execution (working
   directory, last command, exit code and the last 8,000 characters of output).
-  Type `@terminal` in the composer to pick an open terminal with the same
-  metadata. The extension tracks terminal output through VS Code's shell
-  integration events; a terminal without shell integration can still attach a
-  selected region.
+  Type `@terminal` in the composer and choose a terminal from the workspace.
+  The selected output appears as a card you can review before sending.
+  On hosts without a direct selection API, copy the text yourself and choose
+  **Attach Clipboard Text**, or choose **Attach Latest Output** when available.
 - For code annotations, click the **+** comment button on any line's gutter,
   select lines and press `ctrl+alt+m` / `cmd+alt+m`, or run
   **NanoPi: Comment for Selection** (also under **NanoPi** in the editor context

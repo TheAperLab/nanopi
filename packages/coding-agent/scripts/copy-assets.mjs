@@ -12,10 +12,11 @@
  * in shared dist so the standalone bundler can select them independently.
  */
 
-import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NPM_BUILD_FLAVOR, resolveBuildFlavor } from "../../../scripts/buildconfig.mjs";
+import { syncPackagedWebui } from "../../../scripts/webui-assets.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const packageDir = join(scriptDir, "..");
@@ -42,17 +43,4 @@ if (sharedComponents["export-html"] !== false) {
 	console.log("export-html templates skipped (flavor: %s)", flavor);
 }
 
-const installedWebuiDist = join(distDir, "webui");
-rmSync(installedWebuiDist, { recursive: true, force: true });
-if (components["webui"] !== false) {
-	const webuiDist = join(packageDir, "..", "webui", "dist", flavor);
-	if (existsSync(join(webuiDist, "index.html"))) {
-		copyTree(webuiDist, installedWebuiDist);
-	} else {
-		// Matched the previous shx behavior: tolerate a missing webui build so
-		// partial checkouts can still build the CLI.
-		console.warn("webui dist missing, skipped");
-	}
-} else {
-	console.log("webui assets skipped (flavor: %s)", flavor);
-}
+syncPackagedWebui(repoRoot, join(distDir, "webui"), flavor, { enabled: components.webui !== false });
