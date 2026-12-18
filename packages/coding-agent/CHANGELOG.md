@@ -20,7 +20,7 @@
 - WebUI permission cards for `edit`/`write` calls now show the change as a unified patch before approval, and the daemon never writes the file until the card is approved ([#1124](https://cnb.cool/shinytale/agent/nanopi/-/issues/1124))
 - An embedded editor shell starts the CLI child with `NANOPI_IDE_ENDPOINT` pointing at its own loopback listener; the session pulls `GET /ide/context` once per run and renders the open files as an `<ide_context>` prompt section ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
 - Editor inline completion now adapts each OAuth sign-in to the endpoint it actually has: DeepSeek's account token uses its FIM endpoint (`POST https://api.deepseek.com/beta/completions`), Kiro uses the CodeWhisperer completions route its OAuth scope covers (`POST {host}/generatecompletions` with `fileContext`), and a provider with no completion endpoint is skipped instead of being asked one chat turn per keystroke. The extension sends the file's workspace-relative name and language alongside `prefix`/`suffix` ([#1105](https://cnb.cool/shinytale/agent/nanopi/-/issues/1105)).
-- Added `/context` to cloud chat. It shows the latest turn's prompt (input plus cache read) and output tokens and the session total against the model's context window, using the host's per-turn token usage ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109))
+- Added `/context` to cloud chat. It shows context-window occupancy against the model window: the host's context breakdown when reported, otherwise the latest turn's prompt (input plus cache read); per-turn token statistics are under `/status` ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109), [#1142](https://cnb.cool/shinytale/agent/nanopi/-/issues/1142))
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
 
 ### Changed
@@ -34,6 +34,7 @@
 
 ### Fixed
 
+- Cloud `/context` no longer counts the current turn's output as window occupancy, and cloud `/status` now reports per-turn input/output/cache-read token statistics. When the host reports its context breakdown, `/context` uses the host's real figures instead of estimating from per-turn usage ([#1142](https://cnb.cool/shinytale/agent/nanopi/-/issues/1142))
 - Disk extension modules now resolve workspace package subpaths such as `@nanopi/pi-ai/utils/retry` instead of failing to load with a path under `index.ts/`.
 - `NANOPI_IDE_ENDPOINT` — the loopback URL an editor shell hands its CLI child, whose query token is the whole check on `GET /ide/context` — no longer reaches the processes that child spawns: shell commands, `bash_bg` jobs, the `grep`/`find` ripgrep and fd children, subagents and their worktree `pnpm run check`, config `!command` values, MCP and LSP servers, the RPC client and the webui terminal all run without it, so a subagent sees no editor state and the model's commands never carry the token ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
 - Summary `<refs>` parsing, prompt-template placeholder expansion, Markdown export newline trimming, and inline-completion whitespace trimming now scan each input once instead of backtracking on long runs ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))

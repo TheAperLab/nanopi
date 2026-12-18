@@ -312,7 +312,13 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 			[
 				"/status",
 				"Cloud Status",
-				["Model for the next message: Auto", "Permissions: assisted", "Account this cycle"],
+				[
+					"Model for the next message: Auto",
+					"Permissions: assisted",
+					"Token usage",
+					"16,800 tokens across 1 turn",
+					"Account this cycle",
+				],
 			],
 			["/hotkeys", "Cloud Keyboard Shortcuts", ["Open model selector", "Copy the last agent message"]],
 		] as const) {
@@ -331,17 +337,16 @@ it("mounts the cloud composer only on readiness and restores its draft on reconn
 		await vi.waitFor(async () => {
 			const view = await screen();
 			expect(view).toContain("Context Usage");
-			expect(view).toContain("16.8k / 200k tokens (8.4%)");
-			expect(view).toContain("Input");
-			expect(view).toContain("Cache read");
-			expect(view).toContain("Output");
+			expect(view).toContain("16.0k / 200k tokens (8.0%)");
+			expect(view).toContain("Prompt");
 			expect(view).toContain("Free space");
+			expect(view).not.toContain("Output");
 		});
 		// Enter opens the shared preview with the host-reported detail.
 		terminal.sendInput("\r");
-		await vi.waitFor(async () => expect(await screen()).toContain("Input tokens"));
+		await vi.waitFor(async () => expect(await screen()).toContain("Prompt tokens"));
 		terminal.sendInput("\x1b");
-		await vi.waitFor(async () => expect(await screen()).not.toContain("Input tokens"));
+		await vi.waitFor(async () => expect(await screen()).not.toContain("Prompt tokens"));
 		terminal.sendInput("\x1b");
 		await vi.waitFor(async () => expect(await screen()).not.toContain("Context Usage"));
 		terminal.sendInput("/copy");
