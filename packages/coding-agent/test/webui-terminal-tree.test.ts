@@ -17,11 +17,27 @@ test("the Windows scratch terminal uses PowerShell when SHELL is unset", async (
 		await expect(session.exec("终端")).resolves.toEqual({
 			output: `${shell.POWERSHELL_UTF8_OUTPUT_PREFIX}终端`,
 			code: 0,
+			truncated: false,
 		});
 		expect(fallback).toHaveBeenCalledOnce();
 	} finally {
 		fallback.mockRestore();
 		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+	}
+});
+
+// PR #84: an attachment needs the final output, even after the retention cap.
+test.skipIf(process.platform === "win32")("scratch terminal keeps the real tail of oversized output", async () => {
+	vi.stubEnv("SHELL", "/bin/sh");
+	try {
+		const terminal = startTerminal(process.cwd());
+		const result = await terminal.exec("printf '%0210000dEND' 0");
+		expect(result.code).toBe(0);
+		expect(result.truncated).toBe(true);
+		expect(result.output).toHaveLength(200_000);
+		expect(result.output.endsWith("END")).toBe(true);
+	} finally {
 		vi.unstubAllEnvs();
 	}
 });

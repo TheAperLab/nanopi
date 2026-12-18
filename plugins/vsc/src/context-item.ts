@@ -107,6 +107,7 @@ export function terminalContextItem(info: {
 	output?: string;
 	running?: boolean;
 	source?: "selection" | "output";
+	truncated?: boolean;
 }): TerminalContextItem {
 	const output = tailOutput(info.output ?? "");
 	return {
@@ -118,6 +119,6 @@ export function terminalContextItem(info: {
 		output: output.text,
 		running: info.running === true,
 		source: info.source === "selection" ? "selection" : "output",
-		truncated: output.truncated,
+		truncated: info.truncated === true || output.truncated,
 	};
 }

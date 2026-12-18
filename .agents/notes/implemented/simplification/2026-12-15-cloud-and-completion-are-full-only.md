@@ -10,6 +10,7 @@ Ref #1120
 > remains full-only. The `plugin` component gates editor plugin integration in
 > coding-agent (permission preview/change and content endpoints) and webui
 > (host bridge, editor context cards, `@terminal`, open-in-editor).
+> The npm CLI defaults to `plugin`; the standalone default stays `full`.
 
 ## Problem
 
@@ -76,8 +77,8 @@ Both are read the way `export-markdown` and `jiti-modules` are:
   build without the component reports the missing component there instead of
   an empty suggestion.
 
-`full` is unchanged, and a source checkout or npm install (no define) has
-every component enabled.
+Source execution has no build define. The npm CLI bundle enables editor
+integration through its selected build flavor.
 
 ## Alternatives considered
 

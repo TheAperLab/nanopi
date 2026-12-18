@@ -40,10 +40,12 @@ function ChangeBlock({
 	change,
 	sessionId,
 	requestId,
+	hostReady,
 }: {
 	change: ChangePreview;
 	sessionId: string;
 	requestId: number;
+	hostReady?: boolean;
 }) {
 	const lines = change.patch.split("\n");
 	// The patch ends with a newline; one empty trailing row reads as a real line.
@@ -59,7 +61,7 @@ function ChangeBlock({
 				) : null}
 				<span className="shrink-0 tabular-nums text-caption text-success">+{change.additions}</span>
 				<span className="shrink-0 tabular-nums text-caption text-destructive">-{change.deletions}</span>
-				<OpenInEditorButton sessionId={sessionId} requestId={requestId} />
+				<OpenInEditorButton sessionId={sessionId} requestId={requestId} hostReady={hostReady} />
 			</div>
 			<div className="max-h-72 overflow-auto bg-surface-editor px-2.5 py-2 font-mono text-caption leading-[1.5] whitespace-pre">
 				{lines.map((line, index) => (
@@ -78,9 +80,11 @@ function ChangeBlock({
 export function PermissionCard({
 	pending,
 	onAnswer,
+	hostReady,
 }: {
 	pending: PendingPermission;
 	onAnswer: (decision: PermissionRequest) => void;
+	hostReady?: boolean;
 }) {
 	const raw = pending.arguments;
 	const args = typeof raw === "string" ? raw : JSON.stringify(raw ?? {}, null, 2);
@@ -105,7 +109,7 @@ export function PermissionCard({
 						</div>
 						<p className="mt-0.5 text-caption leading-5 text-muted-foreground">{pending.reason}</p>
 						{change ? (
-							<ChangeBlock change={change} sessionId={pending.sessionId} requestId={pending.requestId} />
+							<ChangeBlock change={change} sessionId={pending.sessionId} requestId={pending.requestId} hostReady={hostReady} />
 						) : args && args !== "{}" ? (
 							<pre className="mt-2 max-h-32 overflow-auto rounded-lg bg-muted px-2.5 py-2 font-mono text-caption leading-[1.5] text-muted-foreground whitespace-pre-wrap break-words">
 								{args.slice(0, 2000)}

@@ -16,10 +16,11 @@ export interface HostTerminal {
 	running?: boolean;
 	active?: boolean;
 	shellIntegration?: boolean;
+	truncated?: boolean;
 }
 
 export interface HostPayload {
-	type: "nanopi:add-context" | "nanopi:terminals" | "nanopi:host-ready";
+	type: "nanopi:add-context" | "nanopi:terminals" | "nanopi:host-ready" | "nanopi:host-probe";
 	item?: unknown;
 	requestId?: string;
 	terminals?: unknown;
@@ -29,9 +30,24 @@ export function isEmbedded(): boolean {
 	return typeof window !== "undefined" && window.parent !== window;
 }
 
-export function postToHost(message: Record<string, unknown>): void {
-	if (!isEmbedded()) return;
-	window.parent.postMessage(message, "*");
+function editorHostOrigin(): string | undefined {
+	if (!isEmbedded()) return undefined;
+	const origin = window.location.ancestorOrigins?.[0] ||
+		(document.referrer ? new URL(document.referrer).origin : undefined);
+	if (origin && /^(?:vscode-webview:\/\/[a-z0-9-]+|https:\/\/[a-z0-9-]+\.(?:vscode-webview\.)?(?:vscode-cdn\.net|vscode-webview\.net))$/i.test(origin)) {
+		return origin;
+	}
+}
+
+export function postToHost(message: Record<string, unknown>): boolean {
+	const origin = editorHostOrigin();
+	if (!origin) return false;
+	try {
+		window.parent.postMessage(message, origin);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 type HostListener = (payload: HostPayload) => void;
@@ -60,20 +76,23 @@ function parseTerminals(value: unknown): HostTerminal[] {
 			running: raw.running === true,
 			active: raw.active === true,
 			shellIntegration: raw.shellIntegration === true,
+			truncated: raw.truncated === true,
 		});
 	}
 	return terminals;
 }
 
 function installListener(): void {
-	if (listening || !isEmbedded()) return;
+	const origin = editorHostOrigin();
+	if (listening || !origin) return;
 	listening = true;
 	window.addEventListener("message", (event) => {
-		if (event.source !== window.parent) return;
+		if (event.source !== window.parent || event.origin !== origin) return;
 		const data: unknown = event.data;
 		if (!data || typeof data !== "object") return;
 		const payload = data as HostPayload;
-		if (payload.type !== "nanopi:add-context" && payload.type !== "nanopi:terminals" && payload.type !== "nanopi:host-ready") return;
+		if (payload.type !== "nanopi:add-context" && payload.type !== "nanopi:terminals" &&
+			payload.type !== "nanopi:host-ready" && payload.type !== "nanopi:host-probe") return;
 		if (payload.type === "nanopi:terminals" && typeof payload.requestId === "string") {
 			const pending = pendingTerminals.get(payload.requestId);
 			if (pending) {
@@ -101,7 +120,7 @@ export function onHostMessage(listener: HostListener): () => void {
 
 /** Ask the extension host for its open terminals and their latest execution. */
 export function requestHostTerminals(timeoutMs = 2_000): Promise<HostTerminal[]> {
-	if (!isEmbedded()) return Promise.resolve([]);
+	if (!editorHostOrigin()) return Promise.resolve([]);
 	installListener();
 	const requestId = `terminals-${++requestCounter}-${Date.now().toString(36)}`;
 	return new Promise((resolve) => {
@@ -110,7 +129,11 @@ export function requestHostTerminals(timeoutMs = 2_000): Promise<HostTerminal[]>
 			resolve([]);
 		}, timeoutMs);
 		pendingTerminals.set(requestId, { resolve, timer });
-		postToHost({ type: "nanopi:request-terminals", requestId });
+		if (!postToHost({ type: "nanopi:request-terminals", requestId })) {
+			clearTimeout(timer);
+			pendingTerminals.delete(requestId);
+			resolve([]);
+		}
 	});
 }
 
@@ -128,6 +151,6 @@ export function toTerminalContextItem(
 		output: output.text,
 		running: terminal.running === true,
 		source,
-		truncated: output.truncated,
+		truncated: terminal.truncated === true || output.truncated,
 	};
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import type { ImageData } from "@/lib/api";
+import { promptWithAttachments } from "@/lib/attachments";
 import type { EditorPluginClient } from "@/lib/editor-plugin-client";
 
 // Full-build stand-in: no host bridge, no queued editor context, and a send
@@ -11,10 +11,11 @@ export function useEditorPluginClient(_options?: { onContextAdded?: () => void }
 		setContextItems: () => {},
 		hostReady: false,
 		focusSignal: 0,
+		preparingSend: false,
 		clearContext: () => {},
-		canSend: (draft: string, imageCount: number) => draft.trim().length > 0 || imageCount > 0,
-		send: (draft: string, images: ImageData[], dispatch: (text: string, images: ImageData[]) => void) => {
-			dispatch(draft, images);
+		canSend: (draft, fileCount, imageCount) => draft.trim().length > 0 || fileCount > 0 || imageCount > 0,
+		send: (draft, files, images, { dispatch }) => {
+			dispatch(promptWithAttachments(draft, files), images);
 		},
 	};
 }

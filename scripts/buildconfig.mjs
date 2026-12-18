@@ -37,6 +37,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const BUILD_FLAVOR_ENV = "NANOPI_BUILD_FLAVOR";
+export const NPM_BUILD_FLAVOR = "plugin";
 export const BUILD_CONFIG_FILENAME = "buildconfig.json";
 
 const COMPONENT_NAME_PATTERN = /^[a-z][a-z0-9-.]*(\/[a-z][a-z0-9-.]*)*$/;
@@ -796,9 +797,9 @@ export function validateFlavorProviders(repoRoot, providerIds, flavorName) {
  *
  * @returns {{ flavor: string, components: Record<string, boolean | string>, toolset: string, toolNames: string[] | undefined, providers: string[], apis: string[], grammars: string[] }}
  */
-export function resolveBuildFlavor(repoRoot, { argv = process.argv, env = process.env } = {}) {
+export function resolveBuildFlavor(repoRoot, { argv = process.argv, env = process.env, defaultFlavor } = {}) {
 	const config = loadBuildConfig(repoRoot);
-	const flavorName = parseFlavorArg(argv) ?? env[BUILD_FLAVOR_ENV] ?? config.defaultFlavor;
+	const flavorName = parseFlavorArg(argv) ?? env[BUILD_FLAVOR_ENV] ?? defaultFlavor ?? config.defaultFlavor;
 	const { toolset, toolNames, providers, apis, grammars, components } = resolveFlavor(config, flavorName);
 	return { flavor: flavorName, toolset, toolNames, providers, apis, grammars, components };
 }

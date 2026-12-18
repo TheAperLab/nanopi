@@ -86,8 +86,11 @@ export function TerminalPane({ cwd, onClose }: { cwd: string; onClose: () => voi
 								{entry.command}
 							</span>
 						</div>
-						{entry.output ? (
-							<pre className="whitespace-pre-wrap break-words text-foreground/75">{entry.output}</pre>
+						{entry.output || entry.truncated ? (
+							<pre className="whitespace-pre-wrap break-words text-foreground/75">
+								{entry.output}
+								{entry.truncated ? `\n[${t("内容过长，已截断")}]\n` : ""}
+							</pre>
 						) : null}
 						{entry.running ? (
 							<span className="flex items-center gap-1.5 text-muted-foreground">

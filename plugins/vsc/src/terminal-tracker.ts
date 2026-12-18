@@ -17,6 +17,7 @@ export interface HostTerminal {
 	running?: boolean;
 	active?: boolean;
 	shellIntegration?: boolean;
+	truncated?: boolean;
 }
 
 interface ShellIntegrationLike {
@@ -59,6 +60,7 @@ interface TrackedTerminal {
 	exitCode: number | null;
 	running: boolean;
 	output: string;
+	truncated: boolean;
 	shellIntegration: boolean;
 	currentExecution?: ShellExecutionLike;
 	revision: number;
@@ -99,35 +101,48 @@ export function terminalSelectionText(terminal: vscode.Terminal): string | undef
 	return typeof direct === "string" && direct.length > 0 ? direct : undefined;
 }
 
+let capturingTerminalSelection = false;
+
 /**
  * The terminal selection API has not shipped in every supported VS Code
  * release: fall back to the terminal copy command for one round trip, using a
- * sentinel so an absent selection does not surface an old clipboard value, and
- * always restore the user's clipboard.
+ * sentinel so an absent selection does not surface an old clipboard value.
+ * Restore the saved clipboard when it still contains the capture's value.
  */
 export async function readTerminalSelection(terminal: vscode.Terminal): Promise<string | undefined> {
 	const direct = terminalSelectionText(terminal);
 	if (direct !== undefined) return direct;
-	let previous = "";
+	if (capturingTerminalSelection || vscode.window.activeTerminal !== terminal) return undefined;
+	capturingTerminalSelection = true;
+	let terminalChanged = false;
+	const activeTerminal = vscode.window.onDidChangeActiveTerminal((active) => {
+		terminalChanged ||= active !== terminal;
+	});
+	const sentinel = `nanopi-terminal-selection-${randomUUID()}`;
+	let previous: string | undefined;
+	let expected: string | undefined;
 	try {
 		previous = await vscode.env.clipboard.readText();
-	} catch {
-		// An unavailable clipboard still allows a direct selection or output.
-	}
-	const sentinel = `nanopi-terminal-selection-${randomUUID()}`;
-	try {
+		if (terminalChanged || vscode.window.activeTerminal !== terminal) return undefined;
 		await vscode.env.clipboard.writeText(sentinel);
+		expected = sentinel;
+		if (terminalChanged || vscode.window.activeTerminal !== terminal) return undefined;
 		await vscode.commands.executeCommand("workbench.action.terminal.copySelection");
 		const selected = await vscode.env.clipboard.readText();
+		expected = selected;
+		if (terminalChanged || vscode.window.activeTerminal !== terminal) return undefined;
 		return selected && selected !== sentinel ? selected : undefined;
 	} catch {
 		return undefined;
 	} finally {
 		try {
-			await vscode.env.clipboard.writeText(previous);
+			if (previous !== undefined && expected !== undefined && (await vscode.env.clipboard.readText()) === expected)
+				await vscode.env.clipboard.writeText(previous);
 		} catch {
 			// Restoring the clipboard is best effort.
 		}
+		activeTerminal.dispose();
+		capturingTerminalSelection = false;
 	}
 }
 
@@ -147,6 +162,7 @@ export function startTerminalTracker(): TerminalTracker {
 			exitCode: null,
 			running: false,
 			output: "",
+			truncated: false,
 			shellIntegration: integration !== undefined,
 			revision: 0,
 		};
@@ -163,7 +179,9 @@ export function startTerminalTracker(): TerminalTracker {
 			for await (const chunk of execution.read()) {
 				if (track.revision !== revision) return;
 				if (typeof chunk !== "string" || chunk.length === 0) continue;
-				track.output = tailOutput(track.output + chunk, MAX_TERMINAL_OUTPUT_CHARS).text;
+				const output = tailOutput(track.output + chunk, MAX_TERMINAL_OUTPUT_CHARS);
+				track.output = output.text;
+				track.truncated ||= output.truncated;
 			}
 		} catch {
 			// A stream that is gone cannot contribute more output; keep what arrived.
@@ -204,6 +222,7 @@ export function startTerminalTracker(): TerminalTracker {
 			track.exitCode = null;
 			track.running = true;
 			track.output = "";
+			track.truncated = false;
 			track.currentExecution = event.execution;
 			void readExecution(event.execution, track, revision);
 		}) ?? { dispose: () => {} },
@@ -233,6 +252,7 @@ export function startTerminalTracker(): TerminalTracker {
 			...(track.command ? { command: track.command } : {}),
 			exitCode: track.exitCode,
 			output: track.output,
+			truncated: track.truncated,
 			running: track.running,
 			active: vscode.window.activeTerminal === terminal,
 			shellIntegration: track.shellIntegration,

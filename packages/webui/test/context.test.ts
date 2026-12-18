@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	fenceFor,
 	formatContextItem,
@@ -8,7 +8,8 @@ import {
 	stripTerminalMention,
 	tailOf,
 } from "@/lib/context";
-import { isEmbedded, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
+import { dispatchEditorPrompt } from "@/lib/editor-plugin-client";
+import { type HostTerminal, isEmbedded, postToHost, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
 import { setLocale } from "@/lib/i18n";
 
 setLocale("en");
@@ -89,9 +90,53 @@ describe("context formatting", () => {
 		expect(stripTerminalMention("why did @terminal fail?")).toBe("why did fail?");
 	});
 
+	// PR #84: mention removal must preserve whitespace in code and documents.
+	it("keeps indentation and repeated spaces outside the mention", () => {
+		const code = "    if ready:\n\t  print('a  b')\n";
+		expect(stripTerminalMention(`${code}@terminal`)).toBe(code);
+	});
+
+	// PR #84: terminal requests belong to the typed draft and its original session.
+	it("keeps attachment text literal and skips the IDE lookup", () => {
+		const request = vi.fn(async () => []);
+		const target = { dispatch: vi.fn(), notice: vi.fn(), isCurrent: () => true };
+		const text = "    print('a  b')\n@terminal";
+		dispatchEditorPrompt("Explain this", [{ kind: "text", name: "note.txt", text }], [], [], target, request);
+		expect(request).not.toHaveBeenCalled();
+		expect(target.dispatch).toHaveBeenCalledWith(expect.stringContaining(text), []);
+	});
+
+	it("discards a pending terminal send after the target changes, even on timeout", async () => {
+		const { promise, resolve } = Promise.withResolvers<HostTerminal[]>();
+		const target = { dispatch: vi.fn(), notice: vi.fn(), isCurrent: vi.fn(() => true) };
+		const send = dispatchEditorPrompt("Explain @terminal", [], [], [], target, () => promise);
+		target.isCurrent.mockReturnValue(false);
+		resolve([]);
+		await send;
+		expect(target.dispatch).not.toHaveBeenCalled();
+		expect(target.notice).not.toHaveBeenCalled();
+	});
+
 	it("keeps the editor bridge idle in a standalone webui page", async () => {
 		expect(isEmbedded()).toBe(false);
 		await expect(requestHostTerminals()).resolves.toEqual([]);
+	});
+
+	// PR #84: session and request IDs go only to the exact editor origin.
+	it("restricts editor messages to a recognized parent origin", () => {
+		const parent = { postMessage: vi.fn() };
+		const location = { ancestorOrigins: ["https://example.com"] };
+		vi.stubGlobal("window", { parent, location });
+		vi.stubGlobal("document", { referrer: "" });
+		try {
+			expect(postToHost({ type: "nanopi:open-diff" })).toBe(false);
+			expect(parent.postMessage).not.toHaveBeenCalled();
+			location.ancestorOrigins = ["https://editor.vscode-cdn.net"];
+			expect(postToHost({ type: "nanopi:open-diff" })).toBe(true);
+			expect(parent.postMessage).toHaveBeenCalledWith({ type: "nanopi:open-diff" }, "https://editor.vscode-cdn.net");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("builds a tail-limited terminal context item", () => {
@@ -109,5 +154,6 @@ describe("context formatting", () => {
 		expect(item.output).toHaveLength(8000);
 		expect(item.truncated).toBe(true);
 		expect(item.exitCode).toBe(2);
+		expect(toTerminalContextItem({ id: "t2", name: "zsh", output: "tail", truncated: true }).truncated).toBe(true);
 	});
 });

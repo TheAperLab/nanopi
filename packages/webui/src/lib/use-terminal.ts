@@ -10,6 +10,7 @@ export interface TerminalEntry {
 	id: string;
 	command: string;
 	output: string;
+	truncated?: boolean;
 	code: number | null;
 	error?: string;
 	running: boolean;
@@ -95,12 +96,18 @@ export function useTerminal(cwd: string) {
 					}
 					if (message.type === "output" && typeof message.data === "string") {
 						const text = message.data;
+						const truncated = message.truncated === true;
+						const id = pendingRef.current;
 						setEntries((current) =>
-							current.map((entry) =>
-								entry.id === pendingRef.current
-									? { ...entry, output: (entry.output + text).slice(-MAX_ENTRY_CHARS) }
-									: entry,
-							),
+							current.map((entry) => {
+								if (entry.id !== id) return entry;
+								const output = entry.output + text;
+								return {
+									...entry,
+									output: output.slice(-MAX_ENTRY_CHARS),
+									truncated: entry.truncated || truncated || output.length > MAX_ENTRY_CHARS,
+								};
+							}),
 						);
 						continue;
 					}

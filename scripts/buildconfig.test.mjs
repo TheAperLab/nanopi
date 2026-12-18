@@ -9,6 +9,7 @@ import {
 	BUILD_FLAVOR_ENV,
 	loadBuildConfig,
 	NO_PROVIDERS,
+	NPM_BUILD_FLAVOR,
 	parseFlavorArg,
 	providerSetRecord,
 	resolveBuildFlavor,
@@ -648,6 +649,20 @@ describe("real flavors", () => {
 			strictEqual(components["inline-completion"], false, `${flavor} still carries inline completion`);
 			strictEqual(components.plugin, false, `${flavor} still carries editor plugin integration`);
 		}
+	});
+
+	// PR #84: an unconfigured npm CLI is the default IDE backend.
+	it("selects editor support for npm and keeps full as the standalone default", () => {
+		const repoRoot = join(import.meta.dirname, "..");
+		const npm = resolveBuildFlavor(repoRoot, { argv: [], env: {}, defaultFlavor: NPM_BUILD_FLAVOR });
+		strictEqual(npm.components.plugin, true);
+		strictEqual(npm.components["inline-completion"], true);
+		strictEqual(resolveBuildFlavor(repoRoot, { argv: [], env: {} }).flavor, "full");
+		strictEqual(resolveBuildFlavor(repoRoot, {
+			argv: ["--flavor", "full"],
+			env: {},
+			defaultFlavor: NPM_BUILD_FLAVOR,
+		}).components.plugin, false);
 	});
 });
 

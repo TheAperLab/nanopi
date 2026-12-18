@@ -15,6 +15,7 @@
  * Requires the workspace packages to be built first (pnpm run build).
  */
 
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -61,7 +62,6 @@ const repoRoot = resolve(scriptDir, "..");
 const codingAgentDir = join(repoRoot, "packages", "coding-agent");
 const codingAgentDistDir = join(codingAgentDir, "dist");
 const aiDistDir = join(repoRoot, "packages", "ai", "dist");
-const webuiDistDir = join(repoRoot, "packages", "webui", "dist");
 const tuiNativeDir = join(repoRoot, "packages", "tui", "native");
 const defaultOutput = join(codingAgentDir, "binaries", "nanopi.js");
 
@@ -70,6 +70,8 @@ const defaultOutput = join(codingAgentDir, "binaries", "nanopi.js");
 // loaders (see the partial shim below).
 const resolved = resolveBuildFlavor(repoRoot);
 const { flavor, toolset, toolNames, providers, apis, grammars } = resolved;
+const webuiDir = join(repoRoot, "packages", "webui");
+const webuiDistDir = join(webuiDir, "dist", flavor);
 // The single file never loads disk modules: it keeps jiti external so the
 // artifact stays zero-dependency, so the component is off here whatever the
 // flavor says.
@@ -277,11 +279,14 @@ function buildBuiltinSidecars(collected) {
 
 const entryPoint = join(codingAgentDistDir, "standalone", "cli.js");
 const requiredInputs = [entryPoint, join(codingAgentDistDir, "cli.js")];
-if (isComponentEnabled("webui")) requiredInputs.push(join(webuiDistDir, "index.html"));
 for (const required of requiredInputs) {
 	if (!existsSync(required)) {
 		fail(`Bundle input is missing: ${relative(repoRoot, required)}. Build the workspace packages first.`);
 	}
+}
+if (isComponentEnabled("webui") && !existsSync(join(webuiDistDir, "index.html"))) {
+	execFileSync(process.execPath, [join(webuiDir, "scripts", "build.mjs"), "--flavor", flavor], { stdio: "inherit" });
+	if (!existsSync(join(webuiDistDir, "index.html"))) fail(`WebUI export is missing for flavor ${flavor}`);
 }
 
 const { payload: assetsPayload, rawBytes: assetCount, skipped: assetsSkipped } = buildAssetsPayload();

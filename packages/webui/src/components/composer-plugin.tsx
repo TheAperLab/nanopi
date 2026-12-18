@@ -1,7 +1,7 @@
 "use client";
 
 import { X } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useState } from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { isPluginComponentEnabled } from "@/lib/build-components";
 import { type ContextItem, lineRangeLabel, normalizeContextItem } from "@/lib/context";
 import { type HostTerminal, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
@@ -9,13 +9,13 @@ import { t } from "@/lib/i18n";
 import "@/lib/plugin-i18n";
 import { cn } from "@/lib/utils";
 
-function terminalMentionAt(value: string, cursor: number): { start: number; query: string } | null {
+function terminalMentionAt(value: string, cursor: number): { start: number; end: number; value: string } | null {
 	const before = value.slice(0, cursor);
-	const match = /(^|\s)@([A-Za-z0-9_-]*)$/.exec(before);
+	const match = before.match(/(^|\s)@([A-Za-z0-9_-]*)$/);
 	if (!match) return null;
 	const query = match[2] ?? "";
 	if (!"terminal".startsWith(query.toLowerCase())) return null;
-	return { start: match.index + match[1].length, query };
+	return { start: cursor - match[0].length + match[1].length, end: cursor, value };
 }
 
 export interface ComposerPluginOptions {
@@ -43,18 +43,18 @@ export function useComposerPlugin({
 	hostReady,
 	textareaRef,
 }: ComposerPluginOptions): ComposerPluginController {
-	const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+	const [mention, setMention] = useState<ReturnType<typeof terminalMentionAt>>(null);
 	const [terminals, setTerminals] = useState<HostTerminal[]>([]);
 	const [mentionIndex, setMentionIndex] = useState(0);
 	const [loadingTerminals, setLoadingTerminals] = useState(false);
+	const activeTerminalButton = useRef<HTMLButtonElement>(null);
 	const contextEnabled = isPluginComponentEnabled() && hostReady === true;
 	const items = contextEnabled ? (contextItems ?? []) : [];
-	const mentionOpen = contextEnabled && mention !== null;
+	const mentionOpen = contextEnabled && mention !== null && mention.value === value;
 
 	useEffect(() => {
-		if (contextEnabled) return;
-		setMention(null);
-	}, [contextEnabled]);
+		if (!contextEnabled || (mention && mention.value !== value)) setMention(null);
+	}, [contextEnabled, mention, value]);
 
 	useEffect(() => {
 		if (!mentionOpen) return;
@@ -73,13 +73,19 @@ export function useComposerPlugin({
 	}, [mentionOpen]);
 
 	const mentionTerminals = mentionOpen && mention ? terminals : [];
+	const activeIndex = Math.min(mentionIndex, mentionTerminals.length - 1);
+	useEffect(() => {
+		activeTerminalButton.current?.scrollIntoView({ block: "nearest" });
+	}, [activeIndex, mentionOpen, terminals]);
+
 	const chooseTerminal = (terminal: HostTerminal) => {
-		if (!contextEnabled || !mention) return;
+		if (!mentionOpen || !mention || textareaRef.current?.value !== mention.value) return;
 		const item = normalizeContextItem(toTerminalContextItem(terminal));
 		if (item) onContextItems?.([...items, item]);
 		const before = value.slice(0, mention.start);
-		const after = value.slice(mention.start + 1 + mention.query.length);
-		onChange(`${before}${after}`.replace(/[ \t]{2,}/g, " "));
+		const after = value.slice(mention.end);
+		const removeSpace = /\S $/.test(before) && /^ \S/.test(after);
+		onChange(`${removeSpace ? before.slice(0, -1) : before}${after}`);
 		setMention(null);
 		setMentionIndex(0);
 		textareaRef.current?.focus();
@@ -145,7 +151,7 @@ export function useComposerPlugin({
 				));
 
 	const mentionOverlay = mentionOpen ? (
-		<div className="absolute bottom-full left-2 z-30 mb-1 w-72 max-w-[calc(100%-1rem)] overflow-hidden rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg">
+		<div className="absolute bottom-full left-2 z-30 mb-1 max-h-[min(16rem,35dvh)] w-72 max-w-[calc(100%-1rem)] overflow-y-auto overscroll-y-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg">
 			<div className="px-2 py-1 text-caption text-muted-foreground">
 				{loadingTerminals
 					? t("加载中…")
@@ -157,13 +163,12 @@ export function useComposerPlugin({
 				<button
 					key={terminal.id}
 					type="button"
-					onMouseDown={(event) => {
-						event.preventDefault();
-						chooseTerminal(terminal);
-					}}
+					ref={index === activeIndex ? activeTerminalButton : undefined}
+					onMouseDown={(event) => event.preventDefault()}
+					onClick={() => chooseTerminal(terminal)}
 					className={cn(
 						"flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-label",
-						index === Math.min(mentionIndex, mentionTerminals.length - 1) && "bg-muted",
+						index === activeIndex && "bg-muted",
 					)}
 				>
 					<span className="flex min-w-0 flex-col">
@@ -187,8 +192,7 @@ export function useComposerPlugin({
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-		if (mention && mentionTerminals.length > 0) {
-			const activeIndex = Math.min(mentionIndex, mentionTerminals.length - 1);
+		if (mentionTerminals.length > 0) {
 			if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 				event.preventDefault();
 				const delta = event.key === "ArrowDown" ? 1 : -1;

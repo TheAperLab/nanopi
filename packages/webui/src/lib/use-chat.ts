@@ -376,10 +376,12 @@ export function useChat({
 	const attachAbortRef = useRef<AbortController | null>(null);
 	const requestIdRef = useRef<string | null>(null);
 	const sessionIdRef = useRef<string | null>(null);
+	const sendTargetRevision = useRef(0);
 	const generationRef = useRef(0);
 	const loadedTurnRevisionRef = useRef(0);
 	const artifactRef = useRef<{ lang: string; buffer: string } | null>(null);
 	const setCurrentSession = useCallback((id: string | null) => {
+		if (sessionIdRef.current !== id) sendTargetRevision.current++;
 		sessionIdRef.current = id;
 		setSessionId(id);
 	}, []);
@@ -504,6 +506,7 @@ export function useChat({
 	);
 
 	const newSession = useCallback(() => {
+		sendTargetRevision.current++;
 		generationRef.current += 1;
 		loadedTurnRevisionRef.current = 0;
 		detachStream();
@@ -756,10 +759,17 @@ export function useChat({
 			.catch((cause: unknown) => setError(turnErrorFrom(cause)));
 	}, []);
 
+	// A switch away and back invalidates the draft waiting for the IDE. A
+	// background transcript refresh within the same session can finish normally.
+	const captureSendTarget = () => {
+		const revision = sendTargetRevision.current;
+		return () => sendTargetRevision.current === revision;
+	};
+
 	const send = useCallback(
 		async (text: string, images: ImageData[] = []) => {
-			const trimmed = text.trim();
-			if ((!trimmed && images.length === 0) || streaming) return;
+			const message = text.trim() ? text : "";
+			if ((!message && images.length === 0) || streaming) return;
 			const generation = generationRef.current + 1;
 			generationRef.current = generation;
 			setError(null);
@@ -792,7 +802,7 @@ export function useChat({
 				{
 					id: randomId(),
 					role: "user",
-					blocks: trimmed ? [{ kind: "text", text: trimmed }] : [],
+					blocks: message ? [{ kind: "text", text: message }] : [],
 					images: images.length ? images : undefined,
 					createdAt: now,
 				},
@@ -808,7 +818,7 @@ export function useChat({
 			try {
 				await streamChat(
 					{
-						message: trimmed,
+						message,
 						session_id: targetSession ?? undefined,
 						request_id: requestId,
 						working_dir: workingDir || undefined,
@@ -999,6 +1009,7 @@ export function useChat({
 		setNotice,
 		loadSession,
 		newSession,
+		captureSendTarget,
 		send,
 		stop,
 		answerPermission,

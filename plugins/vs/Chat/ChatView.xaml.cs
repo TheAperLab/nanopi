@@ -621,11 +621,10 @@ public partial class ChatView : UserControl
     {
         if (sending || changingMode || changingDirectory || attachmentReads != 0
             || selected?.Running == true || selected?.Loaded == false || CurrentModel() is not JObject current) return;
-        var originalTyped = Prompt.Text;
-        var typed = originalTyped;
+        var typed = Prompt.Text;
         var attached = attachments.ToArray();
-        var queuedAtSend = contextItems.ToArray();
-        var context = queuedAtSend.ToList();
+        var queuedAtSend = contextItems.Select(item => (Item: item, Comment: item.Comment)).ToArray();
+        var context = queuedAtSend.Select(entry => entry.Item.Snapshot()).ToList();
         if (HasTerminalMention(typed))
         {
             var terminal = CurrentTerminalContext();
@@ -634,7 +633,11 @@ public partial class ChatView : UserControl
                 context.Add(terminal);
                 typed = StripTerminalMention(typed);
             }
-            else SetAlert(selected, L("No terminal output to attach yet.", "终端还没有可附加的输出。"), false);
+            else
+            {
+                SetAlert(selected, L("No terminal output to attach yet.", "终端还没有可附加的输出。"), false);
+                return;
+            }
         }
         if (string.IsNullOrWhiteSpace(typed) && attached.Length == 0 && context.Count == 0) return;
         var images = attached.Where(file => file.MediaType != null)
@@ -689,7 +692,8 @@ public partial class ChatView : UserControl
             }, cancel, accepted: () =>
             {
                 chat.Messages.Insert(chat.Messages.IndexOf(chat.Reply!), user);
-                foreach (var item in queuedAtSend) contextItems.Remove(item);
+                foreach (var entry in queuedAtSend)
+                    if (entry.Item.Comment == entry.Comment) contextItems.Remove(entry.Item);
                 if (selected == chat)
                 {
                     ForceTranscript();
@@ -704,7 +708,7 @@ public partial class ChatView : UserControl
             {
                 if (selected != chat || draftRevision != revision || draftEdits != edits)
                 {
-                    chat.RejectedDrafts.Enqueue(new ChatDraft(originalTyped, attached));
+                    chat.RejectedDrafts.Enqueue(new ChatDraft(typed, attached, context.ToArray()));
                     RefreshSidebar();
                 }
             });
@@ -799,6 +803,8 @@ public partial class ChatView : UserControl
                     Prompt.Text = rejected.Text;
                     attachments.AddRange(rejected.Attachments);
                     RenderAttachments();
+                    contextItems.AddRange(rejected.Context);
+                    RenderContextItems();
                 }
                 selected.Alert = null;
             }
@@ -807,7 +813,8 @@ public partial class ChatView : UserControl
         }
     }
 
-    private bool CanRestoreDraft() => !sending && attachmentReads == 0 && attachments.Count == 0 && Prompt.Text.Length == 0;
+    private bool CanRestoreDraft() => !sending && attachmentReads == 0 && attachments.Count == 0
+        && contextItems.Count == 0 && Prompt.Text.Length == 0;
 
     private void NotifyTurnDone()
     {

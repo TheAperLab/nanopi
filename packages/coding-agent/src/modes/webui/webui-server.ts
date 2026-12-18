@@ -745,7 +745,7 @@ interface TerminalSession {
 	cwd: string;
 	/** The command currently running, so the UI can cancel it. */
 	running: ChildProcess | undefined;
-	exec(command: string): Promise<{ output: string; code: number | null }>;
+	exec(command: string): Promise<{ output: string; code: number | null; truncated: boolean }>;
 	cancel(): void;
 	kill(): void;
 }
@@ -798,10 +798,9 @@ export function startTerminal(cwd: string): TerminalSession {
 				let output = "";
 				let truncated = false;
 				const collect = (data: string) => {
-					if (truncated) return;
 					output += data;
 					if (output.length > MAX_TERMINAL_OUTPUT_CHARS) {
-						output = output.slice(0, MAX_TERMINAL_OUTPUT_CHARS);
+						output = output.slice(-MAX_TERMINAL_OUTPUT_CHARS);
 						truncated = true;
 					}
 				};
@@ -810,13 +809,13 @@ export function startTerminal(cwd: string): TerminalSession {
 				child.on("error", (error) => {
 					session.running = undefined;
 					if (child.pid) untrackDetachedChildPid(child.pid);
-					resolve({ output: `${output}${error.message}\n`, code: null });
+					collect(`${error.message}\n`);
+					resolve({ output, code: null, truncated });
 				});
 				child.on("close", (code) => {
 					session.running = undefined;
 					if (child.pid) untrackDetachedChildPid(child.pid);
-					const suffix = truncated ? "\n[output truncated]\n" : "";
-					resolve({ output: `${output}${suffix}`, code });
+					resolve({ output, code, truncated });
 				});
 			});
 		},
@@ -886,13 +885,15 @@ function loginAnswer(value: unknown): string {
 	return typeof value === "string" ? value : String(value);
 }
 
-/** Locate the built webui assets: source checkout first, then installed dist. */
+declare const NANOPI_BUILD_FLAVOR: string | undefined;
+
+/** Locate the packaged WebUI or the matching export from a source checkout. */
 function getWebuiDistDir(): string {
 	const packageDir = getPackageDir();
-	const sourceDist = normalize(join(packageDir, "..", "webui", "dist"));
-	if (existsSync(sourceDist)) return sourceDist;
 	const installedDist = join(packageDir, "dist", "webui");
-	if (existsSync(installedDist)) return installedDist;
+	const flavor = typeof NANOPI_BUILD_FLAVOR === "undefined" ? "plugin" : NANOPI_BUILD_FLAVOR;
+	const sourceDist = join(packageDir, "..", "webui", "dist", flavor);
+	if (existsSync(join(sourceDist, "index.html"))) return sourceDist;
 	return installedDist;
 }
 
@@ -1928,7 +1929,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					void state.session
 						.exec(message.command)
 						.then((result) => {
-							write({ type: "output", data: result.output });
+							write({ type: "output", data: result.output, truncated: result.truncated });
 							write({ type: "exit", id: message.id, code: result.code });
 						})
 						.catch((error: Error) => {
@@ -3128,6 +3129,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				return;
 			}
 			const { decision, content } = body;
+			if (!isBuildComponentEnabled("plugin") && content !== undefined && decision !== "deny") {
+				json(res, 409, { success: false, error: "revised text is not supported in this build" });
+				return;
+			}
 			const pending = extraBridge.findSessionPrompts(sessionId)?.permissions.pending;
 			const prepared = editorPlugin.preparePermissionAnswer({ sessionId, requestId, decision, content, pending });
 			if (prepared.error) {

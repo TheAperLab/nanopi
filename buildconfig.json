@@ -269,7 +269,7 @@
 	},
 	"flavors": {
 		"full": {
-			"description": "Everything except editor plugin integration, with the TUI native prebuilds and photon wasm embedded in the single-file bundle; the only flavor the npm packages are published from",
+			"description": "Default standalone build: everything except editor plugin integration, with the TUI native prebuilds and photon wasm embedded in the single-file bundle",
 			"components": {
 				"*": true,
 				"providers": "presets",
@@ -280,7 +280,7 @@
 			}
 		},
 		"plugin": {
-			"description": "Plugin SKU based on full: everything in full plus the editor plugin integration for bundling inside an editor plugin (currently the Visual Studio VSIX)",
+			"description": "Everything in full plus editor plugin integration. The npm CLI uses this flavor by default so IDE extensions can start it from PATH",
 			"components": {
 				"*": true,
 				"providers": "presets",

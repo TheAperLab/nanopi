@@ -65,7 +65,7 @@ Commands and keybindings in `plugins/vsc/package.json`:
   Cmd/Ctrl+L with `editorTextFocus && editorHasSelection`.
 - `nanopi.addTerminalSelectionToChat` in `terminal/context` and Cmd/Ctrl+L
   with `terminalFocus`.
-- `nanopi.commentForSelection` in the editor context submenu and Cmd/Ctrl+M
+- `nanopi.commentForSelection` in the editor context submenu and Cmd/Ctrl+Alt+M
   with `editorTextFocus`. A `CommentController` supplies the gutter `+`;
   `comments/commentThread/context` exposes **Add Comment to Chat**, which
   queues the comment item and disposes the editor thread.
@@ -116,7 +116,7 @@ integration API like VS Code's.
   and context cards, and a typed `@terminal` sends as ordinary text without
   waiting on a terminal request.
 - The editor plugin integration is a build component only enabled in the
-  `plugin` flavor. A full build omits the webui host bridge/context UI,
+  `plugin` flavor, which the npm CLI uses by default. A standalone full build omits the webui host bridge/context UI,
   open-in-editor, `@terminal`, and the permission change/content previews;
   coding-agent also moves `inline-completion` to the `plugin` flavor.
 - Terminal context depends on VS Code shell integration for the command, exit
@@ -128,6 +128,8 @@ integration API like VS Code's.
   not an arbitrary Visual Studio integrated terminal.
 - Both extensions add a new editor context menu submenu and default key
   bindings; users can rebind them through the normal keyboard settings.
+- The [PR #84 follow-up](../bug-fix/2026-12-18-editor-context-delivery.md)
+  records the draft ownership, editor handshake and terminal snapshot rules.
 
 ## Verification
 
@@ -138,4 +140,6 @@ integration API like VS Code's.
   terminal item metadata and tailing.
 - `plugins/vsc/test/panel-html.test.ts` checks the extended bridge forwards
   ready/terminal requests and host payloads without a wildcard message target.
-- `pnpm run check` validates the TypeScript, webui tests and manifest changes.
+- `pnpm run check` validates TypeScript and the manifests.
+  From `packages/webui`, run `pnpm exec vitest --run test/context.test.ts` for
+  the WebUI context assertions.

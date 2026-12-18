@@ -112,15 +112,15 @@ statement then repeats would otherwise duplicate on accept.
 
 ## Build component
 
-`inline-completion` is a `full`-flavor component: `base` and `minimal` turn it
-off (`buildconfig.json`), and `scripts/build-components.mjs` aliases
-`index.ts` to `index-disabled.ts` at resolve time, so the completion source and
-the GitHub credential readers it pulls in stay out of those bundles.
+`inline-completion` ships in the `plugin` flavor, which the npm CLI uses by
+default. Standalone `full`, `base`, and `minimal` omit it.
+`scripts/build-components.mjs` aliases `index.ts` to `index-disabled.ts` at
+resolve time to exclude the completion source and its GitHub credential readers.
 `index-disabled.ts` keeps the barrel's export names and signatures; two checks
 hold it in step — `validateComponentStubExports` compares export names at build
 time, and `packages/coding-agent/test/component-stub-types.test.ts` compares
-signatures under `pnpm run check`. A trimmed build answers
-`POST /completions` with "inline completion is not included in this build".
+signatures under `pnpm run check`. A WebUI build without the editor integration
+returns HTTP 404 for `POST /completions`.
 
 ## Testing
 

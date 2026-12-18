@@ -81,25 +81,14 @@ describe("PermissionCard", () => {
 		expect(html).toContain("只显示了前面一部分");
 	});
 
-	// Issue #1125: hosted in an editor's webview, the card offers to open the
-	// pending change in that editor's diff view. A browser tab has no parent
-	// window to answer, so the button is not there and the card is unchanged.
-	it("offers the editor diff view only when the page is inside a frame", () => {
+	// PR #84 and issue #1125: the card offers the editor diff after the host handshake.
+	it("offers the editor diff view only after the editor host is ready", () => {
 		const browser = renderToStaticMarkup(createElement(PermissionCard, { pending: pending(change), onAnswer: () => {} }));
 		expect(browser).not.toContain("在编辑器中查看");
-
-		const parent = { postMessage: () => {} };
-		const globals = globalThis as { window?: unknown };
-		const previous = globals.window;
-		globals.window = { parent };
-		try {
-			const embedded = renderToStaticMarkup(
-				createElement(PermissionCard, { pending: pending(change), onAnswer: () => {} }),
-			);
-			expect(embedded).toContain("在编辑器中查看");
-		} finally {
-			globals.window = previous;
-		}
+		const embedded = renderToStaticMarkup(
+			createElement(PermissionCard, { pending: pending(change), onAnswer: () => {}, hostReady: true }),
+		);
+		expect(embedded).toContain("在编辑器中查看");
 	});
 
 	it("falls back to the arguments for a call with no change preview", () => {

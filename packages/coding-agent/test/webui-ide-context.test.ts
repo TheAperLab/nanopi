@@ -551,11 +551,21 @@ describe("webui change preview in the permission card", () => {
 			expect(staged.status).toBe(404);
 			expect(staged.body.error).toContain("editor plugin support");
 
-			await api("/chat/permission", {
+			// PR #84: a disabled revision must leave the approval pending.
+			const answer = { session_id: prompt.session_id, request_id: prompt.request_id };
+			const revised = await api("/chat/permission", {
 				method: "POST",
-				body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "deny" }),
+				body: JSON.stringify({ ...answer, decision: "allow_once", content: "" }),
 			});
+			expect(revised.status).toBe(409);
+			expect(revised.body.success).toBe(false);
+			const denied = await api("/chat/permission", {
+				method: "POST",
+				body: JSON.stringify({ ...answer, decision: "deny" }),
+			});
+			expect(denied.body.success).toBe(true);
 			await turn.done;
+			expect(await readFile(join(cwd, "note.txt"), "utf8")).toBe("alpha\nbeta\n");
 		} finally {
 			vi.unstubAllGlobals();
 		}

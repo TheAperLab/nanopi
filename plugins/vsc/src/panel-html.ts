@@ -92,6 +92,9 @@ function bridgeScript(webui: string, nonce: string, folderUri?: string): string 
 				if (typeof data.requestId !== "string" && typeof data.requestId !== "number") return;
 				API.postMessage({ type: "nanopi:request-terminals", requestId: data.requestId });
 			}
+			if (data.type === "nanopi:context-received" && typeof data.requestId === "string") {
+				API.postMessage({ type: "nanopi:context-received", requestId: data.requestId });
+			}
 			return;
 		}
 		if (data.source !== "nanopi-host") return;

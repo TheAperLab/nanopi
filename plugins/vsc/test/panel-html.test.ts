@@ -55,6 +55,7 @@ test("the bridge forwards ready and terminal requests and relays host payloads t
 	const { html } = buildPanelDocument(URL, { nonce: "test" });
 	assert.match(html, /nanopi:embed-ready/);
 	assert.match(html, /nanopi:request-terminals/);
+	assert.match(html, /nanopi:context-received/);
 	assert.match(html, /nanopi-host/);
 	assert.match(html, /FRAME\.contentWindow\.postMessage\(data\.payload, ORIGIN\)/);
 });

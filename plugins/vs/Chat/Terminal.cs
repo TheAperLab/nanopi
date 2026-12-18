@@ -33,15 +33,21 @@ public partial class ChatView
         fileTreeRevision++;
         if (TerminalPane.Visibility != Visibility.Visible)
         {
+            var cwd = selected?.Directory ?? directory;
+            if (terminalDirectory != cwd)
+            {
+                CloseTerminal();
+                lastTerminalEntry = null;
+            }
             RememberFileDraft();
             FilePane.Visibility = Visibility.Collapsed;
             TerminalPane.Visibility = Visibility.Visible;
             ComposerDock.Visibility = Visibility.Collapsed;
-            terminalDirectory = selected?.Directory ?? directory;
+            terminalDirectory = cwd;
             TerminalDirectory.Text = terminalDirectory;
             TerminalEmpty.Text = L("Commands run locally and stay out of the conversation.", "命令只在本机执行，不进入对话上下文。");
-            TerminalError.Visibility = Visibility.Collapsed;
-            SetTerminalStatus(false);
+            SetTerminalStatus(terminalSocket?.State == WebSocketState.Open,
+                TerminalError.Visibility == Visibility.Visible ? TerminalError.Text : null);
         }
 
         drawer = false;
@@ -63,6 +69,7 @@ public partial class ChatView
         terminalCursor = 0;
         terminalDraft = "";
         TerminalEntries.Children.Clear();
+        TerminalError.Visibility = Visibility.Collapsed;
         TerminalCommand.Clear();
         TerminalEmpty.Visibility = Visibility.Visible;
         TerminalPane.Visibility = Visibility.Collapsed;
@@ -249,7 +256,7 @@ public partial class ChatView
                 SetTerminalStatus(false, error);
                 break;
             case "output" when terminalRunning is TerminalEntry entry:
-                entry.AppendOutput(frame.Value<string>("data") ?? "");
+                entry.AppendOutput(frame.Value<string>("data") ?? "", frame.Value<bool>("truncated"));
                 break;
             case "exit" when terminalRunning is TerminalEntry running && running.Id == frame.Value<string>("id"):
                 var code = frame.Value<int?>("code");
@@ -274,7 +281,8 @@ public partial class ChatView
             entry.ExitCode,
             entry.OutputText,
             terminalRunning == entry,
-            selection: false);
+            selection: false,
+            truncated: entry.Truncated);
     }
 
     internal void AddTerminalOutputToChat()
@@ -307,6 +315,7 @@ public partial class ChatView
         public string Cwd { get; set; } = "";
         public int? ExitCode { get; set; }
         public string OutputText { get; private set; } = "";
+        public bool Truncated { get; private set; }
         public bool CancelRequested { get; set; }
         public bool Sent { get; set; }
         public StackPanel View { get; } = new() { Margin = new Thickness(0, 0, 0, 8) };
@@ -337,12 +346,13 @@ public partial class ChatView
 
         private readonly System.Windows.Shapes.Path spinner;
 
-        public void AppendOutput(string content)
+        public void AppendOutput(string content, bool truncated)
         {
-            if (content.Length == 0) return;
-            var combined = output.Text + content;
-            output.Text = combined.Length > TerminalOutputLimit ? combined.Substring(combined.Length - TerminalOutputLimit) : combined;
-            OutputText = output.Text;
+            if (content.Length == 0 && !truncated) return;
+            var combined = OutputText + content;
+            Truncated |= truncated || combined.Length > TerminalOutputLimit;
+            OutputText = combined.Length > TerminalOutputLimit ? combined.Substring(combined.Length - TerminalOutputLimit) : combined;
+            output.Text = Truncated ? $"{OutputText}\n[{L("Output truncated", "输出已截断")}]\n" : OutputText;
             output.Visibility = Visibility.Visible;
         }
 

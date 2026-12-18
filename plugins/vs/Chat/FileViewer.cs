@@ -216,7 +216,7 @@ public partial class ChatView
         FileText.IsReadOnly = false;
         FilePreview.Content = null;
         FilePane.Visibility = Visibility.Collapsed;
-        CloseTerminal();
+        TerminalPane.Visibility = Visibility.Collapsed;
         UpdateSidebarTabs();
         ComposerDock.Visibility = Visibility.Visible;
         UpdateHeader();

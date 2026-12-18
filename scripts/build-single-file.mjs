@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { BUILD_FLAVOR_ENV, resolveBuildFlavor } from "./buildconfig.mjs";
 import { exitStatus, repositoryRoot } from "./lib/node-runner.mjs";
 import { resolvePnpmCommand } from "./pnpm-command.mjs";
 
@@ -37,6 +38,7 @@ if (values.help) {
 
 const outputDirectory = resolve(repositoryRoot, values.out || "packages/coding-agent/binaries");
 const bundleOutput = join(outputDirectory, "nanopi.js");
+const { flavor } = resolveBuildFlavor(repositoryRoot);
 
 function run(step, command, args, { env = process.env, shell = process.platform === "win32" } = {}) {
 	process.stdout.write(`==> ${step}\n`);
@@ -45,8 +47,8 @@ function run(step, command, args, { env = process.env, shell = process.platform 
 	if (status !== 0) process.exit(status);
 }
 
-function runPnpm(step, args) {
-	const resolved = resolvePnpmCommand({ repoRoot: repositoryRoot });
+function runPnpm(step, args, env = process.env) {
+	const resolved = resolvePnpmCommand({ repoRoot: repositoryRoot, env });
 	if (!resolved) {
 		process.stderr.write("pnpm was not found on PATH, in node_modules/pnpm, or via corepack.\n");
 		process.exit(127);
@@ -66,6 +68,7 @@ if (values["skip-build"]) {
 	runPnpm(
 		values["offline-model-data"] ? "Building all packages with bundled model data..." : "Building all packages...",
 		["run", values["offline-model-data"] ? "build:offline" : "build"],
+		{ ...process.env, [BUILD_FLAVOR_ENV]: flavor },
 	);
 }
 

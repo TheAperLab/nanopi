@@ -17,6 +17,7 @@ import {
 } from "./esbuild-shared.mjs";
 import {
 	loadBuildConfig,
+	NPM_BUILD_FLAVOR,
 	readProviderCatalogIds,
 	resolveBuildFlavor,
 	resolveBuiltinApiIds,
@@ -41,7 +42,7 @@ const bundleDir = join(codingAgentDistDir, "bundle");
 // Build flavors (buildconfig.json) control peripheral components. The
 // resolved map is injected as a define so the runtime reports disabled
 // components cleanly (see isBuildComponentEnabled in the packages).
-const resolved = resolveBuildFlavor(repoRoot);
+const resolved = resolveBuildFlavor(repoRoot, { defaultFlavor: NPM_BUILD_FLAVOR });
 const { flavor, toolset, toolNames, providers, apis, grammars } = resolved;
 const components = resolveComponentSwitches({ components: resolved.components });
 // A provider set that ships every catalog has no runtime filter; a set that

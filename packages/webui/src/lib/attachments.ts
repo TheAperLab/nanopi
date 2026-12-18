@@ -436,6 +436,6 @@ export function promptWithAttachments(message: string, files: TextAttachment[]):
 			return `${FENCE}${file.name}${note}\n${file.text}\n${FENCE}`;
 		})
 		.join("\n\n");
-	const head = message.trim() ? `${message.trim()}\n\n` : "";
+	const head = message.trim() ? `${message}\n\n` : "";
 	return `${head}${t("附件")}:\n${body}`;
 }

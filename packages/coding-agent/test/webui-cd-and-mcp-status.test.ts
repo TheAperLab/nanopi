@@ -32,7 +32,9 @@ let token = "";
 let previousAgentDir: string | undefined;
 let previousOffline: string | undefined;
 /** The SPA fallback needs built assets; without them an unmatched GET 404s as text. */
-const distExists = existsSync(join(getPackageDir(), "..", "webui", "dist", "index.html"));
+const distExists =
+	existsSync(join(getPackageDir(), "..", "webui", "dist", "plugin", "index.html")) ||
+	existsSync(join(getPackageDir(), "dist", "webui", "index.html"));
 
 async function writeAgentConfig(): Promise<void> {
 	const models = {

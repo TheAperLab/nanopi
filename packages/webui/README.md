@@ -25,9 +25,10 @@ contract](#backend-contract) to a running `nanopi webui`, or serve the exported
 pnpm --filter @nanopi/webui run build
 ```
 
-`next build` writes the static export to `out/`, then `scripts/export-dist.mjs`
-copies it to `dist/`. `packages/coding-agent` copies `dist/` into its own
-`dist/webui` and `nanopi webui` serves it.
+The WebUI build defaults to `plugin`, matching the npm CLI. It exports to
+`out/<flavor>/` and copies the result to `dist/<flavor>/`. The CLI packages
+select the matching export and serve it from their own `dist/webui`.
+Use `--flavor full` to build the WebUI for a standalone `full` daemon.
 
 Static export means no Next server: the app is a client-rendered SPA. Do not add
 route handlers, server actions, middleware, or `next/image` optimization without

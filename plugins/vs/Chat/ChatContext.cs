@@ -75,7 +75,8 @@ internal sealed class ContextItem
         int? exitCode,
         string output,
         bool running,
-        bool selection)
+        bool selection,
+        bool truncated = false)
     {
         var clipped = output.Length > MaxTerminalOutputChars;
         return new ContextItem(ContextKind.Terminal)
@@ -87,9 +88,11 @@ internal sealed class ContextItem
             Output = clipped ? output.Substring(output.Length - MaxTerminalOutputChars) : output,
             Running = running,
             TerminalSelection = selection,
-            Truncated = clipped,
+            Truncated = truncated || clipped,
         };
     }
+
+    internal ContextItem Snapshot() => (ContextItem)MemberwiseClone();
 
     public string Title => Kind switch
     {

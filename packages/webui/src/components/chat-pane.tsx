@@ -86,6 +86,7 @@ export function ChatPane({
 	onContextItems,
 	hostReady,
 	focusSignal,
+	preparingSend,
 	onNotice,
 	sessionName,
 	modelSheetOpen,
@@ -130,6 +131,7 @@ export function ChatPane({
 	onContextItems?: (items: ContextItem[]) => void;
 	hostReady?: boolean;
 	focusSignal?: number;
+	preparingSend?: boolean;
 	/** One-shot line for something the turn swallowed (a rejected attachment). */
 	onNotice: (message: string) => void;
 	sessionName: string;
@@ -233,6 +235,7 @@ export function ChatPane({
 
 						{permission ? (
 							<PermissionCard
+								hostReady={hostReady}
 								key={permission.requestId}
 								pending={permission}
 								onAnswer={onAnswerPermission}
@@ -269,7 +272,7 @@ export function ChatPane({
 							hostReady={hostReady}
 							focusSignal={focusSignal}
 							onNotice={onNotice}
-							disabled={loading || models.length === 0}
+							disabled={preparingSend || loading || models.length === 0}
 							modelLabel={modelLabel}
 							sheetOpen={modelSheetOpen}
 							onSheetOpen={() => onModelSheet(!modelSheetOpen)}

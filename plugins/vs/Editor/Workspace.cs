@@ -147,6 +147,28 @@ internal sealed class Workspace
         if (Root is not string root) return null;
         var path = RelativePath(root, document.FilePath);
         if (path == null) return null;
+        const int limit = 60_000;
+        if (active.Selection.Mode == TextSelectionMode.Box && !active.Selection.IsEmpty)
+        {
+            var spans = active.Selection.SelectedSpans;
+            if (spans.Count == 0) return null;
+            var rectangle = new StringBuilder();
+            var truncated = false;
+            for (var index = 0; index < spans.Count; index++)
+            {
+                if (index > 0)
+                {
+                    if (rectangle.Length == limit) { truncated = true; break; }
+                    rectangle.Append('\n');
+                }
+                var row = spans[index];
+                var count = Math.Min(row.Length, limit - rectangle.Length);
+                rectangle.Append(row.Snapshot.GetText(row.Start.Position, count));
+                if (count < row.Length) { truncated = true; break; }
+            }
+            return new EditorSelection(path, spans[0].Start.GetContainingLine().LineNumber + 1,
+                spans[spans.Count - 1].Start.GetContainingLine().LineNumber + 1, rectangle.ToString(), truncated);
+        }
         var span = active.Selection.StreamSelectionSpan.SnapshotSpan;
         if (span.Length == 0)
         {
@@ -156,7 +178,6 @@ internal sealed class Workspace
         if (span.Length == 0) return null;
         var startLine = span.Start.GetContainingLine().LineNumber + 1;
         var endLine = span.Snapshot.GetLineFromPosition(span.End.Position - 1).LineNumber + 1;
-        const int limit = 60_000;
         var length = Math.Min(span.Length, limit);
         var text = span.Snapshot.GetText(span.Start.Position, length);
         return new EditorSelection(path, startLine, endLine, text, span.Length > length);

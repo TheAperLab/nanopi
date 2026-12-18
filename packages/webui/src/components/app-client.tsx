@@ -31,7 +31,7 @@ import {
 	setReasoningEffort,
 	stopAllChat,
 } from "@/lib/api";
-import { type TextAttachment, promptWithAttachments } from "@/lib/attachments";
+import type { TextAttachment } from "@/lib/attachments";
 import { useEditorPluginClient } from "@/lib/editor-plugin-client";
 import { useChat } from "@/lib/use-chat";
 import { getLocale } from "@/lib/i18n";
@@ -92,6 +92,7 @@ export function AppClient() {
 		setContextItems,
 		hostReady,
 		focusSignal: composerFocus,
+		preparingSend,
 		clearContext,
 		canSend: canSendWithPlugin,
 		send: sendWithPlugin,
@@ -369,16 +370,16 @@ export function AppClient() {
 	}, [sessionTitle]);
 
 	const onSend = useCallback(() => {
-		// The prompt carries the documents; only images have a wire type of their
-		// own. Both are cleared now, so a failed send does not leave them stranded
-		// in the composer next to the error banner.
-		const draft = promptWithAttachments(composer, files);
-		const pendingImages = images;
-		if (!canSendWithPlugin(draft, pendingImages.length)) return;
+		if (!canSendWithPlugin(composer, files.length, images.length)) return;
+		const isCurrent = chat.captureSendTarget();
 		setComposer("");
 		setImages([]);
 		setFiles([]);
-		sendWithPlugin(draft, pendingImages, chat.send, chat.setNotice);
+		sendWithPlugin(composer, files, images, {
+			isCurrent,
+			dispatch: chat.send,
+			notice: chat.setNotice,
+		});
 	}, [canSendWithPlugin, chat, composer, files, images, sendWithPlugin]);
 
 	const closePanes = useCallback(() => {
@@ -394,7 +395,7 @@ export function AppClient() {
 		clearContext();
 		setNavOpen(false);
 		closePanes();
-	}, [chat, closePanes]);
+	}, [chat, clearContext, closePanes]);
 
 	const onSelectSession = useCallback(
 		(session: SessionMetaWithProject) => {
@@ -409,7 +410,7 @@ export function AppClient() {
 			// looks ignored.
 			closePanes();
 		},
-		[chat, closePanes],
+		[chat, clearContext, closePanes],
 	);
 
 	const onRenameSession = useCallback(
@@ -452,7 +453,7 @@ export function AppClient() {
 			clearContext();
 			chat.newSession();
 		},
-		[chat],
+		[chat, clearContext],
 	);
 
 	const toggleNotifications = useCallback(async () => {
@@ -632,6 +633,7 @@ export function AppClient() {
 						onContextItems={setContextItems}
 						hostReady={hostReady}
 						focusSignal={composerFocus}
+						preparingSend={preparingSend}
 						onNotice={chat.setNotice}
 						sessionName={sessionTitle}
 						modelSheetOpen={modelSheetOpen}

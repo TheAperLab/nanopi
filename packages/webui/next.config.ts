@@ -26,6 +26,7 @@ function pluginStubs(): Record<string, string> {
 
 const nextConfig: NextConfig = {
 	output: "export",
+	distDir: process.env.NANOPI_WEBUI_EXPORT_DIR ?? ".next",
 	trailingSlash: true,
 	images: { unoptimized: true },
 	reactStrictMode: true,

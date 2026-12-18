@@ -43,14 +43,16 @@ internal sealed class Conversation
 
 internal sealed class ChatDraft
 {
-    public ChatDraft(string text, Attachment[] attachments)
+    public ChatDraft(string text, Attachment[] attachments, ContextItem[] context)
     {
         Text = text;
         Attachments = attachments;
+        Context = context;
     }
 
     public string Text { get; }
     public Attachment[] Attachments { get; }
+    public ContextItem[] Context { get; }
 }
 
 internal sealed class ChatMessage

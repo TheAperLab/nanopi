@@ -175,7 +175,7 @@ export function formatContextItem(item: ContextItem): string {
 export function promptWithContext(message: string, items: ContextItem[]): string {
 	if (items.length === 0) return message;
 	const body = items.map(formatContextItem).join("\n\n");
-	const head = message.trim() ? `${message.trim()}\n\n` : "";
+	const head = message.trim() ? `${message}\n\n` : "";
 	return `${head}${t("附加上下文")}:\n${body}`;
 }
 
@@ -187,5 +187,5 @@ export function hasTerminalMention(text: string): boolean {
 
 /** Remove pushed @terminal tokens after their terminal has been attached. */
 export function stripTerminalMention(text: string): string {
-	return text.replace(/(^|\s)@terminal(?=\s|$)/gi, "$1").replace(/[ \t]{2,}/g, " ").trim();
+	return text.replace(/(?<=\S) @terminal(?= \S)|(?<!\S)@terminal(?!\S)/gi, "");
 }

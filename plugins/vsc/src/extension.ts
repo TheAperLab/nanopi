@@ -94,10 +94,11 @@ interface WorkspaceSession {
 	subscriptions: vscode.Disposable[];
 	failed?: boolean;
 	server?: WebuiServer;
+	startup?: Promise<void>;
 	/** The webui SPA inside the iframe has announced it is listening. */
 	webuiReady?: boolean;
-	/** Host-to-webui messages queued until that announcement arrives. */
-	pendingHostMessages?: unknown[];
+	/** Keep context across view reloads until the composer acknowledges it. */
+	pendingContext: Map<string, { item: ContextItem; finish: (added: boolean) => void }>;
 }
 
 const sessions = new Map<string, WorkspaceSession>();
@@ -445,6 +446,7 @@ async function closeSession(key: string, surface?: Surface): Promise<void> {
 }
 
 async function releaseSession(key: string, session: WorkspaceSession, disposeSurface: boolean): Promise<void> {
+	for (const delivery of session.pendingContext.values()) delivery.finish(false);
 	for (const subscription of session.subscriptions) subscription.dispose();
 	if (disposeSurface) session.surface.dispose();
 	await servers.release(key, session.owner);
@@ -461,6 +463,8 @@ const WEBVIEW_OPTIONS: vscode.WebviewOptions = { enableScripts: true };
 
 function showPanelFailure(session: WorkspaceSession, message: string): void {
 	session.failed = true;
+	session.webuiReady = false;
+	for (const delivery of session.pendingContext.values()) delivery.finish(false);
 	session.surface.webview.html = statusDocument(message, { folderUri: session.folderUri, retry: true }).html;
 }
 
@@ -469,20 +473,11 @@ function postHostPayload(session: WorkspaceSession, payload: unknown): void {
 	void session.surface.webview.postMessage({ source: "nanopi-host", payload });
 }
 
-function sendToWebui(session: WorkspaceSession, payload: unknown): void {
-	if (!session.webuiReady) {
-		if (session.pendingHostMessages === undefined) session.pendingHostMessages = [];
-		session.pendingHostMessages.push(payload);
-		return;
+function flushContext(session: WorkspaceSession): void {
+	if (!session.webuiReady) return;
+	for (const [requestId, { item }] of session.pendingContext) {
+		postHostPayload(session, { type: "nanopi:add-context", requestId, item });
 	}
-	postHostPayload(session, payload);
-}
-
-function flushHostMessages(session: WorkspaceSession): void {
-	const pending = session.pendingHostMessages;
-	session.pendingHostMessages = undefined;
-	if (pending === undefined) return;
-	for (const payload of pending) postHostPayload(session, payload);
 }
 
 /**
@@ -513,7 +508,7 @@ async function showPanel(surface: Surface, key: string, kind: "editor" | "sideba
 	// Claimed before the child starts: a second `Open Web UI` during the CLI
 	// cold start would otherwise pass the lookup above and spawn a second server.
 	// The placeholder reveals the loading panel instead.
-	const session: WorkspaceSession = { surface, owner, kind, folderUri, subscriptions: [] };
+	const session: WorkspaceSession = { surface, owner, kind, folderUri, subscriptions: [], pendingContext: new Map() };
 	sessions.set(key, session);
 	const startup = servers.acquire(key, owner);
 	if (existing) void releaseSession(key, existing, existing.surface !== surface);
@@ -529,13 +524,17 @@ async function showPanel(surface: Surface, key: string, kind: "editor" | "sideba
 			}
 			if (data.type === "nanopi:embed-ready") {
 				session.webuiReady = true;
-				sendToWebui(session, { type: "nanopi:host-ready" });
-				flushHostMessages(session);
+				postHostPayload(session, { type: "nanopi:host-ready" });
+				flushContext(session);
+				return;
+			}
+			if (data.type === "nanopi:context-received" && typeof data.requestId === "string") {
+				session.pendingContext.get(data.requestId)?.finish(true);
 				return;
 			}
 			if (data.type === "nanopi:request-terminals") {
 				if (typeof data.requestId !== "string" && typeof data.requestId !== "number") return;
-				sendToWebui(session, {
+				postHostPayload(session, {
 					type: "nanopi:terminals",
 					requestId: data.requestId,
 					terminals: terminalTracker?.snapshot() ?? [],
@@ -552,21 +551,23 @@ async function showPanel(surface: Surface, key: string, kind: "editor" | "sideba
 		}),
 	);
 
-	const server = await startup;
-	if (sessions.get(key) !== session) return;
-	if (!server?.running) {
-		showPanelFailure(session, "Could not start NanoPi. Check the nanopi.executable setting and try again.");
-		return;
-	}
+	session.startup = startup.then(async (server) => {
+		if (sessions.get(key) !== session) return;
+		if (!server?.running) {
+			showPanelFailure(session, "Could not start NanoPi. Check the nanopi.executable setting and try again.");
+			return;
+		}
 
-	session.server = server;
-	const url = await panelUrl(server.url);
-	if (sessions.get(key) !== session || !server.running) return;
-	if (url === undefined) {
-		showPanelFailure(session, "VS Code could not forward the NanoPi Web UI port.");
-		return;
-	}
-	surface.webview.html = buildPanelDocument(url, { folderUri }).html;
+		session.server = server;
+		const url = await panelUrl(server.url);
+		if (sessions.get(key) !== session || !server.running) return;
+		if (url === undefined) {
+			showPanelFailure(session, "VS Code could not forward the NanoPi Web UI port.");
+			return;
+		}
+		surface.webview.html = buildPanelDocument(url, { folderUri }).html;
+	});
+	await session.startup;
 }
 
 /**
@@ -597,6 +598,7 @@ async function openWebUiForFolder(
 	if (existing !== undefined) {
 		existing.surface.reveal(viewColumn);
 		if (existing.failed) await showPanel(existing.surface, key, existing.kind);
+		else await existing.startup;
 		return sessions.get(key);
 	}
 	const panel = vscode.window.createWebviewPanel("nanopi.webui", "NanoPi", viewColumn, {
@@ -634,12 +636,26 @@ async function pushContextToChat(folder: vscode.WorkspaceFolder, item: ContextIt
 		void vscode.window.showErrorMessage("NanoPi needs an open workspace folder.");
 		return false;
 	}
-	if (session.failed) {
+	if (session.failed || !session.server?.running) {
 		void vscode.window.showErrorMessage("NanoPi: the Web UI failed to start. Retry it from the panel.");
 		return false;
 	}
-	sendToWebui(session, { type: "nanopi:add-context", item });
-	return true;
+	const requestId = randomUUID();
+	const added = await new Promise<boolean>((resolve) => {
+		const finish = (received: boolean) => {
+			clearTimeout(timer);
+			session.pendingContext.delete(requestId);
+			resolve(received);
+		};
+		const timer = setTimeout(() => finish(false), 5_000);
+		session.pendingContext.set(requestId, { item, finish });
+		flushContext(session);
+	});
+	if (!added)
+		void vscode.window.showWarningMessage(
+			"NanoPi: the Web UI did not receive the context. Try again from the editor.",
+		);
+	return added;
 }
 
 async function addSelectionToChat(): Promise<void> {
@@ -694,6 +710,7 @@ async function addTerminalSelectionToChat(): Promise<void> {
 		exitCode: snapshot?.exitCode,
 		output: selection ?? snapshot?.output ?? "",
 		running: snapshot?.running,
+		truncated: selection === undefined && snapshot?.truncated === true,
 		source: selection === undefined ? "output" : "selection",
 	});
 	await pushContextToChat(folder, item);
@@ -803,9 +820,14 @@ let completionOutput: vscode.OutputChannel | undefined;
 let sidebar: { view: vscode.WebviewView; surface: Surface } | undefined;
 
 function showSidebar(): void {
-	if (!sidebar?.view.visible) return;
+	if (!sidebar) return;
 	const { surface } = sidebar;
 	const existing = [...sessions].find(([, session]) => session.surface === surface);
+	if (!sidebar.view.visible) {
+		if (existing) existing[1].webuiReady = false;
+		return;
+	}
+	if (existing && !existing[1].failed) postHostPayload(existing[1], { type: "nanopi:host-probe" });
 	const key = existing?.[0] ?? targetFolder()?.uri.fsPath;
 	if (key === undefined) {
 		surface.webview.html = statusDocument("Open a workspace folder to start NanoPi.", { retry: true }).html;

@@ -229,7 +229,9 @@
         <Border x:Name="ComposerFrame" CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource FieldEdge}"
                 Background="{DynamicResource ComposerBackground}" Padding="12" IsKeyboardFocusWithinChanged="ComposerFocusChanged">
           <StackPanel>
-            <StackPanel x:Name="ContextCards" />
+            <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="ContextCards" />
+            </ScrollViewer>
             <WrapPanel x:Name="Attachments" />
             <Grid>
               <TextBox x:Name="Prompt" Padding="8,8,4,6" MinHeight="48" MaxHeight="208" FontSize="16"

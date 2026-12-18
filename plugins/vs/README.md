@@ -12,7 +12,7 @@ glyph metrics.
 
 ## CLI and editor settings
 
-Install a current full build of nanopi. The extension finds nanopi on
+Install the npm CLI or a standalone `plugin` build of nanopi. The extension finds nanopi on
 `PATH`, including the Windows npm shim `nanopi.cmd`. Set a different
 executable in **Tools > Options > NanoPi > General**.
 
@@ -53,8 +53,8 @@ Select code and press **Ctrl+L** or right-click and choose **NanoPi: Add
 Selection to Chat** to queue the selection in the chat composer. **Ctrl+Alt+M**
 or **NanoPi: Comment for Selection** adds an editable comment draft for the
 selection. Queued selections, terminal output and comments appear as cards
-above the composer, can be edited or removed there, and clear when the next
-message is sent.
+above the composer. You can remove any card and edit the text of a comment.
+The cards used in a message clear once the server accepts it.
 
 In the sidebar **Terminal** tab, **Add to chat** queues the latest command's
 working directory, command line, exit code and the last 8,000 characters of

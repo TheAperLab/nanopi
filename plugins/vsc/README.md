@@ -22,16 +22,14 @@ its running turns. Closing a webview releases its claim on that child. Inline
 completion keeps its claim until the folder is removed or the extension
 deactivates. The panel offers **Retry** if startup fails or the child exits.
 
-`nanopi.executable` overrides the command (default `nanopi`); point it at a
-built `packages/coding-agent` bundle or a wrapper script when `nanopi` is not
-on `PATH`.
+`nanopi.executable` overrides the command (default `nanopi`). The npm CLI
+includes editor support. For a standalone CLI, use the `plugin` flavor.
 
 ## Editor and terminal context
 
 - Select code and press `ctrl+l` / `cmd+l`, or right-click and choose
   **NanoPi > Add Selection to Chat**, to queue the file path, line range and
-  selected text in the composer. The card stays editable/removable until the
-  next message is sent.
+  selected text in the composer. You can remove the card before sending.
 - Focus a terminal and press `ctrl+l` / `cmd+l`, or right-click and choose
   **NanoPi: Add Terminal Selection or Output to Chat**, to queue the selected
   terminal text or the terminal's latest shell-integration execution (working

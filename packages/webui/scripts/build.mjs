@@ -9,11 +9,11 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveBuildFlavor } from "../../../scripts/buildconfig.mjs";
+import { NPM_BUILD_FLAVOR, resolveBuildFlavor } from "../../../scripts/buildconfig.mjs";
 
 const webuiDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(webuiDir, "..", "..");
-const { flavor, components } = resolveBuildFlavor(repoRoot, { argv: process.argv.slice(2), env: process.env });
+const { flavor, components } = resolveBuildFlavor(repoRoot, { defaultFlavor: NPM_BUILD_FLAVOR });
 const require = createRequire(import.meta.url);
 const nextBin = join(dirname(require.resolve("next/package.json")), "dist", "bin", "next");
 
@@ -23,6 +23,10 @@ function run(step, args, env = process.env) {
 	if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-const env = { ...process.env, NEXT_PUBLIC_NANOPI_BUILD_COMPONENTS: JSON.stringify(components) };
+const env = {
+	...process.env,
+	NEXT_PUBLIC_NANOPI_BUILD_COMPONENTS: JSON.stringify(components),
+	NANOPI_WEBUI_EXPORT_DIR: `out/${flavor}`,
+};
 run(`Building webui (flavor: ${flavor})`, [nextBin, "build"], env);
-run("Copying webui static export", [join(webuiDir, "scripts", "export-dist.mjs")]);
+run("Copying webui static export", [join(webuiDir, "scripts", "export-dist.mjs"), flavor]);
