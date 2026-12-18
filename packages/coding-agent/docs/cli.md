@@ -11,6 +11,7 @@ nanopi auth <login|check|print-api-key|print-bearer-token> [options]
 nanopi mcp <add|remove|list> [options]
 nanopi cloud --provider github-copilot [--repo owner/name | --no-repo | --resume task-id]
 nanopi cloud --provider openai [--env environment-id | --resume session-id]
+nanopi cloud --provider devin [--org org-id | --resume session-id]
 ```
 
 <a id="modes"></a>
@@ -109,6 +110,19 @@ The command checks the ChatGPT plan and requires Plus or higher. OpenAI controls
 Answer `n` at the device sign-in prompt to proceed to the last group.
 
 GitHub requires an eligible Copilot account and a supported OAuth App or GitHub App user token for provisioning. The client keeps newly acquired credentials in memory and uses a GitHub-issued sealed token for the agent handshake. GitHub can change the sandbox endpoints used by this experimental command.
+
+## Devin cloud chat
+
+Sign in to Devin with nanopi, then open a Devin Cloud session. The cloud command reuses the existing `devin` OAuth credential; no separate PAT or environment variable sign-in is needed.
+
+```sh
+nanopi auth login --provider devin
+nanopi cloud --provider devin
+nanopi cloud --provider devin --org <org-id>
+nanopi cloud --provider devin --resume <session-id>
+```
+
+Devin Cloud requires a paid plan. The command checks the account plan from the credential and refuses a free plan before connecting, with the message `Upgrade your Devin plan to a paid subscription for Devin Cloud.` The credential's plan is refreshed on connect; if the refresh fails, the last known plan is used. Devin hosts the workspace and conversation. Use `--org` to target an organization or `--resume` to reopen an existing session; the two options are mutually exclusive. `/session` shows the session ID and resume command. `/exit` disconnects from the session. The ACP endpoint is experimental and Devin can change it.
 
 <a id="model-options"></a>
 
