@@ -45,17 +45,66 @@ function tokenCount(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+/**
+ * Context-window figures the cloud host may report alongside token usage.
+ *
+ * The field names follow the Copilot runtime's `session.usage_info` event
+ * (`currentTokens`, `tokenLimit`, `systemTokens`, `conversationTokens`,
+ * `toolDefinitionsTokens`). AHP only projects this when the host chooses to;
+ * older hosts send none of it, which is why every field is optional.
+ */
+export interface CloudContextInfo {
+	currentTokens?: number;
+	tokenLimit?: number;
+	systemTokens?: number;
+	conversationTokens?: number;
+	toolDefinitionsTokens?: number;
+}
+
+function contextInfo(usage: JsonObject): CloudContextInfo | undefined {
+	const meta = object(usage._meta);
+	const candidates = [
+		usage,
+		object(usage.contextInfo),
+		object(usage.usageInfo),
+		object(meta["copilot.contextInfo"]),
+		object(meta["copilot.usageInfo"]),
+	];
+	let info: CloudContextInfo | undefined;
+	for (const candidate of candidates) {
+		const parsed: CloudContextInfo = {
+			...(tokenCount(candidate.currentTokens) === undefined
+				? {}
+				: { currentTokens: tokenCount(candidate.currentTokens) }),
+			...(tokenCount(candidate.tokenLimit) === undefined ? {} : { tokenLimit: tokenCount(candidate.tokenLimit) }),
+			...(tokenCount(candidate.systemTokens) === undefined
+				? {}
+				: { systemTokens: tokenCount(candidate.systemTokens) }),
+			...(tokenCount(candidate.conversationTokens) === undefined
+				? {}
+				: { conversationTokens: tokenCount(candidate.conversationTokens) }),
+			...(tokenCount(candidate.toolDefinitionsTokens) === undefined
+				? {}
+				: { toolDefinitionsTokens: tokenCount(candidate.toolDefinitionsTokens) }),
+		};
+		if (Object.keys(parsed).length) info = { ...info, ...parsed };
+	}
+	return info;
+}
+
 function turnUsage(value: unknown): CloudTurnUsage | undefined {
 	const usage = object(value);
 	const input = tokenCount(usage.inputTokens);
 	const output = tokenCount(usage.outputTokens);
 	const cacheRead = tokenCount(usage.cacheReadTokens);
 	if (input === undefined && output === undefined && cacheRead === undefined) return undefined;
+	const context = contextInfo(usage);
 	return {
 		input: input ?? 0,
 		output: output ?? 0,
 		cacheRead: cacheRead ?? 0,
 		model: string(usage.model) || undefined,
+		...(context ? { context } : {}),
 	};
 }
 
@@ -109,6 +158,7 @@ export interface CloudTurnUsage {
 	output: number;
 	cacheRead: number;
 	model?: string;
+	context?: CloudContextInfo;
 }
 
 export interface CloudTurn {
@@ -336,7 +386,7 @@ export class CloudChat {
 		return records(provider?.models).flatMap((model) => {
 			const id = string(model.id);
 			if (!id || /[\s\u0000-\u001f\u007f-\u009f]/u.test(id)) return [];
-			const maxContextWindow = tokenCount(model.maxContextWindow);
+			const maxContextWindow = tokenCount(model.maxContextWindow ?? model.maxContextWindowTokens);
 			const maxPromptTokens = tokenCount(model.maxPromptTokens);
 			return [
 				{

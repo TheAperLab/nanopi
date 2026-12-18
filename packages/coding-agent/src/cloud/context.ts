@@ -2,10 +2,11 @@
  * `/context` for cloud chats.
  *
  * The local command reads the system prompt, tool definitions, and session
- * entries to attribute the context window. A cloud chat only receives per-turn
- * token usage from the host (AHP `Turn.usage` / `chat/usage`) and the context
- * limits advertised in the model catalog. This report shows those numbers and
- * states plainly that the per-part breakdown is local-only.
+ * entries to attribute the context window. A cloud host may report the same
+ * breakdown in its usage event; when it does, /context shows it. Otherwise the
+ * host only supplies per-turn token counts, so /context falls back to the
+ * prompt footprint (input plus cache read, never this turn's output) and leaves
+ * the token statistics to /status.
  */
 
 import type { TUI } from "@nanopi/pi-tui";
@@ -24,6 +25,11 @@ export interface CloudContextTotals {
 	usage?: CloudTurnUsage;
 	model?: string;
 	totals: { input: number; output: number; cacheRead: number };
+}
+
+/** Host-reported context info uses the latest turn that actually carried one. */
+export function pickContextInfo(counted: CloudContextTotals) {
+	return counted.usage?.context;
 }
 
 export function countCloudContext(turns: ReadonlyMap<string, CloudTurn>): CloudContextTotals {
@@ -64,91 +70,102 @@ export function pickModelLimits(
 }
 
 export function formatCloudContextReport(counted: CloudContextTotals, limits: CloudModelLimits | undefined): string {
-	const { turns, usage, totals, model } = counted;
+	const { usage, model } = counted;
 	if (!usage) {
 		return "No token usage reported by the cloud host yet. Context usage appears after the first finished turn.";
 	}
-	// The latest turn's prompt footprint: the host built it from the whole
-	// conversation context, so it is the number to compare with the window. Cache
-	// hits are reported apart from input, the same split nanopi's own Usage uses,
-	// so they have to be added back or a mostly cached prompt reads as near-empty.
-	const used = usage.input + usage.cacheRead;
-	// Match the local /context headline: the hosted model's context window is the
-	// denominator; the prompt allowance is the fallback when the host omits it.
-	const window = limits?.maxContextWindow ?? limits?.maxPromptTokens;
+	const info = pickContextInfo(counted);
 	const lines: string[] = [];
-	if (window) {
-		const percent = ((used / window) * 100).toFixed(1);
-		lines.push(`${formatTokens(used)} / ${formatTokens(window)} tokens (${percent}%)`);
+	if (info?.currentTokens !== undefined && info.tokenLimit) {
+		const percent = ((info.currentTokens / info.tokenLimit) * 100).toFixed(1);
+		lines.push(`${formatTokens(info.currentTokens)} / ${formatTokens(info.tokenLimit)} tokens (${percent}%)`);
+		lines.push(
+			`Host context breakdown: ${formatTokens(info.systemTokens ?? 0)} system · ${formatTokens(info.conversationTokens ?? 0)} conversation · ${formatTokens(info.toolDefinitionsTokens ?? 0)} tools`,
+		);
 	} else {
-		lines.push(`${formatTokens(used)} tokens used; the cloud host did not report a context window limit`);
+		// The host built the prompt from the whole conversation context, so input
+		// plus cache read is the closest available measure of window occupancy.
+		// Output belongs to this turn, not the window; the next turn counts it as input.
+		const used = usage.input + usage.cacheRead;
+		const window = limits?.maxContextWindow ?? limits?.maxPromptTokens;
+		if (window) {
+			const percent = ((used / window) * 100).toFixed(1);
+			lines.push(`${formatTokens(used)} / ${formatTokens(window)} tokens (${percent}%)`);
+		} else {
+			lines.push(`${formatTokens(used)} tokens used; the cloud host did not report a context window limit`);
+		}
+		lines.push(
+			"System prompt, instructions, skills, and tool definitions are not reported by this cloud host; the window figure is input + cache read from the latest turn.",
+		);
 	}
 	lines.push("");
-	const promptDetail =
-		usage.cacheRead > 0
-			? ` (${formatTokens(usage.input)} input + ${formatTokens(usage.cacheRead)} cache read)`
-			: ` (${formatTokens(usage.input)} input)`;
-	lines.push(`Last turn: ${formatTokens(used)} prompt${promptDetail} · ${formatTokens(usage.output)} output`);
 	if (model) lines.push(`Model: ${model}`);
 	lines.push(
-		`Session turns with usage: ${turns} · total ${formatTokens(totals.input)} input · ${formatTokens(totals.output)} output${
-			totals.cacheRead > 0 ? ` · ${formatTokens(totals.cacheRead)} cache read` : ""
-		}`,
-	);
-	lines.push("");
-	lines.push(
-		"System prompt, instructions, skills, and tool definitions are not reported by cloud sessions; only the local /context can break those down.",
+		"Per-turn token statistics (input, output, cache read) are reported under /status; /context shows window occupancy only.",
 	);
 	return lines.join("\n");
 }
 
-/**
- * Data for the shared /context dialog. The host reports prompt and output
- * tokens but not the system prompt or tool definitions, so the part rows show
- * the three token kinds the host actually measured plus free space.
- */
+/** Data for the shared /context dialog: host breakdown when present, prompt footprint otherwise. */
 export function cloudContextDialogData(
 	counted: CloudContextTotals,
 	limits: CloudModelLimits | undefined,
 ): ContextDialogData {
-	const { usage, totals, model } = counted;
+	const { usage, model } = counted;
 	if (!usage) return { used: 0, contextWindow: 0, parts: [], previews: [] };
-	const contextWindow = limits?.maxContextWindow ?? limits?.maxPromptTokens ?? 0;
-	const used = usage.input + usage.cacheRead + usage.output;
-	const parts: ContextPart[] = [
-		{ label: "Input", tokens: usage.input, color: "accent" },
-		{ label: "Cache read", tokens: usage.cacheRead, color: "success" },
-		{ label: "Output", tokens: usage.output, color: "warning" },
-	];
-	if (contextWindow > 0) {
-		parts.push({ label: "Free space", tokens: Math.max(0, contextWindow - used), color: "dim" });
-	}
+	const info = pickContextInfo(counted);
+	const fallbackWindow = limits?.maxContextWindow ?? limits?.maxPromptTokens ?? 0;
 	const detail = (value: number) => `${value.toLocaleString("en-US")} tokens`;
 	const modelLine = model ? `\n\nModel: ${model}` : "";
-	const sessionLine = `\n\nSession: ${totals.input.toLocaleString("en-US")} input · ${totals.output.toLocaleString("en-US")} output · ${totals.cacheRead.toLocaleString("en-US")} cache read across ${counted.turns} turn${counted.turns === 1 ? "" : "s"}`;
-	const localOnly =
-		"\n\nSystem prompt, instructions, skills, memory, and tool definitions exist only in the host; the local /context breakdown is unavailable here.";
+	const statusLine = "\n\nInput, output, and cache-read counts for every turn are reported under /status.";
+
+	if (info?.currentTokens !== undefined && info.tokenLimit) {
+		const parts: ContextPart[] = [
+			{ label: "System", tokens: info.systemTokens ?? 0, color: "accent" },
+			{ label: "Conversation", tokens: info.conversationTokens ?? 0, color: "success" },
+			{ label: "Tools", tokens: info.toolDefinitionsTokens ?? 0, color: "warning" },
+		];
+		const free = info.tokenLimit - info.currentTokens;
+		if (free > 0) parts.push({ label: "Free space", tokens: free, color: "dim" });
+		const previews: ContextPreview[] = [
+			{
+				key: "system",
+				label: "System",
+				title: "System tokens",
+				content: `${detail(info.systemTokens ?? 0)} reported by the cloud host.${modelLine}${statusLine}`,
+			},
+			{
+				key: "conversation",
+				label: "Conversation",
+				title: "Conversation tokens",
+				content: `${detail(info.conversationTokens ?? 0)} reported by the cloud host.${modelLine}${statusLine}`,
+			},
+			{
+				key: "tools",
+				label: "Tools",
+				title: "Tool definition tokens",
+				content: `${detail(info.toolDefinitionsTokens ?? 0)} reported by the cloud host.${modelLine}${statusLine}`,
+			},
+		];
+		return { used: info.currentTokens, contextWindow: info.tokenLimit, parts, previews };
+	}
+
+	// No host breakdown: one row for the prompt footprint (input + cache read,
+	// never this turn's output), one for free space. Token kinds belong to /status.
+	const used = usage.input + usage.cacheRead;
+	const parts: ContextPart[] = [{ label: "Prompt", tokens: used, color: "accent" }];
+	if (fallbackWindow > 0) {
+		parts.push({ label: "Free space", tokens: Math.max(0, fallbackWindow - used), color: "dim" });
+	}
 	const previews: ContextPreview[] = [
 		{
-			key: "input",
-			label: "Input",
-			title: "Input tokens",
-			content: `${detail(usage.input)} of uncached prompt from the latest turn.${modelLine}${sessionLine}${localOnly}`,
-		},
-		{
-			key: "cacheRead",
-			label: "Cache read",
-			title: "Cache read tokens",
-			content: `${detail(usage.cacheRead)} of cached prompt from the latest turn.${modelLine}${sessionLine}${localOnly}`,
-		},
-		{
-			key: "output",
-			label: "Output",
-			title: "Output tokens",
-			content: `${detail(usage.output)} generated by the latest turn.${modelLine}${sessionLine}${localOnly}`,
+			key: "prompt",
+			label: "Prompt",
+			title: "Prompt tokens",
+			content: `${detail(used)} from the latest turn (input + cache read). Output is generated this turn and is not window occupancy.${modelLine}${statusLine}`,
 		},
 	];
-	return { used, contextWindow, parts, previews };
+	return { used, contextWindow: fallbackWindow, parts, previews };
 }
 
 /** Reuse the local /context dialog for a cloud chat from a bare TUI host. */
