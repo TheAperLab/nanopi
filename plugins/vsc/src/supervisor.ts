@@ -16,6 +16,8 @@ export function parseWebuiUrl(output: string): string | undefined {
 
 export interface WebuiOptions {
 	command: string;
+	/** Arguments inserted before `webui` (running a JS bundle through node). */
+	commandArgs?: readonly string[];
 	/** Extra arguments appended after `webui -p 0`. */
 	args?: readonly string[];
 	cwd: string;
@@ -114,7 +116,13 @@ function stopChild(child: ChildProcess): Promise<void> {
 /** Start `nanopi webui -p 0` and resolve once its token-protected URL is printed. */
 export async function startWebui(options: WebuiOptions): Promise<WebuiServer> {
 	const timeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
-	const spec = spawnSpec(options.command, ["webui", "-p", "0", ...(options.args ?? [])]);
+	const spec = spawnSpec(options.command, [
+		...(options.commandArgs ?? []),
+		"webui",
+		"-p",
+		"0",
+		...(options.args ?? []),
+	]);
 	const child = spawn(spec.file, spec.args, {
 		cwd: options.cwd,
 		env: { ...process.env, ...options.env },

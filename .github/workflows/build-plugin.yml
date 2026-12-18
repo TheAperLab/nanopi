@@ -1,8 +1,8 @@
 name: Build Plugin
 
-# 在 push / PR / 手动触发时打包 VS Code 插件。nightly 的那份在 nightly.yml
-# 里单独构建；两条路都只把 VSIX 作为 Actions artifact 留下，不对外发布。
-# 插件本身不含 agent，运行时需要 PATH 上的 nanopi，这里只验证能打包。
+# 在 push / PR / 手动触发时打包 VS Code 插件，也可由 nightly / 正式发布工作流调用。
+# 构建时按 plugin SKU 生成 single-file nanopi.js 并放进 VSIX；扩展默认通过 node
+# 启动它，不再要求 PATH 上另装 nanopi。
 
 on:
   push:
@@ -10,16 +10,23 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to build (defaults to the ref that triggered the caller)'
+        required: false
+        type: string
+        default: ''
 
 permissions: {}
 
 concurrency:
-  group: build-plugin-${{ github.ref }}
+  group: build-plugin-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   vsix:
-    name: Build VSIX
+    name: Build VS Code VSIX
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,6 +34,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - name: Setup pnpm
@@ -40,16 +48,34 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - name: Build extension
-        run: pnpm --filter nanopi-vscode run build
+      - name: Generate release model data
+        run: pnpm run generate:models
+
+      # build:offline 构建全部 workspace（含 nanopi-vscode 的 dist/extension.cjs），
+      # 随后 build-coding-agent-single-file.mjs 把 plugin SKU 的 bundle 写到
+      # plugins/vsc/dist/nanopi.js，随 VSIX 一起打包。
+      - name: Build plugin single-file bundle
+        env:
+          NANOPI_BUILD_FLAVOR: plugin
+        run: node scripts/build-single-file.mjs --offline-model-data --skip-install --out plugins/vsc/dist
 
       - name: Package VSIX
         run: pnpm --filter nanopi-vscode run package
+
+      - name: Stage VSIX
+        run: |
+          set -euo pipefail
+          mapfile -t vsix < <(find plugins/vsc -maxdepth 1 -type f -name '*.vsix')
+          if [[ "${#vsix[@]}" -ne 1 ]]; then
+            echo "Expected one VSIX, found ${#vsix[@]}: ${vsix[*]}" >&2
+            exit 1
+          fi
+          cp "${vsix[0]}" nanopi-vscode.vsix
 
       - name: Upload VSIX
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nanopi-vsix
-          path: plugins/vsc/*.vsix
+          path: nanopi-vscode.vsix
           if-no-files-found: error
           retention-days: 7

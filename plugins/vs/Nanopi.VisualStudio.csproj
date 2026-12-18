@@ -31,6 +31,7 @@
       <ResourceName>Menus.ctmenu</ResourceName>
     </VSCTCompile>
     <Content Include="../../packages/webui/public/logo.png" Link="logo.png" IncludeInVSIX="true" />
+    <Content Include="obj/nanopi.js" Link="nanopi.js" IncludeInVSIX="true" />
     <EmbeddedResource Include="obj/webui-assets.json" LogicalName="Nanopi.VisualStudio.WebUiAssets.json" />
     <Content Include="$(PkgOnigwrap)/runtimes/win-x64/native/libonigwrap.dll"
              VSIXSubPath="x64" IncludeInVSIX="true" />

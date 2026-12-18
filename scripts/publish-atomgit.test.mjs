@@ -49,7 +49,13 @@ async function fixture(t, { source = false, seed = false, deb = "nanopi_20261128
 
 	const input = join(root, "input");
 	mkdirSync(input);
-	for (const name of ["nanopi.js", "nanopi-base.js", "nanopi-minimal.js"]) writeFileSync(join(input, name), `${name}\n`);
+	for (const name of [
+		"nanopi.js",
+		"nanopi-base.js",
+		"nanopi-minimal.js",
+		"nanopi-vscode.vsix",
+		"nanopi-visual-studio.vsix",
+	]) writeFileSync(join(input, name), `${name}\n`);
 	if (deb) writeFileSync(join(input, deb), `${deb}\n`);
 	if (source) writeFileSync(join(input, "nanopi-20261031.1.0-source.tar.gz"), "source\n");
 	return { root, remote, input, work: join(root, "work") };
@@ -79,13 +85,15 @@ test("nightly publishes the three bundles and deb package with checksums and mov
 		"nightly/SHA256SUMS",
 		"nightly/nanopi-base.js",
 		"nightly/nanopi-minimal.js",
+		"nightly/nanopi-visual-studio.vsix",
+		"nightly/nanopi-vscode.vsix",
 		"nightly/nanopi.js",
 		"nightly/nanopi_20261128.0.0+nightly.20261129_all.deb",
 	]);
 
 	// SHA256SUMS 是 install.js 的校验入口，格式错了安装会直接失败。
 	const sums = git(fixturePaths.remote, ["show", "refs/heads/main:nightly/SHA256SUMS"]).split("\n").filter(Boolean);
-	assert.equal(sums.length, 4);
+	assert.equal(sums.length, 6);
 	for (const line of sums) {
 		const [hash, name] = line.split(/\s+/);
 		assert.equal(hash, createHash("sha256").update(readFileSync(join(fixturePaths.input, name))).digest("hex"), name);
@@ -96,6 +104,8 @@ test("nightly publishes the three bundles and deb package with checksums and mov
 	assert.match(git(fixturePaths.remote, ["show", "refs/heads/main:nightly/RELEASE_NOTES.md"]), new RegExp(`Nightly build of ${COMMIT}`));
 	assert.match(readme, /nanopi\/releases-assets\/raw\/main\/nightly\/nanopi\.js/);
 	assert.match(readme, /nanopi\/releases-assets\/raw\/main\/nightly\/nanopi_20261128\.0\.0\+nightly\.20261129_all\.deb/);
+	assert.match(readme, /nanopi\/releases-assets\/raw\/main\/nightly\/nanopi-vscode\.vsix/);
+	assert.match(readme, /nanopi\/releases-assets\/raw\/main\/nightly\/nanopi-visual-studio\.vsix/);
 
 	// 同一天重跑：新提交叠在上面，tag 挪过去，主分支不出现 force。
 	writeFileSync(join(fixturePaths.input, "nanopi.js"), "rebuilt\n");
@@ -129,6 +139,8 @@ test("a release tag carries the source archive and keeps the official notes", as
 
 	const files = git(fixturePaths.remote, ["ls-tree", "-r", "--name-only", "refs/tags/v20261031.1.0"]).split("\n");
 	assert.ok(files.includes("v20261031.1.0/nanopi-20261031.1.0-source.tar.gz"));
+	assert.ok(files.includes("v20261031.1.0/nanopi-vscode.vsix"));
+	assert.ok(files.includes("v20261031.1.0/nanopi-visual-studio.vsix"));
 	assert.equal(
 		git(fixturePaths.remote, ["show", "refs/tags/v20261031.1.0:v20261031.1.0/RELEASE_NOTES.md"]),
 		"### Changed\n\n- something",
@@ -173,6 +185,15 @@ test("a missing flavor is an error, not a silently smaller release", async (t) =
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /nanopi-base\.js is missing/);
 	assert.equal(existsSync(fixturePaths.remote), true);
+});
+
+test("a missing editor extension vsix fails fast", async (t) => {
+	const fixturePaths = await fixture(t);
+	rmSync(join(fixturePaths.input, "nanopi-vscode.vsix"));
+
+	const result = publish(fixturePaths, ["--tag", "nightly", "--token-env", "ATOMGIT_KEY", "--push"]);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /nanopi-vscode\.vsix is missing/);
 });
 
 test("--push without --token-env fails before reaching git", async (t) => {

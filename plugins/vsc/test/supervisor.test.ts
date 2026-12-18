@@ -123,6 +123,17 @@ test("passes the OS-assigned port flag and the workspace cwd to the child", asyn
 	assert.equal(seen.cwd, directory);
 });
 
+test("passes command arguments before the webui subcommand", async () => {
+	// The bundled plugin-SKU nanopi.js is launched as `node <bundle> webui -p 0`.
+	const script = await fakeNanopi(`console.log(${JSON.stringify(BANNER)}); setInterval(() => {}, 1000);`);
+	const server = await startWebui({ command: process.execPath, commandArgs: [script], cwd: tmpdir() });
+	try {
+		assert.equal(server.url, "http://127.0.0.1:41001/?token=abcdef0123");
+	} finally {
+		await server.stop();
+	}
+});
+
 test("quotes an executable with spaces on Windows, where spawn goes through a shell", () => {
 	const shim = "C:\\Users\\First Last\\AppData\\Roaming\\npm\\nanopi.cmd";
 	assert.deepEqual(spawnSpec(shim, ["webui", "-p", "0"], "win32"), {

@@ -211,8 +211,8 @@
 			"properties": {
 				"nanopi.executable": {
 					"type": "string",
-					"default": "nanopi",
-					"description": "Command used to start `nanopi webui`."
+					"default": "",
+					"description": "Executable used to start `nanopi webui`. Leave empty to use the nanopi.js bundled with the extension, or set a path or command to run another nanopi."
 				},
 				"nanopi.inlineCompletion": {
 					"type": "boolean",

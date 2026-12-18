@@ -12,9 +12,10 @@ glyph metrics.
 
 ## CLI and editor settings
 
-Install the npm CLI or a standalone `plugin` build of nanopi. The extension finds nanopi on
-`PATH`, including the Windows npm shim `nanopi.cmd`. Set a different
-executable in **Tools > Options > NanoPi > General**.
+The VSIX ships a plugin-SKU `nanopi.js` and runs it through `node` (Node.js 24
+or newer on `PATH`) by default. Set a different executable in **Tools > Options
+> NanoPi > General**; without a custom path it falls back to `nanopi` on `PATH`
+(including the Windows npm shim `nanopi.cmd`) when the bundle is absent.
 
 The daemon starts in the solution directory or open folder. Chat and inline
 completion share it. Inline suggestions appear after a typing pause when a
@@ -67,7 +68,7 @@ The [Build Visual Studio VSIX](../../.github/workflows/build-visual-studio.yml)
 workflow runs on `windows-2022` for PRs that touch the extension and can be
 started manually from GitHub Actions. It exports the shared Web UI assets
 before compiling the VSIX. Download its
-`nanopi-visual-studio-vsix` artifact and open `Nanopi.VisualStudio.vsix` with
+`nanopi-visual-studio-vsix` artifact and open `nanopi-visual-studio.vsix` with
 Visual Studio's VSIX Installer.
 
 To verify an installed extension, open a solution, select an available model,

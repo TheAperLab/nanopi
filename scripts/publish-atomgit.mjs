@@ -23,6 +23,12 @@ const DEFAULT_SLUG = "nanopi/releases-assets";
 // 与 .github/workflows/build-binaries.yml 的资产集同名，install.js 的 --sku
 // 才能从两个来源取到同一个文件名。
 const BUNDLES = ["nanopi.js", "nanopi-base.js", "nanopi-minimal.js"];
+// 两种编辑器插件的 VSIX 随同一批 artifact 发布，文件名不带版本号，下载命令
+// 和 SKU bundle 一样不随版本变化。
+const VSIXES = [
+	{ name: "nanopi-vscode.vsix", label: "VS Code extension" },
+	{ name: "nanopi-visual-studio.vsix", label: "Visual Studio extension" },
+];
 const DEB_PACKAGE_RE = /^nanopi_[^/]+_all\.deb$/;
 const CHECKSUMS = "SHA256SUMS";
 const NOTES = "RELEASE_NOTES.md";
@@ -115,12 +121,17 @@ function assetsOf(input, tag) {
 		if (!existsSync(path)) throw new Error(`${name} is missing from ${input}; build every flavor before publishing`);
 		return name;
 	});
+	const vsixes = VSIXES.map(({ name }) => {
+		const path = join(input, name);
+		if (!existsSync(path)) throw new Error(`${name} is missing from ${input}; build the editor extension before publishing`);
+		return name;
+	});
 	const deb = findDebPackage(input);
 	// 源包只对正式版本有意义：nightly 的源码就是当天的 main，Git tag 是正式
 	// 版本的身份证。
 	const source = tag.startsWith("v") ? `nanopi-${tag.slice(1)}-source.tar.gz` : undefined;
 	if (source && !existsSync(join(input, source))) throw new Error(`${source} is missing from ${input}`);
-	return { bundles, deb, source };
+	return { bundles, vsixes, deb, source };
 }
 
 // 一次发布一个目录：目录名就是 bundle 里烘焙的那一段 URL，重发同一个版本只覆盖
@@ -133,8 +144,8 @@ function clearAssets() {
 	mkdirSync(ASSETS, { recursive: true });
 }
 
-function writeAssets(input, { bundles, deb, source }) {
-	const names = [...bundles, deb];
+function writeAssets(input, { bundles, vsixes, deb, source }) {
+	const names = [...bundles, ...vsixes, deb];
 	if (source) names.push(source);
 	for (const name of names) copyFileSync(join(input, name), join(ASSETS, name));
 	// `sha256sum -c SHA256SUMS` 是 install.js 与用户共用的校验入口，格式就得是
@@ -146,7 +157,7 @@ function writeAssets(input, { bundles, deb, source }) {
 	writeFileSync(join(ASSETS, CHECKSUMS), `${sums}\n`);
 }
 
-function writeNotes(input, tag, deb) {
+function writeNotes(input, tag, { deb, vsixes }) {
 	const notes = join(input, NOTES);
 	if (tag.startsWith("v") && existsSync(notes)) cpSync(notes, join(ASSETS, NOTES));
 	else {
@@ -154,6 +165,7 @@ function writeNotes(input, tag, deb) {
 			`Nightly build of ${values.commit}.`,
 			"",
 			`Bundles are raw files in this repository: ${rawBase}/nanopi.js, ${rawBase}/nanopi-base.js, ${rawBase}/nanopi-minimal.js, and Debian package ${rawBase}/${deb}.`,
+			`Editor extensions: ${vsixes.map((name) => `${rawBase}/${name}`).join(", ")}.`,
 			`Verify with ${rawBase}/${CHECKSUMS}.`,
 			"",
 			"The official release lives on GitHub Releases; this repository mirrors the bundles for readers in mainland China.",
@@ -162,7 +174,7 @@ function writeNotes(input, tag, deb) {
 	}
 }
 
-function writeReadme(deb) {
+function writeReadme({ deb }) {
 	const tag = TAG;
 	const lines = [
 		`# ${slug}`,
@@ -189,6 +201,7 @@ function writeReadme(deb) {
 		`| base | ${rawBase}/nanopi-base.js | core CLI, standard tools, curated model catalog |`,
 		`| minimal | ${rawBase}/nanopi-minimal.js | the bash tool alone, one endpoint shape |`,
 		`| deb (all) | ${rawBase}/${deb} | Debian/Ubuntu \`all\` package (\`nanopi\`, requires \`nodejs >= 24\`) |`,
+		...VSIXES.map(({ label, name }) => `| ${label} | ${rawBase}/${name} | editor extension with the plugin-SKU nanopi.js bundled |`),
 		"",
 		"```bash",
 		`curl -fsSLO ${rawBase}/${CHECKSUMS}`,
@@ -291,8 +304,8 @@ function main() {
 	const layout = assetsOf(values.input, TAG);
 	clearAssets();
 	writeAssets(values.input, layout);
-	writeNotes(values.input, TAG, layout.deb);
-	writeReadme(layout.deb);
+	writeNotes(values.input, TAG, layout);
+	writeReadme(layout);
 	publish();
 }
 

@@ -26,12 +26,17 @@ internal sealed class Daemon
     {
         cancel.ThrowIfCancellationRequested();
         var executable = ResolveProgram(program);
-        var commandFile = executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
-            || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+        var scriptFile = executable.EndsWith(".js", StringComparison.OrdinalIgnoreCase);
+        var commandFile = !scriptFile && (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+            || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
         var info = new ProcessStartInfo
         {
-            FileName = commandFile ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : executable,
-            Arguments = commandFile ? "/d /v:off /s /c \"\"%NANOPI_VS_PROGRAM%\" webui -p 0\"" : "webui -p 0",
+            FileName = scriptFile
+                ? ResolveNode()
+                : commandFile ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : executable,
+            Arguments = scriptFile
+                ? $"\"{executable}\" webui -p 0"
+                : commandFile ? "/d /v:off /s /c \"\"%NANOPI_VS_PROGRAM%\" webui -p 0\"" : "webui -p 0",
             WorkingDirectory = cwd,
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -99,22 +104,43 @@ internal sealed class Daemon
     private static string ResolveProgram(string program)
     {
         program = Environment.ExpandEnvironmentVariables(program.Trim().Trim('"'));
+        var bundled = BundledPath();
+        if ((program.Length == 0 || string.Equals(program, "nanopi", StringComparison.OrdinalIgnoreCase))
+            && File.Exists(bundled))
+            return bundled;
         if (Path.IsPathRooted(program) && File.Exists(program)) return program;
-        if (program.IndexOfAny(new[] { '\\', '/', ':' }) == -1)
+        var found = FindOnPath(program);
+        if (found != null) return found;
+        throw new FileNotFoundException($"Cannot find {program}. Set the executable in Tools > Options > NanoPi.");
+    }
+
+    private static string BundledPath()
+    {
+        var directory = Path.GetDirectoryName(typeof(Daemon).Assembly.Location);
+        return string.IsNullOrEmpty(directory) ? "nanopi.js" : Path.Combine(directory, "nanopi.js");
+    }
+
+    private static string? FindOnPath(string program)
+    {
+        if (program.Length == 0 || program.IndexOfAny(new[] { '\\', '/', ':' }) != -1) return null;
+        var names = Path.HasExtension(program) ? new[] { program } : new[] { program + ".exe", program + ".cmd", program + ".bat" };
+        foreach (var part in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
         {
-            var names = Path.HasExtension(program) ? new[] { program } : new[] { program + ".exe", program + ".cmd", program + ".bat" };
-            foreach (var part in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            var directory = part.Trim().Trim('"');
+            if (!Path.IsPathRooted(directory)) continue;
+            foreach (var name in names)
             {
-                var directory = part.Trim().Trim('"');
-                if (!Path.IsPathRooted(directory)) continue;
-                foreach (var name in names)
-                {
-                    var candidate = Path.Combine(directory, name);
-                    if (File.Exists(candidate)) return candidate;
-                }
+                var candidate = Path.Combine(directory, name);
+                if (File.Exists(candidate)) return candidate;
             }
         }
-        throw new FileNotFoundException($"Cannot find {program}. Set the executable in Tools > Options > NanoPi.");
+        return null;
+    }
+
+    private static string ResolveNode()
+    {
+        return FindOnPath("node")
+            ?? throw new FileNotFoundException("Cannot find node on PATH; it is needed to run the bundled nanopi.js.");
     }
 
     private static void StopProcess(Process process)

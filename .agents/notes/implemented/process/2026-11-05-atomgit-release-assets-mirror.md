@@ -26,6 +26,8 @@ README.md                                            # 当前指向哪个目录�
 v20261114.0.0/nanopi.js
 v20261114.0.0/nanopi-base.js
 v20261114.0.0/nanopi-minimal.js
+v20261114.0.0/nanopi-vscode.vsix
+v20261114.0.0/nanopi-visual-studio.vsix
 v20261114.0.0/nanopi_20261114.0.0_all.deb            # Debian/Ubuntu all 包（下个版本起随发）
 v20261114.0.0/SHA256SUMS
 v20261114.0.0/RELEASE_NOTES.md                       # 正式版是 release-notes.mjs 的产物
@@ -41,6 +43,8 @@ nightly/…                                            # nightly 的同一组文
 
 资产名与 GitHub Release 逐字相同，换源不改文件名，`install.js --sku` 才有意义。
 `SHA256SUMS` 由脚本按要发的文件现算，格式就是 `sha256sum -c` 认的那一种。
+两个编辑器插件的 VSIX 也在资产集里，文件名稳定为 `nanopi-vscode.vsix` 和
+`nanopi-visual-studio.vsix`（不带版本号），同样计入 `SHA256SUMS`。
 
 `scripts/publish-atomgit.mjs` 是唯一的写入方：它在一个临时 checkout 里组装目录、
 写 README 与 SHA256SUMS、提交、`tag -f`、推送。两条约束写死在脚本里：

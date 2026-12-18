@@ -146,8 +146,8 @@ public sealed class NanopiOptions : DialogPage
 {
     [Category("Daemon")]
     [DisplayName("NanoPi executable")]
-    [Description("Use nanopi from PATH or enter the full path to nanopi.exe or nanopi.cmd.")]
-    public string Executable { get; set; } = "nanopi";
+    [Description("Leave empty to use the bundled nanopi.js, or enter the path to nanopi.exe or nanopi.cmd, or a command on PATH.")]
+    public string Executable { get; set; } = "";
 
     [Category("Editor")]
     [DisplayName("Inline completion")]

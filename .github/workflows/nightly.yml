@@ -1,7 +1,7 @@
 name: Nightly
 
-# 每天从 main 构建一次。镜像发到 GHCR，三个口味的 bundle 和 Debian 包发到
-# AtomGit 的发行仓库，两处都更新 nightly tag。
+# 每天从 main 构建一次。镜像发到 GHCR，三个口味的 bundle、Debian 包和两个
+# 编辑器插件的 VSIX 发到 AtomGit 的发行仓库。
 #
 # cron 走 UTC：0:00 UTC 是北京时间 08:00，要北京时间 0:00 就写 '0 16 * * *'。
 #
@@ -183,8 +183,9 @@ jobs:
             .
 
   # 国内用户下载 bundle 只有 AtomGit 一条路（GitHub Releases 到不了），所以
-  # nightly 也要发过去。tag 就是 `nightly`：它表示「当前最新一份」，当天重跑、
-  # CNB 那条兜底 cron 都落在同一个 tag 上（脚本里 tag 是 force 更新的）。
+  # nightly 也要把 bundle、Debian 包和两个 VSIX 发过去。tag 就是 `nightly`：
+  # 它表示「当前最新一份」，当天重跑、CNB 那条兜底 cron 都落在同一个 tag 上
+  # （脚本里 tag 是 force 更新的）。
   #
   publish-atomgit:
     name: Publish nightly bundle to AtomGit
@@ -192,10 +193,13 @@ jobs:
     needs:
       - build
       - check-atomgit-key
+      - build-vsix-vsc
+      - build-vsix-vs
     # job 级 if 看不到 env/secrets，只能读 needs 输出；没配 key（fork）就跳过整个 job。
     if: ${{ needs.check-atomgit-key.outputs.has_key == 'true' }}
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -213,6 +217,18 @@ jobs:
           name: release-assets
           path: release-assets
 
+      - name: Download VS Code VSIX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nanopi-vsix
+          path: release-assets
+
+      - name: Download Visual Studio VSIX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nanopi-visual-studio-vsix
+          path: release-assets
+
       # --commit 记进 README 与 release notes：这份 nightly 是从哪个提交构建的。
       - name: Publish to AtomGit
         env:
@@ -227,41 +243,16 @@ jobs:
             --token-env ATOMGIT_KEY \
             --push
 
-  # 插件与 bundle 不同源：它只打包 dist/extension.cjs，不下载模型数据，
-  # 所以独立跑一次 install/build/package。和 push/PR 那条产线一样，VSIX
-  # 只作为 artifact 留下，不随 nightly 发到 GHCR 或 AtomGit。
-  build-vsix:
-    name: Build VSIX
-    runs-on: ubuntu-latest
+  # 两个编辑器插件的 VSIX 复用各自的构建工作流：都会把 plugin SKU 的
+  # nanopi.js 打包进 VSIX，artifact 名与 build-binaries.yml 用的一致。
+  build-vsix-vsc:
+    name: Build VS Code VSIX
     permissions:
       contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+    uses: ./.github/workflows/build-plugin.yml
 
-      - name: Setup pnpm
-        run: npm install -g pnpm@12.29.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24.24.0'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --ignore-scripts
-
-      - name: Build extension
-        run: pnpm --filter nanopi-vscode run build
-
-      - name: Package VSIX
-        run: pnpm --filter nanopi-vscode run package
-
-      - name: Upload VSIX
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nanopi-vsix-nightly
-          path: plugins/vsc/*.vsix
-          if-no-files-found: error
-          retention-days: 7
+  build-vsix-vs:
+    name: Build Visual Studio VSIX
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-visual-studio.yml

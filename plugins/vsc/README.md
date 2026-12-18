@@ -22,8 +22,10 @@ its running turns. Closing a webview releases its claim on that child. Inline
 completion keeps its claim until the folder is removed or the extension
 deactivates. The panel offers **Retry** if startup fails or the child exits.
 
-`nanopi.executable` overrides the command (default `nanopi`). The npm CLI
-includes editor support. For a standalone CLI, use the `plugin` flavor.
+`nanopi.executable` overrides the command. When the VSIX ships a bundled
+`dist/nanopi.js` (the release build does), it runs that plugin-SKU bundle
+through `node` by default; otherwise the setting falls back to `nanopi` on
+`PATH`. The npm CLI includes editor support too.
 
 ## Editor and terminal context
 
@@ -221,10 +223,12 @@ pnpm --filter nanopi-vscode run package
 ```
 
 `.vscodeignore` keeps `src/`, `scripts/`, `test/` and `node_modules/` out of the
-archive, so the bundle in `dist/extension.cjs` and `LICENSE` are all the shell
-needs. The VSIX still needs `nanopi` on `PATH` at runtime — it ships no agent
-code. Packing needs no login; publishing to the Marketplace or Open VSX needs a
-`publisher` account and token.
+archive, so `dist/extension.cjs`, the bundled `dist/nanopi.js` and `LICENSE` are
+all the shell needs. The release workflow builds that `nanopi.js` with the
+`plugin` flavor and packages it into the VSIX; the extension launches it through
+`node` (Node.js 24 or newer on `PATH`) when `nanopi.executable` is unset. The
+npm CLI includes editor support too. Packing needs no login; publishing to the
+Marketplace or Open VSX needs a `publisher` account and token.
 
 ## Settings schema
 

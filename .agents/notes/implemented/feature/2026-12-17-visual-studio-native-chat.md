@@ -35,10 +35,15 @@ for the file version check and the actual write.
 describes how the editor keeps drafts and synchronizes state across requests.
 
 The Windows PR and manual workflow exports the Web UI palette, locale strings,
-greeting data, and Shiki grammars and themes before compiling the WPF VSIX.
-The native renderer reads the shared data and produces WPF elements. The
-workflow checks the packaged grammar engine and validates the manifest's
-VSPackage and MEF assets before uploading the VSIX. Each package must contain
+greeting data, and Shiki grammars and themes, builds the plugin-SKU single-file
+bundle, and packages both before compiling the WPF VSIX. The native renderer
+reads the shared data and produces WPF elements. The workflow checks the
+packaged grammar engine and validates the manifest's VSPackage and MEF assets
+before uploading the VSIX. The VSIX runs the bundled `nanopi.js` through `node`
+by default when the executable option is empty, falling back to `nanopi` on
+`PATH` when no bundle is present
+([VSIX bundles the plugin-SKU bundle](2026-12-18-vsix-bundles-plugin-single-file.md)).
+Each package must contain
 the AMD64 and ARM64 installation targets for Community, Pro, and Enterprise,
 along with the native Onigwrap library for each architecture.
 

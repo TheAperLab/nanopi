@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import * as vscode from "vscode";
 import {
 	acceptedContent,
@@ -140,8 +142,26 @@ function targetFolder(): vscode.WorkspaceFolder | undefined {
 	return folder ?? vscode.workspace.workspaceFolders?.[0];
 }
 
-function executable(): string {
-	return vscode.workspace.getConfiguration("nanopi").get<string>("executable") || "nanopi";
+/** The plugin-SKU bundle shipped inside the VSIX, when this installation carries one. */
+function bundledExecutable(): string | undefined {
+	if (extensionContext === undefined) return undefined;
+	const candidate = join(extensionContext.extensionUri.fsPath, "dist", "nanopi.js");
+	return existsSync(candidate) ? candidate : undefined;
+}
+
+/**
+ * How to start the CLI: an explicit `nanopi.executable` setting wins, then the
+ * bundle shipped in the VSIX (run through node), then the setting's default on
+ * PATH.
+ */
+function launchCommand(): { command: string; commandArgs?: string[] } {
+	const configuration = vscode.workspace.getConfiguration("nanopi");
+	const explicit = configuration.inspect<string>("executable");
+	const configured = explicit?.workspaceValue ?? explicit?.globalValue;
+	if (configured) return { command: configured };
+	const bundled = bundledExecutable();
+	if (bundled !== undefined) return { command: "node", commandArgs: [bundled] };
+	return { command: configuration.get<string>("executable") || "nanopi" };
 }
 
 /** The environment changes for this workspace folder's integrated terminals. */
@@ -204,7 +224,7 @@ async function closeIdeChannel(folderPath: string, removedFolder?: vscode.Worksp
 async function startChild(cwd: string) {
 	const channel = await ideChannel(cwd);
 	return startWebui({
-		command: executable(),
+		...launchCommand(),
 		cwd,
 		env: channel === undefined ? { ...process.env } : { ...process.env, [IDE_ENDPOINT_ENV]: channel.endpoint },
 	});

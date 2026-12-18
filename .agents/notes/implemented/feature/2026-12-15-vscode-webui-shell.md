@@ -92,8 +92,10 @@ Studio](2026-12-17-visual-studio-native-chat.md).
 
 ## Consequences
 
-- The extension ships no agent code and adds no dependency to the CLI beyond
-  `-p 0`. The webview panel is created with `enableScripts: true`, which looks
+- The extension source imports no agent code and adds no dependency to the CLI
+  beyond `-p 0`; the release VSIX bundles the plugin-SKU `nanopi.js` and runs
+  it through `node` ([VSIX bundles the plugin-SKU bundle](2026-12-18-vsix-bundles-plugin-single-file.md)).
+  The webview panel is created with `enableScripts: true`, which looks
   like it contradicts keeping the token out of script context, but it is what
   makes the panel render at all. VS Code writes the webview document into an
   iframe whose `sandbox` token list comes from the panel options
