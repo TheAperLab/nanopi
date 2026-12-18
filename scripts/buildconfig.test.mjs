@@ -588,19 +588,25 @@ describe("real flavors", () => {
 		strictEqual(minimal["export-html"], false);
 	});
 
-	// Issue #1120: the cloud chat and editor inline completion are full-flavor
-	// features. They ship the GitHub relay, the OpenAI cloud client and the
-	// GitHub credential readers, none of which a trimmed CLI uses, so `base`
-	// and `minimal` drop both and `full` keeps them.
-	it("keeps the cloud chat and inline completion in full only", () => {
+	// Issue #1120: cloud is a full-flavor CLI feature. Editor inline completion
+	// and the rest of the editor plugin integration belong to the plugin SKU and
+	// stay out of full, base and minimal.
+	it("keeps cloud in full and editor plugin integration in plugin only", () => {
 		const full = resolveFlavorComponents(config, "full");
 		strictEqual(full.cloud, true);
-		strictEqual(full["inline-completion"], true);
+		strictEqual(full["inline-completion"], false);
+		strictEqual(full.plugin, false);
+
+		const plugin = resolveFlavorComponents(config, "plugin");
+		strictEqual(plugin.cloud, true);
+		strictEqual(plugin["inline-completion"], true);
+		strictEqual(plugin.plugin, true);
 
 		for (const flavor of ["base", "minimal"]) {
 			const components = resolveFlavorComponents(config, flavor);
 			strictEqual(components.cloud, false, `${flavor} still carries the cloud chat`);
 			strictEqual(components["inline-completion"], false, `${flavor} still carries inline completion`);
+			strictEqual(components.plugin, false, `${flavor} still carries editor plugin integration`);
 		}
 	});
 });

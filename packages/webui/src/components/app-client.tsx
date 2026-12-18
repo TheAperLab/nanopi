@@ -32,14 +32,7 @@ import {
 	stopAllChat,
 } from "@/lib/api";
 import { type TextAttachment, promptWithAttachments } from "@/lib/attachments";
-import {
-	type ContextItem,
-	hasTerminalMention,
-	normalizeContextItem,
-	promptWithContext,
-	stripTerminalMention,
-} from "@/lib/context";
-import { notifyEmbedReady, onHostMessage, requestHostTerminals, toTerminalContextItem } from "@/lib/host-bridge";
+import { useEditorPluginClient } from "@/lib/editor-plugin-client";
 import { useChat } from "@/lib/use-chat";
 import { getLocale } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -75,9 +68,6 @@ export function AppClient() {
 	const [composer, setComposer] = useState("");
 	const [images, setImages] = useState<ImageData[]>([]);
 	const [files, setFiles] = useState<TextAttachment[]>([]);
-	const [contextItems, setContextItems] = useState<ContextItem[]>([]);
-	const [hostReady, setHostReady] = useState(false);
-	const [composerFocus, setComposerFocus] = useState(0);
 	const [bootError, setBootError] = useState<string | null>(null);
 	const [booted, setBooted] = useState(false);
 	const [authRequired, setAuthRequired] = useState(false);
@@ -91,6 +81,21 @@ export function AppClient() {
 	const restoredRef = useRef(false);
 	const titleRef = useRef("NanoPi");
 	const notificationsRef = useRef(notifications);
+	const onContextAdded = useCallback(() => {
+		setSettingsOpen(false);
+		setNavOpen(false);
+		setOpenFile(null);
+		setTerminalOpen(false);
+	}, []);
+	const {
+		contextItems,
+		setContextItems,
+		hostReady,
+		focusSignal: composerFocus,
+		clearContext,
+		canSend: canSendWithPlugin,
+		send: sendWithPlugin,
+	} = useEditorPluginClient({ onContextAdded });
 
 	useEffect(() => {
 		notificationsRef.current = notifications;
@@ -328,32 +333,6 @@ export function AppClient() {
 		return () => window.removeEventListener("keydown", onKeyDown);
 	}, [navOpen, settingsOpen]);
 
-	useEffect(() => {
-		const unsubscribe = onHostMessage((payload) => {
-			if (payload.type === "nanopi:host-ready" || payload.type === "nanopi:terminals") {
-				setHostReady(true);
-				return;
-			}
-			if (payload.type !== "nanopi:add-context") return;
-			setHostReady(true);
-			const item = normalizeContextItem(payload.item);
-			if (!item) return;
-			setContextItems((current) => [...current, item]);
-			setComposerFocus((current) => current + 1);
-			setSettingsOpen(false);
-			setNavOpen(false);
-			setOpenFile(null);
-			setTerminalOpen(false);
-		});
-		notifyEmbedReady();
-		// The panel shell may still be wiring its listener when the SPA mounts.
-		const timer = window.setTimeout(notifyEmbedReady, 300);
-		return () => {
-			window.clearTimeout(timer);
-			unsubscribe();
-		};
-	}, []);
-
 	const usableModels = models.filter((model) => model.provider_type !== "unknown");
 
 	// Branch label next to the folder icon. Best-effort: the sidebar still works
@@ -395,25 +374,12 @@ export function AppClient() {
 		// in the composer next to the error banner.
 		const draft = promptWithAttachments(composer, files);
 		const pendingImages = images;
-		const pendingContext = hostReady ? contextItems : [];
-		if (!draft.trim() && pendingImages.length === 0 && pendingContext.length === 0) return;
+		if (!canSendWithPlugin(draft, pendingImages.length)) return;
 		setComposer("");
 		setImages([]);
 		setFiles([]);
-		setContextItems([]);
-		if (!hostReady || !hasTerminalMention(draft)) {
-			void chat.send(promptWithContext(draft, pendingContext), pendingImages);
-			return;
-		}
-		void requestHostTerminals().then((terminals) => {
-			const terminal = terminals.find((entry) => entry.active) ?? terminals[0];
-			if (!terminal) chat.setNotice(t("未找到可用的终端"));
-			const extra = terminal ? normalizeContextItem(toTerminalContextItem(terminal)) : undefined;
-			const items = extra ? [...pendingContext, extra] : pendingContext;
-			const text = terminal ? stripTerminalMention(draft) : draft;
-			void chat.send(promptWithContext(text, items), pendingImages);
-		});
-	}, [chat, composer, files, images, contextItems, hostReady]);
+		sendWithPlugin(draft, pendingImages, chat.send, chat.setNotice);
+	}, [canSendWithPlugin, chat, composer, files, images, sendWithPlugin]);
 
 	const closePanes = useCallback(() => {
 		setOpenFile(null);
@@ -425,7 +391,7 @@ export function AppClient() {
 		setComposer("");
 		setImages([]);
 		setFiles([]);
-		setContextItems([]);
+		clearContext();
 		setNavOpen(false);
 		closePanes();
 	}, [chat, closePanes]);
@@ -436,7 +402,7 @@ export function AppClient() {
 			setComposer("");
 			setImages([]);
 			setFiles([]);
-			setContextItems([]);
+			clearContext();
 			void chat.loadSession(session.id);
 			// A pane replaces the chat, so picking a session while one is open
 			// must also reveal the chat it just loaded; otherwise the selection
@@ -483,7 +449,7 @@ export function AppClient() {
 				name: result.current_dir.split("/").filter(Boolean).pop() || "",
 			});
 			setSessions([]);
-			setContextItems([]);
+			clearContext();
 			chat.newSession();
 		},
 		[chat],

@@ -3,8 +3,8 @@ import { runCloudCommand } from "../src/cli/cloud-command-disabled.ts";
 import { completeInline, MAX_PREFIX_CHARS, trimPrompt } from "../src/inline-completion/index-disabled.ts";
 import { main } from "../src/main.ts";
 
-// Issue #1120: `cloud` and `inline-completion` are full-flavor components. A
-// bundle whose flavor drops one swaps the module for the stand-in beside it
+// Issue #1120: `cloud` is a full-flavor component and `inline-completion` is
+// plugin-flavor-only. A bundle whose flavor drops one swaps the module for the stand-in beside it
 // (scripts/build-components.mjs), and `main.ts` refuses the `cloud` subcommand
 // before dispatching to the stub. These cases pin both halves: the runtime
 // gate in `main.ts`, and the stubs' "not included in this build" errors.

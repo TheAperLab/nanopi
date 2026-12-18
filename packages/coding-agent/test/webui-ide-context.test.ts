@@ -523,6 +523,44 @@ describe("webui change preview in the permission card", () => {
 		expect(answered.status).toBe(404);
 	}, 40_000);
 
+	it("leaves editor plugin previews and endpoints out when the plugin component is disabled", async () => {
+		vi.stubGlobal("NANOPI_BUILD_COMPONENTS", { plugin: false });
+		try {
+			if (!faux) throw new Error("no faux provider");
+			await writeFile(join(cwd, "note.txt"), "alpha\nbeta\n", "utf8");
+			faux.setResponses([
+				fauxAssistantMessage(
+					[fauxToolCall("edit", { path: "note.txt", edits: [{ oldText: "beta", newText: "gamma" }] })],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage("done"),
+			]);
+
+			const turn = await startTurn("rename beta");
+			const prompt = await waitFor(turn, "permission_request");
+			expect(prompt.change).toBeUndefined();
+			const change = await api(
+				`/chat/permission/change?session_id=${prompt.session_id}&request_id=${prompt.request_id}`,
+			);
+			expect(change.status).toBe(404);
+			expect(change.body.error).toContain("editor plugin support");
+			const staged = await api("/chat/permission/content", {
+				method: "POST",
+				body: JSON.stringify({ session_id: prompt.session_id, call_id: prompt.call_id, content: "alpha\ngamma\n" }),
+			});
+			expect(staged.status).toBe(404);
+			expect(staged.body.error).toContain("editor plugin support");
+
+			await api("/chat/permission", {
+				method: "POST",
+				body: JSON.stringify({ session_id: prompt.session_id, request_id: prompt.request_id, decision: "deny" }),
+			});
+			await turn.done;
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	}, 40_000);
+
 	it("sends no change for a call that is not a single-file change", async () => {
 		if (!faux) throw new Error("no faux provider");
 		faux.setResponses([

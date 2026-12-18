@@ -115,6 +115,10 @@ integration API like VS Code's.
   host's ready handshake; the standalone browser UI hides the `@terminal` picker
   and context cards, and a typed `@terminal` sends as ordinary text without
   waiting on a terminal request.
+- The editor plugin integration is a build component only enabled in the
+  `plugin` flavor. A full build omits the webui host bridge/context UI,
+  open-in-editor, `@terminal`, and the permission change/content previews;
+  coding-agent also moves `inline-completion` to the `plugin` flavor.
 - Terminal context depends on VS Code shell integration for the command, exit
   code and output; selecting text still works without it.
 - VS Code's gutter comment thread is created through the Comments API, so its

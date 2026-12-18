@@ -232,7 +232,6 @@ export const EN: Record<string, string> = {
 	"只允许这一次": "Allow once",
 	"批准更改": "Approve change",
 	"新文件": "New file",
-	"在编辑器中查看": "Open in editor",
 	"改动过长，只显示了前面一部分": "The change is long; only the start is shown",
 	"文件还没有改动：批准后才写入。拒绝和批准更改都只针对这一次调用。":
 		"The file is unchanged: nothing is written until you approve. Deny and Approve change apply to this call only.",
@@ -291,20 +290,6 @@ export const EN: Record<string, string> = {
 		"The context was compacted, so the session total cannot be rebuilt from the transcript",
 	"子代理": "Agents",
 	"个任务成功": "jobs succeeded",
-	"附加上下文": "Context",
-	"选中的代码": "Selected code",
-	"代码批注": "Code comment",
-	"说明": "Instruction",
-	"终端输出": "Terminal output",
-	"终端选中内容": "Terminal selection",
-	"工作目录": "Working directory",
-	"最后命令": "Last command",
-	"移除上下文": "Remove context",
-	"为 NanoPi 添加批注": "Add a comment for NanoPi",
-	"输入代码批注…": "Add a comment…",
-	"选择终端": "Select terminal",
-	"没有可用的终端": "No terminals available",
-	"未找到可用的终端": "No open terminal to mention",
 };
 
 export function t(zh: string): string {

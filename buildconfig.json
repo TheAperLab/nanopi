@@ -11,7 +11,10 @@
 			"description": "The `nanopi cloud` subcommand: GitHub Copilot and OpenAI cloud chat sessions, their relay and gRPC clients, and the GitHub credential readers they share with editor inline completion. Dropping it leaves no `nanopi cloud` command and takes the cloud chat code out of the bundle"
 		},
 		"inline-completion": {
-			"description": "Editor inline completion behind the webui's `POST /completions` route (`src/inline-completion/`): GitHub Copilot fill-in-the-middle, the DeepSeek FIM and Kiro/CodeWhisperer adapters, and the prompt and suggestion trimming. Dropping it answers the route with a not-included-in-this-build error instead of an empty suggestion and takes its code out of the bundle"
+			"description": "Editor inline completion behind the webui's `POST /completions` route (`src/inline-completion/`): GitHub Copilot fill-in-the-middle, the DeepSeek FIM and Kiro/CodeWhisperer adapters, and the prompt and suggestion trimming. Only the plugin flavor carries it. Dropping it answers the route with a not-included-in-this-build error instead of an empty suggestion and takes its code out of the bundle"
+		},
+		"plugin": {
+			"description": "Editor plugin integration shared by coding-agent and webui: permission change snapshots, editable diff endpoints, the webui editor host bridge/context cards, `@terminal`, and the open-in-editor diff control. Only the plugin flavor carries it"
 		},
 		"export-markdown": {
 			"description": "Session export to Markdown (the /export command, --export-format md, and the RPC export_session command). Dropping it leaves the HTML export, which renders in the browser from the template's own data payload"
@@ -266,12 +269,25 @@
 	},
 	"flavors": {
 		"full": {
-			"description": "Everything included, with the TUI native prebuilds and photon wasm embedded in the single-file bundle; the only flavor the npm packages are published from",
+			"description": "Everything except editor plugin integration, with the TUI native prebuilds and photon wasm embedded in the single-file bundle; the only flavor the npm packages are published from",
 			"components": {
 				"*": true,
 				"providers": "presets",
 				"apis": "all",
-				"grammars": "curated"
+				"grammars": "curated",
+				"inline-completion": false,
+				"plugin": false
+			}
+		},
+		"plugin": {
+			"description": "Plugin SKU based on full: everything in full plus the editor plugin integration for bundling inside an editor plugin (currently the Visual Studio VSIX)",
+			"components": {
+				"*": true,
+				"providers": "presets",
+				"apis": "all",
+				"grammars": "curated",
+				"inline-completion": true,
+				"plugin": true
 			}
 		},
 		"base": {
@@ -304,7 +320,8 @@
 				"export-html": true,
 				"export-markdown": true,
 				"cloud": false,
-				"inline-completion": false
+				"inline-completion": false,
+				"plugin": false
 			}
 		},
 		"minimal": {
@@ -341,7 +358,8 @@
 				"export-html": false,
 				"export-markdown": false,
 				"cloud": false,
-				"inline-completion": false
+				"inline-completion": false,
+				"plugin": false
 			}
 		}
 	},

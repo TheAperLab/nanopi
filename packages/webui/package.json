@@ -6,7 +6,7 @@
 	"description": "Next.js rewrite of the nanopi browser UI, styled after Memoh (clean-room).",
 	"scripts": {
 		"dev": "next dev",
-		"build": "next build && node scripts/export-dist.mjs",
+		"build": "node scripts/build.mjs",
 		"typecheck": "tsc --noEmit",
 		"start": "next start",
 		"test": "vitest --run"

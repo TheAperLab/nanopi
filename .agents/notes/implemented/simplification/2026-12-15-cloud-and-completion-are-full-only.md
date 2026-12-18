@@ -4,6 +4,13 @@ Status: implemented
 
 Ref #1120
 
+> 2026-12-18 update: the plugin SKU split moved `inline-completion` out of
+> `full`: the new `plugin` flavor enables both `inline-completion` and the new
+> `plugin` component, while `full`, `base` and `minimal` disable them. `cloud`
+> remains full-only. The `plugin` component gates editor plugin integration in
+> coding-agent (permission preview/change and content endpoints) and webui
+> (host bridge, editor context cards, `@terminal`, open-in-editor).
+
 ## Problem
 
 Issue #1120 asks for the cloud chat and the editor inline completion to be

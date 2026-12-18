@@ -1,4 +1,5 @@
 import { t } from "@/lib/i18n";
+import "@/lib/plugin-i18n";
 
 /**
  * A queued piece of editor or terminal context that will ride with the next

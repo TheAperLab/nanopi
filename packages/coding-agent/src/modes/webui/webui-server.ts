@@ -1760,7 +1760,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// approves it: the raw arguments of a replacement list or a whole file body
 		// are not something anyone can approve with confidence. Absent when the call
 		// changes no single file, or its arguments no longer match the file.
-		const change = cardChange(sessionId, requestId, info)?.preview;
+		const change = isBuildComponentEnabled("plugin") ? cardChange(sessionId, requestId, info)?.preview : undefined;
 		return {
 			type: "permission_request",
 			session_id: sessionId,
@@ -3181,6 +3181,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		}
 		// A client can stage text by call id while the file's permission card is pending.
 		if (path === "/chat/permission/content" && req.method === "POST") {
+			if (!isBuildComponentEnabled("plugin")) {
+				json(res, 404, { error: "editor plugin support is not included in this build" });
+				return;
+			}
 			if (!extraBridge.available) {
 				json(res, 404, { error: "permissions are not included in this build" });
 				return;
@@ -3207,6 +3211,10 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		}
 		// Both surfaces use the snapshot captured when the card appeared. HEAD checks whether it can still be answered.
 		if (path === "/chat/permission/change" && (req.method === "GET" || req.method === "HEAD")) {
+			if (!isBuildComponentEnabled("plugin")) {
+				json(res, 404, { error: "editor plugin support is not included in this build" });
+				return;
+			}
 			if (!extraBridge.available) {
 				json(res, 404, { error: "permissions are not included in this build" });
 				return;
