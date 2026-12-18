@@ -123,11 +123,13 @@ describe("package root barrel", () => {
 	});
 
 	it("stays inside the entry graph budget the root now has", () => {
-		// 550 counted files (498 today): the budget counts the sources the root reaches, not the
-		// generated model catalogs, whose number follows models.dev and the last build flavor (#761).
+		// 551 counted files: the budget counts the sources the root reaches, not the generated model
+		// catalogs, whose number follows models.dev and the last build flavor (#761). The extra file
+		// over 550 is `modes/webui/editor-plugin.ts`, split out so the full bundle can swap it for its
+		// inert stand-in.
 		expect(
 			findViolations({
-				"packages/coding-agent": { ".": { maxFiles: 550 } },
+				"packages/coding-agent": { ".": { maxFiles: 551 } },
 			}),
 		).toEqual([]);
 	});
