@@ -109,6 +109,7 @@ export class DevinCloud {
 	#sessionId = "";
 	#cwd: string;
 	#turn: string | undefined;
+	#turnActivity = false;
 	#requestId = 0;
 	#ended = false;
 	#drained = false;
@@ -178,12 +179,22 @@ export class DevinCloud {
 
 	async send(prompt: string, turnId: string, signal: AbortSignal): Promise<void> {
 		if (!this.#sessionId) throw new DevinCloudError("Open a Devin Cloud session first.");
+		if (this.#turn !== undefined) throw new DevinCloudError("A turn is already in progress.");
 		this.#turn = turnId;
-		await this.#request(
-			"session/prompt",
-			{ sessionId: this.#sessionId, prompt: [{ type: "text", text: prompt }] },
-			signal,
-		);
+		this.#turnActivity = false;
+		try {
+			await this.#request(
+				"session/prompt",
+				{ sessionId: this.#sessionId, prompt: [{ type: "text", text: prompt }] },
+				signal,
+			);
+		} catch (error) {
+			// A failed request with no remote update never started a turn; allow a
+			// retry. Once updates arrived, keep the turn reserved until idle instead
+			// of letting the next prompt take over its no-ID updates.
+			if (this.#turn === turnId && !this.#turnActivity) this.#turn = undefined;
+			throw error;
+		}
 	}
 
 	async *events(signal: AbortSignal): AsyncGenerator<DevinCloudEvent> {
@@ -361,7 +372,11 @@ export class DevinCloud {
 			if (state === "running" || state === "requires_action") this.#turn ??= randomUUID();
 			const turnId = this.#turn;
 			if (!turnId) return;
-			if (state === "idle") this.#turn = undefined;
+			this.#turnActivity = true;
+			if (state === "idle") {
+				this.#turn = undefined;
+				this.#turnActivity = false;
+			}
 			this.#push({
 				kind: "state",
 				turnId,
@@ -383,6 +398,7 @@ export class DevinCloud {
 			this.#turn ??= randomUUID();
 			turnId = this.#turn;
 		}
+		if (turnId === this.#turn) this.#turnActivity = true;
 		this.#parts.set(partId, { turnId, part, ...toolIdentity });
 		this.#push({ kind: "part", turnId, partId, part });
 	}

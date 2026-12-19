@@ -154,3 +154,17 @@ it("keeps pending attachment batches on the draft that started them", async () =
 	expect(source.files.map((file) => file.name)).toEqual(["slow.txt", "second.txt"]);
 	expect(destination.files.map((file) => file.name)).toEqual(["restored.txt"]);
 });
+
+it("holds rejection messages on a draft until it is visible again", async () => {
+	const draft = new DraftAttachments();
+	const first = await draft.append([fakeFile("bad.zip", "application/zip", encoder.encode("PK"))]);
+	const second = await draft.append([
+		fakeFile("scan.pdf", "application/pdf", encoder.encode("%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<<>>\n%%EOF\n")),
+	]);
+	draft.deferProblems(first);
+	draft.deferProblems(second);
+	expect(first).toHaveLength(1);
+	expect(second).toHaveLength(1);
+	expect(draft.takeProblems()).toEqual([...first, ...second]);
+	expect(draft.takeProblems()).toEqual([]);
+});

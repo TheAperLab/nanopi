@@ -93,9 +93,9 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 		const controller = new AbortController();
 		const chatSignal = AbortSignal.any([signal, controller.signal]);
 		const turns = new Map<string, CloudTurn>();
+		const completed = new Set<string>();
 		let active = "";
 		let sending = "";
-		let completedBeforeAcknowledgement = false;
 		const stop = () => controller.abort();
 		const statusText = (text: string, error = false) => {
 			status.setBuild(() => theme.fg(error ? "error" : "muted", safeText(text)));
@@ -119,10 +119,12 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 				}
 				if (event.kind === "state") {
 					if (event.state === "running" || event.state === "requires_action") {
-						active = event.turnId;
-						statusText("Working in Devin Cloud…");
+						if (!completed.has(event.turnId)) {
+							active = event.turnId;
+							statusText("Working in Devin Cloud…");
+						}
 					} else if (event.state === "idle") {
-						if (event.turnId === sending) completedBeforeAcknowledgement = true;
+						completed.add(event.turnId);
 						if (active === event.turnId) active = "";
 						const turn = getTurn(event.turnId);
 						turns.set(event.turnId, {
@@ -145,19 +147,21 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 				}
 				const turn = getTurn(event.turnId);
 				turns.set(event.turnId, { ...turn, parts: new Map(turn.parts).set(event.partId, event.part) });
+				// A reply can arrive before the prompt acknowledgement or before a
+				// request times out; it still means the remote turn is running.
+				if (!completed.has(event.turnId)) active = event.turnId;
 				render();
 			}
 		};
 		const send = async (text: string) => {
 			const turnId = randomUUID();
 			sending = turnId;
-			completedBeforeAcknowledgement = false;
 			statusText("Submitting to Devin Cloud…");
 			try {
 				await client.send(text, turnId, chatSignal);
 				turns.set(turnId, { ...getTurn(turnId), prompt: text });
 				// An idle update can arrive before the prompt acknowledgement.
-				if (!completedBeforeAcknowledgement) {
+				if (!completed.has(turnId)) {
 					active = turnId;
 					statusText("Working in Devin Cloud…");
 				}

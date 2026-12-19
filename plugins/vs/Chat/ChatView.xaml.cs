@@ -117,6 +117,7 @@ public partial class ChatView : UserControl
         CloseTerminal();
         lastTerminalEntry = null;
         terminalDirectory = "";
+        terminalWorkspace = "";
         diff?.Close();
         selected = null;
         conversations.Clear();

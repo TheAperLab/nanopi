@@ -164,7 +164,9 @@ export function AppClient() {
 		setImages(draft.attachments.images);
 		setFiles(draft.attachments.files);
 		replaceDraft(draft.contextItems);
-	}, [replaceDraft]);
+		const problems = draft.attachments.takeProblems();
+		if (problems.length) chat.setNotice(problems.join("；"));
+	}, [chat.setNotice, replaceDraft]);
 
 	const openComposerDraft = useCallback((nextKey: string, keepCurrent = true) => {
 		const { draftKey: currentKey, ...draft } = visibleDraft.current;
@@ -194,7 +196,10 @@ export function AppClient() {
 	const onPickAttachments = useCallback(async (picked: File[]) => {
 		const draft = visibleDraft.current.attachments;
 		const problems = await draft.append(picked);
-		if (draft !== visibleDraft.current.attachments) return;
+		if (draft !== visibleDraft.current.attachments) {
+			if (problems.length) draft.deferProblems(problems);
+			return;
+		}
 		setImages(draft.images);
 		setFiles(draft.files);
 		if (problems.length) chat.setNotice(problems.join("；"));

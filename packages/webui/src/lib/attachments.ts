@@ -33,9 +33,19 @@ export class DraftAttachments {
 	images: AttachmentDraft["images"] = [];
 	files: TextAttachment[] = [];
 	#pending: Promise<string[]> | undefined;
+	#problems: string[] = [];
 
 	get reading(): boolean {
 		return this.#pending !== undefined;
+	}
+
+	/** Rejection messages held until the draft that started the read is visible again. */
+	deferProblems(problems: string[]): void {
+		this.#problems.push(...problems);
+	}
+
+	takeProblems(): string[] {
+		return this.#problems.splice(0);
 	}
 
 	async append(picked: File[]): Promise<string[]> {

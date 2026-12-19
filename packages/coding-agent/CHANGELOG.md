@@ -46,7 +46,7 @@
 - Made session ledger entries save before the first chat turn, enforce the prompt budget, and require an idle session for edits. Corrected recall token and call counts.
 - Stopped pi-ui from re-registering `read`, `bash`, `ls`, `edit`, and `write` by name, which shadowed the session's own tool definitions and dropped the `toolOutput` limits, `shellPath`, and shell backends they were built with. It now replaces only how those rows are drawn.
 - The Web UI scratch terminal defaults to PowerShell on Windows when `SHELL` is unset.
-- Devin Cloud shows resumed replies, turn errors and disconnect notices, retains details across partial tool updates, and uses configured editor shortcuts. Cloud rejects `--org` for providers other than Devin.
+- Devin Cloud shows resumed replies, turn errors and disconnect notices ([#1145](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1145)), retains details across partial tool updates, and uses configured editor shortcuts. Cloud rejects `--org` for providers other than Devin.
 
 ### Removed
 

@@ -122,6 +122,9 @@ describe("DevinCloud ACP client", () => {
 		reply(id: number, result: object): void {
 			this.emit("message", { data: JSON.stringify({ jsonrpc: "2.0", id, result }) });
 		}
+		fail(id: number, message: string): void {
+			this.emit("message", { data: JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message } }) });
+		}
 		update(sessionId: string, update: object): void {
 			this.emit("message", {
 				data: JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } }),
@@ -246,6 +249,62 @@ describe("DevinCloud ACP client", () => {
 		]);
 	});
 
+	it("keeps an unacknowledged turn reserved after remote updates until idle", async () => {
+		const cloud = clientWith();
+		const opened = cloud.open({}, signal);
+		const socket = FakeSocket.last;
+		if (!socket) throw new Error("No WebSocket was constructed");
+		await vi.waitFor(() => expect(socket.listeners.has("open")).toBe(true));
+		socket.emit("open");
+		await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+		socket.reply(1, { protocolVersion: 2 });
+		await vi.waitFor(() => expect(socket.sent[1]).toMatchObject({ method: "session/new" }));
+		socket.reply(2, { sessionId: "devin-123" });
+		expect(await opened).toEqual({ id: "devin-123" });
+
+		const first = cloud.send("first", "turn-1", signal);
+		await vi.waitFor(() => expect(socket.sent[2]).toMatchObject({ method: "session/prompt" }));
+		socket.update("devin-123", {
+			sessionUpdate: "agent_message_chunk",
+			content: { type: "text", text: "partial" },
+		});
+		await expect(cloud.send("second", "turn-2", signal)).rejects.toThrow("already in progress");
+		socket.fail(3, "timed out");
+		await expect(first).rejects.toThrow("timed out");
+		await expect(cloud.send("second", "turn-2", signal)).rejects.toThrow("already in progress");
+		expect(socket.sent.filter((frame) => (frame as { method?: string }).method === "session/prompt")).toHaveLength(1);
+
+		socket.update("devin-123", { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+		const third = cloud.send("third", "turn-3", signal);
+		await vi.waitFor(() => expect(socket.sent[3]).toMatchObject({ method: "session/prompt" }));
+		socket.reply(4, {});
+		await expect(third).resolves.toBeUndefined();
+	});
+
+	it("allows a retry after a failed prompt that produced no remote updates", async () => {
+		const cloud = clientWith();
+		const opened = cloud.open({}, signal);
+		const socket = FakeSocket.last;
+		if (!socket) throw new Error("No WebSocket was constructed");
+		await vi.waitFor(() => expect(socket.listeners.has("open")).toBe(true));
+		socket.emit("open");
+		await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+		socket.reply(1, { protocolVersion: 2 });
+		await vi.waitFor(() => expect(socket.sent[1]).toMatchObject({ method: "session/new" }));
+		socket.reply(2, { sessionId: "devin-123" });
+		expect(await opened).toEqual({ id: "devin-123" });
+
+		const first = cloud.send("first", "turn-1", signal);
+		await vi.waitFor(() => expect(socket.sent[2]).toMatchObject({ method: "session/prompt" }));
+		socket.fail(3, "rejected");
+		await expect(first).rejects.toThrow("rejected");
+
+		const retry = cloud.send("retry", "turn-2", signal);
+		await vi.waitFor(() => expect(socket.sent[3]).toMatchObject({ method: "session/prompt" }));
+		socket.reply(4, {});
+		await expect(retry).resolves.toBeUndefined();
+	});
+
 	it("yields the disconnect notice after a remote socket close", async () => {
 		const cloud = clientWith();
 		const opened = cloud.open({}, signal);
@@ -339,6 +398,69 @@ describe("DevinCloud ACP client", () => {
 			socket.emit("close");
 			await cli;
 			expect(terminal.writes.join("")).toContain("Devin Cloud disconnected.");
+		} finally {
+			controller.abort();
+			await cli;
+			for (const [index, stream] of streams.entries()) {
+				const original = isTTY[index];
+				if (original) Object.defineProperty(stream, "isTTY", original);
+				else Reflect.deleteProperty(stream, "isTTY");
+			}
+		}
+	});
+
+	it("keeps a prompt blocked when a reply arrives before a failed acknowledgement", async () => {
+		vi.stubGlobal("WebSocket", FakeSocket);
+		useSavedSignIn("pro");
+		FakeSocket.last = undefined;
+		const streams = [process.stdin, process.stdout];
+		const isTTY = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+		for (const stream of streams) Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
+		vi.spyOn(KeybindingsManager, "create").mockReturnValue(new KeybindingsManager({ "tui.input.submit": "ctrl+g" }));
+		vi.spyOn(SettingsManager, "create").mockReturnValue(SettingsManager.inMemory());
+		vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const controller = new AbortController();
+		const cli = runDevinCloud({ resume: "devin-123" }, controller.signal);
+		try {
+			await vi.waitFor(() => expect(FakeSocket.last).toBeDefined());
+			const socket = FakeSocket.last as FakeSocket | undefined;
+			if (!socket) throw new Error("No WebSocket was constructed");
+			socket.emit("open");
+			await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+			socket.reply(1, { protocolVersion: 2 });
+			await vi.waitFor(() => expect(socket.sent[1]).toMatchObject({ method: "session/resume" }));
+			socket.reply(2, {});
+			await vi.waitFor(() => expect(terminal.current).toBeDefined());
+			const ui = terminal.current;
+			if (!ui) throw new Error("Devin Cloud did not start the terminal");
+			const screen = async () => (await ui.flushAndGetViewport()).join("\n");
+
+			ui.sendInput("First prompt");
+			ui.sendInput("\x07");
+			await vi.waitFor(() => expect(socket.sent[2]).toMatchObject({ method: "session/prompt" }));
+			// The reply can arrive before the prompt acknowledgement, and the
+			// request can still fail locally while that remote turn is running.
+			socket.update("devin-123", {
+				sessionUpdate: "agent_message_chunk",
+				content: { type: "text", text: "Partial reply" },
+			});
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			socket.fail(3, "Devin Cloud request timed out or was cancelled.");
+			await vi.waitFor(async () => {
+				const view = await screen();
+				expect(view).toContain("timed out");
+				expect(view).toContain("Partial reply");
+			});
+
+			// The failed request restored the input, but it must not be resubmitted
+			// until the remote turn reaches idle.
+			ui.sendInput("\x07");
+			await vi.waitFor(async () => expect(await screen()).toContain("Wait for the cloud session"));
+			expect(socket.sent).toHaveLength(3);
+			socket.update("devin-123", { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+			await vi.waitFor(async () => expect(await screen()).not.toContain("Wait for the cloud session"));
+			ui.sendInput("\x07");
+			await vi.waitFor(() => expect(socket.sent[3]).toMatchObject({ method: "session/prompt" }));
 		} finally {
 			controller.abort();
 			await cli;
