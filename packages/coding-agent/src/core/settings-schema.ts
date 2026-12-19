@@ -40,10 +40,27 @@ const CompactionSettingsSchema = Type.Object({
 	),
 });
 
-const ModelRoutingSettingsSchema = Type.Object({
-	worker: Type.Optional(
+const SubagentsSettingsSchema = Type.Object({
+	preferredCli: Type.Optional(
+		Type.Union(
+			[
+				Type.Literal("nanopi"),
+				Type.Literal("claude"),
+				Type.Literal("codex"),
+				Type.Literal("agy"),
+				Type.Literal("codebuddy-code"),
+				Type.Literal("devin"),
+			],
+			{
+				description:
+					"CLI a subagent spawn starts. Unset runs a nanopi child. Mutually exclusive with modelInNanoPi.",
+			},
+		),
+	),
+	modelInNanoPi: Type.Optional(
 		Type.String({
-			description: "Model id (provider/model) used by subagent workers; the main session stays the coordinator.",
+			description:
+				"Model id (provider/modelId) a nanopi subagent child runs; the main session stays the coordinator. Mutually exclusive with preferredCli.",
 		}),
 	),
 });
@@ -267,7 +284,7 @@ export const SettingsSchema = Type.Object(
 		),
 		compaction: Type.Optional(CompactionSettingsSchema),
 		toolOutput: Type.Optional(ToolOutputSettingsSchema),
-		modelRouting: Type.Optional(ModelRoutingSettingsSchema),
+		subagents: Type.Optional(SubagentsSettingsSchema),
 		branchSummary: Type.Optional(BranchSummarySettingsSchema),
 		retry: Type.Optional(RetrySettingsSchema),
 		hideThinkingBlock: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.hideThinkingBlock })),

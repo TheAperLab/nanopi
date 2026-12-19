@@ -24,6 +24,7 @@
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
 - Visual Studio and VS Code can use OpenAI or Devin OAuth for inline completion by setting `completion.model` to `openai` or `devin`.
 - Visual Studio and VS Code settings can select Devin, OpenAI, or GitHub Copilot for inline completion.
+- `subagents.preferredCli` and `subagents.modelInNanoPi` in `settings.json` configure subagent children: the first picks the CLI (`nanopi` by default, or `claude`, `codex`, `agy`, `codebuddy-code`, `devin`), the second the model a nanopi child runs. The two are mutually exclusive; setting both fails the spawn.
 
 ### Changed
 
@@ -33,6 +34,7 @@
 - Terminal input uses a blue `>` for chat, a red `>` for shell commands, and a yellow `>` for Plan mode.
 - `/review` and `/simplify` now name their difference in the command description: `/review` is a read-only defect reviewer, `/simplify` edits the changed lines. `/simplify` leaves defect auditing to `/review` and reports what it noticed in its summary ([#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Cloud tool calls use the same tool rows and output expansion shortcut as local interactive sessions.
+- The `subagent` tool no longer declares `model` and `modules`: `subagents.modelInNanoPi` and the registered module set own them, and only programmatic callers pass them. `subagents.preferredCli` is read from `settings.json` instead of `<agentDir>/extra/settings.json`; `modelRouting.worker` is replaced by `subagents.modelInNanoPi`.
 
 ### Fixed
 

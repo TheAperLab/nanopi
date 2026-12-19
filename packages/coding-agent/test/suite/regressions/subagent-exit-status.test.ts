@@ -264,16 +264,40 @@ describe("subagent dependency timeout", () => {
 });
 
 describe("subagent worker model routing", () => {
-	it("uses modelRouting.worker when no explicit model is given", async () => {
+	it("uses subagents.modelInNanoPi when no explicit model is given", async () => {
 		const rig = await register();
 		try {
 			const agentDir = join(rig.harness.tempDir, "agent");
 			mkdirSync(agentDir, { recursive: true });
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ modelRouting: { worker: "cheap/worker" } }));
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({ subagents: { modelInNanoPi: "cheap/worker" } }),
+			);
 			const child = fakeChild(`printf '%s\\n' '${REPORT}'`);
 			try {
 				const text = await call(rig, { action: "spawn", task: "do work", tools: "read" }, child.cmd);
 				expect(text).toContain("model: cheap/worker");
+			} finally {
+				rmSync(child.dir, { recursive: true, force: true });
+			}
+		} finally {
+			rig.harness.cleanup();
+		}
+	});
+
+	it("refuses a spawn when modelInNanoPi and an external CLI are both set", async () => {
+		const rig = await register();
+		try {
+			const agentDir = join(rig.harness.tempDir, "agent");
+			mkdirSync(agentDir, { recursive: true });
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({ subagents: { modelInNanoPi: "cheap/worker", preferredCli: "codex" } }),
+			);
+			const child = fakeChild(`printf '%s\\n' '${REPORT}'`);
+			try {
+				const text = await call(rig, { action: "spawn", task: "do work", tools: "read" }, child.cmd);
+				expect(text).toContain("only applies to a nanopi child");
 			} finally {
 				rmSync(child.dir, { recursive: true, force: true });
 			}

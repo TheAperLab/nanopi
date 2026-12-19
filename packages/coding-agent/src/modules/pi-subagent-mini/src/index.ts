@@ -267,14 +267,14 @@ function isMcpSubsystemEnabled(agentDir: string): boolean {
 }
 
 /**
- * `subagents.preferredCli` in <agentDir>/extra/settings.json, with a
- * `.nanopi/extra/settings.json` project override. Unset means nanopi itself;
- * an unknown value is ignored instead of turning every spawn into a failure.
+ * `subagents.preferredCli` in settings.json, with a `.nanopi/settings.json`
+ * project override. Unset means nanopi itself; an unknown value is ignored
+ * instead of turning every spawn into a failure.
  */
 function preferredCli(agentDir: string): PreferredCli {
-	const read = (): PreferredCli | undefined => {
+	const read = (file: string): PreferredCli | undefined => {
 		try {
-			const parsed: unknown = JSON.parse(readFileSync(path.join(process.cwd(), ".nanopi", "extra", "settings.json"), "utf8"));
+			const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
 			const value =
 				parsed && typeof parsed === "object"
 					? (parsed as { subagents?: { preferredCli?: unknown } }).subagents?.preferredCli
@@ -284,29 +284,21 @@ function preferredCli(agentDir: string): PreferredCli {
 			return undefined;
 		}
 	};
-	const fromAgent = (): PreferredCli | undefined => {
-		try {
-			const parsed: unknown = JSON.parse(readFileSync(path.join(agentDir, "extra", "settings.json"), "utf8"));
-			const value =
-				parsed && typeof parsed === "object"
-					? (parsed as { subagents?: { preferredCli?: unknown } }).subagents?.preferredCli
-					: undefined;
-			return parsePreferredCli(value);
-		} catch {
-			return undefined;
-		}
-	};
-	return read() ?? fromAgent() ?? "nanopi";
+	return (
+		read(path.join(process.cwd(), ".nanopi", "settings.json")) ??
+		read(path.join(agentDir, "settings.json")) ??
+		"nanopi"
+	);
 }
 
-/** `modelRouting.worker` from settings.json, with a project override. */
-function routedWorkerModel(agentDir: string): string | undefined {
+/** `subagents.modelInNanoPi` from settings.json, with a project override. */
+function nanopiChildModel(agentDir: string): string | undefined {
 	const read = (file: string): string | undefined => {
 		try {
 			const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
 			const value =
 				parsed && typeof parsed === "object"
-					? (parsed as { modelRouting?: { worker?: unknown } }).modelRouting?.worker
+					? (parsed as { subagents?: { modelInNanoPi?: unknown } }).subagents?.modelInNanoPi
 					: undefined;
 			return typeof value === "string" && value.length > 0 ? value : undefined;
 		} catch {
@@ -314,6 +306,17 @@ function routedWorkerModel(agentDir: string): string | undefined {
 		}
 	};
 	return read(path.join(process.cwd(), ".nanopi", "settings.json")) ?? read(path.join(agentDir, "settings.json"));
+}
+
+/**
+ * `subagents.modelInNanoPi` and an external CLI contradict each other: the model
+ * names a nanopi child, and an external CLI brings its own. Refuse the spawn
+ * instead of silently dropping one of the two.
+ */
+function modelSettingConflict(agentDir: string, cli: PreferredCli): string | undefined {
+	const model = nanopiChildModel(agentDir);
+	if (model === undefined || cli === "nanopi") return undefined;
+	return `subagents.modelInNanoPi (${model}) only applies to a nanopi child; drop it or run nanopi instead of ${cli}`;
 }
 
 /**
@@ -1365,19 +1368,10 @@ export default function subagentMini(pi: ModuleEventsSurface &
 					description: `spawn/continue: comma list, default ${DEFAULT_TOOLS}; MCP tools (mcp__*) are never added implicitly, name them here`,
 				}),
 			),
-			model: Type.Optional(
-				Type.String({ description: "spawn/continue: model id (provider/model); defaults to the current session model" }),
-			),
 			cli: Type.Optional(
 				Type.String({
 					description:
-						"spawn/continue: override subagents.preferredCli for this job (nanopi|claude|codex; default: configured preference)",
-				}),
-			),
-			modules: Type.Optional(
-				Type.String({
-					description:
-						"spawn/continue: comma-separated built-in module names for the child, replacing the inherited set; default: this session's modules minus interactive-only ones",
+						"spawn/continue: override subagents.preferredCli for this job (nanopi|claude|codex|agy|codebuddy-code|devin; default: configured preference)",
 				}),
 			),
 			mcpOnlyPrompt: Type.Optional(
@@ -1417,7 +1411,12 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			jobId: Type.Optional(Type.String({ description: "wait/status/kill/continue: job id" })),
 			waitSec: Type.Optional(Type.Number({ description: `wait: max seconds to block, default ${DEFAULT_WAIT_SEC}` })),
 		}),
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+		async execute(_toolCallId, declaredParams, signal, _onUpdate, ctx) {
+			// `model` and `modules` are not declared: settings own them
+			// (`subagents.modelInNanoPi` and the registered module set), and only
+			// programmatic callers pass them. The argument validator accepts undeclared
+			// properties, so a nested call still reaches them here.
+			const params = declaredParams as typeof declaredParams & { model?: string; modules?: string };
 			if (!uiRef) uiRef = ctx.ui;
 
 			const inheritedModules = (): string[] =>
@@ -1428,12 +1427,12 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			// fall back to settings.json defaults, which may be stale or unusable.
 			const inheritedModel = (): string | undefined => {
 				if (params.model) return params.model;
-				const routed = routedWorkerModel(ctx.getAgentDir());
+				const routed = nanopiChildModel(ctx.getAgentDir());
 				if (routed) return routed;
 				return ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 			};
 
-			if (params.action === "spawn") {
+				if (params.action === "spawn") {
 				if (!params.task?.trim()) return textResult("spawn requires 'task'");
 				const tools = params.tools || DEFAULT_TOOLS;
 				const running = [...jobs.values()].filter((j) => isPending(j.status)).length;
@@ -1465,6 +1464,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 						`unknown dependency: ${unknown.join(", ")}; known: ${[...jobs.keys()].slice(-10).join(", ") || "none"}`,
 					);
 				}
+				const spawnCli = parsePreferredCli(params.cli) ?? preferredCli(ctx.getAgentDir());
+				const spawnConflict = modelSettingConflict(ctx.getAgentDir(), spawnCli);
+				if (spawnConflict) return textResult(spawnConflict);
 				const spawned = spawnJob(
 					{
 						task: `Task: ${params.task}`,
@@ -1561,6 +1563,10 @@ export default function subagentMini(pi: ModuleEventsSurface &
 						`subagent ${writer.id} is already writing files; wait for it or continue this one read-only`,
 					);
 				}
+				const continueCli =
+					(params.cli !== undefined ? parsePreferredCli(params.cli) : job.cli) ?? preferredCli(ctx.getAgentDir());
+				const continueConflict = modelSettingConflict(ctx.getAgentDir(), continueCli);
+				if (continueConflict) return textResult(continueConflict);
 				// Same session id, same cwd: the child's transcript is what makes this a
 				// continuation instead of a new agent re-reading a hand-written summary.
 				const previous = job.lastReportSet && job.lastReport?.trim()

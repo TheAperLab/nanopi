@@ -100,6 +100,15 @@ For example, this keeps LSP and subagents out of every session without changing 
 
 `--modules` narrows the build's set for one run and cannot enable a module named here. A project-local list survives project trust; disabling a module removes its tools and commands for that session. See [Modules](modules.md) for the built-in names.
 
+### Subagents
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `subagents.preferredCli` | `"nanopi" \| "claude" \| "codex" \| "agy" \| "codebuddy-code" \| "devin"` | `"nanopi"` | CLI a subagent spawn starts. |
+| `subagents.modelInNanoPi` | string | Session model | Model id (`provider/modelId`) a nanopi subagent child runs. |
+
+The two are mutually exclusive: `modelInNanoPi` names a nanopi child, and an external CLI brings its own model. Setting both makes a spawn fail with a message naming the conflict. Unset `preferredCli` runs a nanopi child started with `--model`; naming an external CLI sends the brief the way that CLI expects it and relays only its final answer. `claude-code`, `antigravity`, `cbc`, and `codebuddy` are accepted as aliases for `claude`, `agy`, and `codebuddy-code`; an unknown value is ignored and the spawn runs nanopi.
+
 ## Sessions and context
 
 | Setting | Type | Default | Description |

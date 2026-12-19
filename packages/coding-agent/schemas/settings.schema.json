@@ -149,12 +149,41 @@
         }
       }
     },
-    "modelRouting": {
+    "subagents": {
       "type": "object",
       "properties": {
-        "worker": {
+        "preferredCli": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "nanopi"
+            },
+            {
+              "type": "string",
+              "const": "claude"
+            },
+            {
+              "type": "string",
+              "const": "codex"
+            },
+            {
+              "type": "string",
+              "const": "agy"
+            },
+            {
+              "type": "string",
+              "const": "codebuddy-code"
+            },
+            {
+              "type": "string",
+              "const": "devin"
+            }
+          ],
+          "description": "CLI a subagent spawn starts. Unset runs a nanopi child. Mutually exclusive with modelInNanoPi."
+        },
+        "modelInNanoPi": {
           "type": "string",
-          "description": "Model id (provider/model) used by subagent workers; the main session stays the coordinator."
+          "description": "Model id (provider/modelId) a nanopi subagent child runs; the main session stays the coordinator. Mutually exclusive with preferredCli."
         }
       }
     },

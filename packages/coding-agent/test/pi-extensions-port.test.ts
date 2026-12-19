@@ -11,7 +11,35 @@ describe("pi-extensions port", () => {
 
 	test("preferred CLI aliases resolve and unknown values are ignored", () => {
 		expect(parsePreferredCli("claude-code")).toBe("claude");
+		expect(parsePreferredCli("antigravity")).toBe("agy");
+		expect(parsePreferredCli("cbc")).toBe("codebuddy-code");
+		expect(parsePreferredCli("codebuddy")).toBe("codebuddy-code");
 		expect(parsePreferredCli("bogus")).toBeUndefined();
+	});
+
+	test("agy CLI takes the brief with -p and keeps a plain conversation id", () => {
+		const launch = buildCliArgs("agy", { brief: "do the thing", cwd: "/repo", sessionId: "conv-1" });
+		expect(launch.cmd).toBe("agy");
+		expect(launch.stdin).toBe(false);
+		expect(launch.args).toContain("--add-dir");
+		expect(launch.args).toContain("--conversation");
+		expect(launch.args.slice(-2)).toEqual(["-p", "do the thing"]);
+	});
+
+	test("codebuddy-code prints Claude-shaped events with the brief as a positional", () => {
+		const launch = buildCliArgs("codebuddy-code", { brief: "do the thing", cwd: "/repo" });
+		expect(launch.cmd).toBe("codebuddy");
+		expect(launch.stdin).toBe(false);
+		expect(launch.args.slice(0, 3)).toEqual(["-p", "--output-format", "stream-json"]);
+		expect(launch.args.at(-1)).toBe("do the thing");
+	});
+
+	test("devin prints raw text with the brief after --", () => {
+		const launch = buildCliArgs("devin", { brief: "do the thing", cwd: "/repo", sessionId: "conv-1" });
+		expect(launch.cmd).toBe("devin");
+		expect(launch.stdin).toBe(false);
+		expect(launch.args).toContain("--resume");
+		expect(launch.args.slice(-2)).toEqual(["--", "do the thing"]);
 	});
 
 	test("codex CLI sends the brief as a positional after --", () => {
