@@ -157,9 +157,6 @@
 		"oauth/anthropic": {
 			"description": "Anthropic OAuth login flow"
 		},
-		"oauth/antigravity": {
-			"description": "Google Antigravity OAuth login flow"
-		},
 		"oauth/deepseek": {
 			"description": "DeepSeek account browser OAuth login with a loopback callback"
 		},
@@ -397,8 +394,7 @@
 				"openai-codex-responses",
 				"openai-completions",
 				"openrouter-images",
-				"typesafe-system-one",
-				"antigravity"
+				"typesafe-system-one"
 			]
 		}
 	},
@@ -421,7 +417,6 @@
 			"providers": [
 				"amazon-bedrock",
 				"anthropic",
-				"antigravity",
 				"azure",
 				"devin",
 				"deepseek",
@@ -485,7 +480,6 @@
 			"providers": [
 				"amazon-bedrock",
 				"anthropic",
-				"antigravity",
 				"azure",
 				"devin",
 				"deepseek",

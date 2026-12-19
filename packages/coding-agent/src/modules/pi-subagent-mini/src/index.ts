@@ -699,7 +699,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	};
 
 	/**
-	 * Launch an external CLI (`claude`/`codex`/`agy`) in place of a nanopi child.
+	 * Launch an external CLI (`claude`/`codex`) in place of a nanopi child.
 	 * The same `finish` path settles the job, so retries, timeouts, kill, and
 	 * dependency release behave exactly as they do for a nanopi child.
 	 */
@@ -1371,7 +1371,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			cli: Type.Optional(
 				Type.String({
 					description:
-						"spawn/continue: override subagents.preferredCli for this job (nanopi|claude|codex|agy; default: configured preference)",
+						"spawn/continue: override subagents.preferredCli for this job (nanopi|claude|codex; default: configured preference)",
 				}),
 			),
 			modules: Type.Optional(

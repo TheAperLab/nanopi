@@ -9,9 +9,7 @@ export function registerUsage(pi: ModuleApi): void {
 		description: "Show subscription quota and reset times for configured providers",
 		handler: async (_args, ctx) => {
 			const load = async (signal?: AbortSignal) =>
-				formatUsageReport(
-					await runUsageChecks({ modelRegistry: ctx.modelRegistry, signal, agentDir: ctx.getAgentDir() }),
-				);
+				formatUsageReport(await runUsageChecks({ modelRegistry: ctx.modelRegistry, signal }));
 			if (ctx.mode === "tui" && ctx.hasUI) {
 				await showUsageDialog(ctx, load);
 				return;

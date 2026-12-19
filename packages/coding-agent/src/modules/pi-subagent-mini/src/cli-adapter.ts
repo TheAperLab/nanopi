@@ -1,9 +1,9 @@
 /**
  * Preferred-CLI adapter for pi-subagent-mini.
  *
- * When `subagents.preferredCli` names claude, codex, or agy, a spawn starts that
+ * When `subagents.preferredCli` names claude or codex, a spawn starts that
  * CLI instead of nanopi. The brief goes to the CLI the way that CLI expects it:
- * stdin for claude, a trailing positional after `--` for codex and agy. Only the
+ * stdin for claude, a trailing positional after `--` for codex. Only the
  * final answer text is relayed back; intermediate JSONL events are consumed
  * here, never shown to the parent.
  *
@@ -16,8 +16,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { killProcessTree } from "../../../utils/shell.ts";
 
-export type PreferredCli = "nanopi" | "claude" | "codex" | "agy";
-const CLI_NAMES: readonly PreferredCli[] = ["nanopi", "claude", "codex", "agy"];
+export type PreferredCli = "nanopi" | "claude" | "codex";
+const CLI_NAMES: readonly PreferredCli[] = ["nanopi", "claude", "codex"];
 
 export interface CliLaunch {
 	cmd: string;
@@ -26,20 +26,19 @@ export interface CliLaunch {
 	stdin: boolean;
 }
 
-/** Resolve a short CLI id, tolerating `claude-code`/`antigravity` aliases. */
+/** Resolve a short CLI id, tolerating the `claude-code` alias. */
 export function parsePreferredCli(value: unknown): PreferredCli | undefined {
 	if (typeof value !== "string") return undefined;
 	const key = value.trim().toLowerCase();
 	if (CLI_NAMES.includes(key as PreferredCli)) return key as PreferredCli;
 	if (key === "claude-code") return "claude";
-	if (key === "antigravity") return "agy";
 	return undefined;
 }
 
 /**
  * CLI argv for a spawn. `sessionId` is only passed when the CLI accepts a
- * resume token in a shape we can validate: a UUID for claude/codex, a plain
- * conversation id for agy. Everything else starts a fresh run.
+ * resume token in a shape we can validate: a UUID for claude/codex.
+ * Everything else starts a fresh run.
  */
 export function buildCliArgs(
 	cli: PreferredCli,
@@ -66,16 +65,6 @@ export function buildCliArgs(
 			args.push("--", options.brief);
 			return { cmd: "codex", args, stdin: false };
 		}
-		case "agy": {
-			const args = ["--add-dir", options.cwd];
-			if (options.model) args.push("--model", options.model);
-			args.push("--mode", "plan");
-			if (options.sessionId && /^[A-Za-z0-9_-]+$/.test(options.sessionId)) {
-				args.push("--conversation", options.sessionId);
-			}
-			args.push("-p", options.brief);
-			return { cmd: "agy", args, stdin: false };
-		}
 	}
 }
 
@@ -90,7 +79,7 @@ export interface CliOutcome {
 /**
  * Consume a CLI's output and resolve when it closes. Claude and codex emit
  * JSONL; the answer is the result/agent_message event or the last assistant
- * text. agy emits raw text. A signal-ended process is reported as killed so
+ * text. A signal-ended process is reported as killed so
  * the caller never publishes a partial answer as a completed one.
  */
 export function collectCliOutput(
@@ -126,43 +115,39 @@ export function collectCliOutput(
 				resolve({ text: "", sessionId, usage, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
 				return;
 			}
-			if (cli === "agy") {
-				finalText = stdout.trim();
-			} else {
-				for (const line of stdout.split("\n")) {
-					if (!line.trim()) continue;
-					try {
-						const event = JSON.parse(line) as {
-							type?: string;
-							subtype?: string;
-							session_id?: string;
-							thread_id?: string;
-							result?: string;
-							is_error?: boolean;
-							message?: { content?: Array<{ type?: string; text?: string }> };
-							usage?: { input_tokens?: number; output_tokens?: number };
-						};
-						sessionId ??= event.session_id ?? event.thread_id;
-						if (event.type === "result" && typeof event.result === "string") finalText = event.result;
-						if (event.type === "agent_message" && typeof (event as { message?: string }).message === "string") {
-							finalText = (event as { message: string }).message;
-						}
-						if (event.type === "assistant") {
-							const text = (event.message?.content ?? [])
-								.filter((b) => b.type === "text")
-								.map((b) => b.text ?? "")
-								.join("\n");
-							if (text) assistantText = text;
-						}
-						if (event.usage) {
-							usage = {
-								input: event.usage.input_tokens ?? 0,
-								output: event.usage.output_tokens ?? 0,
-							};
-						}
-					} catch {
-						// Skip non-JSON progress lines.
+			for (const line of stdout.split("\n")) {
+				if (!line.trim()) continue;
+				try {
+					const event = JSON.parse(line) as {
+						type?: string;
+						subtype?: string;
+						session_id?: string;
+						thread_id?: string;
+						result?: string;
+						is_error?: boolean;
+						message?: { content?: Array<{ type?: string; text?: string }> };
+						usage?: { input_tokens?: number; output_tokens?: number };
+					};
+					sessionId ??= event.session_id ?? event.thread_id;
+					if (event.type === "result" && typeof event.result === "string") finalText = event.result;
+					if (event.type === "agent_message" && typeof (event as { message?: string }).message === "string") {
+						finalText = (event as { message: string }).message;
 					}
+					if (event.type === "assistant") {
+						const text = (event.message?.content ?? [])
+							.filter((b) => b.type === "text")
+							.map((b) => b.text ?? "")
+							.join("\n");
+						if (text) assistantText = text;
+					}
+					if (event.usage) {
+						usage = {
+							input: event.usage.input_tokens ?? 0,
+							output: event.usage.output_tokens ?? 0,
+						};
+					}
+				} catch {
+					// Skip non-JSON progress lines.
 				}
 			}
 			const text = (finalText || assistantText).trim();

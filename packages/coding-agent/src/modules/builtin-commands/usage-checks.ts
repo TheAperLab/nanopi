@@ -10,10 +10,7 @@
  * billable token request.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { AuthResult } from "@nanopi/pi-ai";
-import { clientHeaders } from "@nanopi/pi-ai/api/antigravity-request";
 import { getOpenAICodexAccountId } from "@nanopi/pi-ai/utils/openai-codex-account-id";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 
@@ -35,8 +32,6 @@ export interface UsageCheckResult {
 export interface UsageCheckContext {
 	modelRegistry: ModelRegistry;
 	signal?: AbortSignal;
-	/** Agent dir; the Antigravity credential stores its project id in auth.json. */
-	agentDir: string;
 	fetch?: typeof fetch;
 	now?: () => number;
 }
@@ -410,118 +405,6 @@ async function checkOpenCodeGo(ctx: UsageCheckContext): Promise<UsageCheckResult
 	}
 }
 
-function storedAntigravityProject(agentDir: string): string | undefined {
-	try {
-		const credential = json(json(readFileSync(join(agentDir, "auth.json"), "utf8"))?.antigravity);
-		if (credential?.type !== "oauth") return undefined;
-		return text(json(credential.env)?.ANTIGRAVITY_PROJECT_ID);
-	} catch {
-		return undefined;
-	}
-}
-
-function projectIdFrom(value: unknown): string | undefined {
-	const data = json(value);
-	if (!data) return undefined;
-	for (const key of ["project", "cloudaicompanionProject", "projectId"]) {
-		const candidate = data[key];
-		if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
-		if (candidate && typeof candidate === "object") {
-			const id = text((candidate as JsonObject).id);
-			if (id) return id;
-		}
-	}
-	return undefined;
-}
-
-const ANTIGRAVITY_ENDPOINTS = [
-	"https://daily-cloudcode-pa.googleapis.com",
-	"https://daily-cloudcode-pa.sandbox.googleapis.com",
-];
-
-async function checkAntigravity(ctx: UsageCheckContext): Promise<UsageCheckResult> {
-	const base = { provider: "antigravity", label: "Antigravity" };
-	const auth = await resolvedAuth(ctx.modelRegistry, "antigravity");
-	const token = bearerToken(auth);
-	if (!token) return unavailable(base.provider, base.label, "not configured");
-	const headers = {
-		Authorization: `Bearer ${token}`,
-		"Content-Type": "application/json",
-		Accept: "application/json",
-		...clientHeaders(),
-	};
-	try {
-		let project = storedAntigravityProject(ctx.agentDir);
-		let lookupError: unknown;
-		if (!project) {
-			for (const endpoint of ANTIGRAVITY_ENDPOINTS) {
-				try {
-					const data = await fetchJson(
-						`${endpoint}/v1internal:loadCodeAssist`,
-						{
-							method: "POST",
-							headers,
-							body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
-						},
-						ctx,
-					);
-					project = projectIdFrom(data);
-					if (project) break;
-				} catch (error) {
-					lookupError = error;
-				}
-			}
-		}
-		let summary: JsonObject | undefined;
-		let quotaError: unknown = lookupError;
-		for (const endpoint of ANTIGRAVITY_ENDPOINTS) {
-			try {
-				const data = await fetchJson(
-					`${endpoint}/v1internal:retrieveUserQuotaSummary`,
-					{
-						method: "POST",
-						headers,
-						body: JSON.stringify(project ? { project } : {}),
-					},
-					ctx,
-				);
-				summary = json(data);
-				if (summary) break;
-			} catch (error) {
-				quotaError = error;
-			}
-		}
-		if (!summary) throw quotaError ?? new Error("no quota summary returned");
-
-		const groups = Array.isArray(summary.groups) ? summary.groups : [];
-		const windows: UsageWindow[] = [];
-		for (const group of groups) {
-			const buckets = json(group)?.buckets;
-			if (!Array.isArray(buckets)) continue;
-			for (const bucket of buckets) {
-				const value = json(bucket);
-				if (!value) continue;
-				const fraction = finiteNumber(value.remainingFraction);
-				const resetAt = parseResetAt(value.resetTime);
-				// proto3 omits zero values: a bucket with a reset and no fraction is exhausted.
-				if (fraction === undefined && resetAt === undefined) continue;
-				const remaining = clampPercent((fraction ?? 0) * 100);
-				windows.push({
-					label: text(value.bucketId) ?? text(value.window) ?? "quota",
-					usedPercent: clampPercent(100 - remaining),
-					remainingPercent: remaining,
-					resetAt,
-				});
-			}
-		}
-		return windows.length > 0
-			? { ...base, windows }
-			: unavailable(base.provider, base.label, "quota endpoint returned no buckets");
-	} catch (error) {
-		return unavailable(base.provider, base.label, errorMessage(error));
-	}
-}
-
 async function checkDevin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
 	const base = { provider: "devin", label: "Devin CLI" };
 	const auth = await resolvedAuth(ctx.modelRegistry, "devin");
@@ -574,7 +457,6 @@ export const usageChecks = [
 	checkOpenAICodex,
 	checkAnthropic,
 	checkOpenCodeGo,
-	checkAntigravity,
 	checkDevin,
 ] as const;
 

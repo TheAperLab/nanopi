@@ -30,7 +30,6 @@ describe("oauth flows outside a flavored bundle", () => {
 	it("lists every registry flow", () => {
 		expect(enabledOAuthFlows()).toEqual([
 			"anthropic",
-			"antigravity",
 			"deepseek",
 			"kimi-coding",
 			"kiro",

@@ -1,5 +1,4 @@
 import { anthropicOAuth } from "./auth/oauth/anthropic.ts";
-import { antigravityOAuth } from "./auth/oauth/antigravity.ts";
 import { deepseekOAuth } from "./auth/oauth/deepseek.ts";
 import { devinOAuth } from "./auth/oauth/devin.ts";
 import { kimiCodingOAuth } from "./auth/oauth/kimi-coding.ts";
@@ -15,7 +14,6 @@ import { xaiOAuth } from "./auth/oauth/xai.ts";
 export function registerBundledOAuthFlows(): void {
 	registerBundledOAuthFlowLoaders({
 		anthropic: () => anthropicOAuth,
-		antigravity: () => antigravityOAuth,
 		deepseek: () => deepseekOAuth,
 		devin: () => devinOAuth,
 		openaiCodex: () => openaiCodexOAuth,

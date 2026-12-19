@@ -21,6 +21,7 @@
 ### Removed
 
 - Removed the built-in GitHub Copilot model provider, catalog, and OAuth flow.
+- Removed the `antigravity` provider, its Cloud Code Assist transport, OAuth login, model catalog, `ANTIGRAVITY_ACCESS_TOKEN` discovery, and the `oauth/antigravity` build component. Existing configurations must switch to another provider ([#1146](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1146))
 
 ## [20261212]
 
