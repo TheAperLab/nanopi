@@ -136,8 +136,6 @@ export interface Job {
 	sessionId?: string;
 	/** External CLI selected by settings; nanopi children leave this undefined. */
 	cli?: PreferredCli;
-	/** Resume token reported by an external CLI, kept for `action: "continue"`. */
-	cliSessionId?: string;
 	/** `git worktree add` result: the directory comes from the tool, not from the model. */
 	worktree?: Worktree;
 	/** True for a continue round: it appends to an existing transcript. */
@@ -183,7 +181,6 @@ type RestoredJob = {
 	report: string;
 	sessionId?: string;
 	cli?: PreferredCli;
-	cliSessionId?: string;
 	worktree?: Worktree;
 	usage?: { input: number; output: number };
 	startedAt: number;
@@ -393,7 +390,6 @@ function archive(job: Job, scope: string): RestoredJob {
 		report: job.finalOutput || job.errorMessage || "",
 		sessionId: job.sessionId,
 		cli: job.cli,
-		cliSessionId: job.cliSessionId,
 		worktree: job.worktree,
 		usage: job.usage,
 		startedAt: job.startedAt,
@@ -718,21 +714,12 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		},
 	): void => {
 		job.cli = cli;
-		const launchConfig = buildCliArgs(cli, {
-			brief: prompt,
-			model: job.model,
-			sessionId: job.cliSessionId,
-			// A raw-text CLI never reports a session id, so a continue round has to ask
-			// for the latest conversation instead of a specific one.
-			resumeLatest: job.isContinue,
-			cwd: jobCwd(job, baseCwd),
-		});
+		const launchConfig = buildCliArgs(cli, { brief: prompt, model: job.model, cwd: jobCwd(job, baseCwd) });
 		const proc = spawnCli(launchConfig, jobCwd(job, baseCwd), prompt);
 		job.proc = proc;
 		collectCliOutput(proc, cli, job.timeoutSec * 1000).then((outcome) => {
 			const { finish } = getCallbacks();
 			if (job.status !== "running") return;
-			if (outcome.sessionId) job.cliSessionId = outcome.sessionId;
 			if (outcome.usage) job.usage = outcome.usage;
 			// The relay reads `job.finalOutput` from `finish`, so put the answer in a
 			// synthetic last assistant message before settling.
@@ -1164,7 +1151,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				attemptLog: data.attemptLog ?? [],
 				sessionId: data.sessionId,
 				cli: data.cli,
-				cliSessionId: data.cliSessionId,
 				worktree: data.worktree,
 				isContinue: false,
 				lastReport: data.report,

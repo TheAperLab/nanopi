@@ -40,34 +40,27 @@ export function parsePreferredCli(value: unknown): PreferredCli | undefined {
 }
 
 /**
- * CLI argv for a spawn. `sessionId` is only passed when the CLI accepts a
- * resume token in a shape we can validate: a UUID for claude/codex/codebuddy-code,
- * a plain conversation id for agy and devin. A CLI that prints raw text never
- * reports a session id, so `resumeLatest` asks devin to continue the most recent
- * conversation in this directory instead. Everything else starts a fresh run.
+ * CLI argv for a spawn. No CLI keeps a session: a delegated run is one shot, the
+ * way a nanopi child runs with `--no-session`, so nothing here resumes or persists
+ * a conversation. codebuddy-code is told so explicitly; the others get no session
+ * flag because they expose none.
  */
 export function buildCliArgs(
 	cli: PreferredCli,
-	options: { brief: string; model?: string; sessionId?: string; resumeLatest?: boolean; cwd: string },
+	options: { brief: string; model?: string; cwd: string },
 ): CliLaunch {
-	const uuid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 	switch (cli) {
 		case "nanopi":
 			return { cmd: process.execPath, args: [], stdin: false };
 		case "claude": {
 			const args = ["-p", "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Grep,Glob,LS"];
 			if (options.model) args.push("--model", options.model);
-			if (options.sessionId && uuid.test(options.sessionId)) args.push("--resume", options.sessionId);
 			return { cmd: "claude", args, stdin: true };
 		}
 		case "codex": {
 			const args = ["exec", "--json", "--skip-git-repo-check"];
-			if (options.sessionId && uuid.test(options.sessionId)) args.push("resume");
 			if (options.model) args.push("-m", options.model);
-			if (!options.sessionId || !uuid.test(options.sessionId)) {
-				args.push("-C", options.cwd, "-s", "read-only");
-			}
-			if (options.sessionId && uuid.test(options.sessionId)) args.push(options.sessionId);
+			args.push("-C", options.cwd, "-s", "read-only");
 			args.push("--", options.brief);
 			return { cmd: "codex", args, stdin: false };
 		}
@@ -75,29 +68,28 @@ export function buildCliArgs(
 			const args = ["--add-dir", options.cwd];
 			if (options.model) args.push("--model", options.model);
 			args.push("--mode", "plan");
-			if (options.sessionId && /^[A-Za-z0-9_-]+$/.test(options.sessionId)) {
-				args.push("--conversation", options.sessionId);
-			}
 			args.push("-p", options.brief);
 			return { cmd: "agy", args, stdin: false };
 		}
 		case "codebuddy-code": {
 			// Same print mode and Claude-shaped events as claude; the help text documents
 			// the prompt as a positional, so the brief is the last argument.
-			const args = ["-p", "--output-format", "stream-json", "--verbose", "--allowedTools", "Read,Grep,Glob,LS"];
+			const args = [
+				"-p",
+				"--output-format",
+				"stream-json",
+				"--verbose",
+				"--allowedTools",
+				"Read,Grep,Glob,LS",
+				"--no-session-persistence",
+			];
 			if (options.model) args.push("--model", options.model);
-			if (options.sessionId && uuid.test(options.sessionId)) args.push("--resume", options.sessionId);
 			args.push(options.brief);
 			return { cmd: "codebuddy", args, stdin: false };
 		}
 		case "devin": {
 			const args = ["-p"];
 			if (options.model) args.push("--model", options.model);
-			if (options.sessionId && /^[A-Za-z0-9_-]+$/.test(options.sessionId)) {
-				args.push("--resume", options.sessionId);
-			} else if (options.resumeLatest) {
-				args.push("-c");
-			}
 			args.push("--", options.brief);
 			return { cmd: "devin", args, stdin: false };
 		}
@@ -106,7 +98,6 @@ export function buildCliArgs(
 
 export interface CliOutcome {
 	text: string;
-	sessionId?: string;
 	usage?: { input: number; output: number };
 	error?: string;
 	killed?: boolean;
@@ -130,7 +121,6 @@ export function collectCliOutput(
 		let settled = false;
 		let finalText = "";
 		let assistantText = "";
-		let sessionId: string | undefined;
 		let usage: { input: number; output: number } | undefined;
 		let timedOut = false;
 
@@ -145,11 +135,11 @@ export function collectCliOutput(
 			settled = true;
 			clearTimeout(timer);
 			if (signal && code === null) {
-				resolve({ text: "", sessionId, usage, killed: true, error: `terminated by ${signal}` });
+				resolve({ text: "", usage, killed: true, error: `terminated by ${signal}` });
 				return;
 			}
 			if (timedOut) {
-				resolve({ text: "", sessionId, usage, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
+				resolve({ text: "", usage, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
 				return;
 			}
 			if (cli === "agy" || cli === "devin") {
@@ -170,7 +160,6 @@ export function collectCliOutput(
 							message?: { content?: Array<{ type?: string; text?: string }> };
 							usage?: { input_tokens?: number; output_tokens?: number };
 						};
-						sessionId ??= event.session_id ?? event.thread_id;
 						if (event.type === "result" && typeof event.result === "string") finalText = event.result;
 						if (event.type === "agent_message" && typeof (event as { message?: string }).message === "string") {
 							finalText = (event as { message: string }).message;
@@ -195,7 +184,7 @@ export function collectCliOutput(
 			}
 			const text = (finalText || assistantText).trim();
 			const error = code !== 0 ? (stderr.trim() || `exit ${code}`) : undefined;
-			resolve({ text, sessionId, usage, error: error ?? (text ? undefined : "no answer from CLI") });
+			resolve({ text, usage, error: error ?? (text ? undefined : "no answer from CLI") });
 		};
 
 		proc.stdout?.on("data", (chunk: Buffer) => {

@@ -25,7 +25,6 @@ describe("collectCliOutput close arguments", () => {
 	test("a clean exit carries the answer and no error", async () => {
 		const outcome = await collectCliOutput(child(`console.log(${JSON.stringify(RESULT_LINE)})`), "claude", 10_000);
 		expect(outcome.text).toBe("hi");
-		expect(outcome.sessionId).toBe("s-1");
 		expect(outcome.error).toBeUndefined();
 		expect(outcome.killed).toBeUndefined();
 	});

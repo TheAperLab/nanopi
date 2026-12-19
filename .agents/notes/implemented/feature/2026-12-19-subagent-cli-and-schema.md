@@ -10,11 +10,13 @@ The `subagent` declaration was the most expensive tool in a request: 850 tokens 
 
 The declared schema drops `model` and `modules`. `execute` still reads them, typed as an intersection over the declared params, because the argument validator accepts undeclared properties: a nested or SDK call that passes them keeps working, and the model simply cannot set them.
 
-`agy` is a `cli` value again. The adapter from before the antigravity removal is restored as it was: `--add-dir <cwd>`, `--model` when a model is resolved, `--mode plan`, `--conversation <id>` for a resume token matching `^[A-Za-z0-9_-]+$`, and the brief as `-p`; its output is raw text, not JSONL. `parsePreferredCli` accepts `antigravity` as an alias. This is the CLI target only; no provider, model, or OAuth flow comes back with it.
+`agy` is a `cli` value again, with the argv it had before the antigravity removal (`--add-dir <cwd>`, `--model` when a model is resolved, `--mode plan`, the brief as `-p`) minus the conversation resume; its output is raw text, not JSONL. `parsePreferredCli` accepts `antigravity` as an alias. This is the CLI target only; no provider, model, or OAuth flow comes back with it.
 
-`codebuddy-code` and `devin` join the list. codebuddy-code reuses claude's print mode (`-p --output-format stream-json --verbose --allowedTools Read,Grep,Glob,LS`), takes the brief as the trailing positional its help text documents, and emits the same Claude-shaped `type: "result"` events, so the JSONL reader is unchanged; `cbc` and `codebuddy` are aliases. devin takes `-p`, an optional `--model`, an optional `--resume <id>`, and the brief after `--`; its print mode writes the answer as raw text, so it is read the way agy is.
+`codebuddy-code` and `devin` join the list. codebuddy-code reuses claude's print mode (`-p --output-format stream-json --verbose --allowedTools Read,Grep,Glob,LS`), adds `--no-session-persistence`, takes the brief as the trailing positional its help text documents, and emits the same Claude-shaped `type: "result"` events, so the JSONL reader is unchanged; `cbc` and `codebuddy` are aliases. devin takes `-p`, an optional `--model`, and the brief after `--`; its print mode writes the answer as raw text, so it is read the way agy is.
 
-A live run against the installed devin CLI showed two more things. Its `-p` mode still writes terminal control sequences to stdout (a bracketed-paste reset), so the raw-text branch strips ANSI before the report leaves the adapter. That branch also never sees a session id, so a continue round on devin asks for the most recent conversation with `-c` instead of a specific id.
+A live run against the installed devin CLI showed that its `-p` mode still writes terminal control sequences to stdout (a bracketed-paste reset), so the raw-text branch strips ANSI before the report leaves the adapter.
+
+No delegated CLI keeps a local session, the way a nanopi child runs with `--no-session`. `buildCliArgs` therefore takes no session id and passes no resume argument, codebuddy-code is told not to persist one, `collectCliOutput` no longer reports a session id, and `cliSessionId` is gone from the job, its archive, and the restore path. A continue round on an external CLI was already refused (no job ever owns a child session id), so the resume plumbing was unreachable and nothing loses a capability.
 
 `subagents` in `settings.json` (`.nanopi/settings.json`, then `<agentDir>/settings.json`) carries both halves, and they are mutually exclusive: `preferredCli` picks the CLI (`nanopi` by default), `modelInNanoPi` names the model a nanopi child runs. A spawn or continue whose effective CLI is not nanopi while `modelInNanoPi` is set is refused with a message naming both keys. `modelRouting.worker` is gone; `modelInNanoPi` replaces it, and the child is still started with `--model`.
 
@@ -30,6 +32,7 @@ A live run against the installed devin CLI showed two more things. Its `-p` mode
 - The declaration loses 63 tokens (`model` 24, `modules` 37) on every request; the child still receives `--model`.
 - Breaking: `modelRouting.worker` no longer exists, and `subagents.preferredCli` in `<agentDir>/extra/settings.json` or `.nanopi/extra/settings.json` is no longer read.
 - `agy` is spawnable again. It needs the `agy` binary on PATH; a missing binary surfaces as a spawn failure on the job.
+- External-CLI jobs are one-shot: `action: "continue"` on them stays refused, and a follow-up round spawns a new job with the previous report as CONTEXT. claude, codex, agy, and devin still write whatever session store they keep themselves; only codebuddy-code is told not to.
 - A settings file that sets `modelInNanoPi` together with an external `preferredCli` fails every spawn until one is removed. Writing `preferredCli: "nanopi"` next to `modelInNanoPi` is fine: the effective child is still a nanopi one.
 
 ## Verification
