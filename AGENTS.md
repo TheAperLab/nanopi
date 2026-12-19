@@ -17,6 +17,7 @@
 - Read files in full before wide-ranging changes, before editing files you have not fully inspected, and when asked to investigate or audit. Do not rely on search snippets for broad changes.
 - No `any` unless absolutely necessary.
 - Inline single-line helpers that have only one call site.
+- A comment that argues a workaround is acceptable means the design is wrong: find the simpler approach instead of a longer justification. Comments may explain why the simple approach is correct; they may not be the only thing making a workaround defensible.
 - Check node_modules for external API types; don't guess.
 - **No inline imports** (`await import()`, `import("pkg").Type`, dynamic type imports). Top-level imports only.
   The exception is a lazily loaded dependency, where the deferral is the point: `jiti` (`core/modules/jiti-loader.ts`), `@silvia-odwyer/photon-node` (`utils/photon.ts`), the vendored modules under `packages/coding-agent/src/modules/<name>/`, and the non-eager highlight.js grammars (`utils/syntax-highlight.ts`: a static import per grammar costs ~160 ms of require work and, once one grammar is deferred, they all have to be). Write the reason in a comment next to the import.
