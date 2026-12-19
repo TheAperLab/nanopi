@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: shinytale/nanopi#870
 
+> Superseded by [Remove the git tool](2026-12-19-remove-git-tool.md): `git action=diff` and its `mode=reading` path no longer exist.
+
 ## Problem
 
 Issue #852 had already collapsed four git commands into one `git` tool, but two tools still read a git diff: `git action=diff` returned a capped raw patch, and `meat` returned a faithful reading diff compiled from a subagent's line-coordinate plan. Issue #870 asked to merge them.

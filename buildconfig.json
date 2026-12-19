@@ -133,9 +133,6 @@
 		"module/pi-subagent-mini": {
 			"description": "subagent tool and child sessions"
 		},
-		"module/pi-git-tools": {
-			"description": "read-only git tools without a GitHub dependency"
-		},
 		"module/pi-ui": {
 			"description": "UI enhancements module"
 		},
@@ -248,9 +245,6 @@
 		"pi-subagent-mini": {
 			"source": "packages/coding-agent/src/modules/pi-subagent-mini/src/index.ts"
 		},
-		"pi-git-tools": {
-			"source": "packages/coding-agent/src/modules/pi-git-tools/src/index.ts"
-		},
 		"pi-ui": {
 			"source": "packages/coding-agent/src/modules/pi-ui/src/index.ts"
 		},
@@ -305,7 +299,6 @@
 				"module/pi-simplify": false,
 				"module/pi-smart-flow": false,
 				"module/pi-subagent-mini": false,
-				"module/pi-git-tools": false,
 				"module/pi-ui": false,
 				"module/todo-lite": false,
 				"module/tool-result-store": false,
@@ -339,7 +332,6 @@
 				"module/pi-simplify": false,
 				"module/pi-smart-flow": false,
 				"module/pi-subagent-mini": false,
-				"module/pi-git-tools": false,
 				"module/pi-ui": false,
 				"module/todo-lite": false,
 				"module/tool-result-store": false,

@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: shinytale/nanopi#852
 
+> The `git` half of this note was later superseded by [Remove the git tool](2026-12-19-remove-git-tool.md); the `web` half still holds.
+
 ## Problem
 
 Issue #852 started from the size of `Tools definition` in `/context`. The default build exposed four git tools (`git_status`, `git_diff`, `git_log`, `git_current_branch`), two web tools (`web_search`, `read_page`), and two DeepWiki tools (`deepwiki_wiki_structure`, `deepwiki_ask_question`). The user asked to merge the git tools, merge the web tools, and fold DeepWiki into websearch.

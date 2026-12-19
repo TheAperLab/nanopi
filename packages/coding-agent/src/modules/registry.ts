@@ -23,7 +23,6 @@ import mcpLite from "./mcp-lite/src/index.ts";
 import piBtw from "./pi-btw/src/index.ts";
 import piFakeCodex from "./pi-fake-codex/src/index.ts";
 import piFakeOpencode from "./pi-fake-opencode/src/index.ts";
-import piGitTools from "./pi-git-tools/src/index.ts";
 import piImage from "./pi-image/src/index.ts";
 import piLspMini from "./pi-lsp-mini/src/index.ts";
 import piMemory from "./pi-memory/src/index.ts";
@@ -63,7 +62,6 @@ const BUILTIN_MODULES: SessionModule[] = [
 	{ name: "pi-simplify", factory: piSimplify },
 	{ name: "pi-smart-flow", factory: piSmartFlow },
 	{ name: "pi-subagent-mini", factory: piSubagentMini },
-	{ name: "pi-git-tools", factory: piGitTools },
 	{ name: "pi-ui", factory: piUi },
 	{ name: "todo-lite", factory: todoLite },
 	{ name: "tool-result-store", factory: toolResultStore },

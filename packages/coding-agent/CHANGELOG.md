@@ -57,6 +57,7 @@
 - Removed `/token-usage`; its current-session totals by period and per-model breakdown are sections of `/status`, and all-session totals were already the `Usage totals` row there (issue [#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Removed the unused `truncateMiddle` helper from `core/tools/truncate.ts`; it lost its only caller when codemode/MCP was removed.
 - Removed all Antigravity support: `/login antigravity`, its `/usage` quota check, its default model, and `agy` as a `subagents.preferredCli` target. Existing configurations must switch to another provider and CLI ([#1146](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1146))
+- Removed the `git` tool and the `pi-git-tools` module, including the subagent-compiled `action=diff mode=reading` diff. `git status`, `git diff`, `git log`, and `git branch --show-current` through `bash` cover the inspection the tool offered; `--modules pi-git-tools` is no longer a valid selector.
 
 ## [20261212]
 

@@ -9,7 +9,6 @@ const vendoredModulePaths = [
 	"pi-btw",
 	"pi-fake-codex",
 	"pi-fake-opencode",
-	"pi-git-tools",
 	"pi-image",
 	"pi-lsp-mini",
 	"pi-memory",
