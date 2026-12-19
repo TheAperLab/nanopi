@@ -722,6 +722,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			brief: prompt,
 			model: job.model,
 			sessionId: job.cliSessionId,
+			// A raw-text CLI never reports a session id, so a continue round has to ask
+			// for the latest conversation instead of a specific one.
+			resumeLatest: job.isContinue,
 			cwd: jobCwd(job, baseCwd),
 		});
 		const proc = spawnCli(launchConfig, jobCwd(job, baseCwd), prompt);

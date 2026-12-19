@@ -14,6 +14,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { stripAnsi } from "../../../utils/ansi.ts";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { killProcessTree } from "../../../utils/shell.ts";
 
@@ -41,11 +42,13 @@ export function parsePreferredCli(value: unknown): PreferredCli | undefined {
 /**
  * CLI argv for a spawn. `sessionId` is only passed when the CLI accepts a
  * resume token in a shape we can validate: a UUID for claude/codex/codebuddy-code,
- * a plain conversation id for agy and devin. Everything else starts a fresh run.
+ * a plain conversation id for agy and devin. A CLI that prints raw text never
+ * reports a session id, so `resumeLatest` asks devin to continue the most recent
+ * conversation in this directory instead. Everything else starts a fresh run.
  */
 export function buildCliArgs(
 	cli: PreferredCli,
-	options: { brief: string; model?: string; sessionId?: string; cwd: string },
+	options: { brief: string; model?: string; sessionId?: string; resumeLatest?: boolean; cwd: string },
 ): CliLaunch {
 	const uuid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 	switch (cli) {
@@ -92,6 +95,8 @@ export function buildCliArgs(
 			if (options.model) args.push("--model", options.model);
 			if (options.sessionId && /^[A-Za-z0-9_-]+$/.test(options.sessionId)) {
 				args.push("--resume", options.sessionId);
+			} else if (options.resumeLatest) {
+				args.push("-c");
 			}
 			args.push("--", options.brief);
 			return { cmd: "devin", args, stdin: false };
@@ -148,7 +153,9 @@ export function collectCliOutput(
 				return;
 			}
 			if (cli === "agy" || cli === "devin") {
-				finalText = stdout.trim();
+				// Both print the answer as raw text, terminal control sequences included:
+				// devin writes a bracketed-paste reset even in `-p` mode.
+				finalText = stripAnsi(stdout).trim();
 			} else {
 				for (const line of stdout.split("\n")) {
 					if (!line.trim()) continue;

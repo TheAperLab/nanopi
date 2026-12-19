@@ -14,6 +14,8 @@ The declared schema drops `model` and `modules`. `execute` still reads them, typ
 
 `codebuddy-code` and `devin` join the list. codebuddy-code reuses claude's print mode (`-p --output-format stream-json --verbose --allowedTools Read,Grep,Glob,LS`), takes the brief as the trailing positional its help text documents, and emits the same Claude-shaped `type: "result"` events, so the JSONL reader is unchanged; `cbc` and `codebuddy` are aliases. devin takes `-p`, an optional `--model`, an optional `--resume <id>`, and the brief after `--`; its print mode writes the answer as raw text, so it is read the way agy is.
 
+A live run against the installed devin CLI showed two more things. Its `-p` mode still writes terminal control sequences to stdout (a bracketed-paste reset), so the raw-text branch strips ANSI before the report leaves the adapter. That branch also never sees a session id, so a continue round on devin asks for the most recent conversation with `-c` instead of a specific id.
+
 `subagents` in `settings.json` (`.nanopi/settings.json`, then `<agentDir>/settings.json`) carries both halves, and they are mutually exclusive: `preferredCli` picks the CLI (`nanopi` by default), `modelInNanoPi` names the model a nanopi child runs. A spawn or continue whose effective CLI is not nanopi while `modelInNanoPi` is set is refused with a message naming both keys. `modelRouting.worker` is gone; `modelInNanoPi` replaces it, and the child is still started with `--model`.
 
 ## Alternatives considered

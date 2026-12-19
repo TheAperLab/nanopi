@@ -36,6 +36,15 @@ describe("collectCliOutput close arguments", () => {
 		expect(outcome.error).toContain("terminated by");
 	});
 
+	test("a raw-text CLI keeps the answer without terminal control sequences", async () => {
+		const outcome = await collectCliOutput(
+			child(`process.stdout.write(String.fromCharCode(27) + "[?2004lOK\\n")`),
+			"devin",
+			10_000,
+		);
+		expect(outcome.text).toBe("OK");
+	});
+
 	test("a non-zero exit reports the exit code", async () => {
 		const outcome = await collectCliOutput(child("process.exit(3)"), "claude", 10_000);
 		expect(outcome.error).toContain("exit 3");

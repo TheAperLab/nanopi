@@ -42,6 +42,12 @@ describe("pi-extensions port", () => {
 		expect(launch.args.slice(-2)).toEqual(["--", "do the thing"]);
 	});
 
+	test("devin continues the latest conversation when no session id is known", () => {
+		const launch = buildCliArgs("devin", { brief: "do the thing", cwd: "/repo", resumeLatest: true });
+		expect(launch.args).toContain("-c");
+		expect(launch.args).not.toContain("--resume");
+	});
+
 	test("codex CLI sends the brief as a positional after --", () => {
 		const launch = buildCliArgs("codex", { brief: "do the thing", cwd: "/repo" });
 		expect(launch.stdin).toBe(false);

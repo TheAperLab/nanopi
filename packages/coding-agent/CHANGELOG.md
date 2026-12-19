@@ -52,6 +52,8 @@
 - The Web UI scratch terminal defaults to PowerShell on Windows when `SHELL` is unset.
 - Devin Cloud shows resumed replies, turn errors and disconnect notices ([#1145](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1145)), retains details across partial tool updates, and uses configured editor shortcuts. Cloud rejects `--org` for providers other than Devin.
 - External-CLI subagents (`claude`, `codex`, `agy`, `codebuddy-code`, `devin`) read the child's `close` arguments in the wrong order, so a clean exit reported `exit null` and every job settled as failed even when the CLI had answered, and a signal-terminated process was never reported as killed.
+- The raw-text CLI path (`agy`, `devin`) strips terminal control sequences from the report; devin writes a bracketed-paste reset to stdout even in `-p` mode.
+- `action: "continue"` on devin now asks for the most recent conversation (`-c`) when no session id is known, instead of starting a fresh run; `-p` never reports one.
 
 ### Removed
 
