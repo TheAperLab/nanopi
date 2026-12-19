@@ -204,7 +204,8 @@ export function collectCliOutput(
 			resolve({ text: "", error: `spawn failed: ${error.message}` });
 		});
 		// `close` drains the pipes; `exit` would race the last result event.
-		proc.on("close", finish);
+		// `close` hands over (code, signal); `finish` reads (signal, code).
+		proc.on("close", (code, signal) => finish(signal, code));
 	});
 }
 
