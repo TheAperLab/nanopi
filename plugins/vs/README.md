@@ -20,12 +20,11 @@ or newer on `PATH`) by default. Set a different executable in **Tools > Options
 The daemon starts in the solution directory or open folder. Chat and inline
 completion share it. Inline suggestions appear after a typing pause when a
 completion model is available. Press **Tab** to insert or **Esc** to dismiss.
-The inline completion switch is in the same Options page. The selection and
-credentials for the completion model belong to nanopi's `completion.model`
-setting, as described in the [completion docs](../../packages/coding-agent/src/inline-completion/README.md).
-To use a ChatGPT or Devin subscription, sign in under **Settings > Models**
-in the NanoPi pane and set `"completion": { "model": "openai" }` or
-`"completion": { "model": "devin" }` in `.nanopi/settings.json`.
+In **Tools > Options > NanoPi > General**, set **Inline completion provider**
+to Devin, OpenAI, or GitHub Copilot. **UseNanoPiSettings** reads
+`completion.model` from NanoPi's settings. For OpenAI or Devin, sign in under
+**Settings > Models** in the NanoPi pane. For GitHub Copilot, use a GitHub
+account with Copilot access. See the [completion docs](../../packages/coding-agent/src/inline-completion/README.md).
 
 The sidebar's **Terminal** tab opens the Web UI scratch terminal protocol in a
 WPF pane. It keeps command history and output in the pane. On Windows, commands

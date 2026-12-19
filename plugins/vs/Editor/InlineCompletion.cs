@@ -87,15 +87,21 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
             {
                 view.TextBuffer.PostChanged -= BufferChanged;
                 owner.Workspace.Changed -= WorkspaceChanged;
-                owner.Workspace.CompletionChanged -= WorkspaceChanged;
+                owner.Workspace.CompletionChanged -= CompletionChanged;
                 view.VisualElement.PreviewKeyDown -= KeyPressed;
                 Clear();
             };
             owner.Workspace.Changed += WorkspaceChanged;
-            owner.Workspace.CompletionChanged += WorkspaceChanged;
+            owner.Workspace.CompletionChanged += CompletionChanged;
         }
 
         private void WorkspaceChanged() => Clear();
+
+        private void CompletionChanged()
+        {
+            retryAfter = DateTime.MinValue;
+            Clear();
+        }
 
         private void BufferChanged(object sender, EventArgs args)
         {
@@ -138,13 +144,14 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
                     suffix = snapshot.GetText(point.Position, Math.Min(1500, snapshot.Length - point.Position)),
                     filename,
                 };
+                var path = owner.Workspace.CompletionProvider is string provider ? $"/completions/{provider}" : "/completions";
                 var run = owner.Workspace.GetRun();
                 owner.Workspace.ClaimCompletion();
                 requesting = true;
                 using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancel, run.Token);
                 var daemon = await run.ConnectAsync();
                 requestLifetime.Token.ThrowIfCancellationRequested();
-                var result = await daemon.Client.PostAsync("/completions", prompt, requestLifetime.Token);
+                var result = await daemon.Client.PostAsync(path, prompt, requestLifetime.Token);
                 requestLifetime.Token.ThrowIfCancellationRequested();
                 if (result.Value<string>("error") is string error)
                 {

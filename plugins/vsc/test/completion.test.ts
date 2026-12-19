@@ -37,6 +37,17 @@ test("posts prefix and suffix with the session token and returns the text", asyn
 	assert.deepEqual(JSON.parse(String(calls[0].init.body)), { prefix: "function add(a, b) {", suffix: "\n}" });
 });
 
+test("posts to the route for the selected provider", async () => {
+	for (const provider of ["devin", "openai", "github-copilot"] as const) {
+		const fetch: typeof globalThis.fetch = async (url) => {
+			assert.equal(String(url), `http://127.0.0.1:41001/completions/${provider}`);
+			return Response.json({ text: "return a + b;" });
+		};
+		const result = await requestCompletion(SERVER, { prefix: "x", suffix: "" }, { provider, fetch });
+		assert.equal(result.text, "return a + b;");
+	}
+});
+
 // Issue #1105: Kiro's CodeWhisperer completion route wants the file name and the
 // language; they ride along when the caller knows them, and are left out
 // otherwise so a provider that ignores them sees the same body as before.

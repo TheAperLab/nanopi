@@ -102,8 +102,10 @@ export function createEditorPlugin(options: { cwdForSession: (sessionId: string)
 		},
 
 		async handleRoute({ path, url, req, res, readBody, json, services, session }) {
+			const provider = path.startsWith("/completions/") ? path.slice("/completions/".length) : undefined;
+			const completionRoute = path === "/completions" || provider !== undefined;
 			const pluginRoute =
-				path === "/completions" || path === "/chat/permission/content" || path === "/chat/permission/change";
+				completionRoute || path === "/chat/permission/content" || path === "/chat/permission/change";
 			if (!isBuildComponentEnabled("plugin")) {
 				if (!pluginRoute) return false;
 				json(res, 404, { error: "editor plugin support is not included in this build" });
@@ -166,12 +168,21 @@ export function createEditorPlugin(options: { cwdForSession: (sessionId: string)
 				json(res, 200, { ...sides, call_id: pending.info.callId });
 				return true;
 			}
-			if (path === "/completions" && req.method === "POST") {
+			if (completionRoute && req.method === "POST") {
 				// Editor inline completion. A failure is an empty suggestion plus an
 				// `error` string: an editor asking on every keystroke cannot show a
 				// dialog for each one, and the extension logs the reason instead.
 				if (/^(1|true|yes)$/i.test(process.env.NANOPI_OFFLINE ?? "")) {
 					json(res, 200, { text: "", error: "Inline completion is disabled in offline mode." });
+					return true;
+				}
+				if (
+					provider !== undefined &&
+					provider !== "devin" &&
+					provider !== "openai" &&
+					provider !== "github-copilot"
+				) {
+					json(res, 200, { text: "", error: "Unknown inline completion provider." });
 					return true;
 				}
 				const body = await readBody(req);
@@ -187,11 +198,12 @@ export function createEditorPlugin(options: { cwdForSession: (sessionId: string)
 				if (res.destroyed) return true;
 				res.once("close", abort);
 				try {
+					const settings = services.settingsManager.getCompletionSettings();
 					const result = await completeInline(
 						{ prefix, suffix, filename, language, maxTokens, signal: controller.signal },
 						{
 							modelRuntime: services.modelRuntime,
-							settings: services.settingsManager.getCompletionSettings(),
+							settings: { ...settings, model: provider ?? settings.model },
 							preferredProvider: session.model?.provider,
 						},
 					);

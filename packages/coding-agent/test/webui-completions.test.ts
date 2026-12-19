@@ -271,8 +271,34 @@ describe("webui /completions", () => {
 		expect(completionRequests).toHaveLength(0);
 	});
 
+	it("uses only GitHub Copilot when the editor selects it", async () => {
+		await writeAgentConfig("fim/fim-model");
+		await startWebui();
+
+		const input = { prefix: "const x = ", suffix: ";" };
+		await expect(api("/completions/github-copilot", input)).resolves.toEqual({
+			status: 200,
+			body: { text: "", error: "No GitHub sign-in for GitHub Copilot completions." },
+		});
+		expect(completionRequests).toHaveLength(0);
+		const configured = await api("/completions", input);
+		expect(configured.body.source).toBe("fim/fim-model");
+		expect(completionRequests).toHaveLength(1);
+	});
+
+	it("rejects unsupported editor providers before asking the configured model", async () => {
+		await writeAgentConfig("fim/fim-model");
+		await startWebui();
+
+		await expect(api("/completions/fim", { prefix: "const x = ", suffix: ";" })).resolves.toEqual({
+			status: 200,
+			body: { text: "", error: "Unknown inline completion provider." },
+		});
+		expect(completionRequests).toHaveLength(0);
+	});
+
 	it("generates OpenAI inline text with ChatGPT OAuth and ignores non-JSON output", async () => {
-		await writeAgentConfig("openai", {
+		await writeAgentConfig("fim/fim-model", {
 			openai: {
 				type: "oauth",
 				access: "chatgpt-access-token",
@@ -315,12 +341,12 @@ describe("webui /completions", () => {
 				? loopbackFetch(input, init)
 				: provider(input, init)) satisfies typeof fetch);
 		const input = { prefix: "function add(a, b) {\n", suffix: "\n}", language: "typescript" };
-		await expect(api("/completions", input)).resolves.toEqual({
+		await expect(api("/completions/openai", input)).resolves.toEqual({
 			status: 200,
 			body: { text: "  return a + b;", source: "openai/gpt-6-luna" },
 		});
 		reply = "Here is a suggested completion.";
-		await expect(api("/completions", input)).resolves.toEqual({
+		await expect(api("/completions/openai", input)).resolves.toEqual({
 			status: 200,
 			body: { text: "", source: "openai/gpt-6-luna" },
 		});
@@ -356,15 +382,16 @@ describe("webui /completions", () => {
 			String(input).startsWith(`${base}/`)
 				? loopbackFetch(input, init)
 				: provider(input, init)) satisfies typeof fetch);
-		await expect(
-			api("/completions", {
-				prefix: "int Add(int a, int b) {\n",
-				suffix: "\n}",
-				filename: "src/Math.cs",
-				max_tokens: 64,
-			}),
-		).resolves.toEqual({ status: 200, body: { text: "    return a + b;", source: "devin/swe-1.6" } });
-		expect(provider).toHaveBeenCalledOnce();
+		const input = { prefix: "int Add(int a, int b) {\n", suffix: "\n}", filename: "src/Math.cs", max_tokens: 64 };
+		await expect(api("/completions/devin", input)).resolves.toEqual({
+			status: 200,
+			body: { text: "    return a + b;", source: expect.stringMatching(/^devin\//) },
+		});
+		await expect(api("/completions", input)).resolves.toEqual({
+			status: 200,
+			body: { text: "    return a + b;", source: "devin/swe-1.6" },
+		});
+		expect(provider).toHaveBeenCalledTimes(2);
 	});
 
 	it("requires OAuth even when OpenAI has an API key", async () => {

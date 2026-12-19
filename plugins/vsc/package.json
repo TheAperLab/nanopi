@@ -218,6 +218,13 @@
 					"type": "boolean",
 					"default": true,
 					"description": "Offer nanopi inline completions in the editor. Each workspace starts one `nanopi webui` child shared with the webview panel."
+				},
+				"nanopi.inlineCompletionProvider": {
+					"type": "string",
+					"default": "settings",
+					"enum": ["settings", "devin", "openai", "github-copilot"],
+					"enumItemLabels": ["Use NanoPi settings", "Devin", "OpenAI", "GitHub Copilot"],
+					"markdownDescription": "Provider for NanoPi inline code suggestions. **Use NanoPi settings** reads `completion.model` from NanoPi's settings.json."
 				}
 			}
 		}

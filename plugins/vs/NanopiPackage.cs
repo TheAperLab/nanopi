@@ -123,7 +123,15 @@ public sealed class NanopiPackage : AsyncPackage
     private void ApplyOptions()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (options != null) workspace?.Configure(options.Executable, options.InlineCompletion);
+        if (options == null) return;
+        var provider = options.InlineCompletionProvider switch
+        {
+            CompletionProvider.Devin => "devin",
+            CompletionProvider.OpenAI => "openai",
+            CompletionProvider.GitHubCopilot => "github-copilot",
+            _ => null,
+        };
+        workspace?.Configure(options.Executable, options.InlineCompletion, provider);
     }
 
     protected override void Dispose(bool disposing)
@@ -141,6 +149,14 @@ public sealed class NanopiPackage : AsyncPackage
     }
 }
 
+public enum CompletionProvider
+{
+    UseNanoPiSettings,
+    Devin,
+    OpenAI,
+    GitHubCopilot,
+}
+
 [ComVisible(true)]
 public sealed class NanopiOptions : DialogPage
 {
@@ -153,6 +169,11 @@ public sealed class NanopiOptions : DialogPage
     [DisplayName("Inline completion")]
     [Description("Show NanoPi suggestions while typing. Tab accepts and Escape dismisses.")]
     public bool InlineCompletion { get; set; } = true;
+
+    [Category("Editor")]
+    [DisplayName("Inline completion provider")]
+    [Description("UseNanoPiSettings reads completion.model from NanoPi's settings.json.")]
+    public CompletionProvider InlineCompletionProvider { get; set; } = CompletionProvider.UseNanoPiSettings;
 
     internal event Action? Applied;
 

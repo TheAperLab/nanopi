@@ -60,9 +60,15 @@ error page with a **Retry** button. The iframe loads only after forwarding succe
 
 ## Inline completion
 
+In VS Code Settings, search for `nanopi.inlineCompletionProvider` and select
+Devin, OpenAI, or GitHub Copilot. **Use NanoPi settings** reads
+`completion.model` from NanoPi's settings. For OpenAI or Devin, sign in under
+**Settings > Models** in the NanoPi pane.
+
 The extension registers an `InlineCompletionItemProvider` for every document
-and posts `{ prefix, suffix }` to `POST /completions` on the workspace's webui
-server. The server owns the model and the credentials:
+and sends the text around the cursor to the workspace's server. The request
+uses `POST /completions/{provider}` when a provider is selected and
+`POST /completions` when it reads NanoPi settings.
 
 - `completion.model` (settings.json) defaults to `auto`: the first OAuth sign-in
   that can answer. GitHub Copilot is tried first, with the GitHub sign-in
@@ -91,13 +97,10 @@ server. The server owns the model and the credentials:
   `provider/modelId` from the configured catalog for a FIM model, with
   `completion.baseUrl` when that endpoint lives elsewhere (DeepSeek:
   `https://api.deepseek.com/beta`).
-- For ChatGPT or Devin, sign in under **Settings > Models** in the NanoPi pane
-  and set `"completion": { "model": "openai" }` or
-  `"completion": { "model": "devin" }` in `.nanopi/settings.json`.
 - `nanopi.inlineCompletion` (default true) turns the provider off in the
-  editor. `completion.model: ""` disables it on the server. Offline mode
-  (`NANOPI_OFFLINE=1`) also disables completion. Cancelling the editor request
-  closes the provider request.
+  editor. With **Use NanoPi settings**, `completion.model: ""` also disables
+  it. Offline mode (`NANOPI_OFFLINE=1`) disables completion. Cancelling the
+  editor request closes the provider request.
 
 The panel and the completion provider share one `nanopi webui` child per
 workspace folder (`src/workspace-servers.ts`). The child starts on the first

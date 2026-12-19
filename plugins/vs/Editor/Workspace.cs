@@ -62,6 +62,7 @@ internal sealed class Workspace
     public event Action? Changed;
     public event Action? CompletionChanged;
     public bool CompletionEnabled { get; private set; } = true;
+    public string? CompletionProvider { get; private set; }
 
     [ImportingConstructor]
     public Workspace([Import(typeof(SVsServiceProvider))] IServiceProvider services)
@@ -91,12 +92,13 @@ internal sealed class Workspace
         }
     }
 
-    public void Configure(string executable, bool completionEnabled)
+    public void Configure(string executable, bool completionEnabled, string? completionProvider)
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (CompletionEnabled != completionEnabled)
+        if (CompletionEnabled != completionEnabled || CompletionProvider != completionProvider)
         {
             CompletionEnabled = completionEnabled;
+            CompletionProvider = completionProvider;
             CompletionChanged?.Invoke();
             if (!completionEnabled)
             {

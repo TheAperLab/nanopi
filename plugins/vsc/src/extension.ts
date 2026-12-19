@@ -18,7 +18,7 @@ import {
 } from "./change-diff.ts";
 import { UTF8_BOM } from "./change-document-encoding.ts";
 import { ChangeDocuments } from "./change-documents.ts";
-import { promptAround, requestCompletion } from "./completion.ts";
+import { type CompletionProvider, promptAround, requestCompletion } from "./completion.ts";
 import {
 	type ContextItem,
 	commentContextItem,
@@ -892,20 +892,33 @@ function inlineCompletionProvider(): vscode.InlineCompletionItemProvider {
 			const folder = vscode.workspace.getWorkspaceFolder(document.uri);
 			if (folder === undefined) return undefined;
 			const offset = document.offsetAt(position);
-			const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER);
-			if (server === undefined || token.isCancellationRequested) return undefined;
-			const prompt = {
-				...promptAround(document.getText(), offset),
-				// Relative to the folder the server runs in: the provider that wants a
-				// file name (Kiro's CodeWhisperer route) gets one, and no absolute path
-				// leaves the machine.
-				filename: vscode.workspace.asRelativePath(document.uri, false),
-				language: document.languageId,
-			};
 			const controller = new AbortController();
 			const cancel = token.onCancellationRequested(() => controller.abort());
+			const settingsChanged = vscode.workspace.onDidChangeConfiguration((event) => {
+				if (
+					event.affectsConfiguration("nanopi.inlineCompletion") ||
+					event.affectsConfiguration("nanopi.inlineCompletionProvider")
+				) {
+					controller.abort();
+				}
+			});
 			try {
-				const result = await requestCompletion(server, prompt, { signal: controller.signal });
+				const server = await servers.acquire(folder.uri.fsPath, COMPLETION_OWNER);
+				if (server === undefined || controller.signal.aborted || token.isCancellationRequested) return undefined;
+				const provider = vscode.workspace
+					.getConfiguration("nanopi")
+					.get<CompletionProvider | "settings">("inlineCompletionProvider", "settings");
+				const prompt = {
+					...promptAround(document.getText(), offset),
+					// Keep the filename relative to the workspace folder the server runs in.
+					filename: vscode.workspace.asRelativePath(document.uri, false),
+					language: document.languageId,
+				};
+				const result = await requestCompletion(server, prompt, {
+					provider: provider === "settings" ? undefined : provider,
+					signal: controller.signal,
+				});
+				if (controller.signal.aborted) return undefined;
 				if (result.error) completionOutput?.appendLine(`completion failed: ${result.error}`);
 				if (!result.text) return undefined;
 				// The insert range must stay on one line; the suggestion's own newlines
@@ -913,6 +926,7 @@ function inlineCompletionProvider(): vscode.InlineCompletionItemProvider {
 				return [new vscode.InlineCompletionItem(result.text, new vscode.Range(position, position))];
 			} finally {
 				cancel.dispose();
+				settingsChanged.dispose();
 			}
 		},
 	};

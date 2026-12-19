@@ -23,6 +23,7 @@
 - Added `/context` to cloud chat. It shows context-window occupancy against the model window: the host's context breakdown when reported, otherwise the latest turn's prompt (input plus cache read); per-turn token statistics are under `/status` ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109), [#1142](https://cnb.cool/shinytale/agent/nanopi/-/issues/1142))
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
 - Visual Studio and VS Code can use OpenAI or Devin OAuth for inline completion by setting `completion.model` to `openai` or `devin`.
+- Visual Studio and VS Code settings can select Devin, OpenAI, or GitHub Copilot for inline completion.
 
 ### Changed
 

@@ -1,9 +1,10 @@
 import type { WebuiServer } from "./supervisor.ts";
 
 // Inline completion against the `nanopi webui` child the panel already runs.
-// The server owns the model choice, credentials and FIM prompt policy; the
-// extension only turns the document around the cursor into `POST /completions`
-// with the session bearer token and hands the text back to the editor.
+// The server resolves the selected provider's model and credentials. The
+// extension posts the document around the cursor with the session bearer token.
+
+export type CompletionProvider = "devin" | "openai" | "github-copilot";
 
 /** Document text before and after the cursor, capped to what one keystroke may send. */
 export interface CompletionPrompt {
@@ -41,14 +42,16 @@ export function promptAround(text: string, offset: number): CompletionPrompt {
 export async function requestCompletion(
 	server: Pick<WebuiServer, "url">,
 	prompt: CompletionPrompt,
-	options: { signal?: AbortSignal; fetch?: typeof globalThis.fetch } = {},
+	options: { provider?: CompletionProvider; signal?: AbortSignal; fetch?: typeof globalThis.fetch } = {},
 ): Promise<CompletionResult> {
 	const launch = new URL(server.url);
 	const token = launch.searchParams.get("token") ?? "";
 	if (!token) return { text: "", error: "the webui server has no session token" };
 	const requestFetch = options.fetch ?? globalThis.fetch;
 	try {
-		const response = await requestFetch(`${launch.origin}/completions`, {
+		const path =
+			options.provider === undefined ? "/completions" : `/completions/${encodeURIComponent(options.provider)}`;
+		const response = await requestFetch(`${launch.origin}${path}`, {
 			method: "POST",
 			headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
 			body: JSON.stringify({

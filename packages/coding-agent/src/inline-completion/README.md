@@ -5,8 +5,11 @@ them. The server uses a fill-in-the-middle endpoint or an explicitly selected
 chat model.
 
 Visual Studio and VS Code both send the document around the cursor to
-`POST /completions` in `src/modes/webui/editor-plugin.ts`. The server selects
-the model, resolves the credential, and returns the insertion text.
+`src/modes/webui/editor-plugin.ts`. The default `POST /completions` reads
+`completion.model` from NanoPi settings. Selecting a provider in either
+editor sends `POST /completions/{provider}`, where `provider` is `devin`,
+`openai`, or `github-copilot`. The server selects the model, resolves the
+credential, and returns the insertion text.
 
 ## Contract
 
@@ -54,10 +57,11 @@ evidence and the rejected chat-turn fallback are in
 
 For OpenAI or Devin, sign in from the extension's model settings or run
 `nanopi auth login --provider openai` or `nanopi auth login --provider devin`.
-Set `"completion": { "model": "openai" }` or `"completion": { "model": "devin" }`
-in `.nanopi/settings.json`. The short names prefer a lightweight model available
-to the signed-in account. Append `/modelId` to select an available model. A
-qualified name with `completion.baseUrl` selects a custom FIM endpoint. Chat
+Select the provider in the editor or set `completion.model` to `openai` or
+`devin` in `.nanopi/settings.json`. The short names prefer a lightweight model
+available to the signed-in account. Append `/modelId` in NanoPi settings to
+select an available model. A qualified name with `completion.baseUrl` selects
+a custom FIM endpoint. Chat
 completion uses the account's model quota on each request, including while
 typing, and OpenAI receives the token budget in the prompt.
 

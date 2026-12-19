@@ -11,12 +11,16 @@ formed a generic FIM URL when Devin's callable model route was GetChatMessage.
 
 ## Decision
 
-Both plugins use the existing `POST /completions` contract. Set
-`completion.model` to `openai` or `devin` to use a lightweight model from the
-account's available snapshot. A qualified name selects an exact model. A
-qualified name with a configured `completion.baseUrl` selects the FIM route.
-The [existing automatic selection](2026-12-15-inline-completion.md) still uses
-specialized completion endpoints.
+Both plugins default to `POST /completions`, which reads `completion.model`
+from NanoPi settings. The editor settings can select Devin, OpenAI, or GitHub
+Copilot through `POST /completions/{provider}`. The daemon validates the
+provider and substitutes it for `completion.model` for that request. The
+selection applies to inline completion while chat uses its own model.
+
+The short names `openai` and `devin` use a lightweight model from the
+account's available snapshot. In NanoPi settings, a qualified name selects an
+exact model. A qualified name with `completion.baseUrl` selects the FIM route.
+[Automatic selection](2026-12-15-inline-completion.md) uses dedicated completion endpoints.
 
 `providers.ts` sends the capped prefix, suffix and language in a fresh model
 request. It expects one JSON object with a string `text` member and only
@@ -35,6 +39,10 @@ encoding. The request has no tools, continuation state or automatic retries.
   latency tuning. The daemon already owns credential resolution and provider
   transport, including OpenAI's OAuth request field restrictions and Devin's
   protobuf framing. Both editors use the same cancellation and response shape.
+- A provider field in the default route's request body would keep one URL.
+  An older custom daemon would ignore the field and could send the editor's
+  code to its configured provider. The provider-specific URL gives that daemon
+  an unknown route to reject before inference.
 
 ## Consequences
 
@@ -42,7 +50,8 @@ encoding. The request has no tools, continuation state or automatic retries.
   receives the insertion budget as an instruction. Devin's transport sends
   the configured output-token limit on the wire.
 - `packages/coding-agent/test/webui-completions.test.ts` exercises both model
-  transports through `/completions` with fake upstream streams, verifies
-  that Visual Studio can omit the language, and rejects an API-key credential
-  before inference. Live account latency and Windows editor rendering remain
-  outside these fixtures.
+  transports with fake upstream streams and checks that explicit Copilot
+  selection stays with Copilot when its credentials are missing. It also
+  verifies that Visual Studio can omit the language and that an API-key
+  credential is rejected before inference. These fixtures run without live
+  accounts or the Windows editor.
