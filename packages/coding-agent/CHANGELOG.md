@@ -54,6 +54,7 @@
 - Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud --provider github-copilot`.
 - Removed `/token-usage`; its current-session totals by period and per-model breakdown are sections of `/status`, and all-session totals were already the `Usage totals` row there (issue [#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Removed the unused `truncateMiddle` helper from `core/tools/truncate.ts`; it lost its only caller when codemode/MCP was removed.
+- Removed all Antigravity support: `/login antigravity`, its `/usage` quota check, its default model, and `agy` as a `subagents.preferredCli` target. Existing configurations must switch to another provider and CLI ([#1146](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1146))
 
 ## [20261212]
 

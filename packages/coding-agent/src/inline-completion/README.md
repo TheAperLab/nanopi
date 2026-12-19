@@ -47,7 +47,7 @@ model provider, so the account the user picked for chat completes first.
 
 `auto` only asks providers that serve a completion endpoint. Providers with
 nothing but a chat endpoint (Anthropic, OpenRouter, Kimi Code, xAI, Meta,
-Antigravity, Devin, ChatGPT) are skipped rather than asked one chat turn per
+Devin, ChatGPT) are skipped rather than asked one chat turn per
 keystroke; API-key providers are left out of `auto` too. The per-provider
 evidence and the rejected chat-turn fallback are in
 [the inline completion note](../../../../.agents/notes/implemented/feature/2026-12-15-inline-completion.md).

@@ -53,7 +53,6 @@ export default function quotaGuard(pi: ModuleEventsSurface) {
 			const results = await runUsageChecks({
 				modelRegistry: ctx.modelRegistry,
 				signal: ctx.signal,
-				agentDir: ctx.getAgentDir(),
 			});
 			if (disposed) return lastResults;
 			lastResults = results;

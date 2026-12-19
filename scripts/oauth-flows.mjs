@@ -18,7 +18,6 @@ import { join } from "node:path";
 /** @type {ReadonlyArray<{ module: string, loader: string, exportName: string }>} */
 export const OAUTH_FLOWS = [
 	{ module: "anthropic", loader: "anthropic", exportName: "anthropicOAuth" },
-	{ module: "antigravity", loader: "antigravity", exportName: "antigravityOAuth" },
 	{ module: "deepseek", loader: "deepseek", exportName: "deepseekOAuth" },
 	{ module: "devin", loader: "devin", exportName: "devinOAuth" },
 	{ module: "kimi-coding", loader: "kimiCoding", exportName: "kimiCodingOAuth" },

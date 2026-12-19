@@ -28,7 +28,6 @@ describe("pi-extensions port", () => {
 
 	test("preferred CLI aliases resolve and unknown values are ignored", () => {
 		expect(parsePreferredCli("claude-code")).toBe("claude");
-		expect(parsePreferredCli("antigravity")).toBe("agy");
 		expect(parsePreferredCli("bogus")).toBeUndefined();
 	});
 

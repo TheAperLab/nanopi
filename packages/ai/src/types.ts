@@ -64,7 +64,6 @@ export type KnownApi =
 	| "devin-connect"
 	| "google-generative-ai"
 	| "google-vertex"
-	| "antigravity"
 	| "nanopi-messages";
 
 export type Api = KnownApi | (string & {});
@@ -79,7 +78,6 @@ export type ClassifierApi = KnownClassifierApi | (string & {});
 
 export type KnownProvider =
 	| "amazon-bedrock"
-	| "antigravity"
 	| "anthropic"
 	| "devin"
 	| "google"
@@ -293,7 +291,6 @@ export interface ApiOptionsMap {
 	"azure-openai-responses": AzureOpenAIResponsesOptions;
 	"google-generative-ai": GoogleOptions;
 	"google-vertex": GoogleVertexOptions;
-	antigravity: GoogleOptions;
 	"bedrock-converse-stream": BedrockOptions;
 	"devin-connect": SimpleStreamOptions;
 	"nanopi-messages": NanoPiMessagesOptions;

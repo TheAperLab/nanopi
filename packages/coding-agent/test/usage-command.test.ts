@@ -27,7 +27,6 @@ function context(
 	} as unknown as ModelRegistry;
 	return {
 		modelRegistry,
-		agentDir: "/nonexistent",
 		now: () => Date.parse("2026-12-03T00:00:00Z"),
 		fetch: vi.fn<typeof globalThis.fetch>(async (input) => {
 			const url = String(input);
@@ -179,36 +178,6 @@ describe("runUsageChecks", () => {
 		strictEqual(codex.windows.length, 0);
 		expect(codex.error).toContain("no ChatGPT account ID");
 		expect(ctx.fetch).not.toHaveBeenCalledWith(CODEX_USAGE_URL, expect.anything());
-	});
-
-	it("reads Antigravity bucket quotas and treats missing fractions as exhausted", async () => {
-		const ctx = context(
-			{ antigravity: { auth: { apiKey: "google-token" } } },
-			{
-				"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": { project: "demo-project" },
-				"https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary": {
-					groups: [
-						{
-							displayName: "Gemini Models",
-							buckets: [
-								{
-									bucketId: "gemini-5h",
-									window: "5h",
-									remainingFraction: 0.4,
-									resetTime: "2026-12-03T05:00:00Z",
-								},
-								{ bucketId: "gemini-weekly", window: "weekly", resetTime: "2026-12-10T00:00:00Z" },
-							],
-						},
-					],
-				},
-			},
-		);
-		const results = await runUsageChecks(ctx);
-		const antigravity = results.find((result) => result.provider === "antigravity")!;
-		strictEqual(antigravity.windows.length, 2);
-		strictEqual(antigravity.windows[0].usedPercent, 60);
-		strictEqual(antigravity.windows[1].usedPercent, 100);
 	});
 
 	it("reads Devin CLI consumed percentages from the quota endpoint", async () => {

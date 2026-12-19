@@ -81,7 +81,7 @@ server. The server owns the model and the credentials:
     `fileContext.leftFileContent` / `rightFileContent`. The extension sends the
     file's workspace-relative name and VS Code language id for this one; the
     other providers ignore both.
-  - Anthropic, Kimi Code, xAI, Meta, Antigravity, Devin, ChatGPT, OpenRouter
+  - Anthropic, Kimi Code, xAI, Meta, Devin, ChatGPT, OpenRouter
     have no completion endpoint of their own and are skipped, not asked a chat
     turn per keystroke; with only those signed in, `auto` returns an empty
     suggestion and an error naming them.
