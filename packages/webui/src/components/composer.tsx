@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import { ModelSheet } from "@/components/model-picker";
 import { useComposerPlugin } from "@/components/composer-plugin";
 import type { ApprovalMode, ImageData, ModelInfo } from "@/lib/api";
-import { ACCEPTED_FILES, type TextAttachment, readAttachments } from "@/lib/attachments";
+import { ACCEPTED_FILES, type TextAttachment } from "@/lib/attachments";
 import type { ContextItem } from "@/lib/context";
 import type { EditorPluginClient } from "@/lib/editor-plugin-client";
 import { cn } from "@/lib/utils";
@@ -44,12 +44,12 @@ export function Composer({
 	onImages,
 	files,
 	onFiles,
+	onPickAttachments,
 	contextItems,
 	onContextItems,
 	draftId,
 	hostReady,
 	focusSignal,
-	onNotice,
 	disabled,
 	docked,
 }: {
@@ -76,6 +76,7 @@ export function Composer({
 	/** Text extracted from attached documents; it rides along in the prompt. */
 	files: TextAttachment[];
 	onFiles: (files: TextAttachment[]) => void;
+	onPickAttachments: (files: File[]) => void;
 	/** Queued editor selections, terminal output and code comments. */
 	contextItems?: ContextItem[];
 	onContextItems?: EditorPluginClient["updateContextItems"];
@@ -84,8 +85,6 @@ export function Composer({
 	hostReady?: boolean;
 	/** Bump to focus the textarea after the host adds a context item. */
 	focusSignal?: number;
-	/** Surface a rejected attachment without a banner of its own. */
-	onNotice: (message: string) => void;
 	disabled?: boolean;
 	docked?: boolean;
 }) {
@@ -213,14 +212,7 @@ export function Composer({
 						onChange={(event) => {
 							const picked = [...(event.target.files ?? [])];
 							event.target.value = "";
-							if (picked.length === 0) return;
-							void readAttachments(picked, images.length).then((draft) => {
-								// One turn, two carriers: images go to the vision channel, the
-								// rest is text spliced into the prompt before it is sent.
-								if (draft.images.length) onImages([...images, ...draft.images]);
-								if (draft.files.length) onFiles([...files, ...draft.files]);
-								if (draft.problems.length) onNotice(draft.problems.join("；"));
-							});
+								if (picked.length) onPickAttachments(picked);
 						}}
 					/>
 					<button

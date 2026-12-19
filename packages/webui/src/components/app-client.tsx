@@ -31,7 +31,7 @@ import {
 	setReasoningEffort,
 	stopAllChat,
 } from "@/lib/api";
-import type { TextAttachment } from "@/lib/attachments";
+import { DraftAttachments, type TextAttachment } from "@/lib/attachments";
 import type { ContextItem } from "@/lib/context";
 import { useEditorPluginClient } from "@/lib/editor-plugin-client";
 import { useChat } from "@/lib/use-chat";
@@ -49,12 +49,11 @@ function readNotifications(): boolean {
 
 interface ComposerDraft {
 	composer: string;
-	images: ImageData[];
-	files: TextAttachment[];
+	attachments: DraftAttachments;
 	contextItems: ContextItem[];
 }
 
-const emptyComposerDraft: ComposerDraft = { composer: "", images: [], files: [], contextItems: [] };
+const emptyComposerDraft = (): ComposerDraft => ({ composer: "", attachments: new DraftAttachments(), contextItems: [] });
 
 function readStoredTheme(): ThemeChoice {
 	try {
@@ -154,15 +153,16 @@ export function AppClient() {
 	const draftKey = chat.sessionId ? `session:${chat.sessionId}` : `new:${projectHash}`;
 	const savedDrafts = useRef(new Map<string, ComposerDraft>());
 	const draftRevision = useRef(0);
-	const visibleDraft = useRef({ draftKey, composer, images, files });
-	visibleDraft.current = { draftKey, composer, images, files };
+	const visibleDraft = useRef({ draftKey, composer, attachments: new DraftAttachments() });
+	visibleDraft.current.draftKey = draftKey;
+	visibleDraft.current.composer = composer;
 
 	const showComposerDraft = useCallback((draft: ComposerDraft, key = visibleDraft.current.draftKey) => {
 		draftRevision.current++;
-		visibleDraft.current = { draftKey: key, composer: draft.composer, images: draft.images, files: draft.files };
+		visibleDraft.current = { draftKey: key, composer: draft.composer, attachments: draft.attachments };
 		setComposer(draft.composer);
-		setImages(draft.images);
-		setFiles(draft.files);
+		setImages(draft.attachments.images);
+		setFiles(draft.attachments.files);
 		replaceDraft(draft.contextItems);
 	}, [replaceDraft]);
 
@@ -170,15 +170,35 @@ export function AppClient() {
 		const { draftKey: currentKey, ...draft } = visibleDraft.current;
 		if (currentKey === nextKey) return;
 		const contextItems = getContextItems();
-		if (keepCurrent && (draft.composer || draft.images.length || draft.files.length || contextItems.length)) {
+		const { images, files, reading } = draft.attachments;
+		if (keepCurrent && (draft.composer || images.length || files.length || reading || contextItems.length)) {
 			savedDrafts.current.set(currentKey, { ...draft, contextItems });
 		} else {
 			savedDrafts.current.delete(currentKey);
 		}
-		const next = savedDrafts.current.get(nextKey) ?? emptyComposerDraft;
+		const next = savedDrafts.current.get(nextKey) ?? emptyComposerDraft();
 		savedDrafts.current.delete(nextKey);
 		showComposerDraft(next, nextKey);
 	}, [getContextItems, showComposerDraft]);
+
+	const updateImages = useCallback((next: ImageData[]) => {
+		visibleDraft.current.attachments.images = next;
+		setImages(next);
+	}, []);
+
+	const updateFiles = useCallback((next: TextAttachment[]) => {
+		visibleDraft.current.attachments.files = next;
+		setFiles(next);
+	}, []);
+
+	const onPickAttachments = useCallback(async (picked: File[]) => {
+		const draft = visibleDraft.current.attachments;
+		const problems = await draft.append(picked);
+		if (draft !== visibleDraft.current.attachments) return;
+		setImages(draft.images);
+		setFiles(draft.files);
+		if (problems.length) chat.setNotice(problems.join("；"));
+	}, [chat.setNotice]);
 
 	// Boot: project + model catalog.
 	useEffect(() => {
@@ -420,11 +440,12 @@ export function AppClient() {
 			if (draftRevision.current !== revision) return;
 			draftRevision.current++;
 			setComposer((current) => current === composer ? "" : current);
-			setImages((current) => current.filter((image) => !images.includes(image)));
-			setFiles((current) => current.filter((file) => !files.includes(file)));
+			const draft = visibleDraft.current.attachments;
+			updateImages(draft.images.filter((image) => !images.includes(image)));
+			updateFiles(draft.files.filter((file) => !files.includes(file)));
 			replaceDraft(getContextItems().filter((item) => !sentContext.includes(item)));
 		});
-	}, [chat, composer, files, getContextItems, hostReady, images, prepareSend, replaceDraft]);
+	}, [chat, composer, files, getContextItems, hostReady, images, prepareSend, replaceDraft, updateFiles, updateImages]);
 
 	const closePanes = useCallback(() => {
 		setOpenFile(null);
@@ -433,7 +454,7 @@ export function AppClient() {
 
 	const onNew = useCallback(() => {
 		const key = `new:${projectHash}`;
-		if (visibleDraft.current.draftKey === key) showComposerDraft(emptyComposerDraft);
+		if (visibleDraft.current.draftKey === key) showComposerDraft(emptyComposerDraft());
 		else openComposerDraft(key);
 		chat.newSession();
 		setNavOpen(false);
@@ -670,16 +691,16 @@ export function AppClient() {
 						composer={composer}
 						onComposer={setComposer}
 						images={images}
-						onImages={setImages}
+						onImages={updateImages}
 						files={files}
-						onFiles={setFiles}
+						onFiles={updateFiles}
+						onPickAttachments={(picked) => void onPickAttachments(picked)}
 						contextItems={contextItems}
 						onContextItems={updateContextItems}
 						hostReady={hostReady}
 						focusSignal={composerFocus}
 						draftId={draftId}
 						preparingSend={chat.creatingSession}
-						onNotice={chat.setNotice}
 						sessionName={sessionTitle}
 						modelSheetOpen={modelSheetOpen}
 						onModelSheet={(open) => {

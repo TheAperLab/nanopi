@@ -92,6 +92,8 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	if (offline) throw new CloudError("Cloud chat requires network access.");
 	if (options.resume !== undefined && !cloudId(options.resume))
 		throw new CloudError("--resume requires a cloud session ID.");
+	if (options.org !== undefined && options.provider !== "devin")
+		throw new CloudError("--org requires --provider devin.");
 	if (options.provider === "openai") {
 		if (options.repo !== undefined || options["no-repo"])
 			throw new CloudError("Use --env to select a Codex Cloud environment.");
@@ -110,7 +112,6 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		return;
 	}
 	if (options.env !== undefined) throw new CloudError("--env requires --provider openai.");
-	if (options.org !== undefined) throw new CloudError("--org requires --provider devin.");
 	if (options.repo !== undefined && !isGitHubRepository(options.repo)) {
 		throw new CloudError("--repo requires a GitHub repository in owner/name form.");
 	}

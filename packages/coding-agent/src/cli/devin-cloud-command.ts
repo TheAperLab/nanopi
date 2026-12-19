@@ -1,6 +1,7 @@
-import { CombinedAutocompleteProvider, stripTerminalSequences } from "@nanopi/pi-tui";
-import type { CloudResponsePart, CloudTurn } from "../cloud/chat.ts";
-import { connectDevinCloud, DevinCloudError, type DevinCloudEvent, type DevinCloudOptions } from "../cloud/devin.ts";
+import { randomUUID } from "node:crypto";
+import { CombinedAutocompleteProvider, setKeybindings, stripTerminalSequences } from "@nanopi/pi-tui";
+import type { CloudTurn } from "../cloud/chat.ts";
+import { connectDevinCloud, DevinCloudError, type DevinCloudOptions } from "../cloud/devin.ts";
 import { APP_NAME, getAgentDir } from "../config.ts";
 import { KeybindingsManager } from "../core/keybindings.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
@@ -11,38 +12,17 @@ import { getMarkdownTheme, theme } from "../modes/interactive/theme/theme.ts";
 import { InteractiveThemeController } from "../modes/interactive/theme/theme-controller.ts";
 import { createInteractiveTui } from "../modes/interactive/tui-renderer.ts";
 
-/** Apply one ACP update to a turn, keyed by message/tool id so deltas append. */
-function applyEvent(turn: CloudTurn, event: DevinCloudEvent): CloudTurn {
-	if (event.kind === "text") {
-		const previous = turn.parts.get(event.partId);
-		const text = (previous?.kind === "markdown" ? previous.text : "") + event.delta;
-		return { ...turn, parts: new Map(turn.parts).set(event.partId, { kind: "markdown", text }) };
-	}
-	if (event.kind === "tool") {
-		const part: CloudResponsePart = {
-			kind: "tool",
-			name: event.name,
-			label: event.title,
-			status: event.status,
-			input: event.input,
-			output: event.output,
-			isError: event.isError,
-		};
-		return { ...turn, parts: new Map(turn.parts).set(event.partId, part) };
-	}
-	return turn;
-}
-
 export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSignal): Promise<void> {
+	if (!process.stdin.isTTY || !process.stdout.isTTY)
+		throw new DevinCloudError("Cloud chat requires an interactive terminal.");
 	const client = await connectDevinCloud(signal);
 	try {
-		if (!process.stdin.isTTY || !process.stdout.isTTY)
-			throw new DevinCloudError("Cloud chat requires an interactive terminal.");
 		process.stderr.write(`Connecting to Devin Cloud…\n`);
 		const { id } = await client.open(options, signal);
 		const cwd = process.cwd();
 		const settings = SettingsManager.create(cwd, undefined, { projectTrusted: false });
 		const bindings = KeybindingsManager.create();
+		setKeybindings(bindings);
 		const ui = createInteractiveTui({
 			showHardwareCursor: settings.getShowHardwareCursor(),
 			logDirectory: getAgentDir(),
@@ -56,7 +36,7 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 		});
 		const outputPad = settings.getOutputPad();
 		const safeText = (text: string) =>
-			stripTerminalSequences(text)
+			stripTerminalSequences(client.redact(text))
 				.replace(/\r\n?/gu, "\n")
 				.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, "");
 		const transcript = new CloudTranscript(
@@ -114,15 +94,18 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 		const chatSignal = AbortSignal.any([signal, controller.signal]);
 		const turns = new Map<string, CloudTurn>();
 		let active = "";
-		let sending = false;
-		const completed = new Set<string>();
+		let sending = "";
+		let completedBeforeAcknowledgement = false;
 		const stop = () => controller.abort();
 		const statusText = (text: string, error = false) => {
 			status.setBuild(() => theme.fg(error ? "error" : "muted", safeText(text)));
 			ui.requestRender();
 		};
 		const render = () => {
-			transcript.update(new Map([...turns].filter(([, turn]) => turn.prompt)), active, false);
+			const visibleTurns = new Map(
+				[...turns].filter(([id, turn]) => turn.prompt || (id !== sending && (turn.parts.size || turn.stopReason))),
+			);
+			transcript.update(visibleTurns, active, false);
 			ui.requestRender();
 		};
 		const getTurn = (turnId: string): CloudTurn => turns.get(turnId) ?? { id: turnId, prompt: "", parts: new Map() };
@@ -131,6 +114,7 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 				if (chatSignal.aborted) return;
 				if (event.kind === "notice") {
 					statusText(event.message, true);
+					ui.renderNow();
 					continue;
 				}
 				if (event.kind === "state") {
@@ -138,36 +122,45 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 						active = event.turnId;
 						statusText("Working in Devin Cloud…");
 					} else if (event.state === "idle") {
-						completed.add(event.turnId);
+						if (event.turnId === sending) completedBeforeAcknowledgement = true;
 						if (active === event.turnId) active = "";
 						const turn = getTurn(event.turnId);
 						turns.set(event.turnId, {
 							...turn,
-							stopReason: event.stopReason === "cancelled" ? "aborted" : undefined,
+							stopReason:
+								event.stopReason === "error"
+									? "error"
+									: event.stopReason === "cancelled"
+										? "aborted"
+										: undefined,
+							errorMessage:
+								event.stopReason === "error"
+									? event.errorMessage || "Devin Cloud failed without reporting details."
+									: undefined,
 						});
 						statusText("");
 					}
 					render();
 					continue;
 				}
-				if (completed.has(event.turnId)) continue;
-				turns.set(event.turnId, applyEvent(getTurn(event.turnId), event));
-				if (event.kind === "text" && event.partId === "agent") active = event.turnId;
+				const turn = getTurn(event.turnId);
+				turns.set(event.turnId, { ...turn, parts: new Map(turn.parts).set(event.partId, event.part) });
 				render();
 			}
 		};
 		const send = async (text: string) => {
-			sending = true;
+			const turnId = randomUUID();
+			sending = turnId;
+			completedBeforeAcknowledgement = false;
 			statusText("Submitting to Devin Cloud…");
 			try {
-				const { turnId } = await client.send(text, chatSignal);
+				await client.send(text, turnId, chatSignal);
 				turns.set(turnId, { ...getTurn(turnId), prompt: text });
 				// An idle update can arrive before the prompt acknowledgement.
-				if (!completed.has(turnId)) {
+				if (!completedBeforeAcknowledgement) {
 					active = turnId;
 					statusText("Working in Devin Cloud…");
 				}
-				render();
 			} catch (error) {
 				if (chatSignal.aborted) return;
 				statusText(
@@ -176,7 +169,8 @@ export async function runDevinCloud(options: DevinCloudOptions, signal: AbortSig
 				);
 				if (!editor.getText()) editor.setText(text);
 			} finally {
-				sending = false;
+				sending = "";
+				if (!chatSignal.aborted) render();
 			}
 		};
 		editor.onSubmit = (text) => {

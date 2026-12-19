@@ -73,7 +73,7 @@ function renderChat(overrides: Partial<ComponentProps<typeof ChatPane>> = {}): s
 		onImages: noop,
 		files: [],
 		onFiles: noop,
-		onNotice: noop,
+		onPickAttachments: noop,
 		sessionName: "Usage fixture",
 		modelSheetOpen: false,
 		onModelSheet: noop,

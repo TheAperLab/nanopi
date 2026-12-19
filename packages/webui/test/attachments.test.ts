@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { kindOf, promptWithAttachments, readAttachments } from "@/lib/attachments";
+import { DraftAttachments, kindOf, promptWithAttachments, readAttachments } from "@/lib/attachments";
 
 /** A File stand-in: the parser only reads `name`, `type`, `size`, and the bytes. */
 function fakeFile(name: string, type: string, bytes: Uint8Array): File {
@@ -134,4 +134,23 @@ describe("promptWithAttachments", () => {
 	it("leaves a message without attachments untouched", () => {
 		expect(promptWithAttachments("hi", [])).toBe("hi");
 	});
+});
+
+it("keeps pending attachment batches on the draft that started them", async () => {
+	const source = new DraftAttachments();
+	const destination = new DraftAttachments();
+	const bytes = Promise.withResolvers<ArrayBuffer>();
+	const slowFile = fakeFile("slow.txt", "text/plain", encoder.encode("source"));
+	slowFile.arrayBuffer = () => bytes.promise;
+	const first = source.append([slowFile]);
+	const second = source.append([fakeFile("second.txt", "text/plain", encoder.encode("follow-up"))]);
+	await destination.append([fakeFile("restored.txt", "text/plain", encoder.encode("destination"))]);
+	expect(source.reading).toBe(true);
+	expect(source.files).toEqual([]);
+
+	bytes.resolve(encoder.encode("source").buffer);
+	await Promise.all([first, second]);
+	expect(source.reading).toBe(false);
+	expect(source.files.map((file) => file.name)).toEqual(["slow.txt", "second.txt"]);
+	expect(destination.files.map((file) => file.name)).toEqual(["restored.txt"]);
 });

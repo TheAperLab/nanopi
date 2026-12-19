@@ -10,6 +10,7 @@
 ### Fixed
 
 - Terminal startup failures appear beside the command and clear its running state.
+- Attachment reads finish in the draft that started them when the user switches chats.
 
 ## [20261212]
 

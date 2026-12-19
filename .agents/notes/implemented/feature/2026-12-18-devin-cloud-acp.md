@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: SekaiMoeAOSPDev/nanopi#1143
 
+个人账号的凭据入口和 ACP 事件处理见[后续修复](../bug-fix/2026-12-19-devin-cloud-acp-session.md)。
+
 ## Problem
 
 `nanopi cloud` 只接了 GitHub Copilot 和 OpenAI Cloud。Devin 已有浏览器回调 OAuth（`nanopi auth login --provider devin`）和一个通过两个零计费 Connect RPC 读取账号目录/套餐的适配器，但这些能力没有进入 cloud 子命令。用户要求新的 cloud provider 直接复用 Devin 的 OAuth 登录；已登录即直接用，不再增加第二套 PAT/环境变量入口；免费套餐在连接前提示无权限并建议升级。
@@ -32,7 +34,7 @@ CLI 参数：`--org <id>` 通过 `session/new` 的 `_meta["cognition.ai/orgId"]`
 - `nanopi cloud --provider devin` 只在 `cloud` 构建组件开启、且已 `nanopi auth login --provider devin` 时可用；免费账号在连接前看到升级提示。
 - 每次连接 Devin Cloud 会跑一次套餐刷新（两个只读 Connect RPC，只发往 `server.codeium.com`，不发送聊天内容、不计费）；失败时退回上次快照。
 - ACP 端点被官方标为 unstable 且不保证完全符合规范；协议常量和事件解析集中在 `src/cloud/devin.ts`，便于跟进。
-- **凭据形态待真实验证**：官方 ACP 文档写的是 `cog_` PAT / service user key，而 devin OAuth 存的是 `devin-session-token$...`（给 `server.codeium.com` 的 GetChatMessage 用）。本次按用户明确要求复用该 OAuth credential 直连 `/acp/live`，未引入第二套 PAT 登录。若 ACP 拒绝这个 token，需要让 devin OAuth 同时换取 ACP 可用的 token，而不是再加一个独立登录入口。
+- 官方 ACP 文档介绍 `cog_` 个人访问令牌。NanoPi 保留个人 OAuth 直连，真实握手和只读会话列表的结果见[后续修复](../bug-fix/2026-12-19-devin-cloud-acp-session.md)。
 - 首版不含重连：`session/update` 收到 close 会停止事件流并提示断开，用户可用 `--resume <session-id>` 重新打开。官方建议的 ping + `session/resume` 自动重连留待后续。
 - 首版不支持 `/model`、`/permissions`、`/plan`、`/usage` 等 GitHub 专有命令；工具权限由 Devin 端处理。
 

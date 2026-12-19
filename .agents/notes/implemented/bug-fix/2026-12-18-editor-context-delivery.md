@@ -31,6 +31,11 @@ emits `session_assigned`. At that point it removes the portions of the draft
 that the send consumed. A same-draft New Chat action explicitly clears the
 current draft and rotates its ID.
 
+Each draft owns its attachment reads as well as its parsed files and images.
+Switching saves a draft even if its first file is still being read. A finished
+batch updates that draft. Only the visible draft publishes changes to the
+composer.
+
 The VS Code iframe restricts editor messages to the parent window and its
 recognized Webview origin. The extension binds its request to the advertised
 draft ID. The composer validates that ID before adding the card and acknowledges
@@ -48,6 +53,10 @@ replaces the typed mention in place. A failed allocation after navigating or
 editing stores the snapshot under the workspace's new-chat composer. The
 terminal connection continues while the chat pane is visible, and the scratch
 terminal retains the actual output tail with a separate truncation flag.
+The terminal cache carries the workspace that opened it, independently of the
+command's reported working directory. Both attachment entry points verify the
+workspace before taking a snapshot, including after changing Settings and
+starting a new chat with the terminal pane still hidden.
 
 ## Alternatives considered
 
@@ -69,6 +78,7 @@ terminal retains the actual output tail with a separate truncation flag.
   display and both IDE context formats carry the flag through their own limits.
 - The submit boundary, workspace filtering, bridge and truncation are covered by
   `packages/webui/test/chat-draft-send.test.ts`,
+  `packages/webui/test/attachments.test.ts`,
   `packages/webui/test/context.test.ts`,
   `plugins/vsc/test/context-item.test.ts`, `plugins/vsc/test/panel-html.test.ts`,
   `plugins/vsc/test/panel-options.test.ts`, and

@@ -82,7 +82,8 @@ export class CloudTranscript extends Container {
 					container.addChild(row.shell);
 				} else {
 					if (this.children.length > 0) container.addChild(new Spacer(1));
-					container.addChild(new UserMessageComponent(this.#safeText(turn.prompt), markdownTheme, outputPad));
+					if (turn.prompt)
+						container.addChild(new UserMessageComponent(this.#safeText(turn.prompt), markdownTheme, outputPad));
 				}
 				this.addChild(container);
 				this.#rows.set(turn.id, row);
@@ -116,7 +117,13 @@ export class CloudTranscript extends Container {
 					continue;
 				}
 				const args = toolArguments(part, this.#safeText);
-				if (!(component instanceof ToolExecutionComponent)) {
+				const previousTool = previous?.part.kind === "tool" ? previous.part : undefined;
+				if (
+					!(component instanceof ToolExecutionComponent) ||
+					previousTool?.name !== part.name ||
+					previousTool.label !== part.label
+				) {
+					const index = component ? row.container.children.indexOf(component) : -1;
 					const name = part.name === "view" ? "read" : part.name === "glob" ? "find" : part.name;
 					const renderer = Object.hasOwn(this.#toolRenderers, name) ? this.#toolRenderers[name] : undefined;
 					component = new ToolExecutionComponent(
@@ -129,14 +136,15 @@ export class CloudTranscript extends Container {
 						"/",
 					);
 					component.setExpanded(this.#expanded);
-					row.container.addChild(component);
+					if (index === -1) row.container.addChild(component);
+					else row.container.children.splice(index, 1, component);
 				} else component.updateArgs(args);
 				if (part.status !== "streaming") component.setArgsComplete();
 				if (part.status === "running") component.markExecutionStarted();
 				const finished = part.status === "completed" || part.status === "cancelled";
 				const isError = part.isError === true || (!finished && turn.stopReason !== undefined);
 				const output = part.output || (isError && !finished ? "Tool call interrupted." : "");
-				if (output || finished || isError) {
+				if (output || finished || isError || previousTool?.output) {
 					component.updateResult(
 						{ content: output ? [{ type: "text", text: this.#safeText(output) }] : [], isError },
 						streaming && !finished,

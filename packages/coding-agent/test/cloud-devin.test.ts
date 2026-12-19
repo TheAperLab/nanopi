@@ -1,12 +1,33 @@
+import type * as Tui from "@nanopi/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import { runDevinCloud } from "../src/cli/devin-cloud-command.ts";
 import { connectDevinCloud, DevinCloud, DevinCloudError, type DevinCloudEvent } from "../src/cloud/devin.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 
 const signal = new AbortController().signal;
 const token = `devin-session-token$${Buffer.from("header").toString("base64url")}.${Buffer.from(
 	JSON.stringify({ sub: "test" }),
 ).toString("base64url")}.sig`;
+
+const terminal = vi.hoisted(() => ({ current: undefined as VirtualTerminal | undefined, writes: [] as string[] }));
+vi.mock("@nanopi/pi-tui", async (original) => ({
+	...(await original<typeof Tui>()),
+	ProcessTerminal: class extends VirtualTerminal {
+		constructor() {
+			super(96, 30);
+			terminal.current = this;
+		}
+
+		override write(data: string): void {
+			terminal.writes.push(data);
+			super.write(data);
+		}
+	},
+}));
 
 function credential(plan: string) {
 	return {
@@ -23,9 +44,19 @@ function credential(plan: string) {
 	};
 }
 
+function useSavedSignIn(plan: string): void {
+	vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory({ devin: credential(plan) }));
+	vi.spyOn(ModelRuntime, "create").mockResolvedValue({
+		getAuth: async () => ({ auth: { apiKey: token }, source: "OAuth" }),
+		refresh: async () => undefined,
+	} as unknown as ModelRuntime);
+}
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	terminal.current = undefined;
+	terminal.writes.length = 0;
 });
 
 describe("connectDevinCloud", () => {
@@ -33,7 +64,7 @@ describe("connectDevinCloud", () => {
 		vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory());
 		const socket = vi.fn();
 		vi.stubGlobal("WebSocket", socket);
-		await expect(connectDevinCloud(signal)).rejects.toThrow("not login");
+		await expect(connectDevinCloud(signal)).rejects.toThrow("ACP-authorized sign-in");
 		expect(socket).not.toHaveBeenCalled();
 	});
 
@@ -42,11 +73,7 @@ describe("connectDevinCloud", () => {
 		["pro", true],
 		["free_trial", false],
 	])("gates the %s plan before connecting", async (plan, allowed) => {
-		vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory({ devin: credential(plan) }));
-		vi.spyOn(ModelRuntime, "create").mockResolvedValue({
-			getAuth: async () => ({ auth: { apiKey: token }, source: "OAuth" }),
-			refresh: async () => undefined,
-		} as unknown as ModelRuntime);
+		useSavedSignIn(plan);
 		const socket = vi.fn();
 		vi.stubGlobal("WebSocket", socket);
 		if (allowed) {
@@ -58,11 +85,7 @@ describe("connectDevinCloud", () => {
 	});
 
 	it("suggests upgrading and keeps the paid plan on the client", async () => {
-		vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory({ devin: credential("Pro") }));
-		vi.spyOn(ModelRuntime, "create").mockResolvedValue({
-			getAuth: async () => ({ auth: { apiKey: token }, source: "OAuth" }),
-			refresh: async () => undefined,
-		} as unknown as ModelRuntime);
+		useSavedSignIn("Pro");
 		const cloud = await connectDevinCloud(signal);
 		expect(cloud.plan).toBe("pro");
 		cloud.close();
@@ -76,8 +99,10 @@ describe("DevinCloud ACP client", () => {
 		readyState = 1;
 		readonly sent: unknown[] = [];
 		readonly listeners = new Map<string, ((event: { data?: string }) => void)[]>();
-		constructor() {
+		readonly authorization: string | undefined;
+		constructor(_url: string, options: { headers: { Authorization?: string } }) {
 			FakeSocket.last = this;
+			this.authorization = options.headers.Authorization;
 		}
 		addEventListener(type: string, listener: (event: { data?: string }) => void): void {
 			const list = this.listeners.get(type) ?? [];
@@ -109,6 +134,31 @@ describe("DevinCloud ACP client", () => {
 		return new DevinCloud(token, "pro");
 	}
 
+	it("requires a verified ACP connection before allocating a session with a saved sign-in", async () => {
+		vi.stubGlobal("WebSocket", FakeSocket);
+		useSavedSignIn("pro");
+		const cloud = await connectDevinCloud(signal);
+		const opened = cloud.open({}, signal);
+		const socket = FakeSocket.last;
+		if (!socket) throw new Error("No WebSocket was constructed");
+		expect(socket.authorization).toBe(`Bearer ${token}`);
+		socket.emit("close");
+		await expect(opened).rejects.toThrow("whether your Devin sign-in is authorized for ACP");
+		expect(socket.sent).toEqual([]);
+	});
+
+	it("stops before opening a session when the server negotiates ACP v1", async () => {
+		const cloud = clientWith();
+		const opened = cloud.open({}, signal);
+		const socket = FakeSocket.last;
+		if (!socket) throw new Error("No WebSocket was constructed");
+		socket.emit("open");
+		await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+		socket.reply(1, { protocolVersion: 1 });
+		await expect(opened).rejects.toThrow("unsupported ACP version");
+		expect(socket.sent).toHaveLength(1);
+	});
+
 	it("initializes ACP v2, opens a session and streams text/tool/state updates", async () => {
 		const cloud = clientWith();
 		const opened = cloud.open({}, signal);
@@ -122,13 +172,6 @@ describe("DevinCloud ACP client", () => {
 		socket.reply(2, { sessionId: "devin-123" });
 		expect(await opened).toEqual({ id: "devin-123" });
 
-		const events: unknown[] = [];
-		const reading = (async () => {
-			for await (const event of cloud.events(signal)) {
-				events.push(event);
-				if (events.length >= 3) break;
-			}
-		})();
 		socket.update("devin-123", {
 			sessionUpdate: "agent_message_chunk",
 			messageId: "msg-1",
@@ -140,29 +183,67 @@ describe("DevinCloud ACP client", () => {
 			name: "bash",
 			title: "Run command",
 			status: "in_progress",
+			rawInput: { command: "pwd" },
+			content: [{ type: "content", content: { type: "text", text: "work" } }],
+		});
+		socket.update("devin-123", {
+			sessionUpdate: "agent_message",
+			messageId: "msg-1",
+			content: [{ type: "text", text: "full answer" }],
+		});
+		socket.update("devin-123", {
+			sessionUpdate: "tool_call_content_chunk",
+			toolCallId: "tool-1",
+			content: { type: "content", content: { type: "text", text: "space" } },
+		});
+		socket.update("devin-123", {
+			sessionUpdate: "agent_message_chunk",
+			messageId: "msg-1",
+			content: { type: "text", text: " appended" },
 		});
 		socket.update("devin-123", {
 			sessionUpdate: "state_update",
 			state: "idle",
-			stopReason: "end_turn",
+			stopReason: "error",
+			error: { code: -32603, message: "Provider failed" },
 		});
-		await reading;
-		expect(events).toEqual([
-			{ kind: "text", turnId: "", partId: "msg-1", delta: "hello" },
-			{
-				kind: "tool",
-				turnId: "",
-				partId: "tool-1",
-				name: "bash",
-				title: "Run command",
-				status: "running",
-				isError: undefined,
-				input: undefined,
-				output: undefined,
-			},
-			{ kind: "state", turnId: "", state: "idle", stopReason: "end_turn" },
-		]);
+		// Late partial updates still address the original tool after the turn ends.
+		socket.update("devin-123", { sessionUpdate: "tool_call_update", toolCallId: "tool-1", status: "completed" });
+		socket.update("devin-123", {
+			sessionUpdate: "tool_call_update",
+			toolCallId: "tool-1",
+			rawInput: null,
+			content: [],
+		});
 		cloud.close();
+		const events: DevinCloudEvent[] = [];
+		for await (const event of cloud.events(signal)) events.push(event);
+		const turnId = events[0]?.kind === "part" ? events[0].turnId : undefined;
+		expect(turnId).toBeTruthy();
+		const tool = {
+			kind: "tool",
+			name: "bash",
+			label: "Run command",
+			status: "running",
+			isError: undefined,
+			input: '{"command":"pwd"}',
+			output: "work",
+		};
+		expect(events).toEqual([
+			{ kind: "part", turnId, partId: "message:msg-1", part: { kind: "markdown", text: "hello" } },
+			{ kind: "part", turnId, partId: "tool:tool-1", part: tool },
+			{ kind: "part", turnId, partId: "message:msg-1", part: { kind: "markdown", text: "full answer" } },
+			{ kind: "part", turnId, partId: "tool:tool-1", part: { ...tool, output: "workspace" } },
+			{ kind: "part", turnId, partId: "message:msg-1", part: { kind: "markdown", text: "full answer appended" } },
+			{ kind: "state", turnId, state: "idle", stopReason: "error", errorMessage: "Provider failed" },
+			{ kind: "part", turnId, partId: "tool:tool-1", part: { ...tool, status: "completed", output: "workspace" } },
+			{
+				kind: "part",
+				turnId,
+				partId: "tool:tool-1",
+				part: { ...tool, status: "completed", input: undefined, output: undefined },
+			},
+		]);
 	});
 
 	it("yields the disconnect notice after a remote socket close", async () => {
@@ -190,6 +271,83 @@ describe("DevinCloud ACP client", () => {
 		await reading;
 		expect(events).toEqual([{ kind: "notice", message: "Devin Cloud disconnected." }]);
 		await expect(cloud.closed).resolves.toBeUndefined();
+	});
+
+	// #1145: consuming the disconnect notice is insufficient unless the TUI writes a frame before stopping.
+	it("renders resumed work, honors configured submit, and shows failures and remote disconnects", async () => {
+		vi.stubGlobal("WebSocket", FakeSocket);
+		useSavedSignIn("pro");
+		FakeSocket.last = undefined;
+		const streams = [process.stdin, process.stdout];
+		const isTTY = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+		for (const stream of streams) Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
+		vi.spyOn(KeybindingsManager, "create").mockReturnValue(new KeybindingsManager({ "tui.input.submit": "ctrl+g" }));
+		vi.spyOn(SettingsManager, "create").mockReturnValue(SettingsManager.inMemory());
+		vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const controller = new AbortController();
+		const cli = runDevinCloud({ resume: "devin-123" }, controller.signal);
+		try {
+			await vi.waitFor(() => expect(FakeSocket.last).toBeDefined());
+			const socket = FakeSocket.last as FakeSocket | undefined;
+			if (!socket) throw new Error("No WebSocket was constructed");
+			socket.emit("open");
+			await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+			socket.reply(1, { protocolVersion: 2 });
+			await vi.waitFor(() => expect(socket.sent[1]).toMatchObject({ method: "session/resume" }));
+			socket.update("devin-123", { sessionUpdate: "state_update", state: "running" });
+			socket.reply(2, {});
+			await vi.waitFor(() => expect(terminal.current).toBeDefined());
+			const ui = terminal.current;
+			if (!ui) throw new Error("Devin Cloud did not start the terminal");
+			const screen = async () => (await ui.flushAndGetViewport()).join("\n");
+			socket.update("devin-123", {
+				sessionUpdate: "agent_message_chunk",
+				messageId: "resumed-message",
+				content: { type: "text", text: "Resumed cloud output" },
+			});
+			await vi.waitFor(async () => expect(await screen()).toContain("Resumed cloud output"));
+			ui.sendInput("A new prompt");
+			ui.sendInput("\x07");
+			await vi.waitFor(async () => expect(await screen()).toContain("Wait for the cloud session"));
+			expect(socket.sent).toHaveLength(2);
+			socket.update("devin-123", { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+			await vi.waitFor(async () => expect(await screen()).not.toContain("Wait for the cloud session"));
+			ui.sendInput("\r");
+			expect(socket.sent).toHaveLength(2);
+			ui.sendInput("\x07");
+			await vi.waitFor(() =>
+				expect(socket.sent[2]).toMatchObject({
+					method: "session/prompt",
+					params: { prompt: [{ type: "text", text: "A new prompt" }] },
+				}),
+			);
+			// The server can finish before its prompt acknowledgement reaches the client.
+			socket.update("devin-123", {
+				sessionUpdate: "state_update",
+				state: "idle",
+				stopReason: "error",
+				error: { code: -32603, message: "Failed before replying" },
+			});
+			socket.reply(3, { messageId: "user-message" });
+			await vi.waitFor(async () => {
+				const view = await screen();
+				expect(view).toContain("A new prompt");
+				expect(view).toContain("Failed before replying");
+				expect(view).not.toContain("Working in Devin Cloud");
+			});
+
+			socket.emit("close");
+			await cli;
+			expect(terminal.writes.join("")).toContain("Devin Cloud disconnected.");
+		} finally {
+			controller.abort();
+			await cli;
+			for (const [index, stream] of streams.entries()) {
+				const original = isTTY[index];
+				if (original) Object.defineProperty(stream, "isTTY", original);
+				else Reflect.deleteProperty(stream, "isTTY");
+			}
+		}
 	});
 
 	it("rejects a free plan with the upgrade message", async () => {

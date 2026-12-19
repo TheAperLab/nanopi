@@ -1,15 +1,4 @@
-/**
- * Devin Cloud over the ACP v2 WebSocket endpoint (`wss://api.devin.ai/acp/live`).
- *
- * Authentication reuses the `devin` provider's OAuth credential: the same
- * sign-in `nanopi auth login --provider devin` stores, resolved through
- * ModelRuntime so token expiry is handled in one place. No separate PAT prompt
- * or env var is introduced.
- *
- * Devin Cloud is a paid entitlement. The account plan comes from the
- * zero-billable GetUserStatus probe the Devin provider already runs at login;
- * a free account is rejected before the ACP socket is opened.
- */
+/** Devin Cloud over the ACP v2 WebSocket endpoint (`wss://api.devin.ai/acp/live`). */
 
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
@@ -17,6 +6,7 @@ import type { Credential } from "@nanopi/pi-ai";
 import { APP_NAME, VERSION } from "../config.ts";
 import { AuthStorage } from "../core/auth-storage.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
+import type { CloudResponsePart } from "./chat.ts";
 import { CloudError, type JsonObject, object, string } from "./github.ts";
 
 const ACP_URL = "wss://api.devin.ai/acp/live";
@@ -24,7 +14,7 @@ const PROTOCOL_VERSION = 2;
 const CONNECT_TIMEOUT_MS = 25_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
-const loginRequired = `not login: Run ${APP_NAME} auth login --provider devin.`;
+const loginRequired = `Devin Cloud requires an ACP-authorized sign-in. Run ${APP_NAME} auth login --provider devin.`;
 const planRequired = "no permissions: Upgrade your Devin plan to a paid subscription for Devin Cloud.";
 
 /** GetUserStatus lowercases the plan name; these are the unpaid tiers. */
@@ -42,19 +32,8 @@ export interface DevinCloudOptions {
 }
 
 export type DevinCloudEvent =
-	| { kind: "text"; turnId: string; partId: string; delta: string }
-	| {
-			kind: "tool";
-			turnId: string;
-			partId: string;
-			name: string;
-			title: string;
-			status: string;
-			input?: string;
-			output?: string;
-			isError?: boolean;
-	  }
-	| { kind: "state"; turnId: string; state: string; stopReason?: string }
+	| { kind: "part"; turnId: string; partId: string; part: CloudResponsePart }
+	| { kind: "state"; turnId: string; state: string; stopReason?: string; errorMessage?: string }
 	| { kind: "notice"; message: string };
 
 async function withDeadline<T>(
@@ -77,8 +56,9 @@ function planOf(credential: Credential | undefined): string {
 	return typeof plan === "string" ? plan.toLowerCase() : "";
 }
 
-/** Connect with the `devin` provider's stored OAuth credential. */
+/** Resolve the Cloud credential. The ACP handshake checks authorization before opening a session. */
 export async function connectDevinCloud(signal: AbortSignal): Promise<DevinCloud> {
+	signal.throwIfAborted();
 	const credentials = AuthStorage.create();
 	let stored = await credentials.read("devin", { signal });
 	if (stored?.type !== "oauth") throw new DevinCloudError(loginRequired);
@@ -120,11 +100,15 @@ export class DevinCloud {
 	readonly #pending = new Map<number, ReturnType<typeof Promise.withResolvers<JsonObject>>>();
 	readonly #queue: DevinCloudEvent[] = [];
 	readonly #closed = Promise.withResolvers<void>();
+	readonly #parts = new Map<
+		string,
+		{ turnId: string; part: CloudResponsePart; toolName?: string; toolTitle?: string }
+	>();
 	#eventsChanged = Promise.withResolvers<void>();
 	#socket: WebSocket | undefined;
 	#sessionId = "";
 	#cwd: string;
-	#turn = "";
+	#turn: string | undefined;
 	#requestId = 0;
 	#ended = false;
 	#drained = false;
@@ -147,6 +131,10 @@ export class DevinCloud {
 		return this.#sessionId;
 	}
 
+	redact(text: string): string {
+		return text.replaceAll(this.#token, "[redacted]");
+	}
+
 	close(): void {
 		this.#close(false);
 	}
@@ -167,8 +155,8 @@ export class DevinCloud {
 			await this.#openSocket(signal);
 			await this.#initialize(signal);
 			if (options.resume) {
-				await this.#request("session/resume", { sessionId: options.resume, cwd: this.#cwd }, signal);
 				this.#sessionId = options.resume;
+				await this.#request("session/resume", { sessionId: options.resume, cwd: this.#cwd }, signal);
 			} else {
 				const result = await this.#request(
 					"session/new",
@@ -188,16 +176,14 @@ export class DevinCloud {
 		}
 	}
 
-	async send(prompt: string, signal: AbortSignal): Promise<{ turnId: string }> {
+	async send(prompt: string, turnId: string, signal: AbortSignal): Promise<void> {
 		if (!this.#sessionId) throw new DevinCloudError("Open a Devin Cloud session first.");
-		const turnId = randomUUID();
 		this.#turn = turnId;
 		await this.#request(
 			"session/prompt",
 			{ sessionId: this.#sessionId, prompt: [{ type: "text", text: prompt }] },
 			signal,
 		);
-		return { turnId };
 	}
 
 	async *events(signal: AbortSignal): AsyncGenerator<DevinCloudEvent> {
@@ -235,17 +221,21 @@ export class DevinCloud {
 		const socket = new WebSocketWithHeaders(ACP_URL, { headers: { Authorization: `Bearer ${this.#token}` } });
 		this.#socket = socket;
 		const opened = Promise.withResolvers<void>();
-		const failed = Promise.withResolvers<never>();
+		const handshakeFailed = () =>
+			new DevinCloudError(
+				"Devin Cloud could not establish a connection. Check network access and whether your Devin sign-in is authorized for ACP.",
+			);
 		socket.addEventListener("open", () => opened.resolve());
-		socket.addEventListener("error", () => failed.reject(new DevinCloudError("Devin Cloud connection failed.")));
+		socket.addEventListener("error", () => opened.reject(handshakeFailed()));
 		socket.addEventListener("close", () => {
+			opened.reject(handshakeFailed());
 			this.#close(true);
 		});
 		socket.addEventListener("message", ({ data }) => {
 			if (typeof data === "string") this.#receive(data);
 		});
 		await withDeadline(
-			Promise.race([opened.promise, failed.promise]),
+			opened.promise,
 			signal,
 			CONNECT_TIMEOUT_MS,
 			"Devin Cloud connection timed out or was cancelled.",
@@ -258,7 +248,7 @@ export class DevinCloud {
 			{ protocolVersion: PROTOCOL_VERSION, info: { name: APP_NAME, version: VERSION }, capabilities: {} },
 			signal,
 		);
-		if (typeof result.protocolVersion !== "number" || result.protocolVersion > PROTOCOL_VERSION)
+		if (result.protocolVersion !== PROTOCOL_VERSION)
 			throw new DevinCloudError("Devin Cloud selected an unsupported ACP version.");
 	}
 
@@ -308,7 +298,7 @@ export class DevinCloud {
 		this.#pending.delete(frame.id);
 		if (frame.error) {
 			const error = object(frame.error);
-			pending.reject(new DevinCloudError(string(error.message) || "Devin Cloud request failed."));
+			pending.reject(new DevinCloudError(this.redact(string(error.message)) || "Devin Cloud request failed."));
 		} else {
 			pending.resolve(object(frame.result));
 		}
@@ -319,36 +309,82 @@ export class DevinCloud {
 		if (sessionId && this.#sessionId && sessionId !== this.#sessionId) return;
 		const update = object(params.update);
 		const kind = string(update.sessionUpdate);
-		const turnId = this.#turn;
-		if (kind === "agent_message_chunk") {
-			const text = string(object(update.content).text);
-			if (text) this.#push({ kind: "text", turnId, partId: string(update.messageId) || "agent", delta: text });
+		if (kind === "agent_message_chunk" || kind === "agent_message") {
+			if (update.content === undefined) return;
+			const messageId = string(update.messageId);
+			if (!messageId) this.#turn ??= randomUUID();
+			const partId = messageId ? `message:${messageId}` : `message-without-id:${this.#turn}`;
+			const previous = this.#parts.get(partId)?.part;
+			const text =
+				kind === "agent_message_chunk"
+					? (previous?.kind === "markdown" ? previous.text : "") + string(object(update.content).text)
+					: Array.isArray(update.content)
+						? update.content.map((block) => string(object(block).text)).join("")
+						: string(object(update.content).text);
+			this.#updatePart(partId, { kind: "markdown", text });
 			return;
 		}
-		if (kind === "tool_call" || kind === "tool_call_update") {
-			const partId = string(update.toolCallId);
-			if (!partId) return;
-			const state = toolStatus(string(update.status));
-			this.#push({
+		if (kind === "tool_call" || kind === "tool_call_update" || kind === "tool_call_content_chunk") {
+			const toolCallId = string(update.toolCallId);
+			if (!toolCallId) return;
+			const partId = `tool:${toolCallId}`;
+			const saved = this.#parts.get(partId);
+			const previous = saved?.part.kind === "tool" ? saved.part : undefined;
+			const state = update.status === undefined && previous ? previous : toolStatus(string(update.status));
+			const title = update.title === undefined ? saved?.toolTitle : string(update.title);
+			const name = update.name === undefined ? saved?.toolName : string(update.name);
+			let output = previous?.output;
+			if (kind === "tool_call_content_chunk") {
+				output = (output ?? "") + toolText([update.content]) || undefined;
+			} else if (update.content !== undefined) {
+				output = toolText(update.content) || undefined;
+			}
+			const next: CloudResponsePart = {
 				kind: "tool",
-				turnId,
-				partId,
-				name: string(update.name) || string(update.title) || "tool",
-				title: string(update.title) || string(update.name) || "Tool call",
-				input: update.rawInput === undefined ? undefined : JSON.stringify(update.rawInput),
-				output: toolText(update.content) || undefined,
-				...state,
-			});
+				name: name || title || "tool",
+				label: title || name || "Tool call",
+				input:
+					update.rawInput === undefined
+						? previous?.input
+						: update.rawInput === null
+							? undefined
+							: JSON.stringify(update.rawInput),
+				output,
+				status: state.status,
+				isError: state.isError,
+			};
+			this.#updatePart(partId, next, { toolName: name, toolTitle: title });
 			return;
 		}
 		if (kind === "state_update") {
+			const state = string(update.state);
+			if (state === "running" || state === "requires_action") this.#turn ??= randomUUID();
+			const turnId = this.#turn;
+			if (!turnId) return;
+			if (state === "idle") this.#turn = undefined;
 			this.#push({
 				kind: "state",
 				turnId,
-				state: string(update.state),
+				state,
 				stopReason: string(update.stopReason) || undefined,
+				errorMessage: string(object(update.error).message) || undefined,
 			});
 		}
+	}
+
+	#updatePart(
+		partId: string,
+		part: CloudResponsePart,
+		toolIdentity?: { toolName?: string; toolTitle?: string },
+	): void {
+		// Late patches still belong to the turn that first reported this entity.
+		let turnId = this.#parts.get(partId)?.turnId;
+		if (!turnId) {
+			this.#turn ??= randomUUID();
+			turnId = this.#turn;
+		}
+		this.#parts.set(partId, { turnId, part, ...toolIdentity });
+		this.#push({ kind: "part", turnId, partId, part });
 	}
 
 	#failPending(): void {

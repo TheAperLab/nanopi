@@ -113,7 +113,7 @@ GitHub requires an eligible Copilot account and a supported OAuth App or GitHub 
 
 ## Devin cloud chat
 
-Sign in to Devin with nanopi, then open a Devin Cloud session. The cloud command reuses the existing `devin` OAuth credential; no separate PAT or environment variable sign-in is needed.
+NanoPi connects directly to the [Devin ACP WebSocket API](https://docs.devin.ai/api-reference/acp) with the personal OAuth sign-in from `nanopi auth login --provider devin`. Devin must accept the sign-in during the ACP handshake before NanoPi can open a session.
 
 ```sh
 nanopi auth login --provider devin
@@ -122,7 +122,7 @@ nanopi cloud --provider devin --org <org-id>
 nanopi cloud --provider devin --resume <session-id>
 ```
 
-Devin Cloud requires a paid plan. The command checks the account plan from the credential and refuses a free plan before connecting, with the message `Upgrade your Devin plan to a paid subscription for Devin Cloud.` The credential's plan is refreshed on connect; if the refresh fails, the last known plan is used. Devin hosts the workspace and conversation. Use `--org` to target an organization or `--resume` to reopen an existing session; the two options are mutually exclusive. `/session` shows the session ID and resume command. `/exit` disconnects from the session. The ACP endpoint is experimental and Devin can change it.
+Devin Cloud requires a paid plan. NanoPi refreshes the account plan and rejects a known free plan before connecting. When the account lookup fails it uses the last known plan. Use `--org` to target an organization or `--resume` to reopen an existing session. The two options are mutually exclusive. `/session` shows the session ID and resume command. `/exit` disconnects from the session.
 
 <a id="model-options"></a>
 

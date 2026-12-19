@@ -83,13 +83,13 @@ export function ChatPane({
 	onImages,
 	files,
 	onFiles,
+	onPickAttachments,
 	contextItems,
 	onContextItems,
 	hostReady,
 	focusSignal,
 	draftId,
 	preparingSend,
-	onNotice,
 	sessionName,
 	modelSheetOpen,
 	onModelSheet,
@@ -129,14 +129,13 @@ export function ChatPane({
 	onImages: (images: ImageData[]) => void;
 	files: TextAttachment[];
 	onFiles: (files: TextAttachment[]) => void;
+	onPickAttachments: (files: File[]) => void;
 	contextItems?: ContextItem[];
 	onContextItems?: EditorPluginClient["updateContextItems"];
 	hostReady?: boolean;
 	focusSignal?: number;
 	draftId?: string;
 	preparingSend?: boolean;
-	/** One-shot line for something the turn swallowed (a rejected attachment). */
-	onNotice: (message: string) => void;
 	sessionName: string;
 	/** The model sheet is collapsed into the bottom dock, below the composer. */
 	modelSheetOpen: boolean;
@@ -272,11 +271,11 @@ export function ChatPane({
 							onImages={onImages}
 							files={files}
 							onFiles={onFiles}
+							onPickAttachments={onPickAttachments}
 							contextItems={contextItems}
 							onContextItems={onContextItems}
 							hostReady={hostReady}
 							focusSignal={focusSignal}
-							onNotice={onNotice}
 							disabled={preparingSend || loading || models.length === 0}
 							modelLabel={modelLabel}
 							sheetOpen={modelSheetOpen}

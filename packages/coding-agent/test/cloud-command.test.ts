@@ -82,6 +82,23 @@ it("dispatches the devin provider with --org and --resume options", async () => 
 	expect(mocks.runDevin).toHaveBeenLastCalledWith({ resume: "devin-abc", org: undefined }, expect.any(AbortSignal));
 });
 
+it.each(["openai", "github-copilot"])("rejects --org for %s before authenticating", async (provider) => {
+	const previousExitCode = process.exitCode;
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	mocks.connectOpenAI.mockClear();
+	mocks.authenticate.mockClear();
+	try {
+		await runCloudCommand(["--provider", provider, "--org", "org-123"], false);
+		expect(error).toHaveBeenCalledWith("--org requires --provider devin.");
+		expect(process.exitCode).toBe(1);
+		expect(mocks.connectOpenAI).not.toHaveBeenCalled();
+		expect(mocks.authenticate).not.toHaveBeenCalled();
+	} finally {
+		process.exitCode = previousExitCode;
+		error.mockRestore();
+	}
+});
+
 it("renders OpenAI Cloud in the nanopi composer and displays live output", async () => {
 	const controller = new AbortController();
 	const reply = Promise.withResolvers<OpenAI.OpenAICloudEvent>();

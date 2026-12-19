@@ -25,11 +25,11 @@ CLI 侧 `runDevinCloud` 的 `stopped` 只监听 `chatSignal` 的 abort，远程�
 唤醒事件等待者、关闭 socket、resolve `closed`。
 
 CLI 的 `stopped` 改为 `Promise.race([client.closed, abort 等待])`：远程断线 resolve `closed` 后，
-`await stopped` 结束，`await watching` 等 `monitor()` 把 notice 消费完（写入状态栏）再返回，
-随后正常拆掉 UI；本地退出仍走 abort。
+`await stopped` 结束，`await watching` 等 `monitor()` 把 notice 消费完再返回。`statusText()` 只排队渲染，
+所以监视循环在写入提示后调用 `ui.renderNow()`。终端收到这一帧后才拆掉 UI。本地退出仍走 abort。
 
 `## Testing`：`packages/coding-agent/test/cloud-devin.test.ts` 新增远程 socket close 的回归用例：
-生成器停在 waitForChange 时触发 close 监听，断言 notice 被 yield 且 `closed` resolve。
+生成器停在 waitForChange 时触发 close 监听，断言 notice 被 yield 且 `closed` resolve。另用虚拟终端确认提示实际写出。
 
 ## Alternatives considered
 

@@ -28,6 +28,32 @@ export interface AttachmentDraft {
 	problems: string[];
 }
 
+/** An attachment queue that can outlive the composer currently on screen. */
+export class DraftAttachments {
+	images: AttachmentDraft["images"] = [];
+	files: TextAttachment[] = [];
+	#pending: Promise<string[]> | undefined;
+
+	get reading(): boolean {
+		return this.#pending !== undefined;
+	}
+
+	async append(picked: File[]): Promise<string[]> {
+		const read = (this.#pending ?? Promise.resolve()).then(async () => {
+			const batch = await readAttachments(picked, this.images.length);
+			if (batch.images.length) this.images = [...this.images, ...batch.images];
+			if (batch.files.length) this.files = [...this.files, ...batch.files];
+			return batch.problems;
+		});
+		this.#pending = read;
+		try {
+			return await read;
+		} finally {
+			if (this.#pending === read) this.#pending = undefined;
+		}
+	}
+}
+
 export const IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 /** One turn's worth of extracted text. Past this the prompt costs more than the file is worth. */

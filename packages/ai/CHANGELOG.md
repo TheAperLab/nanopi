@@ -16,6 +16,7 @@
 - Honored Anthropic OAuth tool naming overrides on simple requests and stopped forwarding stale Retry-After hints from completed Codex SSE retries.
 - Retried interrupted model catalog downloads across a wider outage window (eight attempts) and released failed HTTP response bodies before retrying.
 - Sign in with ChatGPT now uses the shared OAuth callback server, so its callback page carries the same CSP header and the same wording as the other subscription logins ("State mismatch." instead of "OAuth state mismatch") ([#1104](https://cnb.cool/shinytale/agent/nanopi/-/issues/1104))
+- Retargeted the OpenRouter vision fixtures to Gemini 3.5 Flash after GLM 4.5V became unavailable.
 
 ### Removed
 

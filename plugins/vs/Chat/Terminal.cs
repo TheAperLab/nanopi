@@ -25,6 +25,7 @@ public partial class ChatView
     private readonly List<string> terminalHistory = new();
     private int terminalCursor;
     private string terminalDraft = "";
+    private string terminalWorkspace = "";
     private string terminalDirectory = "";
 
     private void TerminalClick(object sender, RoutedEventArgs args)
@@ -34,16 +35,17 @@ public partial class ChatView
         if (TerminalPane.Visibility != Visibility.Visible)
         {
             var cwd = selected?.Directory ?? directory;
-            if (terminalDirectory != cwd)
+            if (terminalWorkspace != cwd)
             {
                 CloseTerminal();
                 lastTerminalEntry = null;
+                terminalWorkspace = cwd;
+                terminalDirectory = cwd;
             }
             RememberFileDraft();
             FilePane.Visibility = Visibility.Collapsed;
             TerminalPane.Visibility = Visibility.Visible;
             ComposerDock.Visibility = Visibility.Collapsed;
-            terminalDirectory = cwd;
             TerminalDirectory.Text = terminalDirectory;
             TerminalEmpty.Text = L("Commands run locally and stay out of the conversation.", "命令只在本机执行，不进入对话上下文。");
             SetTerminalStatus(terminalSocket?.State == WebSocketState.Open,
@@ -271,6 +273,7 @@ public partial class ChatView
 
     private ContextItem? CurrentTerminalContext()
     {
+        if (terminalWorkspace != (selected?.Directory ?? directory)) return null;
         var entry = terminalRunning ?? lastTerminalEntry;
         if (entry == null) return null;
         if (entry.OutputText.Length == 0 && string.IsNullOrEmpty(entry.Command)) return null;
