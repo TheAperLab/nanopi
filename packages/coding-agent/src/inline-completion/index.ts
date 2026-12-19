@@ -16,6 +16,8 @@
  *   keystroke costs a second, and its answer needs prose and fence trimming to
  *   be insertable at all. API-key providers are not part of `auto` either.
  * - `github-copilot`: only the Copilot fill-in-the-middle engine.
+ * - `openai` or `devin`, optionally with `/modelId`: ask the signed-in chat
+ *   model for insertion text through its normal provider API.
  * - `<provider>/<modelId>`: a FIM model through the model runtime, or the
  *   provider's own completion adapter when it has one. The generic request is
  *   `POST {baseUrl}/completions` with `{ model, prompt, suffix, max_tokens }`;
@@ -23,7 +25,7 @@
  *   endpoint lives elsewhere (DeepSeek: `https://api.deepseek.com/beta`).
  *
  * The pieces live beside this file: `types.ts` (the shapes), `prompt.ts` (the
- * trimming), `source.ts` (the one POST every source shares), `copilot.ts`,
+ * trimming), `source.ts` (the shared FIM POST), `copilot.ts`,
  * `providers.ts` (the per-provider adapters) and `parse.ts` (reading answers).
  * See `README.md` for the request and response contract.
  */
@@ -33,7 +35,7 @@ import { stripTrailingRun } from "../utils/text.ts";
 import { copilotSource } from "./copilot.ts";
 import fileLanguageIds from "./languages.json" with { type: "json" };
 import { trimPrompt, trimSuggestion } from "./prompt.ts";
-import { PROVIDER_COMPLETIONS, type ProviderCompletion } from "./providers.ts";
+import { completeViaChat, PROVIDER_COMPLETIONS, type ProviderCompletion } from "./providers.ts";
 import { authHeaders, completeViaSource, completionsEndpoint, errorMessage, openAiFimSource } from "./source.ts";
 import type {
 	CompletionContext,
@@ -203,6 +205,8 @@ export async function completeInline(request: CompletionRequest, deps: Completio
 	const context = completionContext(resolved, deps);
 
 	if (setting !== undefined && setting !== "auto" && setting !== "github-copilot") {
+		const chat = await completeViaChat(setting, context, deps, signal);
+		if (chat) return chat;
 		// `<provider>/<modelId>`: one named model, through its adapter or the
 		// generic FIM endpoint.
 		const source = await modelSource(setting, deps, signal).catch((error) => {

@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Credential } from "@nanopi/pi-ai";
+import { bytesField, decodeProto, uintField } from "@nanopi/pi-ai/utils/protobuf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { createAgentSessionFromServices, createAgentSessionServices } from "../src/core/agent-session-services.ts";
@@ -45,6 +47,7 @@ const completionRequests: Array<Record<string, unknown>> = [];
 let previousAgentDir: string | undefined;
 let previousOffline: string | undefined;
 let heldResponseClosed: (() => void) | undefined;
+const loopbackFetch = globalThis.fetch;
 
 async function startFimServer(): Promise<void> {
 	fichServer = createServer((req, res) => {
@@ -73,7 +76,7 @@ async function startFimServer(): Promise<void> {
 	fichUrl = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
 }
 
-async function writeAgentConfig(completionModel: string): Promise<void> {
+async function writeAgentConfig(completionModel: string, credentials: Record<string, Credential> = {}): Promise<void> {
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(
 		join(agentDir, "models.json"),
@@ -93,7 +96,11 @@ async function writeAgentConfig(completionModel: string): Promise<void> {
 		)}\n`,
 		"utf8",
 	);
-	await writeFile(join(agentDir, "auth.json"), JSON.stringify({ fim: { type: "api_key", key: "test" } }), "utf8");
+	await writeFile(
+		join(agentDir, "auth.json"),
+		JSON.stringify({ fim: { type: "api_key", key: "test" }, ...credentials }),
+		"utf8",
+	);
 	await writeFile(join(agentDir, "settings.json"), JSON.stringify({ completion: { model: completionModel } }), "utf8");
 }
 
@@ -190,6 +197,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 	vi.unstubAllEnvs();
 	if (previousAgentDir === undefined) delete process.env.NANOPI_CODING_AGENT_DIR;
 	else process.env.NANOPI_CODING_AGENT_DIR = previousAgentDir;
@@ -261,6 +269,117 @@ describe("webui /completions", () => {
 		expect(result.body.text).toBe("");
 		expect(result.body.error).toMatch(/not available/);
 		expect(completionRequests).toHaveLength(0);
+	});
+
+	it("generates OpenAI inline text with ChatGPT OAuth and ignores non-JSON output", async () => {
+		await writeAgentConfig("openai", {
+			openai: {
+				type: "oauth",
+				access: "chatgpt-access-token",
+				refresh: "test",
+				expires: Number.MAX_SAFE_INTEGER,
+				modelIds: ["gpt-6-luna"],
+			},
+		});
+		await startWebui();
+		let reply = '```json\n{"text":"  return a + b;"}\n```';
+		const provider = vi.fn<typeof fetch>(async (input, init) => {
+			expect(String(input)).toBe("https://api.openai.com/v1/responses");
+			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer chatgpt-access-token");
+			const body = JSON.parse(String(init?.body)) as { input: Array<{ role: string; content: unknown }> };
+			expect(body).toMatchObject({ model: "gpt-6-luna", stream: true, store: false });
+			expect(body).not.toHaveProperty("tools");
+			expect(body).not.toHaveProperty("max_output_tokens");
+			expect(JSON.stringify(body.input.find((message) => message.role === "user")?.content)).toContain("typescript");
+			const output = {
+				type: "message",
+				id: "msg_completion",
+				role: "assistant",
+				content: [{ type: "output_text", text: reply }],
+			};
+			return new Response(
+				[
+					{ type: "response.output_item.done", output_index: 0, item: output },
+					{
+						type: "response.completed",
+						response: { id: "resp_completion", status: "completed", output: [output] },
+					},
+				]
+					.map((event) => `data: ${JSON.stringify(event)}\n\n`)
+					.join(""),
+				{ headers: { "content-type": "text/event-stream" } },
+			);
+		});
+		vi.stubGlobal("fetch", ((input, init) =>
+			String(input).startsWith(`${base}/`)
+				? loopbackFetch(input, init)
+				: provider(input, init)) satisfies typeof fetch);
+		const input = { prefix: "function add(a, b) {\n", suffix: "\n}", language: "typescript" };
+		await expect(api("/completions", input)).resolves.toEqual({
+			status: 200,
+			body: { text: "  return a + b;", source: "openai/gpt-6-luna" },
+		});
+		reply = "Here is a suggested completion.";
+		await expect(api("/completions", input)).resolves.toEqual({
+			status: 200,
+			body: { text: "", source: "openai/gpt-6-luna" },
+		});
+		expect(provider).toHaveBeenCalledTimes(2);
+	});
+
+	it("generates Devin inline text through Connect and derives the language for Visual Studio", async () => {
+		const access = `devin-session-token$header.${Buffer.from('{"sub":"test-account"}').toString("base64url")}.fixture`;
+		await writeAgentConfig("devin/swe-1.6", {
+			devin: { type: "oauth", access, refresh: "", expires: Number.MAX_SAFE_INTEGER },
+		});
+		await startWebui();
+		const provider = vi.fn<typeof fetch>(async (input, init) => {
+			expect(String(input)).toBe("https://server.codeium.com/exa.api_server_pb.ApiServerService/GetChatMessage");
+			expect(new Headers(init?.headers).get("authorization")).toBe(`Basic ${access}-${access}`);
+			if (!Buffer.isBuffer(init?.body)) throw new Error("Expected a Connect request body");
+			const fields = decodeProto(init.body.subarray(5));
+			const message = fields.get(3)?.[0];
+			if (!Buffer.isBuffer(message)) throw new Error("Expected a Devin user message");
+			expect(decodeProto(message).get(3)?.[0]?.toString()).toBe(
+				JSON.stringify({ prefix: "int Add(int a, int b) {\n", suffix: "\n}", language: "csharp", maxTokens: 64 }),
+			);
+			expect(fields.has(10)).toBe(false);
+			const payload = Buffer.concat([bytesField(3, '{"text":"    return a + b;"}'), uintField(5, 2)]);
+			const header = Buffer.alloc(5);
+			header.writeUInt32BE(payload.length, 1);
+			const trailer = Buffer.from([2, 0, 0, 0, 2, 123, 125]);
+			return new Response(Buffer.concat([header, payload, trailer]), {
+				headers: { "content-type": "application/connect+proto" },
+			});
+		});
+		vi.stubGlobal("fetch", ((input, init) =>
+			String(input).startsWith(`${base}/`)
+				? loopbackFetch(input, init)
+				: provider(input, init)) satisfies typeof fetch);
+		await expect(
+			api("/completions", {
+				prefix: "int Add(int a, int b) {\n",
+				suffix: "\n}",
+				filename: "src/Math.cs",
+				max_tokens: 64,
+			}),
+		).resolves.toEqual({ status: 200, body: { text: "    return a + b;", source: "devin/swe-1.6" } });
+		expect(provider).toHaveBeenCalledOnce();
+	});
+
+	it("requires OAuth even when OpenAI has an API key", async () => {
+		await writeAgentConfig("openai", { openai: { type: "api_key", key: "sk-test" } });
+		await startWebui();
+		const provider = vi.fn<typeof fetch>(async () => {
+			throw new Error("Unexpected provider request");
+		});
+		vi.stubGlobal("fetch", ((input, init) =>
+			String(input).startsWith(`${base}/`)
+				? loopbackFetch(input, init)
+				: provider(input, init)) satisfies typeof fetch);
+		const result = await api("/completions", { prefix: "const x = ", suffix: ";" });
+		expect(result.body).toMatchObject({ text: "", error: expect.stringMatching(/sign in with OAuth/i) });
+		expect(provider).not.toHaveBeenCalled();
 	});
 
 	// Issue #1105: Kiro's CodeWhisperer route is the one provider-specific

@@ -2,6 +2,10 @@
 
 Status: implemented
 
+[OpenAI and Devin OAuth inline completion](2026-12-19-openai-devin-inline-completion.md)
+adds explicit chat-model sources for Visual Studio and VS Code. The `auto`
+selection below still requires a dedicated completion endpoint.
+
 [VS Code approval snapshots and workspace lifetimes](../bug-fix/2026-12-16-vsc-approval-and-lifecycle.md)
 records the offline and cancellation behavior.
 
@@ -310,13 +314,10 @@ first line would otherwise duplicate it on accept.
   `No OAuth sign-in with a completion endpoint … (signed in: …)`. An explicit
   `deepseek/deepseek-v4-pro` with `completion.baseUrl:
   "https://api.deepseek.com/beta"` is still the way to name a FIM endpoint.
-  There is no chat-turn source left: every source is one HTTP request against
-  an endpoint that takes prefix+suffix.
-- `completeInline` needs `listCredentials`, `getAvailableSnapshot` and
-  `getModels` on the runtime, so `CompletionDeps.modelRuntime` names those
-  (`completeSimple` is no longer needed) — the `webui-server` passes
-  `session.model?.provider` as `preferredProvider`, which is how the session's
-  own provider is tried first.
+  Each `auto` source sends one HTTP request to an endpoint that takes the
+  prefix and suffix. The Web UI passes `session.model?.provider` as
+  `preferredProvider` so the current session's provider is tried first among
+  the dedicated OAuth adapters.
 - The extension now activates on `onStartupFinished` (it used to activate only
   on the `Open Web UI` command) so the inline provider is registered without
   opening the panel. Once a completion has been served, the workspace's CLI

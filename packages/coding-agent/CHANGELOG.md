@@ -22,6 +22,7 @@
 - Editor inline completion now adapts each OAuth sign-in to the endpoint it actually has: DeepSeek's account token uses its FIM endpoint (`POST https://api.deepseek.com/beta/completions`), Kiro uses the CodeWhisperer completions route its OAuth scope covers (`POST {host}/generatecompletions` with `fileContext`), and a provider with no completion endpoint is skipped instead of being asked one chat turn per keystroke. The extension sends the file's workspace-relative name and language alongside `prefix`/`suffix` ([#1105](https://cnb.cool/shinytale/agent/nanopi/-/issues/1105)).
 - Added `/context` to cloud chat. It shows context-window occupancy against the model window: the host's context breakdown when reported, otherwise the latest turn's prompt (input plus cache read); per-turn token statistics are under `/status` ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109), [#1142](https://cnb.cool/shinytale/agent/nanopi/-/issues/1142))
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
+- Visual Studio and VS Code can use OpenAI or Devin OAuth for inline completion by setting `completion.model` to `openai` or `devin`.
 
 ### Changed
 

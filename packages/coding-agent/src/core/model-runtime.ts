@@ -154,6 +154,11 @@ interface ModelRuntimeAuthOverrides extends AuthOperationOptions {
 	minOAuthValidityMs?: number;
 }
 
+type ModelRuntimeSimpleStreamOptions = ModelsSimpleStreamOptions & {
+	/** Require the credential resolved for this request to come from an OAuth sign-in. */
+	requireOAuth?: boolean;
+};
+
 type CredentialSynchronizationOperation = "login" | "logout" | "setRuntimeApiKey" | "removeRuntimeApiKey";
 
 /** Credentials changed successfully, but the local model/auth snapshot could not be synchronized. */
@@ -720,14 +725,14 @@ export class ModelRuntime implements Models {
 
 	private async prepareRequest<
 		TModel extends AnyModel,
-		TOptions extends ProviderRequestOptions<TModel> & ModelsRequestTransforms,
+		TOptions extends ProviderRequestOptions<TModel> & ModelsRequestTransforms & { requireOAuth?: boolean },
 	>(
 		model: TModel,
 		options: TOptions | undefined,
 	): Promise<{
 		provider: Provider;
 		model: TModel;
-		options: Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		options: Omit<TOptions, "transformHeaders" | "requireOAuth"> & ProviderRequestOptions<TModel>;
 	}> {
 		const provider = this.models.getProvider(model.provider);
 		if (!provider) throw new ModelsError("provider", `Unknown provider: ${model.provider}`);
@@ -736,10 +741,14 @@ export class ModelRuntime implements Models {
 			env: options?.env,
 			signal: options?.signal,
 		});
+		if (options?.requireOAuth && resolution?.source !== "OAuth") {
+			throw new ModelsError("auth", `Sign in with OAuth for ${model.provider}.`);
+		}
 		if (!resolution) throw new ModelsError("auth", `Provider is not configured: ${model.provider}`);
 
-		const { transformHeaders, ...rawProviderOptions } = options ?? {};
-		const providerOptions = rawProviderOptions as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>;
+		const { transformHeaders, requireOAuth: _requireOAuth, ...rawProviderOptions } = options ?? {};
+		const providerOptions = rawProviderOptions as Omit<TOptions, "transformHeaders" | "requireOAuth"> &
+			ProviderRequestOptions<TModel>;
 		// Attribution goes under the caller's headers, not into them: the `transformHeaders` hook
 		// may rebuild the whole set, and an OpenAI-family adapter assigns these over its own.
 		let headers = mergeProviderAttributionHeaders(
@@ -765,7 +774,7 @@ export class ModelRuntime implements Models {
 				apiKey: providerOptions.apiKey ?? resolution.auth.apiKey,
 				headers,
 				env,
-			} as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>,
+			} as Omit<TOptions, "transformHeaders" | "requireOAuth"> & ProviderRequestOptions<TModel>,
 		};
 	}
 
@@ -796,7 +805,7 @@ export class ModelRuntime implements Models {
 	streamSimple(
 		model: Model<Api>,
 		context: Context,
-		options?: ModelsSimpleStreamOptions,
+		options?: ModelRuntimeSimpleStreamOptions,
 		onRequestPrepared?: PreparedRequestObserver,
 	): AssistantMessageEventStream {
 		const transcript = normalizeContext(context);
@@ -843,7 +852,11 @@ export class ModelRuntime implements Models {
 		});
 	}
 
-	completeSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): Promise<AssistantMessage> {
+	completeSimple(
+		model: Model<Api>,
+		context: Context,
+		options?: ModelRuntimeSimpleStreamOptions,
+	): Promise<AssistantMessage> {
 		return this.streamSimple(model, context, options).result();
 	}
 

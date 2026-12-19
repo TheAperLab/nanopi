@@ -91,6 +91,9 @@ server. The server owns the model and the credentials:
   `provider/modelId` from the configured catalog for a FIM model, with
   `completion.baseUrl` when that endpoint lives elsewhere (DeepSeek:
   `https://api.deepseek.com/beta`).
+- For ChatGPT or Devin, sign in under **Settings > Models** in the NanoPi pane
+  and set `"completion": { "model": "openai" }` or
+  `"completion": { "model": "devin" }` in `.nanopi/settings.json`.
 - `nanopi.inlineCompletion` (default true) turns the provider off in the
   editor. `completion.model: ""` disables it on the server. Offline mode
   (`NANOPI_OFFLINE=1`) also disables completion. Cancelling the editor request

@@ -55,6 +55,9 @@ const noModelRuntime = {
 	listCredentials: async () => [],
 	getAvailableSnapshot: () => [],
 	getModels: () => [],
+	completeSimple: async () => {
+		throw new Error("Unexpected chat completion request");
+	},
 };
 
 describe("prompt and suggestion trimming", () => {
@@ -317,7 +320,7 @@ describe("completeInline", () => {
 	// Issue #1105 follow-up: the chat-turn fallback is gone. A provider signed in
 	// with OAuth but without a completion endpoint of its own is skipped instead
 	// of being asked one chat turn per keystroke.
-	it("skips an OAuth provider that has no completion endpoint of its own", async () => {
+	it.each(["anthropic", "openai", "devin"])("skips %s without a dedicated endpoint in auto", async (providerId) => {
 		delete process.env.GH_TOKEN;
 		vi.stubEnv("GH_TOKEN", "");
 		vi.stubEnv("GITHUB_TOKEN", "");
@@ -325,15 +328,15 @@ describe("completeInline", () => {
 		const fetch = vi.fn();
 		const modelRuntime = {
 			...noModelRuntime,
-			listCredentials: async () => [{ providerId: "anthropic", type: "oauth" as const }],
-			getAvailableSnapshot: () => [modelOf("anthropic", "claude-haiku-4-5", 5, 1)],
+			listCredentials: async () => [{ providerId, type: "oauth" as const }],
+			getAvailableSnapshot: () => [modelOf(providerId, "chat-model", 5, 1)],
 		};
 		await expect(
 			completeInline(
 				{ prefix: "a", suffix: "" },
 				{ modelRuntime: modelRuntime as never, settings: { model: "auto" }, fetch: fetch as never },
 			),
-		).rejects.toThrow(/No OAuth sign-in with a completion endpoint.*anthropic/);
+		).rejects.toThrow(`No OAuth sign-in with a completion endpoint for inline completion (signed in: ${providerId})`);
 		expect(fetch).not.toHaveBeenCalled();
 	});
 

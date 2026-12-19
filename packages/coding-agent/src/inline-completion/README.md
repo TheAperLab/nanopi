@@ -1,14 +1,12 @@
 # Editor inline completion
 
 Given the text before and after a cursor, return the text that belongs between
-them. Fill-in-the-middle, one HTTP request per suggestion; no chat turn.
+them. The server uses a fill-in-the-middle endpoint or an explicitly selected
+chat model.
 
-The webui server owns the HTTP side (`POST /completions` in
-`src/modes/webui/webui-server.ts`) and the VS Code extension owns the editor
-side: `plugins/vsc/src/extension.ts` registers the provider, and
-`plugins/vsc/src/completion.ts` assembles the request. This directory is
-the policy layer in between: which sign-in answers, with which credential,
-against which endpoint, and what of the answer is insertable.
+Visual Studio and VS Code both send the document around the cursor to
+`POST /completions` in `src/modes/webui/editor-plugin.ts`. The server selects
+the model, resolves the credential, and returns the insertion text.
 
 ## Contract
 
@@ -30,7 +28,7 @@ answers 200 with `{ text: "", error }` because VS Code asks on every pause in
 typing and a non-2xx would surface as a notification per keystroke.
 
 `deps` supplies the model runtime (only `getModel`, `getAuth`,
-`listCredentials`, `getAvailableSnapshot`, `getModels`), the `completion`
+`listCredentials`, `getAvailableSnapshot`, `getModels`, `completeSimple`), the `completion`
 settings block, an optional `fetch`, and `preferredProvider` — the session's own
 model provider, so the account the user picked for chat completes first.
 
@@ -42,6 +40,8 @@ model provider, so the account the user picked for chat completes first.
 | --- | --- |
 | `auto` (default) | GitHub Copilot first, then every OAuth sign-in that has an adapter of its own, the session's provider first |
 | `github-copilot` | Copilot's fill-in-the-middle engine only |
+| `openai` or `openai/<modelId>` | sign in with ChatGPT and generate insertion text through OpenAI Responses |
+| `devin` or `devin/<modelId>` | sign in with Devin and generate insertion text through Devin Connect |
 | `<provider>/<modelId>` | that model through its provider adapter, or `POST {baseUrl}/completions` |
 | `""` | disabled |
 
@@ -51,6 +51,15 @@ Antigravity, Devin, ChatGPT) are skipped rather than asked one chat turn per
 keystroke; API-key providers are left out of `auto` too. The per-provider
 evidence and the rejected chat-turn fallback are in
 [the inline completion note](../../../../.agents/notes/implemented/feature/2026-12-15-inline-completion.md).
+
+For OpenAI or Devin, sign in from the extension's model settings or run
+`nanopi auth login --provider openai` or `nanopi auth login --provider devin`.
+Set `"completion": { "model": "openai" }` or `"completion": { "model": "devin" }`
+in `.nanopi/settings.json`. The short names prefer a lightweight model available
+to the signed-in account. Append `/modelId` to select an available model. A
+qualified name with `completion.baseUrl` selects a custom FIM endpoint. Chat
+completion uses the account's model quota on each request, including while
+typing, and OpenAI receives the token budget in the prompt.
 
 Two providers have an adapter (`providers.ts`):
 
@@ -99,9 +108,9 @@ adapter is a request shape, not a chat API.
 | `types.ts` | `CompletionRequest` / `CompletionResult` / `CompletionDeps` / `CompletionSource` |
 | `prompt.ts` | `trimPrompt` (6000 prefix / 1500 suffix chars) and `trimSuggestion` |
 | `languages.json` | shared file extension to language id table, for editors that only send a path; mirrors pi-lsp-mini's `LANGUAGE_IDS` (drift test in `test/inline-completion-languages.test.ts`) |
-| `source.ts` | the one POST every source shares, `openAiFimSource`, `authHeaders`, `completionsEndpoint` |
+| `source.ts` | the FIM POST transport, `openAiFimSource`, `authHeaders`, `completionsEndpoint` |
 | `copilot.ts` | the GitHub token → Copilot token exchange and its caches |
-| `providers.ts` | the per-provider adapters |
+| `providers.ts` | FIM adapters, OpenAI and Devin OAuth model selection and insertion prompt |
 | `parse.ts` | SSE / JSON and CodeWhisperer answer parsing |
 | `index-disabled.ts` | the stub a build without the component links |
 
@@ -128,6 +137,6 @@ returns HTTP 404 for `POST /completions`.
   the Copilot token exchange and FIM body, the DeepSeek and Kiro adapters,
   prompt and suggestion trimming, SSE parsing.
 - `packages/coding-agent/test/webui-completions.test.ts` — the `/completions`
-  route against a local FIM server: text, error shape, 401, `kiro` body.
+  route with FIM, Kiro, OpenAI Responses, and Devin Connect fixtures.
 - `plugins/vsc/test/completion.test.ts` — the extension side: caps, bearer
   token, abort, forwarded filename/language.

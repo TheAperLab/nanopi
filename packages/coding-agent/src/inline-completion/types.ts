@@ -30,7 +30,10 @@ export interface CompletionResult {
 }
 
 export interface CompletionDeps {
-	modelRuntime: Pick<ModelRuntime, "getModel" | "getAuth" | "listCredentials" | "getAvailableSnapshot" | "getModels">;
+	modelRuntime: Pick<
+		ModelRuntime,
+		"getModel" | "getAuth" | "listCredentials" | "getAvailableSnapshot" | "getModels" | "completeSimple"
+	>;
 	/** `completion.model` and friends from settings.json. */
 	settings: { model?: CompletionSourceSetting; baseUrl?: string; maxTokens?: number; temperature?: number };
 	fetch?: typeof globalThis.fetch;
