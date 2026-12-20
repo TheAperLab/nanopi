@@ -773,7 +773,6 @@ export class ModelRuntime implements Models {
 			// Attribution applies to chat requests; image and classifier requests carry their own.
 			isModelType(model, "chat") ? model : undefined,
 			this.settingsManager,
-			(options as { sessionId?: string } | undefined)?.sessionId,
 			mergeHeaders(resolution.auth.headers, providerOptions.headers),
 		);
 		// The hook mutates the header set in place and may return nothing, in which case the

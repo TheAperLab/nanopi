@@ -12,18 +12,9 @@ import {
 } from "@nanopi/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
-import { isOpenCodeModel } from "../src/core/provider-attribution.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createInMemoryModelRegistry, getModelRuntime } from "./model-runtime-test-utils.ts";
 
-/**
- * Regression: OpenCode's session header went missing from requests that carried no attribution
- * of their own.
- *
- * `transformHeaders` output belongs to one request, while `ModelRuntime.prepareRequest` builds
- * the options a provider adapter sees. Attribution is merged there now, underneath the caller's
- * headers, so an adapter that assigns options headers over its own set keeps the block.
- */
 describe("provider attribution headers", () => {
 	let tempDir: string;
 	let cwd: string;
@@ -119,18 +110,6 @@ describe("provider attribution headers", () => {
 		}
 	}
 
-	it("sends OpenCode's session and client headers on every request", async () => {
-		const model = createModel("opencode", "https://opencode.ai/inference/openai/v1");
-
-		const headers = await captureWireHeaders(model, 2);
-
-		expect(headers).toHaveLength(2);
-		for (const request of headers) {
-			expect(request["x-opencode-session"]).toBe("attribution-session");
-			expect(request["x-opencode-client"]).toBe("nanopi");
-		}
-	});
-
 	it("sends OpenRouter's attribution headers on every request", async () => {
 		const model = createModel("openrouter", "https://openrouter.ai/api/v1");
 
@@ -144,7 +123,7 @@ describe("provider attribution headers", () => {
 	});
 
 	it("sends no identity headers once provider attribution is off", async () => {
-		const model = createModel("opencode", "https://opencode.ai/inference/openai/v1");
+		const model = createModel("openrouter", "https://openrouter.ai/api/v1");
 		// The switch reads the stored setting; there is no environment override left.
 		const headers = await captureWireHeaders(model, 1, { providerAttribution: false });
 
@@ -170,35 +149,5 @@ describe("provider attribution headers", () => {
 
 		expect(headers[0]).toEqual({ "User-Agent": "nanopi/1.0" });
 		expect(headers[1]).toEqual({ "User-Agent": "nanopi/1.0" });
-	});
-});
-
-describe("isOpenCodeModel", () => {
-	function model(provider: string, baseUrl: string): Model<Api> {
-		return {
-			id: "model",
-			name: "Model",
-			api: "openai-completions",
-			provider,
-			baseUrl,
-			reasoning: false,
-			input: ["text"],
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			contextWindow: 128000,
-			maxTokens: 4096,
-		};
-	}
-
-	it("recognises the built-in OpenCode providers", () => {
-		expect(isOpenCodeModel(model("opencode", "https://opencode.ai/inference/openai/v1"))).toBe(true);
-		expect(isOpenCodeModel(model("opencode-go", "https://opencode.ai/inference/go/openai/v1"))).toBe(true);
-	});
-
-	it("recognises a custom provider that points at the gateway", () => {
-		expect(isOpenCodeModel(model("my-zen", "https://opencode.ai/zen/v1"))).toBe(true);
-	});
-
-	it("ignores a provider id that only mentions opencode", () => {
-		expect(isOpenCodeModel(model("opencode-not-really", "https://example.test/v1"))).toBe(false);
 	});
 });

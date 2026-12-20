@@ -520,9 +520,9 @@ describe("parseArgs", () => {
 
 describe("--modules", () => {
 	test("splits the module list", () => {
-		expect(parseArgs(["--modules", "extra,pi-fake-opencode,mcp-lite"]).modules).toEqual([
+		expect(parseArgs(["--modules", "extra,pi-fake-codex,mcp-lite"]).modules).toEqual([
 			"extra",
-			"pi-fake-opencode",
+			"pi-fake-codex",
 			"mcp-lite",
 		]);
 	});

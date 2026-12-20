@@ -16,7 +16,7 @@
  * separates "the compaction request breaks the cache" from "the cache did not hold".
  * Passing is necessary but not sufficient for `supportsInContextCompaction`: the synthetic history
  * has no native reasoning, so it misses models that drop the last turn's reasoning when a user
- * message follows it (openai-codex/gpt-5.5, moonshotai/kimi-k2.6, GPT-5.4 on opencode and
+ * message follows it (openai-codex/gpt-5.5, moonshotai/kimi-k2.6, GPT-5.4 on
  * openrouter). Validate candidates in real nanopi sessions that compact right after a tool turn.
  *
  * Run from packages/ai with the source resolver so workspace packages load from source:

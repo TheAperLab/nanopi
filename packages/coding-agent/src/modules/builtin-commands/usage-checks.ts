@@ -367,47 +367,6 @@ async function checkAnthropic(ctx: UsageCheckContext): Promise<UsageCheckResult>
 	}
 }
 
-function parseGoWindow(html: string, key: string, now: number): UsageWindow | undefined {
-	const match = new RegExp(`${key}Usage:\\$R\\[\\d+\\]=\\{([^}]*)\\}`).exec(html);
-	const usedMatch = match && /usagePercent:([\d.]+)/.exec(match[1]);
-	if (!usedMatch) return undefined;
-	const used = finiteNumber(Number(usedMatch[1]));
-	const resetMatch = match && /resetInSec:([\d.]+)/.exec(match[1]);
-	return fromUsed(key, used, resetAfter(resetMatch?.[1], now));
-}
-
-async function checkOpenCodeGo(ctx: UsageCheckContext): Promise<UsageCheckResult> {
-	const base = { provider: "opencode-go", label: "OpenCode Go" };
-	const workspaceId = process.env.OPENCODE_GO_WORKSPACE_ID?.trim();
-	const cookie = process.env.OPENCODE_GO_AUTH_COOKIE?.trim();
-	if (!workspaceId || !cookie) {
-		return unavailable(base.provider, base.label, "set OPENCODE_GO_WORKSPACE_ID and OPENCODE_GO_AUTH_COOKIE");
-	}
-	try {
-		const url = `https://opencode.ai/workspace/${encodeURIComponent(workspaceId)}/go`;
-		const html = await fetchText(
-			url,
-			{
-				headers: { Cookie: `auth=${cookie}`, Accept: "text/html", "User-Agent": "nanopi-usage" },
-			},
-			ctx,
-		);
-		const now = nowSeconds(ctx);
-		const labels: Record<string, string> = { rolling: "rolling", week: "week", monthly: "month" };
-		const windows = Object.entries(labels)
-			.map(([key, label]) => {
-				const parsed = parseGoWindow(html, key, now);
-				return parsed ? { ...parsed, label } : undefined;
-			})
-			.filter((value): value is UsageWindow => value !== undefined);
-		return windows.length > 0
-			? { ...base, windows }
-			: unavailable(base.provider, base.label, "dashboard quota data not found");
-	} catch (error) {
-		return unavailable(base.provider, base.label, errorMessage(error));
-	}
-}
-
 async function checkDevin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
 	return readDevinUsage(bearerToken(await resolvedAuth(ctx.modelRegistry, "devin")), ctx);
 }
@@ -455,14 +414,7 @@ export async function readDevinUsage(
 	}
 }
 
-export const usageChecks = [
-	checkGrokBuild,
-	checkChatGPTLogin,
-	checkOpenAICodex,
-	checkAnthropic,
-	checkOpenCodeGo,
-	checkDevin,
-] as const;
+export const usageChecks = [checkGrokBuild, checkChatGPTLogin, checkOpenAICodex, checkAnthropic, checkDevin] as const;
 
 export async function runUsageChecks(ctx: UsageCheckContext): Promise<UsageCheckResult[]> {
 	return Promise.all(usageChecks.map((check) => check(ctx)));

@@ -116,8 +116,6 @@ function getApiKeyEnvVars(provider: string): readonly string[] | undefined {
 		stepfun: "STEPFUN_API_KEY",
 		"stepfun-ai": "STEPFUN_API_KEY",
 		modal: "MODAL_PROXY_TOKEN",
-		opencode: "OPENCODE_API_KEY",
-		"opencode-go": "OPENCODE_API_KEY",
 		"kimi-coding": "KIMI_API_KEY",
 		kiro: "KIRO_API_KEY",
 		meta: "META_API_KEY",

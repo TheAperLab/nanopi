@@ -106,9 +106,6 @@
 		"module/pi-fake-codex": {
 			"description": "Codex-compatible provider fingerprint"
 		},
-		"module/pi-fake-opencode": {
-			"description": "opencode-compatible provider fingerprint"
-		},
 		"module/pi-image": {
 			"description": "Image generation tool (generate_image) backed by the session's image model"
 		},
@@ -218,9 +215,6 @@
 		"pi-fake-codex": {
 			"source": "packages/coding-agent/src/modules/pi-fake-codex/src/index.ts"
 		},
-		"pi-fake-opencode": {
-			"source": "packages/coding-agent/src/modules/pi-fake-opencode/src/index.ts"
-		},
 		"pi-image": {
 			"source": "packages/coding-agent/src/modules/pi-image/src/index.ts"
 		},
@@ -282,7 +276,7 @@
 			}
 		},
 		"base": {
-			"description": "Core CLI with the standard tool set (read, edit, write, bash), a curated model catalog (openai, google, anthropic, glm/z.ai, qwen, kimi, openrouter, opencode), every endpoint API implementation, and the export to Markdown and HTML; none of the bundled extras, docs, examples, the browser UI, sidecars or OAuth flows, so a login that needs a flow has to use an API key. Bedrock is not in this SKU: its implementations are dropped with the AWS SDK they pull (see `apiSets.endpoint`), so a `models.json` entry naming a bedrock api is skipped. Any other vendor is one `models.json` entry away",
+			"description": "Core CLI with the standard tool set (read, edit, write, bash), a curated model catalog (openai, google, anthropic, glm/z.ai, qwen, kimi, openrouter), every endpoint API implementation, and the export to Markdown and HTML; none of the bundled extras, docs, examples, the browser UI, sidecars or OAuth flows, so a login that needs a flow has to use an API key. Bedrock is not in this SKU: its implementations are dropped with the AWS SDK they pull (see `apiSets.endpoint`), so a `models.json` entry naming a bedrock api is skipped. Any other vendor is one `models.json` entry away",
 			"components": {
 				"*": false,
 				"module/*": true,
@@ -290,7 +284,6 @@
 				"module/mcp-lite": false,
 				"module/pi-btw": false,
 				"module/pi-fake-codex": false,
-				"module/pi-fake-opencode": false,
 				"module/pi-image": false,
 				"module/pi-lsp-mini": false,
 				"module/pi-memory": false,
@@ -323,7 +316,6 @@
 				"module/mcp-lite": false,
 				"module/pi-btw": false,
 				"module/pi-fake-codex": false,
-				"module/pi-fake-opencode": false,
 				"module/pi-image": false,
 				"module/pi-lsp-mini": false,
 				"module/pi-memory": false,
@@ -424,8 +416,6 @@
 				"moonshotai",
 				"openai",
 				"openai-codex",
-				"opencode",
-				"opencode-go",
 				"openrouter",
 				"qwen-token-plan",
 				"qwen-token-plan-cn",
@@ -441,7 +431,7 @@
 			]
 		},
 		"core": {
-			"description": "The vendors a trimmed CLI keeps in its model picker: the assistants people reach for first (openai, google, anthropic, glm/z.ai, qwen, kimi) plus the two subscription aggregators with a real install base (openrouter, opencode + opencode-go) and the two hosted plans whose credentials a terminal CLI already has, the Ollama Cloud subscription key and amazon-bedrock (`bedrockAuth.resolve` reads AWS_BEARER_TOKEN_BEDROCK, AWS_PROFILE and the AWS credential chain, so `base` can use it without an OAuth flow). Every other catalog stays a one-entry `models.json` away but ships no data, which is where the rest of the bundle's model data goes. `base` ships this set; `full` ships `all`. `moonshotai-cn` stays out on purpose: it is `moonshotai` with a China base URL, and the URL is a `models.json` override, so one catalog covers both",
+			"description": "The vendors a trimmed CLI keeps in its model picker: the assistants people reach for first (openai, google, anthropic, glm/z.ai, qwen, kimi) plus the subscription aggregator with a real install base (openrouter) and the two hosted plans whose credentials a terminal CLI already has, the Ollama Cloud subscription key and amazon-bedrock (`bedrockAuth.resolve` reads AWS_BEARER_TOKEN_BEDROCK, AWS_PROFILE and the AWS credential chain, so `base` can use it without an OAuth flow). Every other catalog stays a one-entry `models.json` away but ships no data, which is where the rest of the bundle's model data goes. `base` ships this set; `full` ships `all`. `moonshotai-cn` stays out on purpose: it is `moonshotai` with a China base URL, and the URL is a `models.json` override, so one catalog covers both",
 			"providers": [
 				"amazon-bedrock",
 				"anthropic",
@@ -450,8 +440,6 @@
 				"moonshotai",
 				"ollama-cloud-token-plan",
 				"openai",
-				"opencode",
-				"opencode-go",
 				"openrouter",
 				"qwen-token-plan",
 				"qwen-token-plan-cn",
@@ -488,8 +476,6 @@
 				"ollama-cloud-token-plan",
 				"openai",
 				"openai-codex",
-				"opencode",
-				"opencode-go",
 				"openrouter",
 				"qwen-token-plan",
 				"qwen-token-plan-cn",

@@ -37,7 +37,6 @@ coverage/
 .nanopi_config/
 tui-debug.log
 compaction-results/
-.opencode/
 syntax.jsonl
 out.jsonl
 nanopi-*.html

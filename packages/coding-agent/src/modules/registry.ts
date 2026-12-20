@@ -22,7 +22,6 @@ import contextLedger from "./context-ledger/index.ts";
 import mcpLite from "./mcp-lite/src/index.ts";
 import piBtw from "./pi-btw/src/index.ts";
 import piFakeCodex from "./pi-fake-codex/src/index.ts";
-import piFakeOpencode from "./pi-fake-opencode/src/index.ts";
 import piImage from "./pi-image/src/index.ts";
 import piLspMini from "./pi-lsp-mini/src/index.ts";
 import piMemory from "./pi-memory/src/index.ts";
@@ -53,7 +52,6 @@ const BUILTIN_MODULES: SessionModule[] = [
 	{ name: "mcp-lite", factory: mcpLite, hidden: true },
 	{ name: "pi-btw", factory: piBtw },
 	{ name: "pi-fake-codex", factory: piFakeCodex },
-	{ name: "pi-fake-opencode", factory: piFakeOpencode, hidden: true },
 	{ name: "pi-image", factory: piImage },
 	{ name: "pi-lsp-mini", factory: piLspMini },
 	{ name: "pi-memory", factory: piMemory },

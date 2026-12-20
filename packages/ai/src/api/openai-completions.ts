@@ -602,10 +602,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					if (foundReasoningField) {
 						const delta = deltaFields[foundReasoningField];
 						if (typeof delta === "string" && delta.length > 0) {
-							const thinkingSignature: OpenAICompletionsReasoningField =
-								model.provider === "opencode-go" && foundReasoningField === "reasoning"
-									? "reasoning_content"
-									: foundReasoningField;
+							const thinkingSignature: OpenAICompletionsReasoningField = foundReasoningField;
 							streamedReasoningField = thinkingSignature;
 							const block = ensureThinkingBlock(thinkingSignature);
 							block.thinking += delta;
@@ -1239,7 +1236,7 @@ export function convertMessages(
 	const normalizeToolCallId = (id: string): string => {
 		// Handle pipe-separated IDs from OpenAI Responses API
 		// Format: {call_id}|{id} where {id} can be 400+ chars with special chars (+, /, =)
-		// These come from providers like github-copilot, openai-codex, opencode
+		// These come from providers like github-copilot and openai-codex
 		// Extract just the call_id part and normalize it
 		// Multiple tool calls in the same turn can share call_id but differ by item_id.
 		// Preserve item-level uniqueness when replaying into Chat Completions, which
@@ -1368,10 +1365,7 @@ export function convertMessages(
 
 					// reasoning_details is the structured alternative to a raw reasoning field.
 					if (reasoningReplay?.kind !== "details") {
-						let field = reasoningReplay?.field;
-						if (model.provider === "opencode-go" && field === "reasoning") {
-							field = "reasoning_content";
-						}
+						const field = reasoningReplay?.field;
 						if (field) {
 							assistantMsg[field] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
 						}
@@ -1687,8 +1681,6 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		isDeepSeek ||
 		isZai ||
 		isMoonshot ||
-		provider === "opencode" ||
-		matchesHostname(baseUrl, "opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
 		isSelfHosted;
