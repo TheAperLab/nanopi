@@ -14,6 +14,8 @@ The declared schema drops `model` and `modules`. `execute` still reads them, typ
 
 `codebuddy-code` and `devin` join the list. codebuddy-code reuses claude's print mode (`-p --output-format stream-json --verbose --allowedTools Read,Grep,Glob,LS`), adds `--no-session-persistence`, takes the brief as the trailing positional its help text documents, and emits the same Claude-shaped `type: "result"` events, so the JSONL reader is unchanged; `cbc` and `codebuddy` are aliases. devin takes `-p`, an optional `--model`, and the brief after `--`; its print mode writes the answer as raw text, so it is read the way agy is.
 
+`opencode` and `atomcode` join the list as one-shot print-mode CLIs; neither keeps a session for a delegated run. opencode uses `opencode run --format json`, passes the already provider/model-shaped session model through `--model`, sets `--dir` to the job's cwd, and puts the brief after `--`. Its JSON stream is not Claude-shaped: the answer is the last `type: "text"` event's `part.text`, usage is `part.tokens`, and a `type: "error"` event fails the job even on a zero exit code. atomcode follows devin's argv (`-p [--model M] -- <brief>`) and is read as raw text with ANSI stripped.
+
 A live run against the installed devin CLI showed that its `-p` mode still writes terminal control sequences to stdout (a bracketed-paste reset), so the raw-text branch strips ANSI before the report leaves the adapter.
 
 No delegated CLI keeps a local session, the way a nanopi child runs with `--no-session`. `buildCliArgs` therefore takes no session id and passes no resume argument, codebuddy-code is told not to persist one, `collectCliOutput` no longer reports a session id, and `cliSessionId` is gone from the job, its archive, and the restore path. A continue round on an external CLI was already refused (no job ever owns a child session id), so the resume plumbing was unreachable and nothing loses a capability.
@@ -26,6 +28,7 @@ No delegated CLI keeps a local session, the way a nanopi child runs with `--no-s
 - **Detect the CLI from the environment instead of settings.** Rejected: a machine with `claude` on PATH would silently switch every child to an external CLI whose tool semantics differ from a nanopi child. Settings keep the choice explicit.
 - **Keep reading `<agentDir>/extra/settings.json` as a fallback.** Rejected: the extra store is the package's private storage, and the setting is user-facing configuration; two locations for one value is the drift this change removes.
 - **Let `preferredCli` win silently when both keys are set.** Rejected: the two describe different children, and a silent winner hides the misconfiguration until a report comes back from the wrong runtime.
+- **Send opencode's brief over stdin, and parse its output with the Claude JSONL reader.** Rejected: `opencode run` takes the prompt as a positional and its `--format json` events use a different shape (`type: "text"` with `part.text`, `type: "error"` with an error object); a shared reader would drop the answer and miss error events.
 
 ## Consequences
 

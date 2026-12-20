@@ -50,6 +50,8 @@ const SubagentsSettingsSchema = Type.Object({
 				Type.Literal("agy"),
 				Type.Literal("codebuddy-code"),
 				Type.Literal("devin"),
+				Type.Literal("opencode"),
+				Type.Literal("atomcode"),
 			],
 			{
 				description:
