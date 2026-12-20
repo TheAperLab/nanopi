@@ -1752,7 +1752,25 @@ export class AgentSession {
 		return undefined;
 	}
 
+	/**
+	 * Persistently omit a failed attempt and the tool results that answer its calls. Results are
+	 * found in the projected context, so every caller drops the pair together whether the attempt
+	 * comes from the current run or a resumed session; an unpaired result fails the next request
+	 * (#11227). Callers that already hold the results may pass them, but discovery is the fallback.
+	 */
 	private _omitRecoveryAttempt(message: AssistantMessage, toolResults: AgentMessage[] = []): void {
+		if (toolResults.length === 0) {
+			const toolCallIds = new Set(message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])));
+			const entryId = this._findPersistedMessageEntryId(message);
+			const messages = this.agent.state.messages;
+			const index = messages.findIndex(
+				(m) => m === message || (entryId !== undefined && this._entryIdsByMessage.get(m) === entryId),
+			);
+			for (const m of index < 0 ? [] : messages.slice(index + 1)) {
+				if (m.role === "assistant") break;
+				if (m.role === "toolResult" && toolCallIds.has(m.toolCallId)) toolResults.push(m);
+			}
+		}
 		const targets = [message, ...toolResults];
 		const targetIds = targets.map((target) => this._findPersistedMessageEntryId(target));
 		const unresolvedProjectedTarget = targets.some(
