@@ -1277,8 +1277,8 @@ function applyOpenAIExplicitPromptCacheMetadata(model: Model<Api>): void {
 // Validated 2026-10-06 by driving nanopi in RPC mode and compacting directly after the tool turn.
 // test/in-context-compaction-probe.ts alone is not enough: its synthetic history has no native
 // reasoning, so it passes models that fail in real sessions.
-// Failures stay unflagged. openai-codex/gpt-5.5, moonshotai/kimi-k2.6, and GPT-5.4 and GPT-5.4 mini
-// OpenRouter reads 0-9%: the appended user message makes the provider drop the
+// Failures stay unflagged. openai-codex/gpt-5.5, moonshotai/kimi-k2.6, and
+// openrouter/openai/gpt-5.5 read 0-9%: the appended user message makes the provider drop the
 // last turn's reasoning from the rendered prompt, so the cache breaks at the start of that turn.
 const IN_CONTEXT_COMPACTION_VERIFIED_MODELS = new Set([
 	"anthropic/claude-fable-5",
