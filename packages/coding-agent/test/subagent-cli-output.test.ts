@@ -48,4 +48,41 @@ describe("collectCliOutput close arguments", () => {
 		const outcome = await collectCliOutput(child("process.exit(3)"), "claude", 10_000);
 		expect(outcome.error).toContain("exit 3");
 	});
+
+	test("opencode reads the final text event and its usage", async () => {
+		const lines = [
+			JSON.stringify({ type: "step_start", timestamp: 1, sessionID: "ses-1" }),
+			JSON.stringify({
+				type: "text",
+				timestamp: 2,
+				sessionID: "ses-1",
+				part: { type: "text", text: "done", tokens: { input: 12, output: 5 } },
+			}),
+		];
+		const script = `console.log(${JSON.stringify(lines.join("\n"))})`;
+		const outcome = await collectCliOutput(child(script), "opencode", 10_000);
+		expect(outcome.text).toBe("done");
+		expect(outcome.error).toBeUndefined();
+		expect(outcome.usage).toEqual({ input: 12, output: 5 });
+	});
+
+	test("opencode reports an error event even on a clean exit", async () => {
+		const line = JSON.stringify({
+			type: "error",
+			timestamp: 1,
+			sessionID: "ses-1",
+			error: { name: "UnknownError", data: { message: "server exploded" } },
+		});
+		const outcome = await collectCliOutput(child(`console.log(${JSON.stringify(line)})`), "opencode", 10_000);
+		expect(outcome.error).toContain("server exploded");
+	});
+
+	test("atomcode keeps the answer without terminal control sequences", async () => {
+		const outcome = await collectCliOutput(
+			child(`process.stdout.write(String.fromCharCode(27) + "[?2004lOK\\n")`),
+			"atomcode",
+			10_000,
+		);
+		expect(outcome.text).toBe("OK");
+	});
 });

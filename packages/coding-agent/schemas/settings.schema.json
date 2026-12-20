@@ -177,6 +177,14 @@
             {
               "type": "string",
               "const": "devin"
+            },
+            {
+              "type": "string",
+              "const": "opencode"
+            },
+            {
+              "type": "string",
+              "const": "atomcode"
             }
           ],
           "description": "CLI a subagent spawn starts. Unset runs a nanopi child. Mutually exclusive with modelInNanoPi."

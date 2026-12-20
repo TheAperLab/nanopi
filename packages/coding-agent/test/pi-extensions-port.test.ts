@@ -14,6 +14,8 @@ describe("pi-extensions port", () => {
 		expect(parsePreferredCli("antigravity")).toBe("agy");
 		expect(parsePreferredCli("cbc")).toBe("codebuddy-code");
 		expect(parsePreferredCli("codebuddy")).toBe("codebuddy-code");
+		expect(parsePreferredCli("opencode")).toBe("opencode");
+		expect(parsePreferredCli("atomcode")).toBe("atomcode");
 		expect(parsePreferredCli("bogus")).toBeUndefined();
 	});
 
@@ -56,5 +58,30 @@ describe("pi-extensions port", () => {
 		const launch = buildCliArgs("claude", { brief: "do the thing", cwd: "/repo" });
 		expect(launch.stdin).toBe(true);
 		expect(launch.args).toContain("stream-json");
+	});
+
+	test("opencode CLI runs non-interactively with JSON events and no session resume", () => {
+		const launch = buildCliArgs("opencode", {
+			brief: "do the thing",
+			cwd: "/repo",
+			model: "anthropic/claude-sonnet-4",
+		});
+		expect(launch.cmd).toBe("opencode");
+		expect(launch.stdin).toBe(false);
+		expect(launch.args.slice(0, 3)).toEqual(["run", "--format", "json"]);
+		expect(launch.args).toContain("--model");
+		expect(launch.args).toContain("anthropic/claude-sonnet-4");
+		expect(launch.args).toContain("--dir");
+		expect(launch.args).not.toContain("-c");
+		expect(launch.args).not.toContain("--continue");
+		expect(launch.args.slice(-2)).toEqual(["--", "do the thing"]);
+	});
+
+	test("atomcode CLI prints raw text with the brief after -- and no session flag", () => {
+		const launch = buildCliArgs("atomcode", { brief: "do the thing", cwd: "/repo" });
+		expect(launch.cmd).toBe("atomcode");
+		expect(launch.stdin).toBe(false);
+		expect(launch.args).not.toContain("--resume");
+		expect(launch.args.slice(-2)).toEqual(["--", "do the thing"]);
 	});
 });

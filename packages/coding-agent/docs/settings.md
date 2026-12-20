@@ -104,7 +104,7 @@ For example, this keeps LSP and subagents out of every session without changing 
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `subagents.preferredCli` | `"nanopi" \| "claude" \| "codex" \| "agy" \| "codebuddy-code" \| "devin"` | `"nanopi"` | CLI a subagent spawn starts. |
+| `subagents.preferredCli` | `"nanopi" \| "claude" \| "codex" \| "agy" \| "codebuddy-code" \| "devin" \| "opencode" \| "atomcode"` | `"nanopi"` | CLI a subagent spawn starts. |
 | `subagents.modelInNanoPi` | string | Session model | Model id (`provider/modelId`) a nanopi subagent child runs. |
 
 The two are mutually exclusive: `modelInNanoPi` names a nanopi child, and an external CLI brings its own model. Setting both makes a spawn fail with a message naming the conflict. Unset `preferredCli` runs a nanopi child started with `--model`; naming an external CLI sends the brief the way that CLI expects it and relays only its final answer. `claude-code`, `antigravity`, `cbc`, and `codebuddy` are accepted as aliases for `claude`, `agy`, and `codebuddy-code`; an unknown value is ignored and the spawn runs nanopi.

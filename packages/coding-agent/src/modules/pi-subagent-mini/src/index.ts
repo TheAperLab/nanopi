@@ -1358,7 +1358,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			cli: Type.Optional(
 				Type.String({
 					description:
-						"spawn/continue: override subagents.preferredCli for this job (nanopi|claude|codex|agy|codebuddy-code|devin; default: configured preference)",
+						"spawn/continue: override subagents.preferredCli for this job (nanopi|claude|codex|agy|codebuddy-code|devin|opencode|atomcode; default: configured preference)",
 				}),
 			),
 			mcpOnlyPrompt: Type.Optional(

@@ -1,10 +1,11 @@
 /**
  * Preferred-CLI adapter for pi-subagent-mini.
  *
- * When `subagents.preferredCli` names claude, codex, agy, codebuddy-code, or
- * devin, a spawn starts that CLI instead of nanopi. The brief goes to the CLI the
- * way that CLI expects it: stdin for claude, a trailing positional for
- * codebuddy-code, a trailing positional after `--` for codex, agy, and devin.
+ * When `subagents.preferredCli` names claude, codex, agy, codebuddy-code, devin,
+ * opencode, or atomcode, a spawn starts that CLI instead of nanopi. The brief goes
+ * to the CLI the way that CLI expects it: stdin for claude, a trailing positional
+ * for codebuddy-code, a trailing positional after `--` for codex, agy, devin, and
+ * atomcode, and a positional after `opencode run`.
  * Only the final answer text is relayed back; intermediate JSONL events are
  * consumed here, never shown to the parent.
  *
@@ -18,8 +19,8 @@ import { stripAnsi } from "../../../utils/ansi.ts";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { killProcessTree } from "../../../utils/shell.ts";
 
-export type PreferredCli = "nanopi" | "claude" | "codex" | "agy" | "codebuddy-code" | "devin";
-const CLI_NAMES: readonly PreferredCli[] = ["nanopi", "claude", "codex", "agy", "codebuddy-code", "devin"];
+export type PreferredCli = "nanopi" | "claude" | "codex" | "agy" | "codebuddy-code" | "devin" | "opencode" | "atomcode";
+const CLI_NAMES: readonly PreferredCli[] = ["nanopi", "claude", "codex", "agy", "codebuddy-code", "devin", "opencode", "atomcode"];
 
 export interface CliLaunch {
 	cmd: string;
@@ -93,6 +94,24 @@ export function buildCliArgs(
 			args.push("--", options.brief);
 			return { cmd: "devin", args, stdin: false };
 		}
+		case "opencode": {
+			// `opencode run` is the non-interactive mode; `--format json` emits
+			// raw JSON events on stdout. A delegated run is one shot, so no
+			// `--continue` / `--session` is passed. Model ids are already
+			// provider/model-shaped, which is exactly what `--model` expects.
+			const args = ["run", "--format", "json"];
+			if (options.model) args.push("--model", options.model);
+			args.push("--dir", options.cwd, "--", options.brief);
+			return { cmd: "opencode", args, stdin: false };
+		}
+		case "atomcode": {
+			// AtomCode's print mode follows devin's: `-p`, an optional `--model`,
+			// then the brief after `--`. Its answer is raw text, not JSONL.
+			const args = ["-p"];
+			if (options.model) args.push("--model", options.model);
+			args.push("--", options.brief);
+			return { cmd: "atomcode", args, stdin: false };
+		}
 	}
 }
 
@@ -105,10 +124,10 @@ export interface CliOutcome {
 
 /**
  * Consume a CLI's output and resolve when it closes. Claude and codex emit
- * JSONL, and so does codebuddy-code; the answer is the result/agent_message event
- * or the last assistant text. agy and devin emit raw text. A signal-ended process
- * is reported as killed so
- * the caller never publishes a partial answer as a completed one.
+ * JSONL, and so does codebuddy-code; OpenCode emits its own JSON event stream;
+ * the answer is the result/agent_message event or the last assistant text. agy,
+ * devin, and atomcode emit raw text. A signal-ended process is reported as killed
+ * so the caller never publishes a partial answer as a completed one.
  */
 export function collectCliOutput(
 	proc: ChildProcess,
@@ -142,10 +161,47 @@ export function collectCliOutput(
 				resolve({ text: "", usage, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
 				return;
 			}
-			if (cli === "agy" || cli === "devin") {
-				// Both print the answer as raw text, terminal control sequences included:
+			if (cli === "agy" || cli === "devin" || cli === "atomcode") {
+				// These print the answer as raw text, terminal control sequences included:
 				// devin writes a bracketed-paste reset even in `-p` mode.
 				finalText = stripAnsi(stdout).trim();
+			} else if (cli === "opencode") {
+				// `opencode run --format json` emits one JSON event per line. The final
+				// text lives in part events with type "text"; error events carry a
+				// message and turn a clean-looking exit into a failed job.
+				let opencodeError = "";
+				for (const line of stdout.split("\n")) {
+					if (!line.trim()) continue;
+					try {
+						const event = JSON.parse(line) as {
+							type?: string;
+							error?: { name?: string; data?: { message?: string }; message?: string };
+							part?: {
+								type?: string;
+								text?: string;
+								tokens?: { input?: number; output?: number };
+							};
+						};
+						if (event.type === "error" && event.error) {
+							const detail = event.error.data?.message ?? event.error.message ?? event.error.name ?? "";
+							opencodeError = `opencode: ${detail || "unknown error"}`;
+							continue;
+						}
+						if (event.type === "text" && event.part?.type === "text" && typeof event.part.text === "string") {
+							finalText = event.part.text;
+						}
+						const tokens = event.part?.tokens;
+						if (tokens) {
+							usage = { input: tokens.input ?? 0, output: tokens.output ?? 0 };
+						}
+					} catch {
+						// Skip non-JSON progress lines.
+					}
+				}
+				if (opencodeError) {
+					resolve({ text: finalText.trim(), usage, error: opencodeError });
+					return;
+				}
 			} else {
 				for (const line of stdout.split("\n")) {
 					if (!line.trim()) continue;

@@ -24,7 +24,7 @@
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
 - Visual Studio and VS Code can use OpenAI or Devin OAuth for inline completion by setting `completion.model` to `openai` or `devin`.
 - Visual Studio and VS Code settings can select Devin, OpenAI, or GitHub Copilot for inline completion.
-- `subagents.preferredCli` and `subagents.modelInNanoPi` in `settings.json` configure subagent children: the first picks the CLI (`nanopi` by default, or `claude`, `codex`, `agy`, `codebuddy-code`, `devin`), the second the model a nanopi child runs. The two are mutually exclusive; setting both fails the spawn.
+- `subagents.preferredCli` and `subagents.modelInNanoPi` in `settings.json` configure subagent children: the first picks the CLI (`nanopi` by default, or `claude`, `codex`, `agy`, `codebuddy-code`, `devin`, `opencode`, `atomcode`), the second the model a nanopi child runs. The two are mutually exclusive; setting both fails the spawn.
 - Expanded Devin Cloud to 18 slash commands, matching GitHub Copilot Cloud's count. Devin commands include model and sandbox selection, session switching, usage, and cancellation.
 
 ### Changed
