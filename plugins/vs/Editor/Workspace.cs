@@ -45,12 +45,12 @@ internal sealed class Workspace
     private readonly Dictionary<IWpfTextView, ITextDocument> editors = new();
     private readonly List<System.Diagnostics.Process> terminals = new();
     private readonly DispatcherTimer changes;
+    private readonly JoinableTaskCollection joinableTasks;
     private SolutionEvents? solutionEvents;
     private IVsSolution? solution;
     private IWpfTextView? active;
     private WorkspaceRun? run;
-    private Task stopping = Task.CompletedTask;
-    private bool closing;
+    private JoinableTask? stopping;
     private string? program;
     private bool chatOpen;
     private bool completionUsed;
@@ -61,6 +61,8 @@ internal sealed class Workspace
 
     public event Action? Changed;
     public event Action? CompletionChanged;
+    internal JoinableTaskFactory JoinableTaskFactory { get; }
+    internal bool IsClosing { get; private set; }
     public bool CompletionEnabled { get; private set; } = true;
     public string? CompletionProvider { get; private set; }
 
@@ -68,6 +70,9 @@ internal sealed class Workspace
     public Workspace([Import(typeof(SVsServiceProvider))] IServiceProvider services)
     {
         this.services = services;
+        var context = ThreadHelper.JoinableTaskContext;
+        joinableTasks = context.CreateCollection();
+        JoinableTaskFactory = context.CreateFactory(joinableTasks);
         changes = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
         changes.Tick += (_, _) =>
         {
@@ -217,14 +222,14 @@ internal sealed class Workspace
     {
         if (!ThreadHelper.JoinableTaskContext.IsOnMainThread)
         {
-            _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+            _ = JoinableTaskFactory.RunAsync(async () =>
             {
-                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                await JoinableTaskFactory.SwitchToMainThreadAsync();
                 SchedulePublish();
             });
             return;
         }
-        if (run != null && !changes.IsEnabled) changes.Start();
+        if (!IsClosing && run != null && !changes.IsEnabled) changes.Start();
     }
 
     private void Publish()
@@ -284,12 +289,12 @@ internal sealed class Workspace
     public WorkspaceRun GetRun()
     {
         ThreadHelper.ThrowIfNotOnUIThread();
-        if (closing) throw new ObjectDisposedException(nameof(Workspace));
+        if (IsClosing) throw new ObjectDisposedException(nameof(Workspace));
         var root = Root ?? throw new InvalidOperationException("Open a solution or folder to start NanoPi.");
         if (run == null || !StringComparer.OrdinalIgnoreCase.Equals(root, run.Root))
         {
             ReleaseRun();
-            run = new WorkspaceRun(root, Executable);
+            run = new WorkspaceRun(root, Executable, JoinableTaskFactory);
             Publish();
         }
         return run;
@@ -301,11 +306,15 @@ internal sealed class Workspace
     {
         var previous = run;
         run = null;
-        if (previous != null)
+        if (previous == null) return;
+        var earlier = stopping;
+        stopping = JoinableTaskFactory.RunAsync(() =>
         {
             var cleanup = previous.CloseAsync();
-            stopping = stopping.Status == TaskStatus.RanToCompletion ? cleanup : Task.WhenAll(stopping, cleanup);
-        }
+            return earlier == null || earlier.Task.Status == TaskStatus.RanToCompletion
+                ? cleanup
+                : Task.WhenAll(earlier.JoinAsync(), cleanup);
+        });
     }
 
     public void ClaimCompletion()
@@ -351,10 +360,10 @@ internal sealed class Workspace
         var terminal = System.Diagnostics.Process.Start(info);
         if (terminal == null) return;
         terminal.EnableRaisingEvents = true;
-        terminal.Exited += (_, _) => _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+        terminal.Exited += (_, _) => _ = JoinableTaskFactory.RunAsync(async () =>
         {
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true);
-            ReleaseIdle();
+            await JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true);
+            if (!IsClosing) ReleaseIdle();
         });
         terminals.Add(terminal);
         ReleaseIdle();
@@ -385,7 +394,7 @@ internal sealed class Workspace
     public async Task CloseAsync()
     {
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-        closing = true;
+        IsClosing = true;
         initialized = false;
         if (Folders != null) Folders.OnActiveWorkspaceChanged -= FolderChangedAsync;
         if (solutionEvents != null)
@@ -398,29 +407,32 @@ internal sealed class Workspace
         ReleaseRun();
         foreach (var terminal in terminals) terminal.Dispose();
         terminals.Clear();
-        await stopping.ConfigureAwait(false);
+        await Task.WhenAll(stopping?.JoinAsync() ?? Task.CompletedTask, joinableTasks.JoinTillEmptyAsync())
+            .ConfigureAwait(false);
     }
 }
 
 internal sealed class WorkspaceRun
 {
+    private readonly JoinableTaskFactory joinableTaskFactory;
     private CancellationTokenSource daemonLifetime = new();
     private string executable;
     private JoinableTask<Daemon>? pending;
-    private Task stopping = Task.CompletedTask;
+    private JoinableTask? stopping;
     public string Root { get; }
     public IdeChannel Channel { get; } = new();
     public CancellationToken Token => daemonLifetime.Token;
 
-    public WorkspaceRun(string root, string executable)
+    public WorkspaceRun(string root, string executable, JoinableTaskFactory joinableTaskFactory)
     {
         Root = root;
         this.executable = executable;
+        this.joinableTaskFactory = joinableTaskFactory;
     }
 
     public async Task<Daemon> ConnectAsync()
     {
-        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        await joinableTaskFactory.SwitchToMainThreadAsync();
         if (pending?.Task.Status == TaskStatus.RanToCompletion)
         {
             var existing = await pending.JoinAsync();
@@ -432,7 +444,7 @@ internal sealed class WorkspaceRun
             var cancel = Token;
             var program = executable;
             var endpoint = Channel.CreateDaemonEndpoint();
-            pending = ThreadHelper.JoinableTaskFactory.RunAsync<Daemon>(() => Task.Run(() =>
+            pending = joinableTaskFactory.RunAsync<Daemon>(() => Task.Run(() =>
                 Daemon.StartAsync(program, Root, endpoint, cancel)));
         }
         return await pending.JoinAsync();
@@ -455,17 +467,23 @@ internal sealed class WorkspaceRun
     private void RetireDaemon()
     {
         Channel.RevokeDaemonEndpoint();
-        if (pending == null) return;
-        var cleanup = StopDaemonAsync(pending);
+        if (pending is not { } started) return;
         pending = null;
-        stopping = stopping.Status == TaskStatus.RanToCompletion ? cleanup : Task.WhenAll(stopping, cleanup);
+        var earlier = stopping;
+        stopping = joinableTaskFactory.RunAsync(() =>
+        {
+            var cleanup = StopDaemonAsync(started);
+            return earlier == null || earlier.Task.Status == TaskStatus.RanToCompletion
+                ? cleanup
+                : Task.WhenAll(earlier.JoinAsync(), cleanup);
+        });
     }
 
     public Task CloseAsync()
     {
         StopDaemon();
         Channel.Dispose();
-        return stopping;
+        return stopping?.JoinAsync() ?? Task.CompletedTask;
     }
 
     private static async Task StopDaemonAsync(JoinableTask<Daemon> started)

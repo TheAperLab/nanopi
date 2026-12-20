@@ -11,6 +11,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.VisualStudio.ComponentModelHost;
+using Microsoft.VisualStudio.Shell;
 using Nanopi.VisualStudio.Editor;
 using Newtonsoft.Json.Linq;
 
@@ -79,10 +80,15 @@ public partial class ChatView : UserControl
     private static string SessionPath(Conversation chat) => $"/projects/{E(chat.Project)}/sessions/{E(chat.Id)}";
     private CancellationToken Token => connected?.Token ?? new CancellationToken(true);
 
-    private void OnLoaded(object sender, RoutedEventArgs args) => Open();
+    private void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        Open();
+    }
 
     internal void Open()
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         if (disposed || connected != null) return;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += SystemThemeChanged;
         RefreshSystemTheme();
@@ -93,6 +99,7 @@ public partial class ChatView : UserControl
 
     internal void Hide()
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= SystemThemeChanged;
         workspace.Changed -= WorkspaceChanged;
         if (connected == null) return;
@@ -102,6 +109,7 @@ public partial class ChatView : UserControl
 
     internal void Close()
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         disposed = true;
         Hide();
     }
@@ -147,6 +155,7 @@ public partial class ChatView : UserControl
 
     private async Task ConnectAsync()
     {
+        await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         Disconnect();
         connected = new CancellationTokenSource();
         var cancel = connected.Token;
@@ -233,12 +242,13 @@ public partial class ChatView : UserControl
         {
             try
             {
-                await api.StreamAsync(HttpMethod.Get, "/mode/stream", null, evt => Dispatcher.InvokeAsync(() =>
+                await api.StreamAsync(HttpMethod.Get, "/mode/stream", null, async evt =>
                 {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true);
                     if (cancel.IsCancellationRequested) return;
                     ApplyMode(evt);
                     RenderComposer();
-                }).Task, cancel);
+                }, cancel);
             }
             catch (Exception) when (cancel.IsCancellationRequested) { return; }
             catch (NanopiApiException error) when (error.Status == HttpStatusCode.NotFound) { return; }
@@ -410,9 +420,10 @@ public partial class ChatView : UserControl
         try
         {
             var path = prompt == null ? $"/chat/attach?session_id={E(chat.Id)}" : "/chat";
-            var attached = await api.StreamAsync(prompt == null ? HttpMethod.Get : HttpMethod.Post, path, prompt, evt =>
-                Dispatcher.InvokeAsync(() =>
+            var attached = await api.StreamAsync(prompt == null ? HttpMethod.Get : HttpMethod.Post, path, prompt,
+                async evt =>
                 {
+                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true);
                     if (cancel.IsCancellationRequested) return;
                     var type = evt.Value<string>("type");
                     if (type == "session_assigned" && !started)
@@ -422,7 +433,7 @@ public partial class ChatView : UserControl
                     }
                     if (type == "done" || type == "stopped" || type == "error" && !evt.Value<bool>("retrying")) terminal = true;
                     Receive(chat, evt, type);
-                }).Task, cancel, allowMissing: prompt == null);
+                }, cancel, allowMissing: prompt == null);
             if (attached && !terminal)
                 throw new IOException("The NanoPi stream closed before the turn settled.");
         }

@@ -51,6 +51,13 @@ its `prompt_id` matches the pending prompt. On acceptance the client retires
 the editor immediately and ignores snapshots that still contain the answered ID.
 The session sidebar reuses the active rename editor across list refreshes.
 
+The workspace owns the joinable tasks for editor callbacks and daemon
+startup and cleanup. Package disposal joins outstanding cleanup before the
+workspace is released. This lets cleanup reach the UI thread even when
+Visual Studio is synchronously waiting for the package to dispose. Chat
+stream callbacks still queue their UI updates and finish each update before
+processing the next event.
+
 ## Alternatives considered
 
 - Clear the chat composer on dispatch and restore its text on errors. This keeps
@@ -73,6 +80,9 @@ The session sidebar reuses the active rename editor across list refreshes.
 - Keep the file editor's last-read contents in the UI and compare before
   posting. This gives feedback without changing the API, but only the daemon can
   order the comparison with its other file writes.
+- Keep plain cleanup tasks and await them during disposal. This preserves
+  asynchronous cleanup. Synchronous package disposal requires joinable tasks
+  to let that cleanup reach the UI thread.
 
 ## Consequences
 

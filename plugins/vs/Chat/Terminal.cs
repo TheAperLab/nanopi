@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Shapes;
+using Microsoft.VisualStudio.Shell;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -290,6 +291,7 @@ public partial class ChatView
 
     internal void AddTerminalOutputToChat()
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         var context = CurrentTerminalContext();
         if (context == null)
         {
@@ -299,7 +301,11 @@ public partial class ChatView
         AddContext(context);
     }
 
-    private void AddTerminalOutputClick(object sender, RoutedEventArgs args) => AddTerminalOutputToChat();
+    private void AddTerminalOutputClick(object sender, RoutedEventArgs args)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        AddTerminalOutputToChat();
+    }
 
     private void SetTerminalStatus(bool connected, string? error = null)
     {

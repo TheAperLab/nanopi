@@ -332,9 +332,10 @@ public partial class ChatView
     }
 
     private void SystemThemeChanged(object sender, UserPreferenceChangedEventArgs args) =>
-        _ = Dispatcher.InvokeAsync(() =>
+        _ = workspace.JoinableTaskFactory.RunAsync(async () =>
         {
-            if (connected != null) RefreshSystemTheme();
+            await workspace.JoinableTaskFactory.SwitchToMainThreadAsync(alwaysYield: true);
+            if (!workspace.IsClosing && connected != null) RefreshSystemTheme();
         });
 
     private void RefreshSystemTheme()

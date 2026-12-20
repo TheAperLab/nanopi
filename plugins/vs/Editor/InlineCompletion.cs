@@ -107,13 +107,14 @@ internal sealed class InlineCompletion : IWpfTextViewCreationListener, IViewTagg
         {
             if (!view.VisualElement.Dispatcher.CheckAccess())
             {
-                _ = ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
+                _ = owner.Workspace.JoinableTaskFactory.RunAsync(async () =>
                 {
-                    await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                    await owner.Workspace.JoinableTaskFactory.SwitchToMainThreadAsync();
                     BufferChanged(sender, args);
                 });
                 return;
             }
+            if (owner.Workspace.IsClosing) return;
             Clear();
             if (accepting || view.IsClosed || !view.HasAggregateFocus || !owner.Workspace.CompletionEnabled) return;
             var next = new CancellationTokenSource();
