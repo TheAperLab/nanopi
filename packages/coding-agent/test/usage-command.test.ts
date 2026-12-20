@@ -10,6 +10,7 @@ import {
 } from "../src/modules/builtin-commands/usage-checks.ts";
 
 const CHATGPT_USAGE_STATUS = "login stored; view usage at https://chatgpt.com/settings/usage";
+const DEEPSEEK_BALANCE_URL = "https://platform.deepseek.com/api/v0/users/get_user_summary";
 const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_ACCOUNT_ID = "codex-account-id";
 const CODEX_ACCESS_TOKEN = `header.${Buffer.from(
@@ -178,6 +179,73 @@ describe("runUsageChecks", () => {
 		strictEqual(codex.windows.length, 0);
 		expect(codex.error).toContain("no ChatGPT account ID");
 		expect(ctx.fetch).not.toHaveBeenCalledWith(CODEX_USAGE_URL, expect.anything());
+	});
+
+	it("reads DeepSeek account balances without treating them as quota windows", async () => {
+		const ctx = context(
+			{ deepseek: { auth: { headers: { "x-dsh-auth-token": "dsh_account_token" } } } },
+			{
+				[DEEPSEEK_BALANCE_URL]: {
+					code: 0,
+					data: {
+						biz_code: 0,
+						biz_data: {
+							normal_wallets: [
+								{ currency: "CNY", balance: "12.34" },
+								{ currency: "USD", balance: "0E-16" },
+							],
+							bonus_wallets: [{ currency: "CNY", balance: "5.0000000000000000" }],
+						},
+					},
+				},
+			},
+		);
+		const results = await runUsageChecks(ctx);
+		const deepseek = results.find((result) => result.provider === "deepseek")!;
+		strictEqual(deepseek.windows.length, 0);
+		expect(deepseek.error).toBeUndefined();
+		expect(deepseek.detail).toContain("balance: CNY 12.34, USD 0E-16");
+		expect(deepseek.detail).toContain("bonus: CNY 5.0000000000000000");
+		expect(formatUsageReport([deepseek])).toContain("DeepSeek: balance:");
+		const [, request] = ctx.fetch.mock.calls.find(([url]) => url === DEEPSEEK_BALANCE_URL) ?? [];
+		const headers = new Headers(request?.headers);
+		strictEqual(headers.get("x-dsh-auth-token"), "dsh_account_token");
+		expect(headers.get("x-client-version")).toBeTruthy();
+	});
+
+	it("treats a missing DeepSeek biz_code as success, matching the login protocol", async () => {
+		const ctx = context(
+			{ deepseek: { auth: { headers: { "x-dsh-auth-token": "dsh_account_token" } } } },
+			{
+				[DEEPSEEK_BALANCE_URL]: {
+					code: 0,
+					data: { biz_data: { normal_wallets: [{ currency: "CNY", balance: "8.00" }] } },
+				},
+			},
+		);
+		const results = await runUsageChecks(ctx);
+		const deepseek = results.find((result) => result.provider === "deepseek")!;
+		expect(deepseek.error).toBeUndefined();
+		expect(deepseek.detail).toContain("balance: CNY 8.00");
+	});
+
+	it("reports a missing DeepSeek account token without calling the balance endpoint", async () => {
+		const ctx = context({}, {});
+		const results = await runUsageChecks(ctx);
+		const deepseek = results.find((result) => result.provider === "deepseek")!;
+		strictEqual(deepseek.windows.length, 0);
+		expect(deepseek.error).toBe("not configured");
+		expect(ctx.fetch).not.toHaveBeenCalledWith(DEEPSEEK_BALANCE_URL, expect.anything());
+	});
+
+	it("reports an expired DeepSeek account token as a sign-in error", async () => {
+		const ctx = context(
+			{ deepseek: { auth: { headers: { "x-dsh-auth-token": "dsh_account_token" } } } },
+			{ [DEEPSEEK_BALANCE_URL]: { code: 0, data: { biz_code: 40003, biz_data: null } } },
+		);
+		const results = await runUsageChecks(ctx);
+		const deepseek = results.find((result) => result.provider === "deepseek")!;
+		expect(deepseek.error).toContain("sign in again");
 	});
 
 	it("reads Devin CLI consumed percentages from the quota endpoint", async () => {

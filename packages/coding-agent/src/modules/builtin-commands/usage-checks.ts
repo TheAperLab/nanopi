@@ -11,6 +11,11 @@
  */
 
 import type { AuthResult } from "@nanopi/pi-ai";
+import {
+	DEEPSEEK_ACCOUNT_TOKEN_HEADER,
+	deepseekAccountHeaders,
+	getDeepseekPlatformOrigin,
+} from "@nanopi/pi-ai/utils/deepseek-account";
 import { getOpenAICodexAccountId } from "@nanopi/pi-ai/utils/openai-codex-account-id";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 
@@ -41,6 +46,7 @@ export interface UsageCheckContext extends UsageRequestContext {
 
 const CHECK_TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 512_000;
+const DECIMAL_STRING = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 type JsonObject = Record<string, unknown>;
 
@@ -150,6 +156,15 @@ async function resolvedAuth(registry: ModelRegistry, provider: string): Promise<
 	} catch {
 		return undefined;
 	}
+}
+
+function accountToken(auth: AuthResult | undefined): string | undefined {
+	for (const [name, value] of Object.entries(auth?.auth.headers ?? {})) {
+		if (name.toLowerCase() === DEEPSEEK_ACCOUNT_TOKEN_HEADER && typeof value === "string" && value.trim()) {
+			return value.trim();
+		}
+	}
+	return undefined;
 }
 
 function bearerToken(auth: AuthResult | undefined): string | undefined {
@@ -367,6 +382,67 @@ async function checkAnthropic(ctx: UsageCheckContext): Promise<UsageCheckResult>
 	}
 }
 
+interface DeepseekWallet {
+	currency: "CNY" | "USD";
+	balance: string;
+}
+
+function deepseekWallets(value: unknown): DeepseekWallet[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const wallets: DeepseekWallet[] = [];
+	for (const item of value) {
+		const wallet = json(item);
+		const currency = wallet?.currency;
+		const balance = wallet?.balance;
+		if ((currency !== "CNY" && currency !== "USD") || typeof balance !== "string" || !DECIMAL_STRING.test(balance)) {
+			return undefined;
+		}
+		wallets.push({ currency, balance });
+	}
+	return wallets;
+}
+
+function deepseekBalanceDetail(label: string, wallets: DeepseekWallet[] | undefined): string | undefined {
+	if (!wallets?.length) return undefined;
+	const amounts = wallets.map(({ currency, balance }) => `${currency} ${balance}`).join(", ");
+	return `${label}: ${amounts}`;
+}
+
+async function checkDeepseek(ctx: UsageCheckContext): Promise<UsageCheckResult> {
+	const base = { provider: "deepseek", label: "DeepSeek" };
+	const auth = await resolvedAuth(ctx.modelRegistry, base.provider);
+	const token = accountToken(auth);
+	if (!token) return unavailable(base.provider, base.label, "not configured");
+	const origin = getDeepseekPlatformOrigin();
+	try {
+		const envelope = json(
+			await fetchJson(`${origin}/api/v0/users/get_user_summary`, { headers: deepseekAccountHeaders(token) }, ctx),
+		);
+		const data = json(envelope?.data);
+		const bizCode = finiteNumber(data?.biz_code);
+		if (envelope?.code !== 0 || (bizCode !== undefined && bizCode !== 0)) {
+			throw new Error(
+				bizCode === 40003 ? "account token expired; sign in again" : "balance endpoint returned a business error",
+			);
+		}
+		const summary = json(data?.biz_data);
+		const normal = deepseekWallets(summary?.normal_wallets);
+		const bonus = deepseekWallets(summary?.bonus_wallets);
+		if (!normal) throw new Error("balance endpoint returned invalid recharge wallets");
+		const detail = [
+			deepseekBalanceDetail("balance", normal),
+			deepseekBalanceDetail("bonus", bonus),
+			`usage ${origin}/usage`,
+			`top up ${origin}/top_up`,
+		]
+			.filter((part): part is string => Boolean(part))
+			.join(", ");
+		return { ...base, windows: [], detail };
+	} catch (error) {
+		return unavailable(base.provider, base.label, errorMessage(error));
+	}
+}
+
 async function checkDevin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
 	return readDevinUsage(bearerToken(await resolvedAuth(ctx.modelRegistry, "devin")), ctx);
 }
@@ -414,7 +490,14 @@ export async function readDevinUsage(
 	}
 }
 
-export const usageChecks = [checkGrokBuild, checkChatGPTLogin, checkOpenAICodex, checkAnthropic, checkDevin] as const;
+export const usageChecks = [
+	checkGrokBuild,
+	checkChatGPTLogin,
+	checkOpenAICodex,
+	checkAnthropic,
+	checkDevin,
+	checkDeepseek,
+] as const;
 
 export async function runUsageChecks(ctx: UsageCheckContext): Promise<UsageCheckResult[]> {
 	return Promise.all(usageChecks.map((check) => check(ctx)));
