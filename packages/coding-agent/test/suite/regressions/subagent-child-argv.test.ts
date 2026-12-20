@@ -25,7 +25,7 @@ describe("subagent child argv", () => {
 		"-t",
 		"read,bash,grep,find,ls",
 		"--modules",
-		"extra,builtin-commands,compaction,pi-fake-opencode",
+		"extra,builtin-commands,compaction,pi-fake-codex",
 		"Task: list the TODO comments in src",
 	];
 
@@ -39,14 +39,14 @@ describe("subagent child argv", () => {
 
 	test("no leftover flag value becomes the prompt", () => {
 		const parsed = parseArgs(argv);
-		expect(parsed.messages.some((message) => message.includes("pi-fake-opencode"))).toBe(false);
+		expect(parsed.messages.some((message) => message.includes("pi-fake-codex"))).toBe(false);
 		expect(parsed.messages.some((message) => message.startsWith("read,bash"))).toBe(false);
 	});
 
 	test("keeps the requested tool list and modules", () => {
 		const parsed = parseArgs(argv);
 		expect(parsed.tools).toEqual(["read", "bash", "grep", "find", "ls"]);
-		expect(parsed.modules).toContain("pi-fake-opencode");
+		expect(parsed.modules).toContain("pi-fake-codex");
 	});
 
 	test("the retired -ne / -e flags are still rejected, not silently ignored", () => {

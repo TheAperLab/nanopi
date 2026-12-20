@@ -86,7 +86,6 @@ your own `mcp.json` entries (your entry wins on a name clash):
 | VS Code | `…/Code/User/mcp.json` (the `servers` key) |
 | Codex | `~/.codex/config.toml` (`[mcp_servers.<name>]`) |
 | ZCode | `~/.zcode/cli/config.json` (`mcp.servers`) |
-| OpenCode | `~/.config/opencode/opencode.json[c]` |
 | project | `.mcp.json`, `.vscode/mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, `.agents/mcp.json` |
 
 Both shapes are normalized: `command` + `args` or a single argv array,

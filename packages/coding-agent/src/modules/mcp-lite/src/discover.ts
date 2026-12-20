@@ -13,9 +13,8 @@
  *   from cwd (project trust required, credential-only keys stripped).
  * - pi reads `<agentDir>/mcp.json` plus a trusted `<project>/.pi/mcp.json`.
  * - dsh mounts one plugin per server in its own config; no foreign files.
- * - ZCode imports Claude/OpenCode/Cursor configs through a user-directory
- *   (`.claude.json`, `.config/opencode/*.json`, …) with a per-source file format
- *   and a per-server `enabled` flag.
+ * - ZCode imports Claude/Cursor configs through a user-directory
+ *   (`.claude.json`, …) with a per-source file format and a per-server `enabled` flag.
  *
  * None of them scans *every* client by default, and none of them applies a
  * silent import: an unexpected server that suddenly has tools is a security
@@ -89,8 +88,6 @@ export function discoverySources(home: string, cwd: string): DiscoverySource[] {
 		descriptor("vscode", path.join(home, "Library", "Application Support", "Code", "User", "mcp.json"), "vs-mcp", "global"),
 		descriptor("codex", path.join(home, ".codex", "config.toml"), "mcp.servers", "global"),
 		descriptor("zcode", path.join(home, ".zcode", "cli", "config.json"), "mcp.servers", "global"),
-		descriptor("opencode", path.join(xdgConfig, "opencode", "opencode.json"), "mcp.servers", "global"),
-		descriptor("opencode", path.join(xdgConfig, "opencode", "opencode.jsonc"), "mcp.servers", "global"),
 		descriptor("project", path.join(cwd, ".mcp.json"), "mcpServers", "project"),
 		descriptor("project", path.join(cwd, ".vscode", "mcp.json"), "vs-mcp", "project"),
 		descriptor("project", path.join(cwd, ".cursor", "mcp.json"), "mcpServers", "project"),
@@ -151,7 +148,7 @@ function stringMap(value: unknown): Record<string, string> | undefined {
  * One server entry, normalized from any of the shapes clients use.
  *
  * Differences handled: `command` as a string with separate `args` (Claude,
- * Cursor, Codex, VS Code) versus a single argv array (OpenCode); the
+ * Cursor, Codex, VS Code) versus a single argv array; the
  * discriminator spelled `type` (VS Code `stdio`/`http`), `transport`
  * (nanopi/pi) or nothing at all; `url` present means a remote server whatever
  * the key says; `disabled`/`enabled` opposite polarities.

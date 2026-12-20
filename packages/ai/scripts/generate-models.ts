@@ -62,7 +62,6 @@ import {
 	providerArtifactName,
 	findGeneratedModelDataProviderIds,
 	readModelDataProviderIds,
-	resolveCatalogBaseUrl,
 	readModelDataStructure,
 	validateGeneratedModelData,
 	validateModelDataDirectory,
@@ -394,10 +393,7 @@ interface ModelsDevModel {
 	provider?: {
 		npm?: string;
 		/**
-		 * The base URL that serves this model. Path-routed gateways group routes
-		 * per provider family (OpenCode Zen's `.../inference/openai/v1`,
-		 * `.../inference/anthropic/v1`, `.../inference/google/v1beta`), so the
-		 * catalog root alone does not address a model.
+		 * The base URL that serves this model.
 		 */
 		api?: string;
 	};
@@ -516,8 +512,6 @@ const EXPLICIT_MODELS_DEV_PROVIDERS = new Set([
 	"moonshotai-cn",
 	"nvidia",
 	"openai",
-	"opencode",
-	"opencode-go",
 	"openrouter",
 	"sensenova",
 	"stepfun",
@@ -586,14 +580,6 @@ const DIRECT_MODELS_DEV_PROVIDERS = [
 ] as const;
 const OLLAMA_CLOUD_TOKEN_PLAN_SOURCE = "ollama-cloud";
 const ZAI_TOOL_STREAM_UNSUPPORTED_MODELS = new Set(["glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4.5v"]);
-const OPENCODE_GO_GLM52_THINKING_LEVEL_MAP = {
-	off: null,
-	minimal: null,
-	low: null,
-	medium: null,
-	high: "high",
-	max: "max",
-} as const;
 const ANTHROPIC_ALLOWED_FALLBACK_MODELS = {
 	"claude-fable-5": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-opus-5": ["claude-opus-4-8"],
@@ -831,12 +817,6 @@ const XAI_RESPONSES_COMPAT: OpenAIResponsesCompat = {
 	supportsLongCacheRetention: false,
 };
 
-const OPENCODE_OPENAI_COMPLETIONS_LONG_CACHE_RETENTION_UNSUPPORTED_MODELS = new Set([
-	"opencode:deepseek-v4.1-flash",
-	"opencode:deepseek-v4-pro",
-	"opencode:minimax-m2.7",
-]);
-
 function mergeThinkingLevelMap(model: Model<any>, map: NonNullable<Model<any>["thinkingLevelMap"]>): void {
 	model.thinkingLevelMap = { ...model.thinkingLevelMap, ...map };
 }
@@ -1057,8 +1037,6 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Open
 		isDeepSeek ||
 		isZai ||
 		isMoonshot ||
-		provider === "opencode" ||
-		matchesHostname(baseUrl, "opencode.ai") ||
 		isCloudflareWorkersAI ||
 		isCloudflareAiGateway ||
 		isSelfHosted;
@@ -1205,15 +1183,14 @@ function applyStrictToolCompatMetadata(model: Model<Api>): void {
 	}
 }
 
-// Responses endpoints verified (OpenAI, ChatGPT Codex backend,
-// opencode zen) or documented (Azure OpenAI, Cloudflare AI Gateway) to pass
-// OpenAI custom grammar tools through. OpenAI rejects `type: "custom"` tools
-// for pre-GPT-5 models (gpt-4.x, gpt-4o, o-series).
+// Responses endpoints verified (OpenAI, ChatGPT Codex backend) or documented
+// (Azure OpenAI, Cloudflare AI Gateway) to pass OpenAI custom grammar tools
+// through. OpenAI rejects `type: "custom"` tools for pre-GPT-5 models
+// (gpt-4.x, gpt-4o, o-series).
 const OPENAI_GRAMMAR_TOOL_PROVIDERS = new Set([
 	"openai",
 	"openai-codex",
 	"azure",
-	"opencode",
 	"cloudflare-ai-gateway",
 ]);
 const OPENAI_GRAMMAR_TOOL_APIS = new Set<Api>([
@@ -1244,15 +1221,14 @@ function applyOpenAIToolSearchMetadata(model: Model<Api>): void {
 }
 
 // Moonshot Kimi K2.6/K2.7 accept system text after the conversation starts but reject
-// tool-bearing system messages. Kimi K3 accepts both forms; Fireworks and OpenCode pass
-// its tool-bearing form through. DeepSeek V4 Pro and OpenAI models behind OpenRouter also
+// tool-bearing system messages. Kimi K3 accepts both forms; Fireworks passes its
+// tool-bearing form through. DeepSeek V4 Pro and OpenAI models behind OpenRouter also
 // accept plain system text in place.
 function applyOpenAICompletionsTranscriptMetadata(model: Model<Api>): void {
 	if (model.api !== "openai-completions") return;
 	const isKimiK3 =
 		(model.provider.startsWith("moonshot") && model.id === "kimi-k3") ||
-		(model.provider === "fireworks" && model.id.includes("kimi-k3")) ||
-		((model.provider === "opencode" || model.provider === "opencode-go") && model.id === "kimi-k3");
+		(model.provider === "fireworks" && model.id.includes("kimi-k3"));
 	const isMoonshotKimiK2 =
 		model.provider.startsWith("moonshot") &&
 		(model.id === "kimi-k2.6" || model.id === "kimi-k2.7-code" || model.id === "kimi-k2.7-code-highspeed");
@@ -1271,26 +1247,15 @@ function applyOpenAICompletionsTranscriptMetadata(model: Model<Api>): void {
 }
 
 // Newer OpenAI Responses models accept developer messages after the conversation has started.
-// OpenCode Zen and OpenCode Go pass those messages and
-// `additional_tools` items through to OpenAI unchanged; tool search is not verified
-// through those proxies.
-const OPENAI_RESPONSES_PROXY_PROVIDERS = new Set(["opencode", "opencode-go"]);
-
 function applyOpenAIResponsesTranscriptMetadata(model: Model<Api>): void {
 	const isOpenAIResponses = model.provider === "openai" && model.api === "openai-responses";
 	const isOpenAICodex = model.provider === "openai-codex" && model.api === "openai-codex-responses";
-	const isProxiedResponses =
-		OPENAI_RESPONSES_PROXY_PROVIDERS.has(model.provider) && model.api === "openai-responses";
-	if (
-		!(isOpenAIResponses || isOpenAICodex || isProxiedResponses) ||
-		!OPENAI_MID_CONVO_SYSTEM_MESSAGE_MODEL_IDS.has(model.id)
-	) {
+	if (!(isOpenAIResponses || isOpenAICodex) || !OPENAI_MID_CONVO_SYSTEM_MESSAGE_MODEL_IDS.has(model.id)) {
 		return;
 	}
 	model.compat = {
 		...(model.compat as OpenAIResponsesCompat | undefined),
 		supportsMidConvoSystemMessages: true,
-		...(isProxiedResponses ? { supportsAdditionalTools: true } : {}),
 	};
 }
 
@@ -1312,12 +1277,9 @@ function applyOpenAIExplicitPromptCacheMetadata(model: Model<Api>): void {
 // Validated 2026-10-06 by driving nanopi in RPC mode and compacting directly after the tool turn.
 // test/in-context-compaction-probe.ts alone is not enough: its synthetic history has no native
 // reasoning, so it passes models that fail in real sessions.
-// Failures stay unflagged. openai-codex/gpt-5.5, moonshotai/kimi-k2.6, and GPT-5.4 and GPT-5.4 mini
-// on opencode and openrouter read 0-9%: the appended user message makes the provider drop the
+// Failures stay unflagged. openai-codex/gpt-5.5, moonshotai/kimi-k2.6, and
+// openrouter/openai/gpt-5.5 read 0-9%: the appended user message makes the provider drop the
 // last turn's reasoning from the rendered prompt, so the cache breaks at the start of that turn.
-// deepseek/deepseek-v4-pro read 0% and opencode-go/kimi-k3 read 89% in the probe.
-// opencode/claude-opus-4-8 and opencode-go/gpt-5.6-luna were unreachable (model access disabled);
-// they stay flagged because the same models pass through other providers.
 const IN_CONTEXT_COMPACTION_VERIFIED_MODELS = new Set([
 	"anthropic/claude-fable-5",
 	"anthropic/claude-fable-5-1",
@@ -1334,13 +1296,6 @@ const IN_CONTEXT_COMPACTION_VERIFIED_MODELS = new Set([
 	"openai-codex/gpt-6-luna",
 	"openai-codex/gpt-6-sol",
 	"openai-codex/gpt-6.1-sol",
-	"opencode-go/gpt-5.6-luna",
-	"opencode-go/gpt-6-luna",
-	"opencode/claude-fable-5-1",
-	"opencode/claude-opus-4-8",
-	"opencode/claude-opus-5-5",
-	"opencode/claude-sonnet-5-5",
-	"opencode/kimi-k3",
 	"openrouter/openai/gpt-5.5",
 	"openrouter/openai/gpt-5.6-luna",
 	"openrouter/openai/gpt-5.6-sol",
@@ -1513,8 +1468,7 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 				? { ...DEEPSEEK_V4_THINKING_LEVEL_MAP, xhigh: "xhigh", max: null }
 				: model.provider === "azure"
 					? AZURE_DEEPSEEK_V4_THINKING_LEVEL_MAP
-					: (model.provider === "deepseek" || model.provider === "opencode" || model.provider === "opencode-go") &&
-						model.id.includes("deepseek-v4-flash")
+					: model.provider === "deepseek" && model.id.includes("deepseek-v4-flash")
 						? DEEPSEEK_V4_FLASH_THINKING_LEVEL_MAP
 						: DEEPSEEK_V4_THINKING_LEVEL_MAP,
 		);
@@ -1572,17 +1526,6 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 			mergeThinkingLevelMap(model, { medium: null });
 		}
 	}
-	if (model.provider === "opencode-go" && model.id === "glm-5.2") {
-		mergeThinkingLevelMap(model, OPENCODE_GO_GLM52_THINKING_LEVEL_MAP);
-	}
-	if (model.provider === "opencode-go" && model.id === "kimi-k2.6") {
-		// OpenCode Go exposes Kimi K2.6 thinking as on/off, not distinct effort tiers.
-		mergeThinkingLevelMap(model, { minimal: null, low: null, medium: null });
-	}
-	if (model.provider === "opencode" && model.id === "grok-build-0.1") {
-		// OpenCode Zen Grok Build reasons by default but rejects explicit reasoningEffort.
-		mergeThinkingLevelMap(model, { off: null, minimal: null, low: null, medium: null });
-	}
 }
 
 function getAnthropicMessagesCompat(provider: string, modelId: string): AnthropicMessagesCompat | undefined {
@@ -1598,14 +1541,7 @@ function getAnthropicMessagesCompat(provider: string, modelId: string): Anthropi
 		compat.supportsMidConvoSystemMessages = true;
 		compat.supportsMidConvoToolChanges = true;
 	}
-	if (provider === "opencode" && supportsAnthropicMidConvoSystemMessages(modelId)) {
-		compat.supportsMidConvoSystemMessages = true;
-	}
 	if (provider === "xiaomi" || provider.startsWith("xiaomi-token-plan-")) {
-		compat.allowEmptySignature = true;
-	}
-	// OpenCode Qwen 3.8 Flash emits and accepts thinking blocks with empty signatures.
-	if ((provider === "opencode" || provider === "opencode-go") && modelId === "qwen3.8-flash") {
 		compat.allowEmptySignature = true;
 	}
 	return Object.keys(compat).length > 0 ? compat : undefined;
@@ -2782,154 +2718,6 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 			}
 		}
 
-		// Process OpenCode models (Zen and Go)
-		// API mapping based on provider.npm field:
-		// - @ai-sdk/openai → openai-responses
-		// - @ai-sdk/anthropic → anthropic-messages
-		// - @ai-sdk/google → google-generative-ai
-		// - null/undefined/@ai-sdk/openai-compatible → openai-completions
-		const opencodeVariants = [
-			// Zen moved completions to /inference (2026-10): the legacy /zen paths
-			// still serve GET /models but the free-tier gate rejects completion
-			// requests there. models.dev now publishes https://opencode.ai/inference/v1.
-			//
-			// That is the catalog root, not the route: only `<family>/v1` is served.
-			// `<base>/v1/chat/completions` answers 404 while
-			// `<base>/openai/v1/chat/completions` answers 429 (rate limited, route
-			// matched). models.dev carries the route per model in `provider.api`,
-			// which `resolveCatalogBaseUrl` prefers; `/zen` predates the family
-			// layout and takes `<base>/v1/...` as-is, so the added segment is per
-			// lane.
-			{
-				key: "opencode",
-				provider: "opencode",
-				basePath: "https://opencode.ai/inference",
-				familyRoutes: true,
-			},
-			{
-				key: "opencode-go",
-				provider: "opencode-go",
-				basePath: "https://opencode.ai/inference/go",
-				familyRoutes: true,
-			},
-			{
-				key: "opencode-zen-v1",
-				provider: "opencode",
-				basePath: "https://opencode.ai/zen",
-				familyRoutes: false,
-			},
-		] as const;
-
-		for (const variant of opencodeVariants) {
-			if (!data[variant.key]?.models) continue;
-
-			for (const [modelId, model] of Object.entries(data[variant.key].models)) {
-				const m = model as ModelsDevModel;
-				if (m.tool_call !== true) continue;
-				if (m.status === "deprecated") continue;
-
-				const npm = m.provider?.npm;
-				let api: Api;
-				let baseUrl: string;
-				let compat: OpenAICompletionsCompat | OpenAIResponsesCompat | undefined;
-
-				if (npm === "@ai-sdk/openai") {
-					api = "openai-responses";
-					baseUrl = `${variant.basePath}/openai/v1`;
-					compat = { sessionAffinityFormat: "openai-nosession" };
-				} else if (npm === "@ai-sdk/anthropic") {
-					api = "anthropic-messages";
-					// Anthropic SDK appends /v1/messages to baseURL
-					baseUrl = `${variant.basePath}/anthropic`;
-				} else if (npm === "@ai-sdk/google") {
-					api = "google-generative-ai";
-					baseUrl = `${variant.basePath}/google/v1beta`;
-				} else if (npm === "@ai-sdk/alibaba") {
-					api = "openai-completions";
-					baseUrl = `${variant.basePath}/openai/v1`;
-					compat = { cacheControlFormat: "anthropic" };
-				} else {
-					// null, undefined, or @ai-sdk/openai-compatible
-					api = "openai-completions";
-					baseUrl = `${variant.basePath}/openai/v1`;
-				}
-
-				if (variant.provider === "opencode" && modelId === "grok-build-0.1") {
-					compat = { ...(compat ?? {}), supportsReasoningEffort: false };
-				}
-
-				if ((variant.provider === "opencode" || variant.provider === "opencode-go") && modelId === "kimi-k2.6") {
-					// OpenCode Kimi K2.6 accepts Anthropic-style thinking objects
-					// and rejects string thinking values or combined reasoning_effort.
-					compat = { ...(compat ?? {}), thinkingFormat: "deepseek", supportsReasoningEffort: false };
-				}
-
-				// Fix known mismatches between models.dev npm data and actual
-				// OpenCode Go endpoint behaviour. models.dev reports these models
-				// as @ai-sdk/anthropic, but the OpenCode Go endpoints either don't
-				// accept Anthropic SDK auth (MiniMax M2.7) or are served through
-				// the OpenAI-compatible /openai/v1/chat/completions path (Qwen 3.5/3.6).
-				// Switch them to openai-completions so requests use Bearer auth
-				// and the standard /openai/v1/chat/completions endpoint.
-				if (variant.provider === "opencode-go") {
-					if (modelId === "minimax-m2.7") {
-						api = "openai-completions";
-						baseUrl = `${variant.basePath}/openai/v1`;
-					}
-					if (modelId === "qwen3.5-plus" || modelId === "qwen3.6-plus") {
-						api = "openai-completions";
-						baseUrl = `${variant.basePath}/openai/v1`;
-						// Qwen/DashScope uses enable_thinking at the top level.
-						compat = { ...(compat ?? {}), thinkingFormat: "qwen" };
-					}
-				}
-
-				if (api === "openai-completions") {
-					compat = { ...(compat ?? {}), maxTokensField: "max_tokens" };
-					if (
-						OPENCODE_OPENAI_COMPLETIONS_LONG_CACHE_RETENTION_UNSUPPORTED_MODELS.has(
-							`${variant.provider}:${modelId}`,
-						)
-					) {
-						compat = { ...compat, supportsLongCacheRetention: false };
-					}
-				}
-
-				let thinkingLevelMap: NonNullable<Model<Api>["thinkingLevelMap"]> | undefined;
-				if (api === "google-generative-ai") {
-					thinkingLevelMap = getGoogleThinkingLevelMap(modelId, m.reasoning_options ?? []);
-				} else if (variant.provider === "opencode-go" && modelId === "deepseek-v4.1-flash") {
-					thinkingLevelMap = getEffortThinkingLevelMap(m.reasoning_options ?? []);
-				}
-				// The lane root above is a catalog root; the served route is per
-				// provider family. models.dev publishes the URL per model
-				// (`provider.api`, e.g. `.../inference/anthropic/v1`), so a model that
-				// carries one is addressed exactly; otherwise `resolveCatalogBaseUrl`
-				// falls back to the family layout.
-				const publishedBaseUrl =
-					variant.familyRoutes && m.provider?.api?.startsWith(variant.basePath)
-						? m.provider.api
-						: undefined;
-				baseUrl = resolveCatalogBaseUrl(api, baseUrl, publishedBaseUrl, variant.familyRoutes);
-
-				models.push({
-					id: modelId,
-					name: m.name || modelId,
-					api,
-					provider: variant.provider,
-					baseUrl,
-					reasoning: m.reasoning === true,
-					...(thinkingLevelMap ? { thinkingLevelMap } : {}),
-					input: m.modalities?.input?.includes("image") ? ["text", "image"] : ["text"],
-					cost: getModelsDevCost(m.cost),
-					...(compat ? { compat } : {}),
-					contextWindow: m.limit?.context || 4096,
-					maxTokens: m.limit?.output || 4096,
-				});
-				recordModelsDevReasoningOptions(variant.provider, modelId, m);
-			}
-		}
-
 		// Process Kimi For Coding models
 		if (data["kimi-code-plan-global"]?.models) {
 			const kimiModels = data["kimi-code-plan-global"].models as Record<string, ModelsDevModel>;
@@ -3289,37 +3077,6 @@ async function loadModelsDevClassifierModels(): Promise<ClassifierModel<"typesaf
 	}
 }
 
-// Workers AI has no unauthenticated catalog and models.dev does not list its
-// System One models yet. Cloudflare publishes pricing only in the dashboard.
-// https://developers.cloudflare.com/ai/models/typesafe/jev/
-// OpenCode Zen serves Jev through its TypeSafe-compatible System One endpoint.
-// Neither its /inference/v1/models listing nor models.dev carries metadata for it.
-// https://opencode.ai/docs/zen
-const OPENCODE_CLASSIFIER_MODELS: ClassifierModel<"typesafe-system-one">[] = [
-	{
-		type: "classifier",
-		id: "jev-1.13",
-		name: "Jev 1.13",
-		api: "typesafe-system-one",
-		provider: "opencode",
-		baseUrl: "https://opencode.ai/inference/v1",
-		input: ["text"],
-		cost: { input: 0.042, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 32000,
-	},
-	{
-		type: "classifier",
-		id: "jev-1.13-free",
-		name: "Jev 1.13 Free",
-		api: "typesafe-system-one",
-		provider: "opencode",
-		baseUrl: "https://opencode.ai/inference/v1",
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 32000,
-	},
-];
-
 const CLOUDFLARE_WORKERS_AI_CLASSIFIER_MODELS: ClassifierModel<"cloudflare-workers-ai-system-one">[] = [
 	// Cloudflare-hosted Clef decision models. They accept images, but classifier
 	// contexts carry text or JSON state only, so the catalog advertises text.
@@ -3594,9 +3351,7 @@ async function generateModels() {
 
 	// Combine chat models (models.dev has priority where sources overlap).
 	const allModels = [...modelsDevModels, ...openRouterCatalog.chat, ...aiGatewayCatalog.chat].filter(
-		(model) =>
-			!(model.provider === "xai" && XAI_BUILTIN_EXCLUDED_MODEL_IDS.has(model.id)) &&
-			!((model.provider === "opencode" || model.provider === "opencode-go") && model.id === "gpt-5.3-codex-spark"),
+		(model) => !(model.provider === "xai" && XAI_BUILTIN_EXCLUDED_MODEL_IDS.has(model.id)),
 	);
 
 	// Temporary overrides until upstream model metadata is corrected.
@@ -3620,9 +3375,7 @@ async function generateModels() {
 		}
 
 		if (
-			(candidate.provider === "anthropic" ||
-				candidate.provider === "opencode" ||
-				candidate.provider === "opencode-go") &&
+			candidate.provider === "anthropic" &&
 			(candidate.id === "claude-opus-4-6" ||
 				candidate.id === "claude-sonnet-4-6" ||
 				candidate.id === "claude-opus-4.6" ||
@@ -3631,17 +3384,6 @@ async function generateModels() {
 			candidate.contextWindow = 1000000;
 		}
 
-		// OpenCode variants list Claude Sonnet 4/4.5 with 1M context, actual limit is 200K
-		if (
-			(candidate.provider === "opencode" || candidate.provider === "opencode-go") &&
-			(candidate.id === "claude-sonnet-4-5" || candidate.id === "claude-sonnet-4")
-		) {
-			candidate.contextWindow = 200000;
-		}
-		if ((candidate.provider === "opencode" || candidate.provider === "opencode-go") && candidate.id === "gpt-5.4") {
-			candidate.contextWindow = 272000;
-			candidate.maxTokens = 128000;
-		}
 		// Keep direct OpenAI requests in the short-context pricing tier by default. Users can opt into the
 		// larger context through model overrides, so retain long-context cost metadata on the capped models.
 		if (candidate.provider === "openai" && OPENAI_SHORT_CONTEXT_CAPPED_MODEL_IDS.has(candidate.id)) {
@@ -3902,10 +3644,9 @@ async function generateModels() {
 			candidate.id.includes("deepseek-v4") &&
 			!QWEN_TOKEN_PLAN_PROVIDER_IDS.has(candidate.provider)
 		) {
-			const preservesNativeReasoningEffort = candidate.provider === "openrouter" || candidate.provider === "opencode";
 			candidate.compat = {
 				...candidate.compat,
-				...(preservesNativeReasoningEffort
+				...(candidate.provider === "openrouter"
 					? {
 							requiresReasoningContentOnAssistantMessages:
 								deepseekCompat.requiresReasoningContentOnAssistantMessages,
@@ -4208,7 +3949,6 @@ async function generateModels() {
 		...modelsDevClassifierModels,
 		...openRouterCatalog.classifiers,
 		...aiGatewayCatalog.classifiers,
-		...OPENCODE_CLASSIFIER_MODELS,
 		...CLOUDFLARE_WORKERS_AI_CLASSIFIER_MODELS,
 		...OPENAI_CLASSIFIER_MODELS,
 	];

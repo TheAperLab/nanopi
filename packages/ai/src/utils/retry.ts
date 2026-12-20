@@ -16,13 +16,12 @@ function buildHttpStatusPattern(statuses: readonly number[]): RegExp {
 }
 
 const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
-	// OpenCode Go/free-tier limits returned as 429 JSON error types by OpenCode's
-	// Zen API. These are subscription/account limits, not transient throttles.
+	// Subscription/account limits returned as 429 JSON error types. They are
+	// account limits, not transient throttles.
 	"GoUsageLimitError",
 	"FreeUsageLimitError",
 
-	// OpenCode Go subscription-limit text asks users to enable available-balance
-	// usage after rolling/weekly/monthly limits are reached.
+	// Subscription-limit text asking users to enable available-balance usage.
 	"Monthly usage limit reached",
 	"available balance",
 

@@ -89,9 +89,8 @@ const SUBAGENT_DESCRIPTION = `${DESCRIPTION_PREAMBLE}\n\n${DESCRIPTION_RESULT}\n
  * Built-in modules a child must not load: `pi-ui` renders a TUI footer and
  * `pi-rewind` keeps interactive checkpoints — both are inert but pointless in a
  * `-p` child, and `ask-lite`/`todo-lite` would only burn tokens on tools the
- * child's default tool list does not enable. Everything else (notably
- * `pi-fake-opencode`, whose OpenCode Zen header spoofing children need for
- * `opencode` models) is inherited from the parent build.
+ * child's default tool list does not enable. Everything else is inherited from
+ * the parent build.
  */
 const CHILD_MODULE_SKIP = new Set(["pi-ui", "pi-rewind", "ask-lite", "todo-lite", "pi-btw"]);
 
@@ -771,8 +770,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		args.push(...childSessionArgs(job.sessionId));
 		args.push("-t", job.tools);
 		if (job.model) args.push("--model", job.model); // no -m short flag exists
-		// Pin the child's module set explicitly instead of relying on discovery:
-		// this is the only way a bundled install can hand the child `pi-fake-opencode`.
+		// Pin the child's module set explicitly instead of relying on discovery.
 		args.push("--modules", job.modules.join(","));
 		// The task must be the last argument: otherwise a following `--flag value`
 		// pair would swallow it, and `parseArgs` would then take the orphaned

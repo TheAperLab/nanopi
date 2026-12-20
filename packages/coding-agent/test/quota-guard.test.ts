@@ -39,7 +39,7 @@ describe("buildQuotaSnapshot", () => {
 			[
 				remaining("grok-build", "month", 2),
 				remaining("openai-codex", "week", 4),
-				remaining("opencode-go", "monthly", 4),
+				remaining("test-provider", "monthly", 4),
 			],
 			NOW,
 		);

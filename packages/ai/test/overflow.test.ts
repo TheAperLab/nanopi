@@ -154,7 +154,6 @@ describe("isContextOverflow", () => {
 		// but a bodyless HTTP 400 is only known to indicate overflow for Cerebras.
 		const errorMessage = "400 status code (no body)";
 		expect(isContextOverflow(createErrorMessage(errorMessage, "cerebras"), 131072)).toBe(true);
-		expect(isContextOverflow(createErrorMessage(errorMessage, "opencode-go"), 1000000)).toBe(false);
 	});
 
 	it("handles a long whitespace run in a bodyless Cerebras error without backtracking", () => {
@@ -169,13 +168,6 @@ describe("isContextOverflow", () => {
 		expect(
 			isContextOverflow(createErrorMessage(`413${" ".repeat(32_000)}status code\t(no body)`, "cerebras"), 131072),
 		).toBe(true);
-	});
-
-	it("detects OpenCode Go request byte-size limits as overflow", () => {
-		const message = createErrorMessage(
-			'400: {"error":{"message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"},"type":"error"}',
-		);
-		expect(isContextOverflow(message, 1_000_000)).toBe(true);
 	});
 
 	it("does not treat Bedrock throttling 'Too many tokens' as overflow", () => {

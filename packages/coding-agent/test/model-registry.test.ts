@@ -604,14 +604,14 @@ describe("ModelRegistry", () => {
 
 		test("model-level baseUrl overrides provider-level baseUrl for custom models", async () => {
 			writeRawModelsJson({
-				"opencode-go": {
-					baseUrl: "https://opencode.ai/inference/go/v1",
+				"test-provider": {
+					baseUrl: "https://proxy.example.com/v1",
 					apiKey: "TEST_KEY",
 					models: [
 						{
 							id: "minimax-m2.5",
 							api: "anthropic-messages",
-							baseUrl: "https://opencode.ai/inference/go",
+							baseUrl: "https://proxy.example.com",
 							reasoning: true,
 							input: ["text"],
 							cost: { input: 0.3, output: 1.2, cacheRead: 0.03, cacheWrite: 0 },
@@ -632,11 +632,11 @@ describe("ModelRegistry", () => {
 			});
 
 			const registry = await createModelRegistry(authStorage, modelsJsonPath);
-			const m25 = registry.find("opencode-go", "minimax-m2.5");
-			const glm5 = registry.find("opencode-go", "glm-5");
+			const m25 = registry.find("test-provider", "minimax-m2.5");
+			const glm5 = registry.find("test-provider", "glm-5");
 
-			expect(m25?.baseUrl).toBe("https://opencode.ai/inference/go");
-			expect(glm5?.baseUrl).toBe("https://opencode.ai/inference/go/v1");
+			expect(m25?.baseUrl).toBe("https://proxy.example.com");
+			expect(glm5?.baseUrl).toBe("https://proxy.example.com/v1");
 		});
 
 		test("modelOverrides still apply when provider also defines models", async () => {

@@ -31,8 +31,6 @@ function terminalContext(columns: number, rows: number, keybindings = new Keybin
 }
 
 it("opens /usage as an overlay with distinct ChatGPT and Codex rows and scrolls on a narrow terminal", async () => {
-	vi.stubEnv("OPENCODE_GO_WORKSPACE_ID", undefined);
-	vi.stubEnv("OPENCODE_GO_AUTH_COOKIE", undefined);
 	const { terminal, tui, ui } = terminalContext(100, 24);
 	const registerCommand = vi.fn<ModuleApi["registerCommand"]>();
 	registerUsage({ registerCommand } as unknown as ModuleApi);

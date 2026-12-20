@@ -38,7 +38,7 @@ describe("normalizeServer", () => {
 		});
 	});
 
-	it("reads OpenCode's argv command and its disabled flag", () => {
+	it("reads an argv command and its disabled flag", () => {
 		expect(normalizeServer({ type: "local", command: ["npx", "server"] }, env)).toEqual({
 			transport: "stdio",
 			command: "npx",

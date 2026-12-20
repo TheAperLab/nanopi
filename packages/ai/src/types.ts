@@ -112,8 +112,6 @@ export type KnownProvider =
 	| "stepfun"
 	| "stepfun-ai"
 	| "modal"
-	| "opencode"
-	| "opencode-go"
 	| "kimi-coding"
 	| "kiro"
 	| "meta"

@@ -149,11 +149,6 @@ describe("builtin providers", () => {
 				"high",
 			]);
 		}
-		expect(getSupportedThinkingLevels(getBuiltinModel("opencode", "gemini-3.8-flash"))).toEqual([
-			"low",
-			"medium",
-			"high",
-		]);
 		expect(getSupportedThinkingLevels(getBuiltinModel("google", "gemma-4-31b-it"))).toEqual(["minimal", "high"]);
 	});
 
@@ -171,13 +166,6 @@ describe("builtin providers", () => {
 			["openai", "gpt-6-astra"],
 			["openai-codex", "gpt-5.5"],
 			["anthropic", "claude-opus-5"],
-			["opencode", "gpt-5.4"],
-			["opencode", "gpt-5.6-terra"],
-			["opencode-go", "gpt-5.6-luna"],
-			["opencode", "claude-opus-4-8"],
-			["opencode", "claude-opus-5"],
-			["opencode", "kimi-k3"],
-			["opencode-go", "kimi-k3"],
 			["deepseek", "deepseek-v4-pro"],
 			["openrouter", "openai/gpt-5.6-terra"],
 		] as const;
@@ -187,8 +175,6 @@ describe("builtin providers", () => {
 			["openai", "gpt-5.2"],
 			["anthropic", "claude-sonnet-4-6"],
 			["google", "gemini-2.5-pro"],
-			["opencode", "gpt-5.2"],
-			["opencode", "claude-sonnet-4-6"],
 			["deepseek", "deepseek-flash"],
 			["openrouter", "anthropic/claude-opus-5"],
 			["openrouter", "moonshotai/kimi-k3"],
@@ -213,7 +199,6 @@ describe("builtin providers", () => {
 			["anthropic", "claude-opus-5-5"],
 			["openai-codex", "gpt-6-astra"],
 			["moonshotai", "kimi-k3"],
-			["opencode", "claude-sonnet-5-5"],
 			["openrouter", "openai/gpt-5.6-terra"],
 		] as const) {
 			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).toHaveProperty(
@@ -227,7 +212,6 @@ describe("builtin providers", () => {
 			["moonshotai", "kimi-k2.6"],
 			["openrouter", "openai/gpt-5.4-mini"],
 			["deepseek", "deepseek-v4-pro"],
-			["opencode-go", "kimi-k3"],
 			["anthropic", "claude-opus-5"],
 			["anthropic", "claude-sonnet-4-6"],
 		] as const) {
@@ -239,24 +223,11 @@ describe("builtin providers", () => {
 
 	it("routes proxied tool changes through verified transports only", () => {
 		const models = builtinModels();
-		for (const [provider, modelId] of [["opencode", "gpt-5.6-terra"]] as const) {
-			// Proxies pass `additional_tools` through to OpenAI but are not verified for tool search.
-			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).toMatchObject({
-				supportsAdditionalTools: true,
-			});
-			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).not.toHaveProperty(
-				"supportsToolSearch",
-			);
-		}
-		// OpenCode rejects tool-change blocks.
-		expect(models.getModel("opencode", "claude-opus-5")?.compat, "opencode").not.toHaveProperty(
-			"supportsMidConvoToolChanges",
-		);
 		expect(models.getModel("anthropic", "claude-opus-5")?.compat).toMatchObject({
 			supportsMidConvoToolChanges: true,
 		});
-		// Moonshot and OpenCode support Kimi-style tool-bearing system messages.
-		for (const provider of ["moonshotai", "opencode", "opencode-go"] as const) {
+		// Moonshot supports Kimi-style tool-bearing system messages.
+		for (const provider of ["moonshotai"] as const) {
 			expect(models.getModel(provider, "kimi-k3")?.compat, provider).toMatchObject({
 				supportsMidConvoToolAdditions: true,
 			});

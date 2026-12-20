@@ -8,7 +8,6 @@ const vendoredModulePaths = [
 	"mcp-lite",
 	"pi-btw",
 	"pi-fake-codex",
-	"pi-fake-opencode",
 	"pi-image",
 	"pi-lsp-mini",
 	"pi-memory",
