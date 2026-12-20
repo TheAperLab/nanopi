@@ -6,6 +6,7 @@ import { streamSimple } from "../src/api/devin-connect.ts";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.ts";
 import { devinOAuth } from "../src/auth/oauth/devin.ts";
 import type { ProviderAuthInteraction } from "../src/auth/types.ts";
+import { DEVIN_CATALOG_ENDPOINTS } from "../src/devin/catalog.ts";
 import { bytesField, decodeProto, messageField, uintField } from "../src/devin/connect-wire.ts";
 import { DEVIN_CONNECT_URL } from "../src/devin/endpoint.ts";
 import { createModels } from "../src/models.ts";
@@ -142,7 +143,18 @@ afterEach(() => {
 describe("Devin provider", () => {
 	it("uses an official browser callback to sign in and stream a SWE response with the saved session", async () => {
 		const { interaction, authorize } = signIn();
-		const tokenFetch = vi.fn<typeof nativeFetch>(async () => Response.json({ token: jwt({ sub: "test-account" }) }));
+		const tokenFetch = vi.fn<typeof nativeFetch>(async (url, init) => {
+			await Promise.resolve();
+			init?.signal?.throwIfAborted();
+			if (url === tokenUrl) return Response.json({ token: jwt({ sub: "test-account" }) });
+			if (url === DEVIN_CATALOG_ENDPOINTS.catalog) {
+				return new Response(
+					new Uint8Array(messageField(1, [bytesField(22, "swe-2-medium"), uintField(18, 262_000)])),
+				);
+			}
+			if (url === DEVIN_CATALOG_ENDPOINTS.status) return new Response(new Uint8Array());
+			throw new Error(`Unexpected URL: ${String(url)}`);
+		});
 		vi.stubGlobal("fetch", tokenFetch);
 		const credentials = new InMemoryCredentialStore();
 		const models = createModels({ credentials });
@@ -176,7 +188,9 @@ describe("Devin provider", () => {
 		const fetch = vi.fn<typeof nativeFetch>(async () =>
 			reply(frame(0, bytesField(3, "SWE reply"), uintField(5, 2)), end),
 		);
-		const result = await models.streamSimple(sweModel(), context, { fetch }).result();
+		const [model] = await models.getAvailable("devin");
+		expect(model.contextWindow).toBe(262_000);
+		const result = await models.streamSimple(model, context, { fetch }).result();
 		expect(result).toMatchObject({
 			model: "swe-2",
 			stopReason: "stop",
@@ -187,7 +201,9 @@ describe("Devin provider", () => {
 		const request = fetch.mock.calls[0];
 		expect(request?.[0]).toBe(DEVIN_CONNECT_URL);
 		expect(new Headers(request?.[1]?.headers).get("authorization")).toBe(`Basic ${token}-${token}`);
-		expect(requestFields(request?.[1]).get(21)).toEqual([Buffer.from("swe-2-medium")]);
+		const fields = requestFields(request?.[1]);
+		expect(fields.get(21)).toEqual([Buffer.from("swe-2-medium")]);
+		expect(submessage(fields, 8).get(3)).toEqual([262_000n]);
 	});
 
 	it("cancels the callback without attempting a token exchange", async () => {

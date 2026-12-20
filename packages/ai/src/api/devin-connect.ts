@@ -113,6 +113,8 @@ function encodeRequest(
 	}
 	const maxTokens = options.maxTokens ?? Math.min(model.maxTokens, 8192);
 	if (!Number.isSafeInteger(maxTokens) || maxTokens < 1) throw new Error("Invalid Devin Connect output token limit");
+	const contextWindow =
+		Number.isSafeInteger(model.contextWindow) && model.contextWindow > 0 ? model.contextWindow : 128_000;
 	const temperature = options.temperature ?? 1;
 	if (!Number.isFinite(temperature)) throw new Error("Invalid Devin Connect temperature");
 	fields.push(
@@ -120,7 +122,7 @@ function encodeRequest(
 		messageField(8, [
 			uintField(1, 1),
 			uintField(2, maxTokens),
-			uintField(3, 128000),
+			uintField(3, contextWindow),
 			doubleField(5, Math.max(0.001, temperature)),
 			uintField(7, 40),
 			doubleField(8, 0.95),

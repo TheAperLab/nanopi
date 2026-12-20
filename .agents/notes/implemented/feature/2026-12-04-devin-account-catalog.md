@@ -4,6 +4,8 @@ Status: implemented
 
 Ref: shinytale/agent/nanopi#996
 
+[Devin OAuth 上下文窗口](../bug-fix/2026-12-20-devin-oauth-context-window.md) 记录同一份目录如何提供会话的 token 预算。
+
 ## Problem
 
 Devin provider 的模型目录是手写快照，未经账号目录校验。用户把思考档位切到 high/max 时，手写的 `swe-2-flash-high` / `-max` selector 被盲发到上游，服务端回 `not_found`。同时 nanopi 无法回答「这个账号能用哪些模型、每个模型多少额度」——WindsurfAPI 用两个只读 RPC（`GetCliModelConfigs` + `GetUserStatus`）分别拿账号 selector 目录和套餐/额度，nanopi 完全没有这条读取链。

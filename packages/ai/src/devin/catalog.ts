@@ -4,7 +4,7 @@
  * Two unary Connect RPCs on the same host as GetChatMessage. Neither starts a
  * chat turn, so both are zero-billable:
  *
- *   - GetCliModelConfigs lists selectors the signed-in account can name.
+ *   - GetCliModelConfigs lists selectors the signed-in account can name and their context windows.
  *   - GetUserStatus reports the plan, per-selector credit rates and quota resets.
  *
  * Wire field numbers follow the WindsurfAPI Connect adapter (calibrated against
@@ -29,8 +29,10 @@ const CATALOG_TIMEOUT_MS = 15_000;
 /** Config field numbers in GetCliModelConfigsResponse.client_model_configs. */
 const F_LABEL = 1;
 const F_DISABLED = 4;
+const F_CONFIG_CONTEXT_WINDOW = 18;
 const F_SELECTOR = 22;
 const F_MODEL_INFO = 23;
+const F_INFO_CONTEXT_WINDOW = 4;
 const F_ALIAS = 23;
 
 /** User-status field numbers. */
@@ -51,6 +53,7 @@ export interface DevinCatalogEntry {
 	selector: string;
 	label: string;
 	alias: string;
+	contextWindow?: number;
 }
 
 /** Per-model quota annotation carried on a personalized Devin chat model. */
@@ -70,6 +73,8 @@ export interface DevinCatalogMetadata {
 	plan: string;
 	selectors: readonly string[];
 	creditRates: Readonly<Record<string, number>>;
+	/** Context windows reported by the account catalog, keyed by selector. */
+	contextWindows?: Readonly<Record<string, number>>;
 	dailyQuotaResetAt?: number;
 	weeklyQuotaResetAt?: number;
 	balanceUsd?: number;
@@ -87,11 +92,17 @@ export function devinCatalogOf(credential: Credential | undefined): DevinCatalog
 
 /** Convert a fetched snapshot into the compact form persisted on the credential. */
 export function toCatalogMetadata(catalog: DevinAccountCatalog): DevinCatalogMetadata {
+	const contextWindows = Object.fromEntries(
+		catalog.models.flatMap(({ selector, contextWindow }) =>
+			contextWindow === undefined ? [] : [[selector, contextWindow]],
+		),
+	);
 	return {
 		fetchedAt: catalog.fetchedAt,
 		plan: catalog.plan,
 		selectors: catalog.selectors,
 		creditRates: catalog.creditRates,
+		...(Object.keys(contextWindows).length > 0 ? { contextWindows } : {}),
 		...(catalog.dailyQuotaResetAt !== undefined ? { dailyQuotaResetAt: catalog.dailyQuotaResetAt } : {}),
 		...(catalog.weeklyQuotaResetAt !== undefined ? { weeklyQuotaResetAt: catalog.weeklyQuotaResetAt } : {}),
 		...(catalog.balanceUsd !== undefined ? { balanceUsd: catalog.balanceUsd } : {}),
@@ -181,10 +192,13 @@ function decodeCatalog(raw: Buffer): DevinCatalogEntry[] {
 		// Field 4 is `disabled`: the selector exists but must not be advertised.
 		if (number(config, F_DISABLED) === 1) continue;
 		const info = submessage(config, F_MODEL_INFO);
+		const configWindow = number(config, F_CONFIG_CONTEXT_WINDOW) ?? 0;
+		const contextWindow = configWindow > 0 ? configWindow : ((info && number(info, F_INFO_CONTEXT_WINDOW)) ?? 0);
 		models.push({
 			selector,
 			label: text(config, F_LABEL) || selector,
 			alias: info ? text(info, F_ALIAS) : "",
+			...(contextWindow > 0 ? { contextWindow } : {}),
 		});
 	}
 	// A 200 with no model configs is not a catalog. An all-disabled catalog is.

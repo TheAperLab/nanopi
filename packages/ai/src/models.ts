@@ -492,10 +492,14 @@ class ModelsImpl implements MutableModels {
 				const models = provider.getAllModels?.() ?? provider.getModels();
 				if (provider.filterAllModels) return provider.filterAllModels(models, credential);
 				if (!provider.filterModels) return models;
-				const availableChatIds = new Set(
-					provider.filterModels(provider.getModels(), credential).map((model) => model.id),
+				const availableChat = new Map(
+					provider.filterModels(provider.getModels(), credential).map((model) => [model.id, model]),
 				);
-				return models.filter((model) => !isModelType(model, "chat") || availableChatIds.has(model.id));
+				return models.flatMap<AnyModel>((model) => {
+					if (!isModelType(model, "chat")) return [model];
+					const available = availableChat.get(model.id);
+					return available ? [available] : [];
+				});
 			});
 		})();
 		return raceWithAbortSignal(available, signal);

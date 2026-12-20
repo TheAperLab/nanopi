@@ -2,6 +2,7 @@ import type { DevinModelQuota, Model, Provider } from "@nanopi/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listModels } from "../src/cli/list-models.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { resolveCliModel } from "../src/core/model-resolver.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 
 function devinModel(quota?: DevinModelQuota): Model<"devin-connect"> & { quota?: DevinModelQuota } {
@@ -47,6 +48,30 @@ function devinProvider(model: Model<"devin-connect"> & { quota?: DevinModelQuota
 
 afterEach(() => {
 	vi.restoreAllMocks();
+});
+
+it("uses a cached Devin OAuth context window for explicit and direct model selection", async () => {
+	const credentials = AuthStorage.inMemory({
+		devin: {
+			type: "oauth",
+			access: "devin-session-token$x.y.z",
+			refresh: "",
+			expires: Number.MAX_SAFE_INTEGER,
+			devinCatalog: {
+				fetchedAt: 1,
+				plan: "free",
+				selectors: ["swe-2-flash-medium"],
+				creditRates: {},
+				contextWindows: { "swe-2-flash-medium": 262_144 },
+			},
+		},
+	});
+	const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+	await runtime.refresh({ allowNetwork: false, providers: ["anthropic"] });
+
+	const model = runtime.getModel("devin", "swe-2-flash");
+	expect(model?.contextWindow).toBe(262_144);
+	expect(resolveCliModel({ cliModel: "devin/swe-2-flash", modelRuntime: runtime }).model).toBe(model);
 });
 
 // Regression for shinytale/agent/nanopi#996: --list-models shows account-entitled models with quota.

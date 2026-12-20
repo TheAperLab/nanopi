@@ -46,10 +46,16 @@ export function filterDevinModels(
 					]),
 				) as NonNullable<DevinChatModel["thinkingLevelMap"]>)
 			: undefined;
-		const creditRate = meta.creditRates[allowed[0]];
+		const defaultSelector = allowed[0];
+		const creditRate = meta.creditRates[defaultSelector];
+		const contextWindow = meta.contextWindows?.[defaultSelector];
 		return [
 			{
 				...model,
+				contextWindow:
+					contextWindow !== undefined && Number.isSafeInteger(contextWindow) && contextWindow > 0
+						? contextWindow
+						: model.contextWindow,
 				...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 				quota: {
 					...quota,

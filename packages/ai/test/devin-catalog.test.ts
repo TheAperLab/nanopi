@@ -14,9 +14,19 @@ const token = `devin-session-token$${Buffer.from("header").toString("base64url")
 const neverAbortedSignal = new AbortController().signal;
 
 /** Build a GetCliModelConfigsResponse with the selectors the account can name. */
-function catalogResponse(selectors: readonly string[], disabled: readonly string[] = []): Buffer {
+function catalogResponse(
+	selectors: readonly string[],
+	disabled: readonly string[] = [],
+	fieldsBySelector: Record<string, Buffer[]> = {},
+): Buffer {
 	const configs = [
-		...selectors.map((selector) => messageField(1, [bytesField(1, `${selector} label`), bytesField(22, selector)])),
+		...selectors.map((selector) =>
+			messageField(1, [
+				bytesField(1, `${selector} label`),
+				bytesField(22, selector),
+				...(fieldsBySelector[selector] ?? []),
+			]),
+		),
 		...disabled.map((selector) => messageField(1, [uintField(4, 1), bytesField(22, selector)])),
 	];
 	return Buffer.concat(configs);
@@ -65,7 +75,12 @@ describe("Devin account catalog", () => {
 	it("decodes catalog selectors, plan and credit rates from the two read-only RPCs", async () => {
 		const fetch = vi.fn<typeof nativeFetch>(async (url) => {
 			if (url === DEVIN_CATALOG_ENDPOINTS.catalog) {
-				return unaryReply(catalogResponse(["swe-2-medium", "swe-2-high"], ["swe-2-flash-medium"]));
+				return unaryReply(
+					catalogResponse(["swe-2-medium", "swe-2-high"], ["swe-2-flash-medium"], {
+						"swe-2-medium": [uintField(18, 262_000), messageField(23, [uintField(4, 200_000)])],
+						"swe-2-high": [uintField(18, 0), messageField(23, [uintField(4, 262_000), uintField(13, 128_000)])],
+					}),
+				);
 			}
 			if (url === DEVIN_CATALOG_ENDPOINTS.status) {
 				return unaryReply(statusResponse("Pro", { "swe-2-medium": 6 }));
@@ -76,6 +91,7 @@ describe("Devin account catalog", () => {
 
 		const catalog = await fetchDevinCatalog(token, neverAbortedSignal);
 		expect(catalog.models.map((entry) => entry.selector)).toEqual(["swe-2-medium", "swe-2-high"]);
+		expect(catalog.models.map((entry) => entry.contextWindow)).toEqual([262_000, 262_000]);
 		expect(catalog.plan).toBe("pro");
 		expect(catalog.creditRates).toEqual({ "swe-2-medium": 6 });
 		expect(catalog.dailyQuotaResetAt).toBe(1_800_000_000_000);
@@ -104,6 +120,7 @@ describe("Devin account catalog", () => {
 		});
 		expect(filtered[0].thinkingLevelMap?.high).toBe("swe-2-high");
 		expect(filtered[0].thinkingLevelMap?.max).toBeNull();
+		expect(filtered[0].contextWindow).toBe(models[0].contextWindow);
 		expect(getSupportedThinkingLevels(filtered[0])).toEqual(["medium", "high"]);
 	});
 
@@ -202,7 +219,9 @@ describe("Devin catalog via network refresh", () => {
 					return unaryReply(messageField(4, []));
 				}
 				return unaryReply(
-					catalogResponse(["swe-2-flash-medium"], ["swe-2-flash-high", "swe-2-flash-max", "swe-2-medium"]),
+					catalogResponse(["swe-2-flash-medium"], ["swe-2-flash-high", "swe-2-flash-max", "swe-2-medium"], {
+						"swe-2-flash-medium": [messageField(23, [uintField(4, 262_144), uintField(13, 131_072)])],
+					}),
 				);
 			}
 			if (url === DEVIN_CATALOG_ENDPOINTS.status) return unaryReply(statusResponse("Free", {}));
@@ -225,6 +244,13 @@ describe("Devin catalog via network refresh", () => {
 		expect(available.map((model) => model.id)).toEqual(["swe-2-flash"]);
 		expect(getSupportedThinkingLevels(available[0])).toEqual(["medium"]);
 		expect(available[0].thinkingLevelMap?.medium).toBe("swe-2-flash-medium");
+		expect(available[0].contextWindow).toBe(262_144);
+		expect(await models.getAvailableOfType("chat", "devin")).toEqual(available);
+		const offline = createModels({ credentials });
+		offline.setProvider(devinProvider());
+		await offline.refresh({ allowNetwork: false });
+		expect((await offline.getAvailable("devin"))[0].contextWindow).toBe(262_144);
+		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 
 	it("filters available models to the account catalog and attaches quota", async () => {

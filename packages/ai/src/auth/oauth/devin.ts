@@ -84,7 +84,8 @@ async function login(interaction: ProviderAuthInteraction): Promise<OAuthCredent
 		});
 		const credential = await callback.wait();
 		if (!credential) throw new Error("Missing Devin authorization code");
-		return withDevinCatalog(credential, signal);
+		// The same abort signal covers catalog discovery and callback cleanup.
+		return await withDevinCatalog(credential, signal);
 	} finally {
 		callback.close();
 		completion.abort();

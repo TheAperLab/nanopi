@@ -353,10 +353,16 @@ export class ModelRuntime implements Models {
 		this.updateModelSnapshot();
 	}
 
-	private updateModelSnapshot(): void {
+	private updateModelSnapshot(providerIds?: readonly string[]): void {
+		const selected = providerIds && new Set(providerIds);
+		const previous = selected && Map.groupBy(this.snapshot.available, (model) => model.provider);
 		this.snapshot = {
 			...this.snapshot,
-			available: this.models.getModels().filter((model) => this.snapshot.auth.has(model.provider)),
+			available: this.models.getProviders().flatMap(({ id }) => {
+				if (!this.snapshot.auth.has(id)) return [];
+				if (selected && !selected.has(id)) return previous?.get(id) ?? [];
+				return this.models.getModels(id);
+			}),
 		};
 	}
 
@@ -482,11 +488,15 @@ export class ModelRuntime implements Models {
 	}
 
 	getModels(providerId?: string): readonly Model<Api>[] {
-		return this.models.getModels(providerId);
+		const available = new Map(this.snapshot.available.map((model) => [`${model.provider}\0${model.id}`, model]));
+		return this.models.getModels(providerId).map((model) => available.get(`${model.provider}\0${model.id}`) ?? model);
 	}
 
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
-		return this.models.getModel(providerId, modelId);
+		return (
+			this.snapshot.available.find((model) => model.provider === providerId && model.id === modelId) ??
+			this.models.getModel(providerId, modelId)
+		);
 	}
 
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {
@@ -671,7 +681,7 @@ export class ModelRuntime implements Models {
 			if (result.aborted) signal.throwIfAborted();
 			const refreshError = result.errors.get(providerId);
 			if (refreshError) throw refreshError;
-			this.updateModelSnapshot();
+			this.updateModelSnapshot([providerId]);
 			const availabilityError = (await this.requestAvailabilityPass([providerId], signal)).get(providerId);
 			if (availabilityError) throw availabilityError;
 		} catch (cause) {
@@ -957,7 +967,7 @@ export class ModelRuntime implements Models {
 		this.config = await ModelConfig.load(this.modelsPath);
 		if (options.providers) {
 			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
-			this.updateModelSnapshot();
+			this.updateModelSnapshot(options.providers);
 		} else {
 			this.rebuildProviders();
 		}
@@ -972,7 +982,7 @@ export class ModelRuntime implements Models {
 			errors: new Map(),
 		};
 		const errors = new Map(result.errors);
-		this.updateModelSnapshot();
+		this.updateModelSnapshot(options.providers);
 		try {
 			const availabilityErrors = await this.requestAvailabilityPass(options.providers, options.signal);
 			for (const providerId of options.providers ?? []) {
@@ -995,7 +1005,7 @@ export class ModelRuntime implements Models {
 		this.extensionProviders.delete(provider.id);
 		this.nativeExtensionProviders.set(provider.id, provider);
 		this.recomposeProvider(provider.id);
-		this.updateModelSnapshot();
+		this.updateModelSnapshot([provider.id]);
 		this.markProvisionallyConfigured(
 			provider.id,
 			configuredRequestAuthStatus(this.config.getProvider(provider.id), undefined),
@@ -1021,7 +1031,7 @@ export class ModelRuntime implements Models {
 			...this.snapshot,
 			auth: new Map(this.snapshot.auth).set(providerId, { type, source: "configured provider" }),
 		};
-		this.updateModelSnapshot();
+		this.updateModelSnapshot([providerId]);
 	}
 
 	registerProvider(providerId: string, config: ProviderConfigInput): void {
@@ -1038,7 +1048,7 @@ export class ModelRuntime implements Models {
 		}
 		this.extensionProviders.set(providerId, effective);
 		this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
+		this.updateModelSnapshot([providerId]);
 		this.markProvisionallyConfigured(
 			providerId,
 			configuredRequestAuthStatus(this.config.getProvider(providerId), effective),
@@ -1055,7 +1065,7 @@ export class ModelRuntime implements Models {
 		this.extensionProviders.delete(providerId);
 		this.nativeExtensionProviders.delete(providerId);
 		this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
+		this.updateModelSnapshot([providerId]);
 		void this.refresh({ allowNetwork: false });
 	}
 
@@ -1098,7 +1108,7 @@ export class ModelRuntime implements Models {
 			const auth = new Map(this.snapshot.auth).set(providerId, { type: "api_key", source: "virtual" });
 			this.snapshot = { ...this.snapshot, auth };
 		}
-		this.updateModelSnapshot();
+		this.updateModelSnapshot([providerId]);
 		void this.refresh({ allowNetwork: false });
 	}
 
@@ -1107,7 +1117,7 @@ export class ModelRuntime implements Models {
 		if (!models?.delete(id)) return;
 		if (models.size === 0) this.virtualModels.delete(providerId);
 		this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
+		this.updateModelSnapshot([providerId]);
 		void this.refresh({ allowNetwork: false });
 	}
 
