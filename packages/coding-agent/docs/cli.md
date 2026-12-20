@@ -122,7 +122,7 @@ nanopi cloud --provider devin --org <org-id>
 nanopi cloud --provider devin --resume <session-id>
 ```
 
-Devin Cloud requires a paid plan. NanoPi refreshes the account plan and rejects a known free plan before connecting. When the account lookup fails it uses the last known plan. Use `--org` to target an organization or `--resume` to reopen an existing session. The two options are mutually exclusive. `/session` shows the session ID and resume command. `/exit` disconnects from the session.
+Devin determines whether the signed-in account can create or resume a Cloud session. Use `--org` to target an organization or `--resume` to reopen an existing session. The two options are mutually exclusive. `/session` shows the account plan when available, the session ID, and the resume command. `/exit` disconnects from the session.
 
 <a id="model-options"></a>
 

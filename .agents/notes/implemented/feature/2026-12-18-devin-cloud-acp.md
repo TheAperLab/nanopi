@@ -5,6 +5,7 @@ Status: implemented
 Ref: SekaiMoeAOSPDev/nanopi#1143
 
 个人账号的凭据入口和 ACP 事件处理见[后续修复](../bug-fix/2026-12-19-devin-cloud-acp-session.md)。
+套餐校验决策由 [Devin Cloud 会话权限修复](../bug-fix/2026-12-20-devin-cloud-session-access.md)取代。
 
 ## Problem
 

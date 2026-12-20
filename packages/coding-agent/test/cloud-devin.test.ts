@@ -2,7 +2,7 @@ import type * as Tui from "@nanopi/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { runDevinCloud } from "../src/cli/devin-cloud-command.ts";
-import { connectDevinCloud, DevinCloud, DevinCloudError, type DevinCloudEvent } from "../src/cloud/devin.ts";
+import { connectDevinCloud, DevinCloud, type DevinCloudEvent } from "../src/cloud/devin.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
@@ -69,25 +69,14 @@ describe("connectDevinCloud", () => {
 	});
 
 	it.each([
-		["free", false],
-		["pro", true],
-		["free_trial", false],
-	])("gates the %s plan before connecting", async (plan, allowed) => {
+		["free", "free"],
+		["free_trial", "free_trial"],
+		["trial", "trial"],
+		["Pro", "pro"],
+	])("keeps the %s plan for display", async (plan, expected) => {
 		useSavedSignIn(plan);
-		const socket = vi.fn();
-		vi.stubGlobal("WebSocket", socket);
-		if (allowed) {
-			(await connectDevinCloud(signal)).close();
-		} else {
-			await expect(connectDevinCloud(signal)).rejects.toThrow("no permissions");
-			expect(socket).not.toHaveBeenCalled();
-		}
-	});
-
-	it("suggests upgrading and keeps the paid plan on the client", async () => {
-		useSavedSignIn("Pro");
 		const cloud = await connectDevinCloud(signal);
-		expect(cloud.plan).toBe("pro");
+		expect(cloud.plan).toBe(expected);
 		cloud.close();
 	});
 });
@@ -162,8 +151,10 @@ describe("DevinCloud ACP client", () => {
 		expect(socket.sent).toHaveLength(1);
 	});
 
-	it("initializes ACP v2, opens a session and streams text/tool/state updates", async () => {
-		const cloud = clientWith();
+	it("opens a session with a free sign-in and streams text, tool, and state updates", async () => {
+		vi.stubGlobal("WebSocket", FakeSocket);
+		useSavedSignIn("free");
+		const cloud = await connectDevinCloud(signal);
 		const opened = cloud.open({}, signal);
 		const socket = FakeSocket.last;
 		if (!socket) throw new Error("No WebSocket was constructed");
@@ -472,9 +463,23 @@ describe("DevinCloud ACP client", () => {
 		}
 	});
 
-	it("rejects a free plan with the upgrade message", async () => {
-		expect(
-			new DevinCloudError("no permissions: Upgrade your Devin plan to a paid subscription for Devin Cloud.").message,
-		).toContain("Upgrade your Devin plan");
+	it("reports Devin's denial when creating an organization session", async () => {
+		vi.stubGlobal("WebSocket", FakeSocket);
+		useSavedSignIn("free");
+		const cloud = await connectDevinCloud(signal);
+		const opened = cloud.open({ org: "org-123" }, signal);
+		const socket = FakeSocket.last;
+		if (!socket) throw new Error("No WebSocket was constructed");
+		socket.emit("open");
+		await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+		socket.reply(1, { protocolVersion: 2 });
+		await vi.waitFor(() =>
+			expect(socket.sent[1]).toMatchObject({
+				method: "session/new",
+				params: { _meta: { "cognition.ai/orgId": "org-123" } },
+			}),
+		);
+		socket.fail(2, "Devin denied access to this organization");
+		await expect(opened).rejects.toThrow("Devin denied access to this organization");
 	});
 });

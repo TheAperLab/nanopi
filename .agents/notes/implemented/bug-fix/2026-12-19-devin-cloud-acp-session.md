@@ -2,6 +2,8 @@
 
 Status: implemented
 
+当前的会话权限处理见 [Devin Cloud 会话权限修复](2026-12-20-devin-cloud-session-access.md)。
+
 ## Problem
 
 NanoPi 的 Devin 登录保存会话令牌。评审质疑该令牌能否用于 Cloud，因为公开 ACP 文档介绍的是个人访问令牌。GitHub Copilot 的流程由 GitHub 先接受用户凭据，再为会话签发中继凭据。Devin 的对应判断必须以 ACP 服务接受个人 OAuth 为依据。

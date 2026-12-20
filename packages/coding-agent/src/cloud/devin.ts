@@ -15,10 +15,6 @@ const CONNECT_TIMEOUT_MS = 25_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
 const loginRequired = `Devin Cloud requires an ACP-authorized sign-in. Run ${APP_NAME} auth login --provider devin.`;
-const planRequired = "no permissions: Upgrade your Devin plan to a paid subscription for Devin Cloud.";
-
-/** GetUserStatus lowercases the plan name; these are the unpaid tiers. */
-const FREE_PLANS = new Set(["free", "free_trial", "trial"]);
 
 export class DevinCloudError extends CloudError {}
 
@@ -63,17 +59,13 @@ export async function connectDevinCloud(signal: AbortSignal): Promise<DevinCloud
 	let stored = await credentials.read("devin", { signal });
 	if (stored?.type !== "oauth") throw new DevinCloudError(loginRequired);
 	const runtime = await ModelRuntime.create({ credentials, refreshOnCreate: false, allowModelNetwork: false, signal });
-	// The account plan lives in the zero-billable catalog snapshot on the
-	// credential. Refresh it with network so a plan upgrade is seen; on failure
-	// the provider keeps the previous snapshot, so the cached plan is used.
+	// Refresh the plan shown in /session. Devin authorizes each session over ACP.
 	await runtime.refresh({ providers: ["devin"], allowNetwork: true, signal });
 	stored = await credentials.read("devin", { signal });
-	const plan = planOf(stored);
-	if (FREE_PLANS.has(plan)) throw new DevinCloudError(planRequired);
 	const auth = await runtime.getAuth("devin", { signal });
 	const token = auth?.auth.apiKey?.trim();
 	if (!token) throw new DevinCloudError(loginRequired);
-	return new DevinCloud(token, plan);
+	return new DevinCloud(token, planOf(stored));
 }
 
 function toolText(content: unknown): string {
