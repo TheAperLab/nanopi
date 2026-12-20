@@ -420,7 +420,7 @@ async function checkDeepseek(ctx: UsageCheckContext): Promise<UsageCheckResult> 
 		);
 		const data = json(envelope?.data);
 		const bizCode = finiteNumber(data?.biz_code);
-		if (envelope?.code !== 0 || bizCode !== 0) {
+		if (envelope?.code !== 0 || (bizCode !== undefined && bizCode !== 0)) {
 			throw new Error(
 				bizCode === 40003 ? "account token expired; sign in again" : "balance endpoint returned a business error",
 			);

@@ -20,7 +20,9 @@ deepseek-harness 的实现证明同一个 token 能查余额：GET `platform.dee
 - 钱包数组按平台 schema 校验：`currency` 只允许 `CNY`/`USD`，`balance` 是 decimal 字符串（含
   `0E-16` 这类指数写法），校验失败报错误而不是伪造 0 或静默丢弃。
 - 充值余额与赠金余额分开显示，不合并；detail 同时给出平台 `/usage` 和 `/top_up` 链接。
-- `biz_code=40003` 转成「账号 token 失效，请重新登录」；非零 `code`/`biz_code` 报业务错误；
+- `biz_code=40003` 转成「账号 token 失效，请重新登录」；缺失的 `biz_code` 与登录侧
+  (`packages/ai/src/auth/oauth/deepseek.ts` 的 `requestPlatform`) 保持一致，视为成功；只有
+  显式非零 `biz_code` 或非零 `code` 才报业务错误；
   不跟随 redirect、限制响应体大小，沿用 `/usage` 现有的 15s 超时与 abort 信号。
 - 平台 origin 与客户端身份头（locale/timezone/bundle-id/version）抽到
   `packages/ai/src/utils/deepseek-account.ts`，登录和余额查询共用，避免两处各写一套头。
@@ -46,5 +48,5 @@ quota-guard 误判低额度停止运行。detail 是只读信息，正好匹配�
 ## Testing
 
 - `packages/coding-agent/test/usage-command.test.ts` 覆盖正常余额（两种币种、指数写法、赠金分开）、
-  未登录不发请求、`biz_code=40003` 的失效提示。
+  未登录不发请求、`biz_code` 缺失视为成功、`biz_code=40003` 的失效提示。
 - `packages/ai/test/deepseek-oauth.test.ts` 回归登录流程，确认抽出的公共头没有改变登录请求形状。

@@ -213,6 +213,22 @@ describe("runUsageChecks", () => {
 		expect(headers.get("x-client-version")).toBeTruthy();
 	});
 
+	it("treats a missing DeepSeek biz_code as success, matching the login protocol", async () => {
+		const ctx = context(
+			{ deepseek: { auth: { headers: { "x-dsh-auth-token": "dsh_account_token" } } } },
+			{
+				[DEEPSEEK_BALANCE_URL]: {
+					code: 0,
+					data: { biz_data: { normal_wallets: [{ currency: "CNY", balance: "8.00" }] } },
+				},
+			},
+		);
+		const results = await runUsageChecks(ctx);
+		const deepseek = results.find((result) => result.provider === "deepseek")!;
+		expect(deepseek.error).toBeUndefined();
+		expect(deepseek.detail).toContain("balance: CNY 8.00");
+	});
+
 	it("reports a missing DeepSeek account token without calling the balance endpoint", async () => {
 		const ctx = context({}, {});
 		const results = await runUsageChecks(ctx);
