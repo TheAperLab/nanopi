@@ -58,7 +58,11 @@ const args = process.argv.slice(2);
 const withoutKeys = args.includes("--no-env");
 if (withoutKeys) process.stdout.write("Running without API keys...\n");
 
-runNode(cliPath, args.filter((argument) => argument !== "--no-env"), {
-	environment: withoutKeys ? environmentWithout(providerEnvironmentVariables) : process.env,
-	preloads: [sourceResolver],
-});
+runNode(
+	cliPath,
+	args.filter((argument) => argument !== "--no-env"),
+	{
+		environment: withoutKeys ? environmentWithout(providerEnvironmentVariables) : process.env,
+		preloads: [sourceResolver],
+	},
+);
