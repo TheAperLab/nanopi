@@ -122,7 +122,13 @@ nanopi cloud --provider devin --org <org-id>
 nanopi cloud --provider devin --resume <session-id>
 ```
 
-Devin determines whether the signed-in account can create or resume a Cloud session. Use `--org` to target an organization or `--resume` to reopen an existing session. The two options are mutually exclusive. `/session` shows the account plan when available, the session ID, and the resume command. `/exit` disconnects from the session.
+Devin determines whether the signed-in account can create or resume a Cloud session. Use `--org` to target an organization or `--resume` to reopen an existing session. The two options are mutually exclusive. Type `/` in the composer to see the 18 commands.
+
+Use `/model`, `/org`, `/repo`, and `/platform` to select options offered by Devin. Set the organization, repository, and platform before sending the first prompt. Use `/resume` to search recent sessions, or pass a session ID or a Devin session link. The current session stays open until the selected session connects.
+
+`/session` shows the session ID, account plan, and resume command. `/status` shows selected settings and activity. `/name <title>` renames the session, `/open` opens it in a browser, and `/exit` disconnects. `/usage` shows the Devin quota and any reported session cost. `/context` shows the usage Devin reports for the current context window.
+
+`/cancel` stops the active turn. `/retry` resends the latest prompt when Devin reports its turn failed. `/copy` copies the latest assistant reply and `/hotkeys` lists the configured cloud shortcuts. `/init` and `/review` are sent to the cloud agent as entered.
 
 <a id="model-options"></a>
 

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+当前的命令和会话切换见 [Devin Cloud 命令](2026-12-20-devin-cloud-slash-commands.md)。
+
 Ref: SekaiMoeAOSPDev/nanopi#1143
 
 个人账号的凭据入口和 ACP 事件处理见[后续修复](../bug-fix/2026-12-19-devin-cloud-acp-session.md)。

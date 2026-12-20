@@ -6,8 +6,9 @@ import type { Credential } from "@nanopi/pi-ai";
 import { APP_NAME, VERSION } from "../config.ts";
 import { AuthStorage } from "../core/auth-storage.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
+import { formatUsageReport, readDevinUsage } from "../modules/builtin-commands/usage-checks.ts";
 import type { CloudResponsePart } from "./chat.ts";
-import { CloudError, type JsonObject, object, string } from "./github.ts";
+import { CloudError, cloudId, type JsonObject, object, records, string } from "./github.ts";
 
 const ACP_URL = "wss://api.devin.ai/acp/live";
 const PROTOCOL_VERSION = 2;
@@ -25,6 +26,18 @@ export interface DevinCloudSession {
 export interface DevinCloudOptions {
 	org?: string;
 	resume?: string;
+}
+
+interface DevinConfigOption {
+	id: string;
+	value: string;
+	choices: { value: string; label: string; description?: string }[];
+}
+
+interface DevinUsage {
+	used?: number;
+	size?: number;
+	cost?: { amount: number; currency: string };
 }
 
 export type DevinCloudEvent =
@@ -99,6 +112,11 @@ export class DevinCloud {
 	#eventsChanged = Promise.withResolvers<void>();
 	#socket: WebSocket | undefined;
 	#sessionId = "";
+	#orgId = "";
+	#title = "";
+	#renameMethod = "";
+	#configOptions: JsonObject[] = [];
+	#usage: DevinUsage = {};
 	#cwd: string;
 	#turn: string | undefined;
 	#turnActivity = false;
@@ -124,6 +142,74 @@ export class DevinCloud {
 		return this.#sessionId;
 	}
 
+	get title(): string {
+		return this.#title;
+	}
+
+	get usage(): Readonly<DevinUsage> {
+		return this.#usage;
+	}
+
+	configOption(id: string): DevinConfigOption | undefined {
+		const config = this.#configOptions.find((option) => option.configId === id || option.category === id);
+		if (config?.type !== "select" || typeof config.configId !== "string") return undefined;
+		const choices = records(config.options)
+			.flatMap((option) => (Array.isArray(option.options) ? records(option.options) : [option]))
+			.flatMap(({ value, name, description }) =>
+				typeof value === "string"
+					? [{ value, label: string(name) || value, description: string(description) }]
+					: [],
+			);
+		return { id: config.configId, value: string(config.currentValue), choices };
+	}
+
+	async setConfigOption(id: string, value: string, signal: AbortSignal): Promise<void> {
+		const config = this.configOption(id);
+		if (!config?.choices.some((choice) => choice.value === value)) {
+			throw new DevinCloudError("That option is unavailable in this Devin session.");
+		}
+		const result = await this.#request(
+			"session/set_config_option",
+			{ sessionId: this.#sessionId, configId: config.id, type: "id", value },
+			signal,
+		);
+		if (Array.isArray(result.configOptions)) this.#configOptions = records(result.configOptions);
+	}
+
+	async setTitle(title: string, signal: AbortSignal): Promise<void> {
+		if (!this.#renameMethod) throw new DevinCloudError("Devin did not offer session renaming.");
+		const result = await this.#request(this.#renameMethod, { sessionId: this.#sessionId, title }, signal);
+		this.#title = string(result.title) || title;
+	}
+
+	async listSessions(signal: AbortSignal): Promise<{ id: string; title: string }[]> {
+		const sessions = new Map<string, { id: string; title: string }>();
+		const cursors = new Set<string>();
+		let cursor: string | undefined;
+		do {
+			const result = await this.#request("session/list", { cursor }, signal);
+			for (const session of records(result.sessions)) {
+				const id = cloudId(session.sessionId);
+				if (id && id !== this.#sessionId) sessions.set(id, { id, title: string(session.title) });
+			}
+			cursor = typeof result.nextCursor === "string" ? result.nextCursor : undefined;
+			if (cursor === undefined || cursors.has(cursor)) break;
+			cursors.add(cursor);
+		} while (sessions.size < 50 && cursors.size < 10);
+		return [...sessions.values()].slice(0, 50);
+	}
+
+	async resume(sessionId: string, signal: AbortSignal): Promise<DevinCloud> {
+		const target = new DevinCloud(this.#token, this.#plan);
+		await target.open({ resume: sessionId }, signal);
+		return target;
+	}
+
+	async usageReport(signal: AbortSignal): Promise<string> {
+		const orgId = this.configOption("org_id")?.value || this.#orgId || undefined;
+		return formatUsageReport([await readDevinUsage(this.#token, { signal }, orgId)]);
+	}
+
 	redact(text: string): string {
 		return text.replaceAll(this.#token, "[redacted]");
 	}
@@ -147,11 +233,12 @@ export class DevinCloud {
 		try {
 			await this.#openSocket(signal);
 			await this.#initialize(signal);
+			let result: JsonObject;
 			if (options.resume) {
 				this.#sessionId = options.resume;
-				await this.#request("session/resume", { sessionId: options.resume, cwd: this.#cwd }, signal);
+				result = await this.#request("session/resume", { sessionId: options.resume, cwd: this.#cwd }, signal);
 			} else {
-				const result = await this.#request(
+				result = await this.#request(
 					"session/new",
 					{
 						cwd: this.#cwd,
@@ -159,9 +246,12 @@ export class DevinCloud {
 					},
 					signal,
 				);
-				this.#sessionId = string(result.sessionId);
+				this.#sessionId = cloudId(result.sessionId);
 				if (!this.#sessionId) throw new DevinCloudError("Devin Cloud did not return a session ID.");
 			}
+			if (Array.isArray(result.configOptions)) this.#configOptions = records(result.configOptions);
+			if (typeof result.title === "string") this.#title = result.title;
+			this.#orgId = string(object(result._meta)["cognition.ai/orgId"]) || options.org?.trim() || "";
 			return { id: this.#sessionId };
 		} catch (error) {
 			this.close();
@@ -187,6 +277,11 @@ export class DevinCloud {
 			if (this.#turn === turnId && !this.#turnActivity) this.#turn = undefined;
 			throw error;
 		}
+	}
+
+	cancel(): void {
+		if (!this.#turn) return;
+		this.#send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.#sessionId } });
 	}
 
 	async *events(signal: AbortSignal): AsyncGenerator<DevinCloudEvent> {
@@ -253,9 +348,16 @@ export class DevinCloud {
 		);
 		if (result.protocolVersion !== PROTOCOL_VERSION)
 			throw new DevinCloudError("Devin Cloud selected an unsupported ACP version.");
+		const capabilities = object(result.capabilities);
+		if (object(capabilities._meta)["cognition.ai/sessionRename"] === true) {
+			this.#renameMethod = "_cognition.ai/session/rename";
+		} else if (object(capabilities.session).title != null) {
+			this.#renameMethod = "session/set_title";
+		}
 	}
 
 	async #request(method: string, params: JsonObject, signal: AbortSignal): Promise<JsonObject> {
+		signal.throwIfAborted();
 		const id = ++this.#requestId;
 		const pending = Promise.withResolvers<JsonObject>();
 		this.#pending.set(id, pending);
@@ -312,6 +414,32 @@ export class DevinCloud {
 		if (sessionId && this.#sessionId && sessionId !== this.#sessionId) return;
 		const update = object(params.update);
 		const kind = string(update.sessionUpdate);
+		if (kind === "config_option_update") {
+			if (Array.isArray(update.configOptions)) this.#configOptions = records(update.configOptions);
+			return;
+		}
+		if (kind === "session_info_update") {
+			if (update.title === null || typeof update.title === "string") this.#title = string(update.title);
+			return;
+		}
+		if (kind === "usage_update") {
+			for (const key of ["used", "size"] as const) {
+				const value = update[key];
+				if (value === null) this.#usage[key] = undefined;
+				else if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) this.#usage[key] = value;
+			}
+			const { amount, currency } = object(update.cost);
+			if (update.cost === null) this.#usage.cost = undefined;
+			else if (
+				typeof amount === "number" &&
+				Number.isFinite(amount) &&
+				amount >= 0 &&
+				typeof currency === "string"
+			) {
+				this.#usage.cost = { amount, currency };
+			}
+			return;
+		}
 		if (kind === "agent_message_chunk" || kind === "agent_message") {
 			if (update.content === undefined) return;
 			const messageId = string(update.messageId);

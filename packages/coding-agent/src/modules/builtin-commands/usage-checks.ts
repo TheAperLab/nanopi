@@ -29,10 +29,13 @@ export interface UsageCheckResult {
 	error?: string;
 }
 
-export interface UsageCheckContext {
-	modelRegistry: ModelRegistry;
+interface UsageRequestContext {
 	signal?: AbortSignal;
 	fetch?: typeof fetch;
+}
+
+export interface UsageCheckContext extends UsageRequestContext {
+	modelRegistry: ModelRegistry;
 	now?: () => number;
 }
 
@@ -96,7 +99,7 @@ function safeParse(body: string): unknown {
 	}
 }
 
-async function fetchText(url: string, init: RequestInit, ctx: UsageCheckContext): Promise<string> {
+async function fetchText(url: string, init: RequestInit, ctx: UsageRequestContext): Promise<string> {
 	const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS);
 	const combined = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
 	const response = await (ctx.fetch ?? globalThis.fetch)(url, { ...init, signal: combined, redirect: "error" });
@@ -137,7 +140,7 @@ async function fetchText(url: string, init: RequestInit, ctx: UsageCheckContext)
 	return body;
 }
 
-async function fetchJson(url: string, init: RequestInit, ctx: UsageCheckContext): Promise<unknown> {
+async function fetchJson(url: string, init: RequestInit, ctx: UsageRequestContext): Promise<unknown> {
 	return safeParse(await fetchText(url, init, ctx));
 }
 
@@ -406,29 +409,30 @@ async function checkOpenCodeGo(ctx: UsageCheckContext): Promise<UsageCheckResult
 }
 
 async function checkDevin(ctx: UsageCheckContext): Promise<UsageCheckResult> {
+	return readDevinUsage(bearerToken(await resolvedAuth(ctx.modelRegistry, "devin")), ctx);
+}
+
+export async function readDevinUsage(
+	token: string | undefined,
+	ctx: UsageRequestContext,
+	orgId?: string,
+): Promise<UsageCheckResult> {
 	const base = { provider: "devin", label: "Devin CLI" };
-	const auth = await resolvedAuth(ctx.modelRegistry, "devin");
-	const token = bearerToken(auth);
 	if (!token) return unavailable(base.provider, base.label, "not configured");
 	try {
-		const status = json(
-			await fetchJson(
-				"https://app.devin.ai/api/users/current-membership",
-				{
-					headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-				},
-				ctx,
-			),
-		);
-		const org = json(status?.org) ?? json(status?.organization);
-		const orgId = text(org?.org_id) ?? text(status?.org_id);
+		const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
+		if (!orgId) {
+			const status = json(await fetchJson("https://app.devin.ai/api/users/current-membership", { headers }, ctx));
+			const org = json(status?.org) ?? json(status?.organization);
+			orgId = text(org?.org_id) ?? text(status?.org_id);
+		}
 		if (!orgId || !/^org-[A-Za-z0-9-]+$/.test(orgId)) {
 			return unavailable(base.provider, base.label, "could not resolve Devin organization");
 		}
-		const headers = { Authorization: `Bearer ${token}`, Accept: "application/json", "x-cog-org-id": orgId };
+		const orgHeaders = { ...headers, "x-cog-org-id": orgId };
 		const [quota, billing] = await Promise.all([
-			fetchJson(`https://app.devin.ai/api/${orgId}/billing/quota/usage`, { headers }, ctx),
-			fetchJson(`https://app.devin.ai/api/${orgId}/billing/status`, { headers }, ctx),
+			fetchJson(`https://app.devin.ai/api/${orgId}/billing/quota/usage`, { headers: orgHeaders }, ctx),
+			fetchJson(`https://app.devin.ai/api/${orgId}/billing/status`, { headers: orgHeaders }, ctx),
 		]);
 		const q = json(quota) ?? {};
 		const statusData = json(billing) ?? {};

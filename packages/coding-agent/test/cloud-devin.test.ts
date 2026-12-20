@@ -13,21 +13,35 @@ const token = `devin-session-token$${Buffer.from("header").toString("base64url")
 	JSON.stringify({ sub: "test" }),
 ).toString("base64url")}.sig`;
 
-const terminal = vi.hoisted(() => ({ current: undefined as VirtualTerminal | undefined, writes: [] as string[] }));
-vi.mock("@nanopi/pi-tui", async (original) => ({
-	...(await original<typeof Tui>()),
-	ProcessTerminal: class extends VirtualTerminal {
-		constructor() {
-			super(96, 30);
-			terminal.current = this;
-		}
-
-		override write(data: string): void {
-			terminal.writes.push(data);
-			super.write(data);
-		}
-	},
+const terminal = vi.hoisted(() => ({
+	current: undefined as VirtualTerminal | undefined,
+	writes: [] as string[],
+	suggestions: [] as string[],
 }));
+vi.mock("@nanopi/pi-tui", async (original) => {
+	const tui = await original<typeof Tui>();
+	return {
+		...tui,
+		CombinedAutocompleteProvider: class extends tui.CombinedAutocompleteProvider {
+			override async getSuggestions(...args: Parameters<Tui.CombinedAutocompleteProvider["getSuggestions"]>) {
+				const result = await super.getSuggestions(...args);
+				if (result?.prefix === "/") terminal.suggestions = result.items.map(({ value }) => value);
+				return result;
+			}
+		},
+		ProcessTerminal: class extends VirtualTerminal {
+			constructor() {
+				super(96, 30);
+				terminal.current = this;
+			}
+
+			override write(data: string): void {
+				terminal.writes.push(data);
+				super.write(data);
+			}
+		},
+	};
+});
 
 function credential(plan: string) {
 	return {
@@ -57,6 +71,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	terminal.current = undefined;
 	terminal.writes.length = 0;
+	terminal.suggestions.length = 0;
 });
 
 describe("connectDevinCloud", () => {
@@ -452,6 +467,177 @@ describe("DevinCloud ACP client", () => {
 			await vi.waitFor(async () => expect(await screen()).not.toContain("Wait for the cloud session"));
 			ui.sendInput("\x07");
 			await vi.waitFor(() => expect(socket.sent[3]).toMatchObject({ method: "session/prompt" }));
+		} finally {
+			controller.abort();
+			await cli;
+			for (const [index, stream] of streams.entries()) {
+				const original = isTTY[index];
+				if (original) Object.defineProperty(stream, "isTTY", original);
+				else Reflect.deleteProperty(stream, "isTTY");
+			}
+		}
+	});
+
+	it("completes 18 cloud commands and uses Devin session options and resume requests", async () => {
+		vi.stubGlobal("WebSocket", FakeSocket);
+		useSavedSignIn("pro");
+		FakeSocket.last = undefined;
+		const streams = [process.stdin, process.stdout];
+		const isTTY = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+		for (const stream of streams) Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
+		vi.spyOn(KeybindingsManager, "create").mockReturnValue(new KeybindingsManager({ "tui.input.submit": "ctrl+g" }));
+		vi.spyOn(SettingsManager, "create").mockReturnValue(SettingsManager.inMemory());
+		vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const controller = new AbortController();
+		const cli = runDevinCloud({ resume: "devin-123" }, controller.signal);
+		try {
+			await vi.waitFor(() => expect(FakeSocket.last).toBeDefined());
+			const socket = FakeSocket.last as FakeSocket | undefined;
+			if (!socket) throw new Error("No WebSocket was constructed");
+			socket.emit("open");
+			await vi.waitFor(() => expect(socket.sent[0]).toMatchObject({ method: "initialize" }));
+			socket.reply(1, { protocolVersion: 2, capabilities: { _meta: { "cognition.ai/sessionRename": true } } });
+			await vi.waitFor(() => expect(socket.sent[1]).toMatchObject({ method: "session/resume" }));
+			const model = {
+				configId: "devin_version",
+				type: "select",
+				currentValue: "swe-low",
+				options: [
+					{ value: "swe-low", name: "SWE Low" },
+					{ value: "swe-high", name: "SWE High" },
+				],
+			};
+			socket.reply(2, { configOptions: [model] });
+			await vi.waitFor(() => expect(terminal.current).toBeDefined());
+			const ui = terminal.current;
+			if (!ui) throw new Error("Devin Cloud did not start the terminal");
+			const screen = async () => (await ui.flushAndGetViewport()).join("\n");
+			const submit = (text: string) => {
+				ui.sendInput(text);
+				ui.sendInput("\x07");
+			};
+			ui.sendInput("/");
+			await vi.waitFor(() =>
+				expect(terminal.suggestions.toSorted()).toEqual([
+					"cancel",
+					"context",
+					"copy",
+					"exit",
+					"hotkeys",
+					"init",
+					"model",
+					"name",
+					"open",
+					"org",
+					"platform",
+					"repo",
+					"resume",
+					"retry",
+					"review",
+					"session",
+					"status",
+					"usage",
+				]),
+			);
+			ui.sendInput("\x7f");
+
+			submit("/model swe-high");
+			await vi.waitFor(() =>
+				expect(socket.sent[2]).toMatchObject({
+					method: "session/set_config_option",
+					params: { sessionId: "devin-123", configId: "devin_version", type: "id", value: "swe-high" },
+				}),
+			);
+			socket.reply(3, { configOptions: [{ ...model, currentValue: "swe-high" }] });
+			await vi.waitFor(async () => expect(await screen()).toContain("Model: SWE High"));
+			submit("/name Cloud task");
+			await vi.waitFor(() =>
+				expect(socket.sent[3]).toMatchObject({
+					method: "_cognition.ai/session/rename",
+					params: { sessionId: "devin-123", title: "Cloud task" },
+				}),
+			);
+			socket.reply(4, { title: "Cloud task" });
+			await vi.waitFor(async () => expect(await screen()).toContain("Session name: Cloud task"));
+
+			socket.update("devin-123", { sessionUpdate: "usage_update", size: 10000 });
+			socket.update("devin-123", { sessionUpdate: "usage_update", used: 2500 });
+			submit("/context");
+			await vi.waitFor(async () =>
+				expect(await screen()).toContain(`${(2500).toLocaleString()} / ${(10000).toLocaleString()} tokens (25.0%)`),
+			);
+			ui.sendInput("\x1b");
+			await vi.waitFor(async () => expect(await screen()).not.toContain("Cloud Context"));
+
+			submit("/resume https://app.devin.ai/sessions/devin-unavailable");
+			await vi.waitFor(() => expect(FakeSocket.last).not.toBe(socket));
+			const unavailable = FakeSocket.last as FakeSocket | undefined;
+			if (!unavailable) throw new Error("No resume WebSocket was constructed");
+			unavailable.emit("open");
+			await vi.waitFor(() => expect(unavailable.sent[0]).toMatchObject({ method: "initialize" }));
+			unavailable.reply(1, { protocolVersion: 2 });
+			await vi.waitFor(() =>
+				expect(unavailable.sent[1]).toMatchObject({
+					method: "session/resume",
+					params: { sessionId: "devin-unavailable" },
+				}),
+			);
+			unavailable.fail(2, "Session unavailable");
+			await vi.waitFor(async () => expect(await screen()).toContain("Session unavailable"));
+			expect(socket.readyState).toBe(FakeSocket.OPEN);
+
+			submit("/resume");
+			await vi.waitFor(() => expect(socket.sent[4]).toMatchObject({ method: "session/list" }));
+			socket.reply(5, { sessions: [{ sessionId: "devin-456", title: "Other task" }] });
+			await vi.waitFor(async () => expect(await screen()).toContain("Other task"));
+			ui.sendInput("\r");
+			await vi.waitFor(() => expect(FakeSocket.last).not.toBe(unavailable));
+			const target = FakeSocket.last as FakeSocket | undefined;
+			if (!target) throw new Error("No resume WebSocket was constructed");
+			target.emit("open");
+			await vi.waitFor(() => expect(target.sent[0]).toMatchObject({ method: "initialize" }));
+			target.reply(1, { protocolVersion: 2 });
+			await vi.waitFor(() =>
+				expect(target.sent[1]).toMatchObject({
+					method: "session/resume",
+					params: { sessionId: "devin-456" },
+				}),
+			);
+			expect(socket.readyState).toBe(FakeSocket.OPEN);
+			target.reply(2, {});
+			await vi.waitFor(async () => expect(await screen()).toContain("--resume devin-456"));
+			expect(socket.readyState).toBe(3);
+			submit("/review check edge cases");
+			await vi.waitFor(() =>
+				expect(target.sent[2]).toMatchObject({
+					method: "session/prompt",
+					params: { sessionId: "devin-456", prompt: [{ type: "text", text: "/review check edge cases" }] },
+				}),
+			);
+			target.reply(3, {});
+			target.update("devin-456", {
+				sessionUpdate: "state_update",
+				state: "idle",
+				stopReason: "error",
+				error: { message: "The review failed" },
+			});
+			await vi.waitFor(async () => expect(await screen()).toContain("The review failed"));
+			submit("/retry");
+			await vi.waitFor(() =>
+				expect(target.sent[3]).toMatchObject({
+					method: "session/prompt",
+					params: { sessionId: "devin-456", prompt: [{ type: "text", text: "/review check edge cases" }] },
+				}),
+			);
+			target.reply(4, {});
+			submit("/cancel");
+			await vi.waitFor(() =>
+				expect(target.sent[4]).toEqual({
+					jsonrpc: "2.0",
+					method: "session/cancel",
+					params: { sessionId: "devin-456" },
+				}),
+			);
 		} finally {
 			controller.abort();
 			await cli;
