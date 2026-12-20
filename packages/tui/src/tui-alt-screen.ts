@@ -1712,6 +1712,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const imageAnchorsNeedRedraw = screen.some(
 			(line, row) => changedRows[row] && (isImageLine(line) || isImageLine(this.previousScreen[row] ?? "")),
 		);
+		// Some terminals store Kitty images in the cells they cover, so a changed covered row
+		// erases that part of the image; re-place it even when the anchor line is unchanged.
 		const imageCellsNeedRedraw =
 			!imageAnchorsNeedRedraw &&
 			this.imageProtocol === "kitty" &&
