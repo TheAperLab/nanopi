@@ -13,22 +13,23 @@
  */
 
 import { arch, platform, release } from "node:os";
+import {
+	DEEPSEEK_ACCOUNT_TOKEN_HEADER,
+	deepseekClientHeaders,
+	getDeepseekPlatformOrigin,
+	wireDeepseekLocale,
+} from "../../utils/deepseek-account.ts";
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { startOAuthCallbackServer } from "./callback-server.ts";
 import { generatePKCE } from "./pkce.ts";
 
-const DEFAULT_PLATFORM_ORIGIN = "https://platform.deepseek.com";
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 30 * 1000;
-/** Header carrying the account token on every request the token authenticates. */
-export const DEEPSEEK_ACCOUNT_TOKEN_HEADER = "x-dsh-auth-token";
+
+export { DEEPSEEK_ACCOUNT_TOKEN_HEADER } from "../../utils/deepseek-account.ts";
 
 type JsonObject = Record<string, unknown>;
-
-function getPlatformOrigin(): string {
-	return (getProviderEnvValue("DEEPSEEK_PLATFORM_ORIGIN") || DEFAULT_PLATFORM_ORIGIN).replace(/\/+$/, "");
-}
 
 function getCallbackHost(): string {
 	return getProviderEnvValue("NANOPI_OAUTH_CALLBACK_HOST") || "127.0.0.1";
@@ -36,24 +37,6 @@ function getCallbackHost(): string {
 
 function requestSignal(signal: AbortSignal): AbortSignal {
 	return AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), signal]);
-}
-
-function wireLocale(): "zh_CN" | "en_US" {
-	const value = getProviderEnvValue("LC_ALL") || getProviderEnvValue("LANG") || "";
-	return value.toLowerCase().startsWith("zh") ? "zh_CN" : "en_US";
-}
-
-function timezoneOffsetSeconds(): string {
-	return String(-new Date().getTimezoneOffset() * 60);
-}
-
-function clientHeaders(): Record<string, string> {
-	return {
-		"x-client-platform": "web",
-		"x-client-bundle-id": "",
-		"x-client-locale": wireLocale(),
-		"x-client-timezone-offset": timezoneOffsetSeconds(),
-	};
 }
 
 async function readJson(response: Response): Promise<JsonObject | null> {
@@ -75,7 +58,7 @@ async function requestPlatform(
 	const response = await fetch(`${origin}/auth-api/v0/dsh/${method}`, {
 		method: "POST",
 		redirect: "error",
-		headers: { ...clientHeaders(), accept: "application/json", "content-type": "application/json" },
+		headers: { ...deepseekClientHeaders(), accept: "application/json", "content-type": "application/json" },
 		body: JSON.stringify(body),
 		signal: requestSignal(signal),
 	});
@@ -148,7 +131,7 @@ async function loginDeepSeek(
 	interaction: ProviderAuthInteraction,
 	options?: { getDeviceId?: () => string },
 ): Promise<OAuthCredential> {
-	const origin = getPlatformOrigin();
+	const origin = getDeepseekPlatformOrigin();
 	const { verifier, challenge } = await generatePKCE();
 	const state = crypto.randomUUID();
 	// Set as soon as the callback server binds; `complete` only runs once the browser redirects there.
@@ -177,7 +160,7 @@ async function loginDeepSeek(
 				code_challenge_method: "S256",
 				state,
 				redirect_uri: redirectUri,
-				locale: wireLocale(),
+				locale: wireDeepseekLocale(),
 				login_source: "web",
 			},
 			interaction.signal,
