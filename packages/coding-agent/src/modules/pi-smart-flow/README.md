@@ -16,7 +16,7 @@ Ported from pi-maestro-flow. Six actions: `run | start | status | wait | kill | 
 
 Hides raw thinking blocks and shows a ≤3-line summary instead, so the transcript stays readable. Toggle with `/compact-thinking [on|off]`; the setting is persisted in the agent directory.
 
-> **Not registered:** `observe` was removed in 2026-09 (no observation providers remain; `bash_bg`’s `wait` covers it). Its ported helper files (`src/observation.ts`, `src/observe.ts`) are kept only because `bash-bg.ts` uses them internally — no `observe` tool is exposed on load.
+> **Not registered:** `observe` was removed from the entry point in 2026-09 (`bash_bg`’s `wait` covers it); no `observe` tool is exposed on load. Its ported helper `src/observe.ts` is unreferenced and kept only as a record of the removed tool. `src/observation.ts` is a separate, still-used helper: `bash-bg.ts` imports its observation primitives directly.
 
 ## Usage
 
@@ -29,7 +29,7 @@ No config files. Both pieces activate on load; the commands are `/kill-bashbg` a
 
 ## Attribution
 
-`src/bash-bg.ts`, `src/observation.ts`, `src/observe.ts`, and `src/quiet-render.ts` are ported from [pi-maestro-flow](https://github.com/catlog22/pi-maestro-flow) (MIT, Copyright (c) 2026 catlog22), decoupled from its teammate runtime.
+`src/bash-bg.ts`, `src/observation.ts`, and `src/quiet-render.ts` are ported from [pi-maestro-flow](https://github.com/catlog22/pi-maestro-flow) (MIT, Copyright (c) 2026 catlog22). The dormant `src/observe.ts` is ported from pi-maestro-flow’s teammate extension; all were decoupled from their teammate runtime.
 
 ## License
 
