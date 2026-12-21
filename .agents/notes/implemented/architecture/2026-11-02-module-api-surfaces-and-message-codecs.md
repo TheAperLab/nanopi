@@ -60,7 +60,6 @@ widen the module, not the helper.
 
 Built-in modules and extras declare what they use. The declarations are
 documentation first and a compiler check second; the check is what caught that
-`pi-smart-flow`'s `registerDelegationNudge` reads `getActiveTools`, and that
 `pi-fake-codex`'s hook failure path calls `sendUserMessage`.
 
 ### 2. Message kinds register a codec
