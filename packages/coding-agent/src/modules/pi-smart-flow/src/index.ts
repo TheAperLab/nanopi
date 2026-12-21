@@ -4,7 +4,6 @@
  * A lightweight experience layer on top of pi-subagents:
  *
  * - bash-bg.ts   adaptive foreground/background shell with job control
- * - observe.ts   blocking status/wait/watch over observation providers
  * - compact-thinking.ts   hides raw thinking blocks and shows a ≤3-line
  *                summary instead (toggle: /compact-thinking)
  *

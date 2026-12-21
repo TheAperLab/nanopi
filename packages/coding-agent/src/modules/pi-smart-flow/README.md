@@ -1,6 +1,6 @@
 # @NekoSekaiMoe/pi-smart-flow
 
-A lightweight delegation-experience layer for the [Pi coding agent](https://github.com/badlogic/pi-mono), built to complement [pi-subagents](https://www.npmjs.com/package/pi-subagents). Two pieces, no orchestration runtime:
+A lightweight experience layer for the [Pi coding agent](https://github.com/badlogic/pi-mono), built to complement [pi-subagents](https://www.npmjs.com/package/pi-subagents). Two pieces, no orchestration runtime:
 
 ## 1. `bash_bg` — adaptive shell
 
@@ -12,12 +12,11 @@ Ported from pi-maestro-flow. Six actions: `run | start | status | wait | kill | 
 - Emits `bash-bg:update` / answers `bash-bg:query` events for any UI that wants a live job panel.
 - `/kill-bashbg` stops jobs without the model: no argument stops every running job, `<jobId>` stops one, `list` shows them.
 
-## 2. `observe` — blocking observation
+## 2. Compact thinking
 
-Ported from pi-maestro-flow. One status/wait/watch interface over pluggable observation providers:
+Hides raw thinking blocks and shows a ≤3-line summary instead, so the transcript stays readable. Toggle with `/compact-thinking [on|off]`; the setting is persisted in the agent directory.
 
-- `status`: one-shot snapshot · `wait`: block on an all/any/count barrier (default timeout 10 min) · `watch`: poll and return the full status-transition timeline.
-- Targets are `{ kind, id }`. `bash_bg` registers itself as a provider automatically; other extensions can join via `registerObservationProvider` (see `src/observation.ts`).
+> **Not registered:** `observe` was removed in 2026-09 (no observation providers remain; `bash_bg`’s `wait` covers it). Its ported helper files (`src/observation.ts`, `src/observe.ts`) are kept only because `bash-bg.ts` uses them internally — no `observe` tool is exposed on load.
 
 ## Usage
 
@@ -26,7 +25,7 @@ pi -e ./src/index.ts
 pi install npm:@NekoSekaiMoe/pi-smart-flow
 ```
 
-No config files. Both pieces activate on load; `/kill-bashbg` is the only command it registers.
+No config files. Both pieces activate on load; the commands are `/kill-bashbg` and `/compact-thinking`.
 
 ## Attribution
 

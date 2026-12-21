@@ -2,7 +2,7 @@
 	"name": "@NekoSekaiMoe/pi-smart-flow",
 	"type": "module",
 	"version": "0.1.0",
-	"description": "Lightweight experience layer for pi-subagents: an adaptive foreground/background bash_bg shell tool and a blocking observe tool",
+	"description": "Lightweight experience layer for pi-subagents: an adaptive foreground/background bash_bg shell tool and compact thinking",
 	"license": "BSD-2-Clause",
 	"author": "NekoSekaiMoe",
 	"keywords": [
@@ -12,7 +12,7 @@
 		"pi-package",
 		"subagents",
 		"background-shell",
-		"observe"
+		"compact-thinking"
 	],
 	"files": [
 		"src/",
