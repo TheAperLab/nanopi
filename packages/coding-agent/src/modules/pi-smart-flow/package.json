@@ -2,7 +2,7 @@
 	"name": "@NekoSekaiMoe/pi-smart-flow",
 	"type": "module",
 	"version": "0.1.0",
-	"description": "Lightweight delegation experience for pi-subagents: a delegation nudge injected into the system prompt, an adaptive foreground/background bash_bg shell tool, and a blocking observe tool",
+	"description": "Lightweight experience layer for pi-subagents: an adaptive foreground/background bash_bg shell tool and a blocking observe tool",
 	"license": "BSD-2-Clause",
 	"author": "NekoSekaiMoe",
 	"keywords": [
@@ -11,7 +11,6 @@
 		"pi-extension",
 		"pi-package",
 		"subagents",
-		"delegation",
 		"background-shell",
 		"observe"
 	],

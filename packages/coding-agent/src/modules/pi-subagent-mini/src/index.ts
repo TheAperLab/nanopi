@@ -1429,8 +1429,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 					);
 				}
 				// Two writers cannot be told apart file by file, and bash makes any child
-				// writable in practice. Serialize writers instead of pretending a comment
-				// in pi-smart-flow is enforcement; isolated writers get their own tree.
+				// writable in practice. Serialize writers here; isolated writers get their own tree.
 				const writer = [...jobs.values()].find((j) => isPending(j.status) && canWrite(j.tools) && !j.worktree);
 				if (canWrite(tools) && writer && !params.isolated) {
 					return textResult(

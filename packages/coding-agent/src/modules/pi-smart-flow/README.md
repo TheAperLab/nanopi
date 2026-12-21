@@ -1,16 +1,8 @@
 # @NekoSekaiMoe/pi-smart-flow
 
-A lightweight delegation-experience layer for the [Pi coding agent](https://github.com/badlogic/pi-mono), built to complement [pi-subagents](https://www.npmjs.com/package/pi-subagents). Three pieces, no orchestration runtime:
+A lightweight delegation-experience layer for the [Pi coding agent](https://github.com/badlogic/pi-mono), built to complement [pi-subagents](https://www.npmjs.com/package/pi-subagents). Two pieces, no orchestration runtime:
 
-## 1. Delegation nudge
-
-Appends a compact `<delegation_guidance>` block to the system prompt on every agent start — when to delegate (multi-file exploration, bulk output, independent workstreams) vs. work inline (known-file read, single-symbol lookup), how to write the task contract (GOAL / CONTEXT / EXPECTED OUTPUT / STOP RULES), and async-first usage.
-
-- Only injected when the `subagent` tool is actually active (no pi-subagents → no misleading guidance).
-- Constant string: keeps the prompt-cache prefix stable.
-- Disable with `PI_SMART_FLOW_NUDGE=0`.
-
-## 2. `bash_bg` — adaptive shell
+## 1. `bash_bg` — adaptive shell
 
 Ported from pi-maestro-flow. Six actions: `run | start | status | wait | kill | list`.
 
@@ -20,7 +12,7 @@ Ported from pi-maestro-flow. Six actions: `run | start | status | wait | kill | 
 - Emits `bash-bg:update` / answers `bash-bg:query` events for any UI that wants a live job panel.
 - `/kill-bashbg` stops jobs without the model: no argument stops every running job, `<jobId>` stops one, `list` shows them.
 
-## 3. `observe` — blocking observation
+## 2. `observe` — blocking observation
 
 Ported from pi-maestro-flow. One status/wait/watch interface over pluggable observation providers:
 
@@ -34,11 +26,11 @@ pi -e ./src/index.ts
 pi install npm:@NekoSekaiMoe/pi-smart-flow
 ```
 
-No config files. All three pieces activate on load; `/kill-bashbg` is the only command it registers.
+No config files. Both pieces activate on load; `/kill-bashbg` is the only command it registers.
 
 ## Attribution
 
-`src/bash-bg.ts`, `src/observation.ts`, `src/observe.ts`, and `src/quiet-render.ts` are ported from [pi-maestro-flow](https://github.com/catlog22/pi-maestro-flow) (MIT, Copyright (c) 2026 catlog22), decoupled from its teammate runtime. The nudge wording is inspired by its `.pi/SYSTEM.md`.
+`src/bash-bg.ts`, `src/observation.ts`, `src/observe.ts`, and `src/quiet-render.ts` are ported from [pi-maestro-flow](https://github.com/catlog22/pi-maestro-flow) (MIT, Copyright (c) 2026 catlog22), decoupled from its teammate runtime.
 
 ## License
 
