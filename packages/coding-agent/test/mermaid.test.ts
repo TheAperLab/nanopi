@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { Marked } from "@nanopi/pi-tui";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MarkdownTransformContext } from "../src/core/modules/types.ts";
 import type { MermaidRenderingMode } from "../src/core/settings-manager.ts";
 import { createMermaidMarkdownTransformer } from "../src/modes/interactive/components/mermaid.ts";
@@ -25,6 +26,25 @@ function transformMermaid(markdown: string, options: TransformOptions = {}): str
 }
 
 describe("Mermaid rendering", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it("skips the lexer for text without a mermaid block", () => {
+		const lexer = vi.spyOn(Marked.prototype, "lexer");
+		const markdown = "no diagrams here\n\n```ts\nconst x = 1;\n```";
+
+		expect(transformMermaid(markdown)).toBe(markdown);
+		expect(lexer).not.toHaveBeenCalled();
+	});
+
+	it("renders an uppercase MERMAID fence", () => {
+		const markdown = "```MERMAID\nflowchart LR\n  A --> B\n```";
+
+		expect(transformMermaid(markdown)).not.toContain("```MERMAID");
+		expect(transformMermaid(markdown)).toContain("───▶");
+	});
+
 	it("replaces Mermaid code blocks with Unicode diagrams", () => {
 		const markdown = "Before\n\n```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```\nAfter";
 		const rendered = transformMermaid(markdown);

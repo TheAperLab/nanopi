@@ -69,7 +69,8 @@ export function createMermaidMarkdownTransformer(options: MermaidTransformerOpti
 			mode === "off" ||
 			context.messageType === "assistant-thinking" ||
 			(options.messageTypes && !options.messageTypes.includes(context.messageType)) ||
-			(context.isStreaming && mode !== "streaming")
+			(context.isStreaming && mode !== "streaming") ||
+			!/mermaid/i.test(markdown)
 		) {
 			return markdown;
 		}
