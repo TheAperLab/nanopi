@@ -1420,6 +1420,7 @@ async function restoreStoredThinkingLevel(session: AgentSession): Promise<void> 
 export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiModeOptions): Promise<void> {
 	const host = options.host ?? "127.0.0.1";
 	const port = options.port;
+	const launchCwd = runtime.cwd;
 	const token = randomBytes(24).toString("hex");
 	const tokenIssuedAt = Date.now();
 	let projectChange = Promise.resolve();
@@ -1641,19 +1642,38 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// so frames start flowing into the terminal reader.
 		socket.resume();
 
-		// The terminal is live before the first frame arrives: the client sends a
-		// `{ session }` frame only to pick the working directory, and dropping
-		// nothing is easier than handing buffered bytes between readers.
+		// Resolve the first frame before reading any terminal commands. The same
+		// reader retains frames sent while the directory is being resolved.
 		const terminal = new WebSocketTextReader(socket);
 		void (async () => {
 			const first = await terminal.next();
+			if (first.startsWith("\u0000")) return;
 			let sessionKey = "";
+			let requestedCwd = "";
 			try {
-				sessionKey = (JSON.parse(first) as { session?: string }).session ?? "";
+				const handshake = JSON.parse(first) as { session?: unknown; cwd?: unknown } | null;
+				if (typeof handshake?.session === "string") sessionKey = handshake.session;
+				if (typeof handshake?.cwd === "string") requestedCwd = handshake.cwd;
 			} catch {
 				/* an empty handshake still opens the terminal */
 			}
-			const cwd = (sessionKey && (await sessionFiles.find(sessionKey))?.cwd) || runtime.cwd;
+			let cwd = (sessionKey && (await sessionFiles.find(sessionKey))?.cwd) || runtime.cwd;
+			if (requestedCwd) {
+				// A tab can still be in the launch workspace after another tab
+				// switches the runtime to a subdirectory.
+				const target = resolveWorkspacePath(requestedCwd, cwd) ?? resolveWorkspacePath(requestedCwd, launchCwd);
+				if (!target || !(await isDirectory(target))) {
+					if (!socket.destroyed) {
+						socket.end(
+							encodeWebSocketText(
+								JSON.stringify({ type: "error", error: `Invalid terminal directory: ${requestedCwd}` }),
+							),
+						);
+					}
+					return;
+				}
+				cwd = target;
+			}
 			if (!socket.destroyed) runTerminalSocket(socket, cwd, terminal);
 		})();
 	});

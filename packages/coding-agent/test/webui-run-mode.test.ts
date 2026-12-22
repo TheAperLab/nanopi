@@ -127,6 +127,26 @@ async function mode(): Promise<string> {
 	return body.mode;
 }
 
+async function terminalHandshake(handshake: { cwd?: string; session?: string }): Promise<unknown> {
+	const url = new URL("/terminal", base);
+	url.protocol = "ws:";
+	url.searchParams.set("token", token);
+	const socket = new WebSocket(url);
+	try {
+		return await withTimeout(
+			new Promise<unknown>((resolve, reject) => {
+				socket.addEventListener("open", () => socket.send(JSON.stringify(handshake)), { once: true });
+				socket.addEventListener("message", (event) => resolve(JSON.parse(String(event.data))), { once: true });
+				socket.addEventListener("error", () => reject(new Error("terminal connection failed")), { once: true });
+			}),
+			5_000,
+			"the terminal handshake",
+		);
+	} finally {
+		socket.close();
+	}
+}
+
 /** One /chat turn, read to its terminal event so the turn is released. */
 async function turn(fields: Record<string, unknown>): Promise<void> {
 	const request = await fetch(`${base}/chat`, {
@@ -274,6 +294,49 @@ describe("webui run mode", () => {
 		expect(await mode()).toBe("standard");
 		const stored = JSON.parse(await readFile(join(agentDir, "extra", "settings.json"), "utf8"));
 		expect(stored.defaultMode).toBe("plan");
+	});
+});
+
+describe("webui terminal directory", () => {
+	it("starts in the requested directory before reading commands", async () => {
+		const chosen = join(cwd, "chosen");
+		await mkdir(chosen);
+		await expect(terminalHandshake({ cwd: chosen })).resolves.toMatchObject({ type: "start", cwd: chosen });
+	});
+
+	it("uses the restored session's workspace when it differs from the launch workspace", async () => {
+		const other = join(root, "other");
+		await mkdir(other);
+		const session = SessionManager.create(other);
+		session.appendMessage({ role: "user", content: "test", timestamp: Date.now() });
+
+		await expect(terminalHandshake({ session: session.getSessionId(), cwd: other })).resolves.toMatchObject({
+			type: "start",
+			cwd: other,
+		});
+		await expect(terminalHandshake({ session: session.getSessionId() })).resolves.toMatchObject({
+			type: "start",
+			cwd: other,
+		});
+	});
+
+	it("keeps the original tab's directory after another tab switches the runtime to a subdirectory", async () => {
+		const subdir = join(cwd, "nested");
+		await mkdir(subdir);
+		const change = await api("/cd", { method: "POST", body: JSON.stringify({ path: subdir }) });
+		expect(change.body).toMatchObject({ success: true, current_dir: subdir });
+		await expect(terminalHandshake({ cwd })).resolves.toMatchObject({ type: "start", cwd });
+	});
+
+	it("reports an invalid directory instead of falling back to the runtime directory", async () => {
+		const outside = join(root, "outside");
+		await mkdir(outside);
+		for (const requested of [outside, join(cwd, "missing")]) {
+			await expect(terminalHandshake({ cwd: requested })).resolves.toMatchObject({
+				type: "error",
+				error: expect.stringContaining("Invalid terminal directory"),
+			});
+		}
 	});
 });
 

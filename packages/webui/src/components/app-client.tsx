@@ -662,9 +662,9 @@ export function AppClient() {
 				) : null}
 
 				{terminalOpen ? (
-					<TerminalPane cwd={workingDir} onClose={closePanes} />
+					<TerminalPane cwd={workingDir} sessionId={chat.sessionId} onClose={closePanes} />
 				) : openFile ? (
-					<FileViewer path={openFile} onClose={closePanes} />
+					<FileViewer key={openFile} path={openFile} onClose={closePanes} />
 				) : (
 					<ChatPane
 						messages={chat.messages}

@@ -98,6 +98,30 @@ describe("readAttachments", () => {
 		expect(draft.files[0]?.text).toBe("# sheet1.xml\nName\tAlice\n42");
 	});
 
+	it("keeps omitted columns and self-closing XLSX cells aligned", async () => {
+		const xlsx = zip({
+			"xl/sharedStrings.xml": "<sst><si><t>Alice</t></si></sst>",
+			"xl/worksheets/sheet1.xml":
+				'<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1"><v>17</v></c></row>' +
+				'<row r="2"><c r="B2" t="inlineStr"><is><t>Bob</t></is></c><c r="C2"/><c r="D2"><v>23</v></c></row>' +
+				'<row r="3"><c r="Z3"><v>26</v></c><c r="AA3"><v>27</v></c></row></sheetData></worksheet>',
+		});
+		const draft = await readAttachments([fakeFile("sparse.xlsx", "", xlsx)], 0);
+		expect(draft.problems).toEqual([]);
+		expect(draft.files[0]?.text).toBe(`# sheet1.xml\nAlice\t\t17\n\tBob\t\t23\n${"\t".repeat(25)}26\t27`);
+	});
+
+	it("clips extracted XLSX text when sparse rows cross the attachment budget", async () => {
+		const rows = Array.from({ length: 5 }, (_, index) => {
+			const n = index + 1;
+			return `<row r="${n}"><c r="XFD${n}"><v>${n}</v></c></row>`;
+		}).join("");
+		const xlsx = zip({ "xl/worksheets/sheet1.xml": `<worksheet><sheetData>${rows}</sheetData></worksheet>` });
+		const draft = await readAttachments([fakeFile("wide.xlsx", "", xlsx)], 0);
+		expect(draft.files[0]?.truncated).toBe(true);
+		expect(draft.files[0]?.text).toHaveLength(60_000);
+	});
+
 	it("reports a scan instead of sending an empty PDF", async () => {
 		// A PDF with no text operators is a picture of a page. Sending it as an
 		// empty attachment would look like the model ignored the file.

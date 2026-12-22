@@ -11,8 +11,16 @@ import { t } from "@/lib/i18n";
  * per connection) and stay out of the agent transcript, so a quick `git status`
  * costs no context.
  */
-export function TerminalPane({ cwd, onClose }: { cwd: string; onClose: () => void }) {
-	const { entries, connected, error, run, clear } = useTerminal(cwd);
+export function TerminalPane({
+	cwd,
+	sessionId,
+	onClose,
+}: {
+	cwd: string;
+	sessionId?: string | null;
+	onClose: () => void;
+}) {
+	const { entries, connected, error, run, clear } = useTerminal(cwd, sessionId);
 	const [command, setCommand] = useState("");
 	const [history, setHistory] = useState<string[]>([]);
 	const [cursor, setCursor] = useState(-1);

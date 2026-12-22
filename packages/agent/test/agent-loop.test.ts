@@ -2413,7 +2413,7 @@ describe("runToolCall", () => {
 });
 
 describe("prepareRequest route headers", () => {
-	it("applies request headers to exactly the request whose route returned them", async () => {
+	it.each([undefined, {}])("clears route headers when the next request hook returns %j", async (nextUpdate) => {
 		const toolSchema = Type.Object({});
 		const tool: AgentTool<typeof toolSchema> = {
 			name: "noop",
@@ -2462,10 +2462,11 @@ describe("prepareRequest route headers", () => {
 			{
 				model: createModel(),
 				convertToLlm: identityConverter,
+				headers: { "X-Client": "test-client" },
 				prepareRequest: async () => {
 					requestCount++;
 					// Only the first request carries route headers.
-					return requestCount === 1 ? { headers: { "Copilot-Session-Token": "session-1" } } : {};
+					return requestCount === 1 ? { headers: { "X-Route": "first" } } : nextUpdate;
 				},
 			},
 			async () => {},
@@ -2475,9 +2476,7 @@ describe("prepareRequest route headers", () => {
 		expect(messages.at(-1)?.role).toBe("assistant");
 
 		expect(requestCount).toBe(2);
-		// The first request carries the route headers; the second resets to none.
-		expect(seenHeaders[0]).toMatchObject({ "Copilot-Session-Token": "session-1" });
-		expect(seenHeaders[1]).toBeUndefined();
+		expect(seenHeaders).toEqual([{ "X-Client": "test-client", "X-Route": "first" }, { "X-Client": "test-client" }]);
 	});
 });
 

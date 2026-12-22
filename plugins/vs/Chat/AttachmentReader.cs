@@ -15,6 +15,7 @@ internal static class AttachmentReader
     private const int MaxText = 60000;
     private const int MaxDocumentBytes = 12 * 1024 * 1024;
     private static readonly Encoding Latin1 = Encoding.GetEncoding(28591);
+    private static readonly Regex CellReference = new(@"\A([A-Z]{1,3})[1-9][0-9]*\z", RegexOptions.CultureInvariant);
 
     public static Attachment Read(string path)
     {
@@ -93,11 +94,13 @@ internal static class AttachmentReader
             if (content.Length > MaxText) return content.ToString();
             foreach (var row in doc.Descendants(x + "row"))
             {
-                var first = true;
+                var nextColumn = 0;
                 foreach (var cell in row.Elements(x + "c"))
                 {
-                    if (!first) content.Append('\t');
-                    first = false;
+                    var column = Math.Max(nextColumn, SpreadsheetColumn((string?)cell.Attribute("r")));
+                    var separators = column - nextColumn + (nextColumn > 0 ? 1 : 0);
+                    content.Append('\t', Math.Min(separators, MaxText + 1 - content.Length));
+                    nextColumn = column + 1;
                     var value = cell.Element(x + "v")?.Value ?? "";
                     var text = (string?)cell.Attribute("t") switch
                     {
@@ -113,6 +116,17 @@ internal static class AttachmentReader
             }
         }
         return content.ToString();
+    }
+
+    private static int SpreadsheetColumn(string? reference)
+    {
+        if (reference == null) return -1;
+        var match = CellReference.Match(reference);
+        if (!match.Success) return -1;
+        var column = 0;
+        foreach (var letter in match.Groups[1].Value) column = column * 26 + letter - 'A' + 1;
+        // Excel columns run from A to XFD, inclusive.
+        return column <= 16384 ? column - 1 : -1;
     }
 
     private static string ReadPdf(byte[] bytes)

@@ -266,20 +266,30 @@ async function xlsxText(bytes: Uint8Array): Promise<string> {
 	const entries = zipEntries(bytes);
 	const sheets = [...entries.keys()].filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name)).sort();
 	if (sheets.length === 0) throw new Error(t("读不了这个文件"));
-	const blocks: string[] = [];
+	const output: string[] = [];
+	let length = 0;
 	for (const name of sheets) {
 		const raw = entries.get(name);
 		if (!raw) continue;
 		const inflated = await inflateZipEntry(raw);
 		if (!inflated) continue;
 		const xml = new TextDecoder("utf-8").decode(inflated);
-		const rows: string[] = [];
+		let hasRows = false;
 		for (const row of xml.matchAll(/<row(?:\s[^>]*)?>([\s\S]*?)<\/row>/g)) {
 			const cells: string[] = [];
-			for (const cell of row[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/g)) {
+			for (const cell of row[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
 				const attrs = cell[1];
-				const body = cell[2];
-				const type = /t="([^"]+)"/.exec(attrs)?.[1];
+				const body = cell[2] ?? "";
+				const letters = /\sr\s*=\s*(["'])([A-Z]{1,3})[1-9]\d*\1/.exec(attrs)?.[2];
+				if (letters) {
+					let column = 0;
+					for (const letter of letters) column = column * 26 + letter.charCodeAt(0) - 64;
+					// Excel columns run from A to XFD, inclusive.
+					if (column <= 16_384) {
+						while (cells.length < column - 1) cells.push("");
+					}
+				}
+				const type = /\st\s*=\s*(["'])([^"']+)\1/.exec(attrs)?.[2];
 				if (type === "inlineStr") {
 					let value = "";
 					for (const run of body.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)) value += decodeXml(run[1]);
@@ -293,11 +303,20 @@ async function xlsxText(bytes: Uint8Array): Promise<string> {
 				}
 				cells.push(type === "s" ? (shared[Number(value)] ?? "") : decodeXml(value));
 			}
-			if (cells.some((cell) => cell.trim())) rows.push(cells.join("\t"));
+			if (!cells.some((cell) => cell.trim())) continue;
+			if (!hasRows) {
+				const heading = `${output.length ? "\n\n" : ""}# ${name.split("/").pop()}`;
+				output.push(heading);
+				length += heading.length;
+				hasRows = true;
+			}
+			const line = `\n${cells.join("\t")}`;
+			output.push(line);
+			length += line.length;
+			if (length > MAX_ATTACHMENT_CHARS) return output.join("").slice(0, MAX_ATTACHMENT_CHARS + 1);
 		}
-		if (rows.length) blocks.push(`# ${name.split("/").pop()}\n${rows.join("\n")}`);
 	}
-	return blocks.join("\n\n");
+	return output.join("");
 }
 
 /**

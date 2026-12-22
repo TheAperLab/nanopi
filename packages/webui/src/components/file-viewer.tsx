@@ -71,13 +71,13 @@ export function FileViewer({
 	const dirty = draft !== null && draft !== file?.content;
 
 	async function save() {
-		if (draft === null) return;
+		if (draft === null || !file?.version || saving) return;
 		setSaving(true);
 		setError(null);
 		try {
-			await writeFile(path, draft);
-			setFile((current) => (current ? { ...current, content: draft } : current));
-			setDraft(null);
+			const saved = await writeFile(file.path, draft, file.version);
+			setFile({ ...file, ...saved, content: draft });
+			setDraft((current) => (current === draft ? null : current));
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 		} finally {
@@ -108,7 +108,7 @@ export function FileViewer({
 					<button
 						type="button"
 						onClick={() => void save()}
-						disabled={saving}
+					disabled={saving || !file?.version}
 						className="press press-fill inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-label font-medium text-background disabled:opacity-40"
 					>
 						<Save className="size-3.5" />
@@ -128,15 +128,18 @@ export function FileViewer({
 
 			<div className="min-h-0 flex-1 overflow-auto px-4 py-4">
 				{error ? (
-					<div className="rounded-xl bg-destructive/12 px-3 py-2 text-label text-destructive">
+					<div role="alert" className="mb-3 rounded-xl bg-destructive/12 px-3 py-2 text-label text-destructive">
 						{error}
 					</div>
-				) : file === null ? (
-					<div className="flex items-center gap-2 text-control text-muted-foreground">
-						<Loader2 className="size-3.5 animate-spin" />
-						{t("加载中…")}
-					</div>
-				) : file.binary || file.truncated ? (
+				) : null}
+				{file === null ? (
+					error ? null : (
+						<div className="flex items-center gap-2 text-control text-muted-foreground">
+							<Loader2 className="size-3.5 animate-spin" />
+							{t("加载中…")}
+						</div>
+					)
+				) : (file.binary || file.truncated) && draft === null ? (
 					<div className="flex items-center gap-2 rounded-xl border border-border px-3 py-3 text-label text-muted-foreground">
 						<FileWarning className="size-4 shrink-0" />
 						{file.truncated ? t("文件过大，无法预览") : t("二进制文件，无法预览")}

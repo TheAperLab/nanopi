@@ -37,14 +37,14 @@ function terminalUrl(): string {
  * is created lazily on the first command so the sidebar stays inert until the
  * terminal tab is actually used.
  */
-export function useTerminal(cwd: string) {
+export function useTerminal(cwd: string, sessionId?: string | null) {
 	const [entries, setEntries] = useState<TerminalEntry[]>([]);
 	const [connected, setConnected] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const socketRef = useRef<WebSocket | null>(null);
 	const pendingRef = useRef<string | null>(null);
-	const cwdRef = useRef(cwd);
-	cwdRef.current = cwd;
+	const workspaceRef = useRef({ cwd, sessionId });
+	workspaceRef.current = { cwd, sessionId };
 
 	const connect = useCallback((): WebSocket | null => {
 		if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
@@ -54,12 +54,13 @@ export function useTerminal(cwd: string) {
 			const socket = new WebSocket(terminalUrl());
 			socketRef.current = socket;
 			socket.addEventListener("open", () => {
+				if (socketRef.current !== socket) return;
+				const workspace = workspaceRef.current;
+				socket.send(JSON.stringify({ session: workspace.sessionId ?? undefined, cwd: workspace.cwd || undefined }));
 				setConnected(true);
-				// The directory belongs to the socket, not the credentials: the
-				// server already authenticated the upgrade request.
-				socket.send(JSON.stringify({ type: "cd", path: cwdRef.current }));
 			});
 			socket.addEventListener("close", () => {
+				if (socketRef.current !== socket) return;
 				setConnected(false);
 				socketRef.current = null;
 			});
@@ -143,6 +144,7 @@ export function useTerminal(cwd: string) {
 			const socket = connect();
 			if (!socket) return;
 			const send = () => {
+				if (socketRef.current !== socket) return;
 				const id = randomId();
 				pendingRef.current = id;
 				setEntries((current) =>
