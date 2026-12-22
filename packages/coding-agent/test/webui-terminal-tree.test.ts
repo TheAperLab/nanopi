@@ -1,9 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { startTerminal } from "../src/modes/webui/webui-server.ts";
 import * as shell from "../src/utils/shell.ts";
+
+function startTestTerminal() {
+	const path = realpathSync(process.cwd());
+	const { dev, ino } = statSync(path, { bigint: true });
+	return startTerminal({ path, dev, ino });
+}
 
 test("the Windows scratch terminal uses PowerShell when SHELL is unset", async () => {
 	const fallback = vi.spyOn(shell, "getPowerShellConfig").mockReturnValue({
@@ -13,7 +19,7 @@ test("the Windows scratch terminal uses PowerShell when SHELL is unset", async (
 	vi.stubEnv("SHELL", undefined);
 	vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
 	try {
-		const session = startTerminal(process.cwd());
+		const session = startTestTerminal();
 		await expect(session.exec("终端")).resolves.toEqual({
 			output: `${shell.POWERSHELL_UTF8_OUTPUT_PREFIX}终端`,
 			code: 0,
@@ -31,7 +37,7 @@ test("the Windows scratch terminal uses PowerShell when SHELL is unset", async (
 test.skipIf(process.platform === "win32")("scratch terminal keeps the real tail of oversized output", async () => {
 	vi.stubEnv("SHELL", "/bin/sh");
 	try {
-		const terminal = startTerminal(process.cwd());
+		const terminal = startTestTerminal();
 		const result = await terminal.exec("printf '%0210000dEND' 0");
 		expect(result.code).toBe(0);
 		expect(result.truncated).toBe(true);
@@ -86,7 +92,7 @@ describe.skipIf(process.platform === "win32")("webui scratch terminal cancel", (
 		const dir = mkdtempSync(join(tmpdir(), "nanopi-terminal-tree-"));
 		const pidFile = join(dir, "pids");
 		vi.stubEnv("SHELL", "/bin/sh");
-		const session = startTerminal(process.cwd());
+		const session = startTestTerminal();
 		vi.unstubAllEnvs();
 		const running = session.exec(`sleep 300 & echo "$! $$" > ${pidFile}; wait`);
 		try {

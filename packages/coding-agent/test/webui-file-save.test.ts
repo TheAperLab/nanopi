@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,9 @@ vi.mock("node:fs/promises", { spy: true });
 const dirs: string[] = [];
 const original = Buffer.from("original\n");
 const edited = Buffer.from("edited\n");
+const canTestLinuxAcl =
+	process.platform === "linux" &&
+	["getfacl", "setfacl"].every((utility) => spawnSync(utility, ["--version"]).status === 0);
 
 async function fixture() {
 	const directory = await fs.mkdtemp(join(tmpdir(), "nanopi-webui-save-"));
@@ -20,6 +24,7 @@ async function fixture() {
 
 afterEach(async () => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
@@ -51,6 +56,31 @@ describe("versioned Web UI saves", () => {
 		expect(await fs.readFile(filename)).toEqual(edited);
 		expect((await fs.stat(filename)).mode & 0o777).toBe(0o640);
 	});
+
+	it.skipIf(!canTestLinuxAcl)("preserves a named ACL entry when replacing a file", async () => {
+		const { filename, version } = await fixture();
+		const namedUser = process.getuid?.() === 12345 ? 12346 : 12345;
+		execFileSync("setfacl", ["-m", `u:${namedUser}:r--`, filename]);
+		const acl = () => execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" });
+		const originalAcl = acl();
+		expect(originalAcl).toContain(`user:${namedUser}:r--`);
+		await saveVersionedFile(filename, edited, version, 1024);
+		expect(await fs.readFile(filename)).toEqual(edited);
+		expect(acl()).toBe(originalAcl);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"preserves the original if its permission metadata cannot be copied",
+		async () => {
+			const { directory, filename, version } = await fixture();
+			vi.stubEnv("PATH", directory);
+			await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(
+				/preserve the original file permissions/,
+			);
+			expect(await fs.readFile(filename)).toEqual(original);
+			expect(await fs.readdir(directory)).toEqual(["example.txt"]);
+		},
+	);
 
 	it("preserves both names of a hard-linked file", async () => {
 		const { directory, filename, version } = await fixture();

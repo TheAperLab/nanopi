@@ -122,6 +122,23 @@ describe("readAttachments", () => {
 		expect(draft.files[0]?.text).toHaveLength(60_000);
 	});
 
+	it("skips widely formatted blank XLSX rows without expanding their columns", async () => {
+		const rows = Array.from({ length: 12_000 }, (_, index) => {
+			const n = index + 1;
+			return `<row r="${n}"><c r="XFD${n}" s="1"/></row>`;
+		}).join("");
+		const xlsx = zip({
+			"xl/worksheets/sheet1.xml":
+				`<worksheet><sheetData>${rows}<row r="12001"><c r="A12001"><v>42</v></c></row></sheetData></worksheet>`,
+		});
+		const start = performance.now();
+		const draft = await readAttachments([fakeFile("formatted.xlsx", "", xlsx)], 0);
+		expect(draft.files[0]).toMatchObject({ text: "# sheet1.xml\n42", truncated: false });
+		// The rows contain one cell each. Allocating all 16,383 missing cells
+		// for every row would make a small sheet perform over 190 million inserts.
+		expect(performance.now() - start).toBeLessThan(1_500);
+	});
+
 	it("reports a scan instead of sending an empty PDF", async () => {
 		// A PDF with no text operators is a picture of a page. Sending it as an
 		// empty attachment would look like the model ignored the file.

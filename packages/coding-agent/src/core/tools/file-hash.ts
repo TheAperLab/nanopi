@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, createReadStream, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { access, chmod, chown, link, lstat, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, link, lstat, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { FileApproval } from "@nanopi/pi-extra";
@@ -112,11 +112,22 @@ export async function saveVersionedFile(
 	const backup = join(directory, "original");
 	let keepBackup = false;
 	try {
-		await writeFile(replacement, bytes, { flag: "wx", mode: 0o600 });
+		if (process.platform === "darwin" || process.platform === "freebsd") {
+			// The native cp -p preserves ACLs. The source copy stays in the
+			// private staging directory and is rewritten before publication.
+			await copySavePermissions(["-p", target, replacement]);
+			await writeFile(replacement, bytes);
+		} else {
+			await writeFile(replacement, bytes, { flag: "wx", mode: 0o600 });
+			if (process.platform !== "win32") {
+				// GNU cp's explicit mode preservation includes the access ACL.
+				await copySavePermissions(["--attributes-only", "--preserve=mode,ownership", "--", target, replacement]);
+			}
+		}
 		if (process.platform !== "win32") {
 			const staged = await stat(replacement);
-			if (staged.uid !== info.uid || staged.gid !== info.gid) await chown(replacement, info.uid, info.gid);
-			await chmod(replacement, info.mode & 0o7777);
+			if (staged.uid !== info.uid || staged.gid !== info.gid || staged.mode !== info.mode)
+				throw new VersionedSaveConflict("Could not preserve the original file permissions.");
 		}
 		const current = await fileSnapshot(path, expected, maxBytes);
 		if (
@@ -126,7 +137,8 @@ export async function saveVersionedFile(
 			current.info.nlink !== 1 ||
 			current.info.mode !== info.mode ||
 			current.info.uid !== info.uid ||
-			current.info.gid !== info.gid
+			current.info.gid !== info.gid ||
+			current.info.ctimeMs !== info.ctimeMs
 		)
 			throw new VersionedSaveConflict(CHANGED);
 		if (process.platform !== "win32") {
@@ -181,5 +193,13 @@ export async function saveVersionedFile(
 	} finally {
 		// A cleanup failure must not turn an already successful replace into a retry.
 		await rm(keepBackup ? replacement : directory, { recursive: !keepBackup, force: true }).catch(() => {});
+	}
+}
+
+async function copySavePermissions(args: string[]): Promise<void> {
+	try {
+		await execFileAsync("cp", args, { env: withoutSessionEnv() });
+	} catch (error) {
+		throw new VersionedSaveConflict("Could not preserve the original file permissions and ACL.", { cause: error });
 	}
 }

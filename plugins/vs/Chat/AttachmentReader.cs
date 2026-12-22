@@ -90,16 +90,14 @@ internal static class AttachmentReader
         {
             var doc = ReadXml(part);
             if (doc == null) continue;
-            content.AppendLine($"# {part.Name}");
-            if (content.Length > MaxText) return content.ToString();
+            var hasRows = false;
             foreach (var row in doc.Descendants(x + "row"))
             {
+                var cells = new List<(int Column, string Value)>();
                 var nextColumn = 0;
                 foreach (var cell in row.Elements(x + "c"))
                 {
                     var column = Math.Max(nextColumn, SpreadsheetColumn((string?)cell.Attribute("r")));
-                    var separators = column - nextColumn + (nextColumn > 0 ? 1 : 0);
-                    content.Append('\t', Math.Min(separators, MaxText + 1 - content.Length));
                     nextColumn = column + 1;
                     var value = cell.Element(x + "v")?.Value ?? "";
                     var text = (string?)cell.Attribute("t") switch
@@ -108,9 +106,24 @@ internal static class AttachmentReader
                         "inlineStr" => string.Concat(cell.Descendants(x + "t").Select(node => node.Value)),
                         _ => value,
                     };
-                    content.Append(text, 0, Math.Min(text.Length, MaxText + 1 - content.Length));
-                    if (content.Length > MaxText) return content.ToString();
+                    if (text.Length > 0) cells.Add((column, text));
                 }
+                if (!cells.Any(cell => !string.IsNullOrWhiteSpace(cell.Value))) continue;
+                if (!hasRows)
+                {
+                    content.AppendLine($"# {part.Name}");
+                    if (content.Length > MaxText) return content.ToString();
+                    hasRows = true;
+                }
+                var previousColumn = 0;
+                foreach (var (column, value) in cells)
+                {
+                    content.Append('\t', Math.Min(column - previousColumn, MaxText + 1 - content.Length));
+                    content.Append(value, 0, Math.Min(value.Length, MaxText + 1 - content.Length));
+                    if (content.Length > MaxText) return content.ToString();
+                    previousColumn = column;
+                }
+                content.Append('\t', Math.Min(nextColumn - 1 - previousColumn, MaxText + 1 - content.Length));
                 content.AppendLine();
                 if (content.Length > MaxText) return content.ToString();
             }

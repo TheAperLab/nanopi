@@ -32,8 +32,7 @@ export function TerminalPane({
 
 	function submit() {
 		const value = command.trim();
-		if (!value) return;
-		run(value);
+		if (!value || !run(value)) return;
 		setHistory((current) => [...current, value].slice(-50));
 		setCursor(-1);
 		setCommand("");

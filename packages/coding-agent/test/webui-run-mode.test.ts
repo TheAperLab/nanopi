@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modeEngine } from "@nanopi/pi-extra";
@@ -127,7 +127,10 @@ async function mode(): Promise<string> {
 	return body.mode;
 }
 
-async function terminalHandshake(handshake: { cwd?: string; session?: string }): Promise<unknown> {
+async function terminalHandshake(
+	handshake: { cwd?: string; session?: string },
+	execute?: (socket: WebSocket) => void | Promise<void>,
+): Promise<unknown> {
 	const url = new URL("/terminal", base);
 	url.protocol = "ws:";
 	url.searchParams.set("token", token);
@@ -135,8 +138,21 @@ async function terminalHandshake(handshake: { cwd?: string; session?: string }):
 	try {
 		return await withTimeout(
 			new Promise<unknown>((resolve, reject) => {
+				const frames: Record<string, unknown>[] = [];
 				socket.addEventListener("open", () => socket.send(JSON.stringify(handshake)), { once: true });
-				socket.addEventListener("message", (event) => resolve(JSON.parse(String(event.data))), { once: true });
+				socket.addEventListener("message", (event) => {
+					const frame = JSON.parse(String(event.data)) as Record<string, unknown>;
+					if (!execute) {
+						resolve(frame);
+						return;
+					}
+					frames.push(frame);
+					if (frame.type === "start")
+						void Promise.resolve()
+							.then(() => execute(socket))
+							.catch(reject);
+					else if (frame.type === "exit" || frame.type === "error") resolve(frames);
+				});
 				socket.addEventListener("error", () => reject(new Error("terminal connection failed")), { once: true });
 			}),
 			5_000,
@@ -301,7 +317,14 @@ describe("webui terminal directory", () => {
 	it("starts in the requested directory before reading commands", async () => {
 		const chosen = join(cwd, "chosen");
 		await mkdir(chosen);
-		await expect(terminalHandshake({ cwd: chosen })).resolves.toMatchObject({ type: "start", cwd: chosen });
+		const frames = await terminalHandshake({ cwd: chosen }, (socket) =>
+			socket.send(JSON.stringify({ type: "exec", id: "greeting", command: "echo terminal-ready" })),
+		);
+		expect(frames).toEqual([
+			expect.objectContaining({ type: "start", cwd: await realpath(chosen), requested_cwd: chosen }),
+			expect.objectContaining({ type: "output", data: expect.stringContaining("terminal-ready") }),
+			expect.objectContaining({ type: "exit", id: "greeting", code: 0 }),
+		]);
 	});
 
 	it("uses the restored session's workspace when it differs from the launch workspace", async () => {
@@ -312,11 +335,12 @@ describe("webui terminal directory", () => {
 
 		await expect(terminalHandshake({ session: session.getSessionId(), cwd: other })).resolves.toMatchObject({
 			type: "start",
-			cwd: other,
+			cwd: await realpath(other),
+			requested_cwd: other,
 		});
 		await expect(terminalHandshake({ session: session.getSessionId() })).resolves.toMatchObject({
 			type: "start",
-			cwd: other,
+			cwd: await realpath(other),
 		});
 	});
 
@@ -325,7 +349,11 @@ describe("webui terminal directory", () => {
 		await mkdir(subdir);
 		const change = await api("/cd", { method: "POST", body: JSON.stringify({ path: subdir }) });
 		expect(change.body).toMatchObject({ success: true, current_dir: subdir });
-		await expect(terminalHandshake({ cwd })).resolves.toMatchObject({ type: "start", cwd });
+		await expect(terminalHandshake({ cwd })).resolves.toMatchObject({
+			type: "start",
+			cwd: await realpath(cwd),
+			requested_cwd: cwd,
+		});
 	});
 
 	it("reports an invalid directory instead of falling back to the runtime directory", async () => {
@@ -337,6 +365,41 @@ describe("webui terminal directory", () => {
 				error: expect.stringContaining("Invalid terminal directory"),
 			});
 		}
+	});
+
+	it("checks where workspace directory links resolve", async () => {
+		const local = join(cwd, "local");
+		const other = join(root, "other");
+		await mkdir(local);
+		await mkdir(other);
+		const localLink = join(cwd, "local-link");
+		const outsideLink = join(cwd, "outside-link");
+		await symlink(local, localLink, "junction");
+		await symlink(other, outsideLink, "junction");
+		await expect(terminalHandshake({ cwd: localLink })).resolves.toMatchObject({
+			type: "start",
+			cwd: await realpath(local),
+			requested_cwd: localLink,
+		});
+		await expect(terminalHandshake({ cwd: outsideLink })).resolves.toMatchObject({
+			type: "error",
+			error: expect.stringContaining("Invalid terminal directory"),
+		});
+	});
+
+	it("refuses to launch a command after the confirmed directory is replaced", async () => {
+		const chosen = join(cwd, "chosen");
+		await mkdir(chosen);
+		const frames = await terminalHandshake({ cwd: chosen }, async (socket) => {
+			await rename(chosen, join(cwd, "old-directory"));
+			await mkdir(chosen);
+			socket.send(JSON.stringify({ type: "exec", id: "greeting", command: "echo terminal-ready" }));
+		});
+		expect(frames).toEqual([
+			expect.objectContaining({ type: "start", requested_cwd: chosen }),
+			expect.objectContaining({ type: "output", data: expect.stringContaining("terminal directory changed") }),
+			expect.objectContaining({ type: "exit", id: "greeting", code: 125 }),
+		]);
 	});
 });
 
