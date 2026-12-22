@@ -20,6 +20,21 @@ export interface TerminalEntry {
 const MAX_ENTRY_CHARS = 200_000;
 /** Keep the transcript bounded so long sessions stay responsive. */
 const MAX_ENTRIES = 40;
+const HANDSHAKE_TIMEOUT_MS = 15_000;
+const COMMAND_PENDING = Symbol("command pending");
+
+interface TerminalConnection {
+	socket: WebSocket;
+	ready: boolean;
+	timer?: ReturnType<typeof setTimeout>;
+	pending?: { id: string; command: string };
+}
+
+function sendTerminalCommand(connection: TerminalConnection) {
+	if (connection.ready && connection.pending) {
+		connection.socket.send(JSON.stringify({ type: "exec", ...connection.pending }));
+	}
+}
 
 /**
  * WebSocket endpoints cannot carry an Authorization header from a browser, so
@@ -37,36 +52,48 @@ function terminalUrl(): string {
  * is created lazily on the first command so the sidebar stays inert until the
  * terminal tab is actually used.
  */
-export function useTerminal(cwd: string) {
+export function useTerminal(cwd: string, sessionId?: string | null) {
 	const [entries, setEntries] = useState<TerminalEntry[]>([]);
 	const [connected, setConnected] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const socketRef = useRef<WebSocket | null>(null);
-	const pendingRef = useRef<string | null>(null);
-	const cwdRef = useRef(cwd);
-	cwdRef.current = cwd;
+	const [error, setError] = useState<string | typeof COMMAND_PENDING | null>(null);
+	const connectionRef = useRef<TerminalConnection | null>(null);
+	const workspaceRef = useRef({ cwd, sessionId });
+	workspaceRef.current = { cwd, sessionId };
 
-	const connect = useCallback((): WebSocket | null => {
-		if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) {
-			return socketRef.current;
-		}
+	const connect = useCallback((): TerminalConnection | null => {
+		if (connectionRef.current) return connectionRef.current;
 		try {
 			const socket = new WebSocket(terminalUrl());
-			socketRef.current = socket;
-			socket.addEventListener("open", () => {
-				setConnected(true);
-				// The directory belongs to the socket, not the credentials: the
-				// server already authenticated the upgrade request.
-				socket.send(JSON.stringify({ type: "cd", path: cwdRef.current }));
-			});
-			socket.addEventListener("close", () => {
+			const workspace = workspaceRef.current;
+			const connection: TerminalConnection = { socket, ready: false };
+			connectionRef.current = connection;
+			const finish = (problem: string) => {
+				setError(problem);
+				const id = connection.pending?.id;
+				connection.pending = undefined;
+				if (id) {
+					setEntries((current) =>
+						current.map((entry) => (entry.id === id ? { ...entry, running: false, error: problem } : entry)),
+					);
+				}
+			};
+			const disconnect = (problem?: string) => {
+				if (connectionRef.current !== connection) return;
+				connectionRef.current = null;
+				clearTimeout(connection.timer);
 				setConnected(false);
-				socketRef.current = null;
+				if (problem || connection.pending) finish(problem ?? t("终端连接已断开"));
+				socket.close();
+			};
+			connection.timer = setTimeout(() => disconnect(t("终端连接超时")), HANDSHAKE_TIMEOUT_MS);
+			socket.addEventListener("open", () => {
+				if (connectionRef.current !== connection) return;
+				socket.send(JSON.stringify({ session: workspace.sessionId ?? undefined, cwd: workspace.cwd || undefined }));
 			});
-			socket.addEventListener("error", () => {
-				setError(t("终端连接失败"));
-			});
+			socket.addEventListener("close", () => disconnect());
+			socket.addEventListener("error", () => disconnect(t("终端连接失败")));
 			socket.addEventListener("message", (event) => {
+				if (connectionRef.current !== connection) return;
 				// Each frame is one JSON message; a frame may still hold several
 				// newline-separated documents if a proxy coalesced them.
 				const data = typeof event.data === "string" ? event.data : "";
@@ -80,24 +107,31 @@ export function useTerminal(cwd: string) {
 						continue;
 					}
 					if (message.type === "start") {
+						if (connection.ready) continue;
+						if (typeof message.cwd !== "string" || !message.cwd || (workspace.cwd && message.requested_cwd !== workspace.cwd)) {
+							disconnect(t("终端未确认所选工作目录"));
+							return;
+						}
+						clearTimeout(connection.timer);
+						connection.ready = true;
+						setConnected(true);
 						setError(null);
+						sendTerminalCommand(connection);
 						continue;
 					}
 					if (message.type === "error" && typeof message.error === "string") {
-						setError(message.error);
-						const id = pendingRef.current;
-						pendingRef.current = null;
-						setEntries((current) =>
-							current.map((entry) =>
-								entry.id === id ? { ...entry, running: false, error: String(message.error) } : entry,
-							),
-						);
+						if (!connection.ready) {
+							disconnect(message.error);
+							return;
+						}
+						finish(message.error);
 						continue;
 					}
+					const id = connection.pending?.id;
+					if (!connection.ready || !id) continue;
 					if (message.type === "output" && typeof message.data === "string") {
 						const text = message.data;
 						const truncated = message.truncated === true;
-						const id = pendingRef.current;
 						setEntries((current) =>
 							current.map((entry) => {
 								if (entry.id !== id) return entry;
@@ -111,9 +145,9 @@ export function useTerminal(cwd: string) {
 						);
 						continue;
 					}
-					if (message.type === "exit") {
-						const id = typeof message.id === "string" ? message.id : pendingRef.current;
-						pendingRef.current = null;
+					if (message.type === "exit" && message.id === id) {
+						connection.pending = undefined;
+						setError((current) => (current === COMMAND_PENDING ? null : current));
 						setEntries((current) =>
 							current.map((entry) =>
 								entry.id === id
@@ -129,7 +163,7 @@ export function useTerminal(cwd: string) {
 					}
 				}
 			});
-			return socket;
+			return connection;
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : String(cause));
 			return null;
@@ -139,21 +173,21 @@ export function useTerminal(cwd: string) {
 	const run = useCallback(
 		(command: string) => {
 			const trimmed = command.trim();
-			if (!trimmed) return;
-			const socket = connect();
-			if (!socket) return;
-			const send = () => {
-				const id = randomId();
-				pendingRef.current = id;
-				setEntries((current) =>
-					[...current, { id, command: trimmed, output: "", code: null, running: true }].slice(
-						-MAX_ENTRIES,
-					),
-				);
-				socket.send(JSON.stringify({ type: "exec", command: trimmed, id }));
-			};
-			if (socket.readyState === WebSocket.OPEN) send();
-			else socket.addEventListener("open", send, { once: true });
+			if (!trimmed) return false;
+			const connection = connect();
+			if (!connection) return false;
+			if (connection.pending) {
+				setError(COMMAND_PENDING);
+				return false;
+			}
+			const id = randomId();
+			connection.pending = { id, command: trimmed };
+			setError(null);
+			setEntries((current) =>
+				[...current, { id, command: trimmed, output: "", code: null, running: true }].slice(-MAX_ENTRIES),
+			);
+			sendTerminalCommand(connection);
+			return true;
 		},
 		[connect],
 	);
@@ -164,18 +198,23 @@ export function useTerminal(cwd: string) {
 
 	// A working directory change starts a fresh shell on the next command.
 	useEffect(() => {
-		socketRef.current?.close();
-		socketRef.current = null;
 		setConnected(false);
 		setEntries([]);
+		setError(null);
+		return () => {
+			const current = connectionRef.current;
+			connectionRef.current = null;
+			clearTimeout(current?.timer);
+			current?.socket.close();
+		};
 	}, [cwd]);
 
-	useEffect(() => {
-		return () => {
-			socketRef.current?.close();
-			socketRef.current = null;
-		};
-	}, []);
-
-	return { entries, connected, error, cwd, run, clear };
+	return {
+		entries,
+		connected,
+		error: error === COMMAND_PENDING ? t("已有终端命令等待执行或正在运行") : error,
+		cwd,
+		run,
+		clear,
+	};
 }

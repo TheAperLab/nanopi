@@ -960,6 +960,7 @@ export interface FileContent {
 	size: number;
 	binary: boolean;
 	content: string;
+	version?: string;
 	truncated: boolean;
 }
 
@@ -982,13 +983,18 @@ export async function readBranch(path: string): Promise<string> {
 	}
 }
 
-export async function writeFile(path: string, content: string): Promise<{ path: string; size: number }> {
+export async function writeFile(
+	path: string,
+	content: string,
+	expectedVersion: string,
+	saveMode?: "in_place",
+): Promise<{ path: string; size: number; version: string; truncated: boolean }> {
 	const response = await fetch("/fs/write", {
 		method: "POST",
 		headers: { "Content-Type": "application/json", ...authHeaders() },
-		body: JSON.stringify({ path, content }),
+		body: JSON.stringify({ path, content, expected_version: expectedVersion, save_mode: saveMode }),
 	});
-	return readJson<{ path: string; size: number }>(response);
+	return readJson(response);
 }
 
 export interface ProviderInfo {

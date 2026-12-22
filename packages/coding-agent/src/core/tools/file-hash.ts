@@ -3,13 +3,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, createReadStream, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { access, chmod, chown, link, lstat, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, link, lstat, mkdtemp, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { FileApproval } from "@nanopi/pi-extra";
 import { withoutSessionEnv } from "../../utils/child-process.ts";
 import { getPowerShellConfig } from "../../utils/shell.ts";
 import { decodeFileForEdit } from "./edit-diff.ts";
+import type { FileMutationIdentity } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 
 const execFileAsync = promisify(execFile);
@@ -29,22 +30,26 @@ export function readFileForApproval(path: string, maxBytes = MAX_PREVIEW_FILE_BY
 	try {
 		if (!statSync(path).isFile()) throw new Error("The target is not a regular file");
 		fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > maxBytes) throw new Error("Cannot preview this file");
-		const buffer = Buffer.allocUnsafe(stat.size + 1);
-		let offset = 0;
-		while (offset < buffer.length) {
-			const count = readSync(fd, buffer, offset, buffer.length - offset, null);
-			if (count === 0) return buffer.subarray(0, offset);
-			offset += count;
-		}
-		throw new Error("File grew while it was being read");
+		return readBoundedFile(fd, maxBytes);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
 	}
+}
+
+function readBoundedFile(fd: number, maxBytes: number): Buffer {
+	const info = fstatSync(fd);
+	if (!info.isFile() || info.size > maxBytes) throw new Error("Cannot preview this file");
+	const buffer = Buffer.allocUnsafe(info.size + 1);
+	let offset = 0;
+	while (offset < buffer.length) {
+		const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
+		if (count === 0) return buffer.subarray(0, offset);
+		offset += count;
+	}
+	throw new Error("File grew while it was being read");
 }
 
 export function fileVersion(bytes: Buffer | undefined): string | null {
@@ -78,21 +83,85 @@ export function verifyFileApproval(path: string, approval: FileApproval): void {
 
 export class VersionedSaveConflict extends Error {}
 
+export class VersionedSaveNeedsInPlace extends Error {
+	readonly code: "save_parent_directory_permission" | "save_selinux_context" | "save_hard_links";
+
+	constructor(code: VersionedSaveNeedsInPlace["code"], message: string, options?: ErrorOptions) {
+		super(message, options);
+		this.code = code;
+	}
+}
+
 const CHANGED = "The file changed on disk since it was opened.";
+const SELINUX_UNVERIFIED = "Atomic save could not verify preservation of the file's SELinux label.";
+
+function verifyEditableVersion(bytes: Buffer | undefined, path: string, expected: string): void {
+	if (!bytes || bytes.includes(0) || fileVersion(bytes) !== expected) throw new VersionedSaveConflict(CHANGED);
+	try {
+		decodeFileForEdit(bytes, path);
+	} catch {
+		throw new VersionedSaveConflict(CHANGED);
+	}
+}
 
 async function fileSnapshot(path: string, expected: string, maxBytes: number) {
 	try {
 		const target = await realpath(path);
 		const info = await stat(target);
-		const bytes = readFileForApproval(target, maxBytes);
-		if (bytes && !bytes.includes(0) && fileVersion(bytes) === expected) {
-			decodeFileForEdit(bytes, path);
-			return { target, info };
-		}
+		verifyEditableVersion(readFileForApproval(target, maxBytes), path, expected);
+		return { target, info };
 	} catch {
-		// A missing, unreadable or non-UTF-8 target cannot satisfy the save.
+		throw new VersionedSaveConflict(CHANGED);
 	}
-	throw new VersionedSaveConflict(CHANGED);
+}
+
+/** An explicitly requested in-place save while holding the file mutation queue. */
+export async function saveVersionedFileInPlace(
+	path: string,
+	bytes: Buffer,
+	expected: string,
+	maxBytes: number,
+	lockedIdentity?: FileMutationIdentity,
+): Promise<void> {
+	const target = await realpath(path).catch(() => undefined);
+	if (!target || !(await stat(target).catch(() => undefined))?.isFile()) throw new VersionedSaveConflict(CHANGED);
+	const handle = await open(target, constants.O_RDWR | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+	try {
+		const info = await handle.stat({ bigint: true });
+		if (
+			(lockedIdentity && (info.dev !== lockedIdentity.dev || info.ino !== lockedIdentity.ino)) ||
+			(!lockedIdentity && info.nlink !== 1n)
+		)
+			throw new VersionedSaveConflict(CHANGED);
+		try {
+			verifyEditableVersion(readBoundedFile(handle.fd, maxBytes), path, expected);
+			const current = await stat(path, { bigint: true });
+			if (
+				current.dev !== info.dev ||
+				current.ino !== info.ino ||
+				current.nlink !== info.nlink ||
+				current.ctimeNs !== info.ctimeNs
+			)
+				throw new VersionedSaveConflict(CHANGED);
+		} catch {
+			throw new VersionedSaveConflict(CHANGED);
+		}
+		await handle.writeFile(bytes);
+		await handle.truncate(bytes.length);
+	} finally {
+		await handle.close();
+	}
+}
+
+function rethrowDirectoryPermission(error: unknown): never {
+	if (error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
+		throw new VersionedSaveNeedsInPlace(
+			"save_parent_directory_permission",
+			"Atomic save requires permission to modify the parent directory.",
+			{ cause: error },
+		);
+	}
+	throw error;
 }
 
 /** Replace a complete file while the caller holds the file mutation queue. */
@@ -105,18 +174,42 @@ export async function saveVersionedFile(
 	const { target, info } = await fileSnapshot(path, expected, maxBytes);
 	// Replacing an inode would update only one name of a hard-linked file.
 	if (info.nlink !== 1)
-		throw new VersionedSaveConflict("Safe save is unavailable for files with multiple hard links.");
+		throw new VersionedSaveNeedsInPlace("save_hard_links", "Atomic save would split the file's hard links.");
 	await access(target, constants.W_OK);
-	const directory = await mkdtemp(join(dirname(target), ".nanopi-save-"));
+	const directory = await mkdtemp(join(dirname(target), ".nanopi-save-")).catch(rethrowDirectoryPermission);
 	const replacement = join(directory, "content");
 	const backup = join(directory, "original");
 	let keepBackup = false;
 	try {
-		await writeFile(replacement, bytes, { flag: "wx", mode: 0o600 });
+		const context = process.platform === "linux" ? await readSelinuxContext(target) : undefined;
+		if (process.platform === "darwin" || process.platform === "freebsd") {
+			// The native cp -p preserves ACLs. The source copy stays in the
+			// private staging directory and is rewritten before publication.
+			await copySavePermissions(["-p", target, replacement]);
+			await writeFile(replacement, bytes);
+		} else {
+			await writeFile(replacement, bytes, { flag: "wx", mode: 0o600 });
+			if (process.platform !== "win32") {
+				// GNU cp's explicit mode preservation includes the access ACL.
+				const attributes = context === undefined ? "mode,ownership" : "mode,ownership,context";
+				await copySavePermissions(
+					["--attributes-only", `--preserve=${attributes}`, "--", target, replacement],
+					context,
+				);
+			}
+		}
 		if (process.platform !== "win32") {
 			const staged = await stat(replacement);
-			if (staged.uid !== info.uid || staged.gid !== info.gid) await chown(replacement, info.uid, info.gid);
-			await chmod(replacement, info.mode & 0o7777);
+			if (staged.uid !== info.uid || staged.gid !== info.gid || staged.mode !== info.mode)
+				throw new VersionedSaveConflict("Could not preserve the original file permissions.");
+		}
+		if (process.platform === "linux") {
+			const [replacementContext, currentContext] = await Promise.all([
+				readSelinuxContext(replacement),
+				readSelinuxContext(target),
+			]);
+			if (replacementContext !== context || currentContext !== context)
+				throw new VersionedSaveNeedsInPlace("save_selinux_context", SELINUX_UNVERIFIED);
 		}
 		const current = await fileSnapshot(path, expected, maxBytes);
 		if (
@@ -126,11 +219,12 @@ export async function saveVersionedFile(
 			current.info.nlink !== 1 ||
 			current.info.mode !== info.mode ||
 			current.info.uid !== info.uid ||
-			current.info.gid !== info.gid
+			current.info.gid !== info.gid ||
+			current.info.ctimeMs !== info.ctimeMs
 		)
 			throw new VersionedSaveConflict(CHANGED);
 		if (process.platform !== "win32") {
-			await rename(replacement, target);
+			await rename(replacement, target).catch(rethrowDirectoryPermission);
 			return;
 		}
 
@@ -181,5 +275,41 @@ export async function saveVersionedFile(
 	} finally {
 		// A cleanup failure must not turn an already successful replace into a retry.
 		await rm(keepBackup ? replacement : directory, { recursive: !keepBackup, force: true }).catch(() => {});
+	}
+}
+
+async function readSelinuxContext(path: string): Promise<string | undefined> {
+	const result = await execFileAsync("stat", ["--format=%C", "--", path], {
+		encoding: "utf8",
+		env: { ...withoutSessionEnv(), LC_ALL: "C" },
+	}).catch((error: unknown) => {
+		// GNU stat prints '?' and reports ENODATA when no label exists.
+		if (
+			error instanceof Error &&
+			"code" in error &&
+			error.code === 1 &&
+			"stdout" in error &&
+			typeof error.stdout === "string" &&
+			error.stdout.trimEnd() === "?" &&
+			"stderr" in error &&
+			typeof error.stderr === "string" &&
+			error.stderr.trimEnd().endsWith(": No data available")
+		)
+			return undefined;
+		throw new VersionedSaveNeedsInPlace("save_selinux_context", SELINUX_UNVERIFIED, { cause: error });
+	});
+	if (!result) return undefined;
+	const context = result.stdout.trim();
+	if (!context || context === "?") throw new VersionedSaveNeedsInPlace("save_selinux_context", SELINUX_UNVERIFIED);
+	return context;
+}
+
+async function copySavePermissions(args: string[], context?: string): Promise<void> {
+	try {
+		await execFileAsync("cp", args, { env: withoutSessionEnv() });
+	} catch (error) {
+		if (context !== undefined)
+			throw new VersionedSaveNeedsInPlace("save_selinux_context", SELINUX_UNVERIFIED, { cause: error });
+		throw new VersionedSaveConflict("Could not preserve the original file permissions and ACL.", { cause: error });
 	}
 }

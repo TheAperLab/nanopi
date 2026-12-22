@@ -1,8 +1,14 @@
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 
-const fileMutationQueues = new Map<string, Promise<void>>();
+const pathQueues = new Map<string, Promise<void>>();
+const identityQueues = new Map<string, Promise<void>>();
 let registrationQueue = Promise.resolve();
+
+export interface FileMutationIdentity {
+	dev: bigint;
+	ino: bigint;
+}
 
 function isMissingPathError(error: unknown): boolean {
 	return (
@@ -25,37 +31,62 @@ async function getMutationQueueKey(filePath: string): Promise<string> {
 	}
 }
 
+async function getMutationIdentity(filePath: string): Promise<FileMutationIdentity | undefined> {
+	try {
+		const info = await stat(filePath, { bigint: true });
+		if (info.isFile() && info.ino !== 0n) return { dev: info.dev, ino: info.ino };
+	} catch (error) {
+		if (!isMissingPathError(error)) throw error;
+	}
+	return undefined;
+}
+
+function reserveMutation(queues: Map<string, Promise<void>>, key: string) {
+	const ready = queues.get(key) ?? Promise.resolve();
+	const slot = Promise.withResolvers<void>();
+	const tail = ready.then(() => slot.promise);
+	queues.set(key, tail);
+	return {
+		ready,
+		release() {
+			slot.resolve();
+			if (queues.get(key) === tail) queues.delete(key);
+		},
+	};
+}
+
 /**
- * Serialize file mutation operations targeting the same file.
- * Operations for different files still run in parallel.
+ * The path reservation covers creation and replacement. The file identity
+ * reservation also serializes writes through distinct hard-link names.
  */
-export async function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
-	const registration = registrationQueue.then(async () => {
-		const key = await getMutationQueueKey(filePath);
-		const currentQueue = fileMutationQueues.get(key) ?? Promise.resolve();
-
-		let releaseNext!: () => void;
-		const nextQueue = new Promise<void>((resolveQueue) => {
-			releaseNext = resolveQueue;
-		});
-		const chainedQueue = currentQueue.then(() => nextQueue);
-		fileMutationQueues.set(key, chainedQueue);
-
-		return { key, currentQueue, chainedQueue, releaseNext };
-	});
+export async function withFileMutationQueue<T>(
+	filePath: string,
+	fn: (identity: FileMutationIdentity | undefined) => Promise<T>,
+): Promise<T> {
+	const registration = registrationQueue.then(async () =>
+		reserveMutation(pathQueues, await getMutationQueueKey(filePath)),
+	);
 	registrationQueue = registration.then(
 		() => undefined,
 		() => undefined,
 	);
 
-	const { key, currentQueue, chainedQueue, releaseNext } = await registration;
-	await currentQueue;
+	const pathSlot = await registration;
+	await pathSlot.ready;
 	try {
-		return await fn();
-	} finally {
-		releaseNext();
-		if (fileMutationQueues.get(key) === chainedQueue) {
-			fileMutationQueues.delete(key);
+		for (;;) {
+			const identity = await getMutationIdentity(filePath);
+			if (!identity) return await fn(undefined);
+			const fileSlot = reserveMutation(identityQueues, `${identity.dev}:${identity.ino}`);
+			await fileSlot.ready;
+			try {
+				const current = await getMutationIdentity(filePath);
+				if (current?.dev === identity.dev && current.ino === identity.ino) return await fn(identity);
+			} finally {
+				fileSlot.release();
+			}
 		}
+	} finally {
+		pathSlot.release();
 	}
 }

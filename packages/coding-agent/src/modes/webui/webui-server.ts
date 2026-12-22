@@ -14,7 +14,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { homedir } from "node:os";
@@ -74,7 +74,9 @@ import {
 	captureFileApproval,
 	fileVersion,
 	saveVersionedFile,
+	saveVersionedFileInPlace,
 	VersionedSaveConflict,
+	VersionedSaveNeedsInPlace,
 } from "../../core/tools/file-hash.ts";
 import { withFileMutationQueue } from "../../core/tools/file-mutation-queue.ts";
 import {
@@ -750,10 +752,16 @@ function encodeWebSocketText(text: string): Buffer {
 	return Buffer.concat([head, payload]);
 }
 
+function rejectTerminalDirectory(socket: Socket, error: string): void {
+	const close = Buffer.from([0x88, 2, 0, 0]);
+	close.writeUInt16BE(1008, 2);
+	socket.end(Buffer.concat([encodeWebSocketText(JSON.stringify({ type: "error", error })), close]));
+}
+
 /** One scratch shell: commands run one at a time in the session's directory. */
 interface TerminalSession {
 	shell: string;
-	cwd: string;
+	directory: TerminalDirectory;
 	/** The command currently running, so the UI can cancel it. */
 	running: ChildProcess | undefined;
 	exec(command: string): Promise<{ output: string; code: number | null; truncated: boolean }>;
@@ -771,14 +779,60 @@ type TerminalMessage =
 	| { type: "cancel" };
 
 interface TerminalState {
-	cwd: string;
 	session: TerminalSession;
 	/** Id of the command in flight, so a second one is rejected instead of racing. */
 	running: string | undefined;
 }
 
+interface TerminalDirectory {
+	path: string;
+	dev: bigint;
+	ino: bigint;
+}
+
+async function resolveTerminalDirectory(
+	requested: string,
+	root: string,
+	launchRoot?: string,
+): Promise<TerminalDirectory | undefined> {
+	try {
+		const query = requested.trim();
+		if (!query) return undefined;
+		const target = query.startsWith("~") ? join(homedir(), query.slice(1).replace(/^\//, "")) : resolve(root, query);
+		const [path, sessionRoot] = await Promise.all([realpath(target), realpath(root).catch(() => undefined)]);
+		if (![sessionRoot, launchRoot].some((allowed) => allowed !== undefined && isInsideWorkspace(path, allowed)))
+			return undefined;
+		const info = await stat(path, { bigint: true });
+		if (info.isDirectory()) return { path, dev: info.dev, ino: info.ino };
+	} catch {
+		// Missing or unreadable directories cannot start a terminal.
+	}
+	return undefined;
+}
+
+// The launcher verifies its own working directory after the OS selects it.
+// The shell inherits that same directory without resolving a second pathname.
+const TERMINAL_LAUNCH = `
+	const { realpathSync, statSync } = require("node:fs");
+	const { relative } = require("node:path");
+	const { spawnSync } = require("node:child_process");
+	const [path, dev, ino, shell, ...args] = process.argv.slice(1);
+	let selected = false;
+	try {
+		const info = statSync(".", { bigint: true });
+		selected = String(info.dev) === dev && String(info.ino) === ino && relative(path, realpathSync(".")) === "";
+	} catch {}
+	if (!selected) {
+		console.error("The terminal directory changed. Reopen the terminal before running commands.");
+		process.exit(125);
+	}
+	const child = spawnSync(shell, args, { stdio: "inherit", windowsHide: true });
+	if (child.error) console.error(child.error.message);
+	process.exitCode = child.status ?? 1;
+`;
+
 /** Exported for tests: the scratch-shell process lifecycle is not reachable over HTTP alone. */
-export function startTerminal(cwd: string): TerminalSession {
+export function startTerminal(directory: TerminalDirectory): TerminalSession {
 	const shell = process.env.SHELL;
 	const usePowerShell = process.platform === "win32" && !shell;
 	const config = usePowerShell ? getPowerShellConfig() : { shell: shell || "/bin/sh", args: ["-c"] };
@@ -788,13 +842,26 @@ export function startTerminal(cwd: string): TerminalSession {
 	// so writes seem to succeed and no output ever arrives.
 	const session: TerminalSession = {
 		shell: config.shell,
-		cwd,
+		directory,
 		running: undefined,
 		exec(command) {
 			return new Promise((resolve) => {
+				const { path, dev, ino } = session.directory;
 				const script = usePowerShell ? POWERSHELL_UTF8_OUTPUT_PREFIX + command : command;
-				const child = spawn(config.shell, [...config.args, script], {
-					cwd: session.cwd,
+				const args = [
+					"--input-type=commonjs",
+					"-e",
+					TERMINAL_LAUNCH,
+					"--",
+					path,
+					String(dev),
+					String(ino),
+					config.shell,
+					...config.args,
+					script,
+				];
+				const child = spawn(process.execPath, args, {
+					cwd: path,
 					// The terminal is the user's own shell, not the editor's channel: it
 					// takes the inherited env minus this session's variables.
 					env: { ...withoutSessionEnv(), TERM: "dumb" },
@@ -1420,6 +1487,7 @@ async function restoreStoredThinkingLevel(session: AgentSession): Promise<void> 
 export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiModeOptions): Promise<void> {
 	const host = options.host ?? "127.0.0.1";
 	const port = options.port;
+	const launchCwd = await realpath(runtime.cwd);
 	const token = randomBytes(24).toString("hex");
 	const tokenIssuedAt = Date.now();
 	let projectChange = Promise.resolve();
@@ -1641,20 +1709,31 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 		// so frames start flowing into the terminal reader.
 		socket.resume();
 
-		// The terminal is live before the first frame arrives: the client sends a
-		// `{ session }` frame only to pick the working directory, and dropping
-		// nothing is easier than handing buffered bytes between readers.
+		// Resolve the first frame before reading any terminal commands. The same
+		// reader retains frames sent while the directory is being resolved.
 		const terminal = new WebSocketTextReader(socket);
 		void (async () => {
 			const first = await terminal.next();
+			if (first.startsWith("\u0000")) return;
 			let sessionKey = "";
+			let requestedCwd = "";
 			try {
-				sessionKey = (JSON.parse(first) as { session?: string }).session ?? "";
+				const handshake = JSON.parse(first) as { session?: unknown; cwd?: unknown } | null;
+				if (typeof handshake?.session === "string") sessionKey = handshake.session;
+				if (typeof handshake?.cwd === "string") requestedCwd = handshake.cwd;
 			} catch {
 				/* an empty handshake still opens the terminal */
 			}
 			const cwd = (sessionKey && (await sessionFiles.find(sessionKey))?.cwd) || runtime.cwd;
-			if (!socket.destroyed) runTerminalSocket(socket, cwd, terminal);
+			// Another tab can still be in the launch workspace after the
+			// runtime moves to a subdirectory.
+			const directory = await resolveTerminalDirectory(requestedCwd || cwd, cwd, launchCwd);
+			if (socket.destroyed) return;
+			if (!directory) {
+				rejectTerminalDirectory(socket, `Invalid terminal directory: ${requestedCwd || cwd}`);
+				return;
+			}
+			runTerminalSocket(socket, directory, requestedCwd, terminal);
 		})();
 	});
 
@@ -1886,7 +1965,12 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 	 * command exits. Nothing here reaches the agent transcript; the shell runs in
 	 * the session's working directory with the process environment.
 	 */
-	function runTerminalSocket(ws: Socket, cwd: string, reader: WebSocketTextReader): void {
+	function runTerminalSocket(
+		ws: Socket,
+		directory: TerminalDirectory,
+		requestedCwd: string,
+		reader: WebSocketTextReader,
+	): void {
 		let buffer = "";
 
 		const write = (message: Record<string, unknown>) => {
@@ -1896,19 +1980,25 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 
 		let state: TerminalState;
 		try {
-			state = { cwd, session: startTerminal(cwd), running: undefined };
+			state = { session: startTerminal(directory), running: undefined };
 		} catch (error) {
 			write({ type: "error", error: (error as Error).message });
 			ws.end();
 			return;
 		}
-		write({ type: "start", cwd: state.cwd, shell: state.session.shell });
+		write({
+			type: "start",
+			cwd: directory.path,
+			requested_cwd: requestedCwd || undefined,
+			shell: state.session.shell,
+		});
 
 		// Frames carry one JSON message each. A stray newline inside a frame is
 		// tolerated so a client that batches messages still works.
-		const handleFrame = (text: string) => {
+		const handleFrame = async (text: string) => {
 			buffer += text;
 			for (;;) {
+				if (ws.destroyed) return;
 				const index = buffer.indexOf("\n");
 				const line = index < 0 ? buffer.trim() : buffer.slice(0, index).trim();
 				buffer = index < 0 ? "" : buffer.slice(index + 1);
@@ -1924,13 +2014,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					continue;
 				}
 				if (message.type === "cd") {
-					const target = resolveWorkspacePath(message.path, state.cwd);
-					if (target && !state.running) {
-						// The executable was resolved when the socket opened.
-						state.session.cwd = target;
-						state.cwd = target;
-						write({ type: "start", cwd: target, shell: state.session.shell });
+					const target =
+						!state.running && typeof message.path === "string"
+							? await resolveTerminalDirectory(message.path, state.session.directory.path)
+							: undefined;
+					if (ws.destroyed) return false;
+					if (!target) {
+						// A legacy client may have queued an exec for the requested directory.
+						rejectTerminalDirectory(ws, "Could not change the terminal working directory.");
+						return false;
 					}
+					state.session.directory = target;
+					write({ type: "start", cwd: target.path, shell: state.session.shell });
 					continue;
 				}
 				if (message.type === "cancel") {
@@ -1969,7 +2064,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const frame = await reader.next();
 				// The close frame decodes to NUL; anything else is protocol text.
 				if (frame.startsWith("\u0000")) return;
-				handleFrame(frame);
+				if ((await handleFrame(frame)) === false) return;
 			}
 		})();
 
@@ -3625,14 +3720,27 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 400, { error: "expected_version must be a file version" });
 				return;
 			}
+			const mode = body.save_mode;
+			if (mode !== undefined && (mode !== "in_place" || expected === undefined)) {
+				json(res, 400, { error: "In-place saves require save_mode in_place and an expected_version" });
+				return;
+			}
 			const bytes = Buffer.from(content, "utf8");
 			try {
-				await withFileMutationQueue(target, () =>
-					expected === undefined
-						? writeFile(target, bytes)
-						: saveVersionedFile(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES),
-				);
+				await withFileMutationQueue(target, (identity) => {
+					if (expected === undefined) return writeFile(target, bytes);
+					return mode === "in_place"
+						? saveVersionedFileInPlace(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES, identity)
+						: saveVersionedFile(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES);
+				});
 			} catch (error) {
+				if (error instanceof VersionedSaveNeedsInPlace) {
+					json(res, error.code === "save_parent_directory_permission" ? 403 : 409, {
+						error: error.message,
+						code: error.code,
+					});
+					return;
+				}
 				if (!(error instanceof VersionedSaveConflict)) throw error;
 				json(res, 409, { error: error.message });
 				return;

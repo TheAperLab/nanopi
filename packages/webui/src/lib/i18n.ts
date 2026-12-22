@@ -51,6 +51,16 @@ export const EN: Record<string, string> = {
 	"例如 claude-sonnet-4": "e.g. claude-sonnet-4",
 	"保存": "Save",
 	"保存中…": "Saving…",
+	"原地保存": "Save in place",
+	"父目录权限不足，无法原子保存。草稿已保留。": "Atomic save needs permission to modify the parent directory. Your draft is still open.",
+	"无法确认原子保存能保留 SELinux 标签。草稿已保留。":
+		"Atomic save could not verify the SELinux label would be preserved. Your draft is still open.",
+	"这个文件有多个硬链接，无法原子保存。草稿已保留。":
+		"This file has multiple hard links, so it cannot be saved atomically. Your draft is still open.",
+	"原地保存会更新同一文件的所有硬链接名。写入中断可能留下不完整的文件。":
+		"Saving in place updates the file through all its hard-link names. An interrupted write may leave it incomplete.",
+	"原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。":
+		"The in-place save failed. The file on disk may be incomplete. Your draft is still open.",
 	"保存修改": "Save changes",
 	"停止": "Stop",
 	"停止全部": "Stop all",
@@ -206,6 +216,10 @@ export const EN: Record<string, string> = {
 	"未连接": "Not connected",
 	"CLI 的 enabledModels 已限定模型范围，选择器只列出匹配的模型。": "The CLI's enabledModels setting limits the model list; the picker shows only matching models.",
 	"终端连接失败": "Could not connect the terminal",
+	"终端连接已断开": "The terminal disconnected",
+	"终端连接超时": "The terminal connection timed out",
+	"终端未确认所选工作目录": "The terminal did not confirm the selected working directory",
+	"已有终端命令等待执行或正在运行": "A terminal command is pending or running",
 	"清空终端": "Clear terminal",
 	"输入命令，回车执行": "Type a command, press Enter",
 	"运行中…": "running…",

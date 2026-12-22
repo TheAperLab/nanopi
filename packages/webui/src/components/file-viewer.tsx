@@ -2,7 +2,7 @@
 
 import { FileWarning, Loader2, Save, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { type FileContent, readFile, writeFile } from "@/lib/api";
+import { ApiError, type FileContent, readFile, writeFile } from "@/lib/api";
 import { Markdown } from "@/components/markdown";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -31,6 +31,20 @@ function languageOf(path: string): string {
 	return map[ext] ?? "";
 }
 
+function inPlaceSaveReason(cause: unknown): string | undefined {
+	if (!(cause instanceof ApiError)) return undefined;
+	switch (cause.code) {
+		case "save_parent_directory_permission":
+			return t("父目录权限不足，无法原子保存。草稿已保留。");
+		case "save_selinux_context":
+			return t("无法确认原子保存能保留 SELinux 标签。草稿已保留。");
+		case "save_hard_links":
+			return t("这个文件有多个硬链接，无法原子保存。草稿已保留。");
+		default:
+			return undefined;
+	}
+}
+
 /**
  * Inline file view for the workspace. The daemon cannot focus a host editor, so
  * the sidebar opens the file here: markdown renders, everything else shows as a
@@ -45,7 +59,7 @@ export function FileViewer({
 	onClose: () => void;
 }) {
 	const [file, setFile] = useState<FileContent | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<{ message: string; offerInPlace?: boolean } | null>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
 
@@ -59,7 +73,7 @@ export function FileViewer({
 				if (!cancelled) setFile(result);
 			})
 			.catch((cause) => {
-				if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+				if (!cancelled) setError({ message: cause instanceof Error ? cause.message : String(cause) });
 			});
 		return () => {
 			cancelled = true;
@@ -70,16 +84,24 @@ export function FileViewer({
 	const language = languageOf(path);
 	const dirty = draft !== null && draft !== file?.content;
 
-	async function save() {
-		if (draft === null) return;
+	async function save(mode?: "in_place") {
+		if (draft === null || !file?.version || saving) return;
 		setSaving(true);
 		setError(null);
 		try {
-			await writeFile(path, draft);
-			setFile((current) => (current ? { ...current, content: draft } : current));
-			setDraft(null);
+			const saved = await writeFile(file.path, draft, file.version, mode);
+			setFile({ ...file, ...saved, content: draft });
+			setDraft((current) => (current === draft ? null : current));
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			const problem = cause instanceof Error ? cause.message : String(cause);
+			const reason = !mode ? inPlaceSaveReason(cause) : undefined;
+			if (reason) {
+				setError({ message: reason, offerInPlace: true });
+			} else if (mode === "in_place" && !(cause instanceof ApiError && cause.status === 409)) {
+				setError({ message: `${t("原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。")} ${problem}` });
+			} else {
+				setError({ message: problem });
+			}
 		} finally {
 			setSaving(false);
 		}
@@ -108,7 +130,7 @@ export function FileViewer({
 					<button
 						type="button"
 						onClick={() => void save()}
-						disabled={saving}
+					disabled={saving || !file?.version}
 						className="press press-fill inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-label font-medium text-background disabled:opacity-40"
 					>
 						<Save className="size-3.5" />
@@ -128,15 +150,31 @@ export function FileViewer({
 
 			<div className="min-h-0 flex-1 overflow-auto px-4 py-4">
 				{error ? (
-					<div className="rounded-xl bg-destructive/12 px-3 py-2 text-label text-destructive">
-						{error}
+					<div className="mb-3 rounded-xl bg-destructive/12 px-3 py-2 text-label text-destructive">
+						<p role="alert">{error.message}</p>
+						{error.offerInPlace && dirty ? (
+							<>
+								<p className="mt-1">{t("原地保存会更新同一文件的所有硬链接名。写入中断可能留下不完整的文件。")}</p>
+								<button
+									type="button"
+									onClick={() => void save("in_place")}
+									disabled={saving}
+									className="mt-2 rounded-lg border border-current px-2.5 py-1 font-medium disabled:opacity-40"
+								>
+									{t("原地保存")}
+								</button>
+							</>
+						) : null}
 					</div>
-				) : file === null ? (
-					<div className="flex items-center gap-2 text-control text-muted-foreground">
-						<Loader2 className="size-3.5 animate-spin" />
-						{t("加载中…")}
-					</div>
-				) : file.binary || file.truncated ? (
+				) : null}
+				{file === null ? (
+					error ? null : (
+						<div className="flex items-center gap-2 text-control text-muted-foreground">
+							<Loader2 className="size-3.5 animate-spin" />
+							{t("加载中…")}
+						</div>
+					)
+				) : (file.binary || file.truncated) && draft === null ? (
 					<div className="flex items-center gap-2 rounded-xl border border-border px-3 py-3 text-label text-muted-foreground">
 						<FileWarning className="size-4 shrink-0" />
 						{file.truncated ? t("文件过大，无法预览") : t("二进制文件，无法预览")}

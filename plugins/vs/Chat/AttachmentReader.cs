@@ -15,6 +15,7 @@ internal static class AttachmentReader
     private const int MaxText = 60000;
     private const int MaxDocumentBytes = 12 * 1024 * 1024;
     private static readonly Encoding Latin1 = Encoding.GetEncoding(28591);
+    private static readonly Regex CellReference = new(@"\A([A-Z]{1,3})[1-9][0-9]*\z", RegexOptions.CultureInvariant);
 
     public static Attachment Read(string path)
     {
@@ -89,15 +90,15 @@ internal static class AttachmentReader
         {
             var doc = ReadXml(part);
             if (doc == null) continue;
-            content.AppendLine($"# {part.Name}");
-            if (content.Length > MaxText) return content.ToString();
+            var hasRows = false;
             foreach (var row in doc.Descendants(x + "row"))
             {
-                var first = true;
+                var cells = new List<(int Column, string Value)>();
+                var nextColumn = 0;
                 foreach (var cell in row.Elements(x + "c"))
                 {
-                    if (!first) content.Append('\t');
-                    first = false;
+                    var column = Math.Max(nextColumn, SpreadsheetColumn((string?)cell.Attribute("r")));
+                    nextColumn = column + 1;
                     var value = cell.Element(x + "v")?.Value ?? "";
                     var text = (string?)cell.Attribute("t") switch
                     {
@@ -105,14 +106,40 @@ internal static class AttachmentReader
                         "inlineStr" => string.Concat(cell.Descendants(x + "t").Select(node => node.Value)),
                         _ => value,
                     };
-                    content.Append(text, 0, Math.Min(text.Length, MaxText + 1 - content.Length));
-                    if (content.Length > MaxText) return content.ToString();
+                    if (text.Length > 0) cells.Add((column, text));
                 }
+                if (!cells.Any(cell => !string.IsNullOrWhiteSpace(cell.Value))) continue;
+                if (!hasRows)
+                {
+                    content.AppendLine($"# {part.Name}");
+                    if (content.Length > MaxText) return content.ToString();
+                    hasRows = true;
+                }
+                var previousColumn = 0;
+                foreach (var (column, value) in cells)
+                {
+                    content.Append('\t', Math.Min(column - previousColumn, MaxText + 1 - content.Length));
+                    content.Append(value, 0, Math.Min(value.Length, MaxText + 1 - content.Length));
+                    if (content.Length > MaxText) return content.ToString();
+                    previousColumn = column;
+                }
+                content.Append('\t', Math.Min(nextColumn - 1 - previousColumn, MaxText + 1 - content.Length));
                 content.AppendLine();
                 if (content.Length > MaxText) return content.ToString();
             }
         }
         return content.ToString();
+    }
+
+    private static int SpreadsheetColumn(string? reference)
+    {
+        if (reference == null) return -1;
+        var match = CellReference.Match(reference);
+        if (!match.Success) return -1;
+        var column = 0;
+        foreach (var letter in match.Groups[1].Value) column = column * 26 + letter - 'A' + 1;
+        // Excel columns run from A to XFD, inclusive.
+        return column <= 16384 ? column - 1 : -1;
     }
 
     private static string ReadPdf(byte[] bytes)

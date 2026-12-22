@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modeEngine } from "@nanopi/pi-extra";
@@ -125,6 +125,53 @@ async function mode(): Promise<string> {
 	const { status, body } = await api("/approval_mode");
 	expect(status).toBe(200);
 	return body.mode;
+}
+
+async function terminalHandshake(
+	handshake: { cwd?: string; session?: string },
+	execute?: (socket: WebSocket) => void | Promise<void>,
+	waitForClose = false,
+): Promise<unknown> {
+	const url = new URL("/terminal", base);
+	url.protocol = "ws:";
+	url.searchParams.set("token", token);
+	const socket = new WebSocket(url);
+	try {
+		return await withTimeout(
+			new Promise<unknown>((resolve, reject) => {
+				const frames: Record<string, unknown>[] = [];
+				socket.addEventListener("open", () => socket.send(JSON.stringify(handshake)), { once: true });
+				if (waitForClose) {
+					socket.addEventListener(
+						"close",
+						(event) => {
+							if (event.code === 1008) resolve(frames);
+							else reject(new Error(`unexpected terminal close code ${event.code}`));
+						},
+						{ once: true },
+					);
+				}
+				socket.addEventListener("message", (event) => {
+					const frame = JSON.parse(String(event.data)) as Record<string, unknown>;
+					if (!execute) {
+						resolve(frame);
+						return;
+					}
+					frames.push(frame);
+					if (frame.type === "start" && frames.length === 1)
+						void Promise.resolve()
+							.then(() => execute(socket))
+							.catch(reject);
+					else if (!waitForClose && (frame.type === "exit" || frame.type === "error")) resolve(frames);
+				});
+				socket.addEventListener("error", () => reject(new Error("terminal connection failed")), { once: true });
+			}),
+			5_000,
+			"the terminal handshake",
+		);
+	} finally {
+		socket.close();
+	}
 }
 
 /** One /chat turn, read to its terminal event so the turn is released. */
@@ -277,6 +324,120 @@ describe("webui run mode", () => {
 	});
 });
 
+describe("webui terminal directory", () => {
+	it("starts in the requested directory before reading commands", async () => {
+		const chosen = join(cwd, "chosen");
+		await mkdir(chosen);
+		const frames = await terminalHandshake({ cwd: chosen }, (socket) =>
+			socket.send(JSON.stringify({ type: "exec", id: "greeting", command: "echo terminal-ready" })),
+		);
+		expect(frames).toEqual([
+			expect.objectContaining({ type: "start", cwd: await realpath(chosen), requested_cwd: chosen }),
+			expect.objectContaining({ type: "output", data: expect.stringContaining("terminal-ready") }),
+			expect.objectContaining({ type: "exit", id: "greeting", code: 0 }),
+		]);
+	});
+
+	it("uses the restored session's workspace when it differs from the launch workspace", async () => {
+		const other = join(root, "other");
+		await mkdir(other);
+		const session = SessionManager.create(other);
+		session.appendMessage({ role: "user", content: "test", timestamp: Date.now() });
+
+		await expect(terminalHandshake({ session: session.getSessionId(), cwd: other })).resolves.toMatchObject({
+			type: "start",
+			cwd: await realpath(other),
+			requested_cwd: other,
+		});
+		await expect(terminalHandshake({ session: session.getSessionId() })).resolves.toMatchObject({
+			type: "start",
+			cwd: await realpath(other),
+		});
+	});
+
+	it("keeps the original tab's directory after another tab switches the runtime to a subdirectory", async () => {
+		const subdir = join(cwd, "nested");
+		await mkdir(subdir);
+		const change = await api("/cd", { method: "POST", body: JSON.stringify({ path: subdir }) });
+		expect(change.body).toMatchObject({ success: true, current_dir: subdir });
+		await expect(terminalHandshake({ cwd })).resolves.toMatchObject({
+			type: "start",
+			cwd: await realpath(cwd),
+			requested_cwd: cwd,
+		});
+	});
+
+	it("reports an invalid directory instead of falling back to the runtime directory", async () => {
+		const outside = join(root, "outside");
+		await mkdir(outside);
+		for (const requested of [outside, join(cwd, "missing")]) {
+			await expect(terminalHandshake({ cwd: requested })).resolves.toMatchObject({
+				type: "error",
+				error: expect.stringContaining("Invalid terminal directory"),
+			});
+		}
+	});
+
+	it("checks where workspace directory links resolve", async () => {
+		const local = join(cwd, "local");
+		const other = join(root, "other");
+		await mkdir(local);
+		await mkdir(other);
+		const localLink = join(cwd, "local-link");
+		const outsideLink = join(cwd, "outside-link");
+		await symlink(local, localLink, "junction");
+		await symlink(other, outsideLink, "junction");
+		await expect(terminalHandshake({ cwd: localLink })).resolves.toMatchObject({
+			type: "start",
+			cwd: await realpath(local),
+			requested_cwd: localLink,
+		});
+		await expect(terminalHandshake({ cwd: outsideLink })).resolves.toMatchObject({
+			type: "error",
+			error: expect.stringContaining("Invalid terminal directory"),
+		});
+	});
+
+	it("refuses to launch a command after the confirmed directory is replaced", async () => {
+		const chosen = join(cwd, "chosen");
+		await mkdir(chosen);
+		const frames = await terminalHandshake({ cwd: chosen }, async (socket) => {
+			await rename(chosen, join(cwd, "old-directory"));
+			await mkdir(chosen);
+			socket.send(JSON.stringify({ type: "exec", id: "greeting", command: "echo terminal-ready" }));
+		});
+		expect(frames).toEqual([
+			expect.objectContaining({ type: "start", requested_cwd: chosen }),
+			expect.objectContaining({ type: "output", data: expect.stringContaining("terminal directory changed") }),
+			expect.objectContaining({ type: "exit", id: "greeting", code: 125 }),
+		]);
+	});
+
+	// PR #87: a legacy Visual Studio client sends cd and exec without waiting.
+	it.each([false, true])(
+		"closes the terminal on a failed cd even with a queued exec (batched=%s)",
+		async (batched) => {
+			const frames = await terminalHandshake(
+				{},
+				(socket) => {
+					const cd = JSON.stringify({ type: "cd", path: join(cwd, "missing") });
+					const exec = JSON.stringify({ type: "exec", id: "queued", command: "echo unexpected" });
+					if (batched) socket.send(`${cd}\n${exec}`);
+					else {
+						socket.send(cd);
+						socket.send(exec);
+					}
+				},
+				true,
+			);
+			expect(frames).toEqual([
+				expect.objectContaining({ type: "start" }),
+				expect.objectContaining({ type: "error", error: "Could not change the terminal working directory." }),
+			]);
+		},
+	);
+});
+
 describe("webui filesystem endpoints", () => {
 	it("keeps /fs/list, /fs/read and /fs/write inside the workspace", async () => {
 		// The endpoints resolved any path the browser sent and took the raw string
@@ -351,6 +512,84 @@ describe("webui filesystem endpoints", () => {
 		expect(merged.body.version).not.toBe(refreshed.body.version);
 		expect(await readFile(path, "utf8")).toBe("merged draft");
 	});
+
+	it("requires an expected version for an in-place save", async () => {
+		const path = join(cwd, "existing.txt");
+		await writeFile(path, "original");
+		const result = await api("/fs/write", {
+			method: "POST",
+			body: JSON.stringify({ path, content: "unverified", save_mode: "in_place" }),
+		});
+		expect(result.status).toBe(400);
+		expect(await readFile(path, "utf8")).toBe("original");
+	});
+
+	// PR #87: editing either name in place keeps the links and checks the version under the shared lock.
+	it("offers in-place save for a hard-linked file and rejects a competing stale write through its alias", async () => {
+		const path = join(cwd, "shared.txt");
+		const alias = join(cwd, "alias.txt");
+		await writeFile(path, "original");
+		await link(path, alias);
+		const before = await stat(path);
+		const { body: opened } = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+		const save = (target: string, content: string, save_mode?: "in_place") =>
+			api("/fs/write", {
+				method: "POST",
+				body: JSON.stringify({ path: target, content, expected_version: opened.version, save_mode }),
+			});
+
+		await expect(save(path, "atomic draft")).resolves.toMatchObject({
+			status: 409,
+			body: { code: "save_hard_links" },
+		});
+		expect(await readFile(path, "utf8")).toBe("original");
+
+		const results = await Promise.all([save(path, "first", "in_place"), save(alias, "second", "in_place")]);
+		expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+		const saved = results[0].status === 200 ? "first" : "second";
+		expect(await readFile(path, "utf8")).toBe(saved);
+		expect(await readFile(alias, "utf8")).toBe(saved);
+		expect(await stat(path)).toMatchObject({ dev: before.dev, ino: before.ino, nlink: 2 });
+		expect(await stat(alias)).toMatchObject({ dev: before.dev, ino: before.ino, nlink: 2 });
+	});
+
+	// PR #87: an existing writable file can be saved without adding a directory entry.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"reports a denied atomic save and accepts an explicit in-place save with a current version",
+		async () => {
+			const dir = join(cwd, "readonly");
+			await mkdir(dir, { mode: 0o700 });
+			const path = join(dir, "document");
+			await writeFile(path, "original contents");
+			const { body: opened } = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+			const before = await stat(path);
+			await chmod(dir, 0o500);
+			try {
+				const save = (expected_version: string, save_mode?: "in_place") =>
+					api("/fs/write", {
+						method: "POST",
+						body: JSON.stringify({ path, content: "draft", expected_version, save_mode }),
+					});
+				await expect(save(opened.version)).resolves.toMatchObject({
+					status: 403,
+					body: { code: "save_parent_directory_permission" },
+				});
+				expect(await readFile(path, "utf8")).toBe("original contents");
+				await writeFile(path, "external update");
+				await expect(save(opened.version, "in_place")).resolves.toMatchObject({ status: 409 });
+				expect(await readFile(path, "utf8")).toBe("external update");
+
+				const { body: fresh } = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+				const result = await save(fresh.version, "in_place");
+				expect(result.status).toBe(200);
+				expect(result.body.version).not.toBe(fresh.version);
+				expect(await readFile(path, "utf8")).toBe("draft");
+				expect(await stat(path)).toMatchObject({ dev: before.dev, ino: before.ino });
+			} finally {
+				await chmod(dir, 0o700);
+			}
+		},
+	);
 
 	it("answers /extra paths as API, not with the SPA shell", async () => {
 		// The API prefix list did not include `extra`, so a GET under it fell
