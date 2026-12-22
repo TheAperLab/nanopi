@@ -51,6 +51,12 @@ export const EN: Record<string, string> = {
 	"例如 claude-sonnet-4": "e.g. claude-sonnet-4",
 	"保存": "Save",
 	"保存中…": "Saving…",
+	"原地保存": "Save in place",
+	"父目录权限不足，无法原子保存。草稿已保留。": "Atomic save needs permission to modify the parent directory. Your draft is still open.",
+	"原地保存会直接写入原文件，写入中断可能损坏文件。":
+		"Saving in place writes directly to the file. An interrupted write may leave it incomplete.",
+	"原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。":
+		"The in-place save failed. The file on disk may be incomplete. Your draft is still open.",
 	"保存修改": "Save changes",
 	"停止": "Stop",
 	"停止全部": "Stop all",

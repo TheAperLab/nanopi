@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modeEngine } from "@nanopi/pi-extra";
@@ -130,6 +130,7 @@ async function mode(): Promise<string> {
 async function terminalHandshake(
 	handshake: { cwd?: string; session?: string },
 	execute?: (socket: WebSocket) => void | Promise<void>,
+	waitForClose = false,
 ): Promise<unknown> {
 	const url = new URL("/terminal", base);
 	url.protocol = "ws:";
@@ -140,6 +141,16 @@ async function terminalHandshake(
 			new Promise<unknown>((resolve, reject) => {
 				const frames: Record<string, unknown>[] = [];
 				socket.addEventListener("open", () => socket.send(JSON.stringify(handshake)), { once: true });
+				if (waitForClose) {
+					socket.addEventListener(
+						"close",
+						(event) => {
+							if (event.code === 1008) resolve(frames);
+							else reject(new Error(`unexpected terminal close code ${event.code}`));
+						},
+						{ once: true },
+					);
+				}
 				socket.addEventListener("message", (event) => {
 					const frame = JSON.parse(String(event.data)) as Record<string, unknown>;
 					if (!execute) {
@@ -147,11 +158,11 @@ async function terminalHandshake(
 						return;
 					}
 					frames.push(frame);
-					if (frame.type === "start")
+					if (frame.type === "start" && frames.length === 1)
 						void Promise.resolve()
 							.then(() => execute(socket))
 							.catch(reject);
-					else if (frame.type === "exit" || frame.type === "error") resolve(frames);
+					else if (!waitForClose && (frame.type === "exit" || frame.type === "error")) resolve(frames);
 				});
 				socket.addEventListener("error", () => reject(new Error("terminal connection failed")), { once: true });
 			}),
@@ -401,6 +412,30 @@ describe("webui terminal directory", () => {
 			expect.objectContaining({ type: "exit", id: "greeting", code: 125 }),
 		]);
 	});
+
+	// PR #87: a legacy Visual Studio client sends cd and exec without waiting.
+	it.each([false, true])(
+		"closes the terminal on a failed cd even with a queued exec (batched=%s)",
+		async (batched) => {
+			const frames = await terminalHandshake(
+				{},
+				(socket) => {
+					const cd = JSON.stringify({ type: "cd", path: join(cwd, "missing") });
+					const exec = JSON.stringify({ type: "exec", id: "queued", command: "echo unexpected" });
+					if (batched) socket.send(`${cd}\n${exec}`);
+					else {
+						socket.send(cd);
+						socket.send(exec);
+					}
+				},
+				true,
+			);
+			expect(frames).toEqual([
+				expect.objectContaining({ type: "start" }),
+				expect.objectContaining({ type: "error", error: "Could not change the terminal working directory." }),
+			]);
+		},
+	);
 });
 
 describe("webui filesystem endpoints", () => {
@@ -477,6 +512,55 @@ describe("webui filesystem endpoints", () => {
 		expect(merged.body.version).not.toBe(refreshed.body.version);
 		expect(await readFile(path, "utf8")).toBe("merged draft");
 	});
+
+	it("requires an expected version for an in-place save", async () => {
+		const path = join(cwd, "existing.txt");
+		await writeFile(path, "original");
+		const result = await api("/fs/write", {
+			method: "POST",
+			body: JSON.stringify({ path, content: "unverified", save_mode: "in_place" }),
+		});
+		expect(result.status).toBe(400);
+		expect(await readFile(path, "utf8")).toBe("original");
+	});
+
+	// PR #87: an existing writable file can be saved without adding a directory entry.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"reports a denied atomic save and accepts an explicit in-place save with a current version",
+		async () => {
+			const dir = join(cwd, "readonly");
+			await mkdir(dir, { mode: 0o700 });
+			const path = join(dir, "document");
+			await writeFile(path, "original contents");
+			const { body: opened } = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+			const before = await stat(path);
+			await chmod(dir, 0o500);
+			try {
+				const save = (expected_version: string, save_mode?: "in_place") =>
+					api("/fs/write", {
+						method: "POST",
+						body: JSON.stringify({ path, content: "draft", expected_version, save_mode }),
+					});
+				await expect(save(opened.version)).resolves.toMatchObject({
+					status: 403,
+					body: { code: "save_parent_directory_permission" },
+				});
+				expect(await readFile(path, "utf8")).toBe("original contents");
+				await writeFile(path, "external update");
+				await expect(save(opened.version, "in_place")).resolves.toMatchObject({ status: 409 });
+				expect(await readFile(path, "utf8")).toBe("external update");
+
+				const { body: fresh } = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+				const result = await save(fresh.version, "in_place");
+				expect(result.status).toBe(200);
+				expect(result.body.version).not.toBe(fresh.version);
+				expect(await readFile(path, "utf8")).toBe("draft");
+				expect(await stat(path)).toMatchObject({ dev: before.dev, ino: before.ino });
+			} finally {
+				await chmod(dir, 0o700);
+			}
+		},
+	);
 
 	it("answers /extra paths as API, not with the SPA shell", async () => {
 		// The API prefix list did not include `extra`, so a GET under it fell

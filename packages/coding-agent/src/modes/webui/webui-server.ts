@@ -74,7 +74,9 @@ import {
 	captureFileApproval,
 	fileVersion,
 	saveVersionedFile,
+	saveVersionedFileInPlace,
 	VersionedSaveConflict,
+	VersionedSaveDirectoryPermission,
 } from "../../core/tools/file-hash.ts";
 import { withFileMutationQueue } from "../../core/tools/file-mutation-queue.ts";
 import {
@@ -748,6 +750,12 @@ function encodeWebSocketText(text: string): Buffer {
 	head[1] = 127;
 	head.writeBigUInt64BE(BigInt(length), 2);
 	return Buffer.concat([head, payload]);
+}
+
+function rejectTerminalDirectory(socket: Socket, error: string): void {
+	const close = Buffer.from([0x88, 2, 0, 0]);
+	close.writeUInt16BE(1008, 2);
+	socket.end(Buffer.concat([encodeWebSocketText(JSON.stringify({ type: "error", error })), close]));
 }
 
 /** One scratch shell: commands run one at a time in the session's directory. */
@@ -1722,11 +1730,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			const directory = await resolveTerminalDirectory(requestedCwd || cwd, cwd, launchCwd);
 			if (socket.destroyed) return;
 			if (!directory) {
-				socket.end(
-					encodeWebSocketText(
-						JSON.stringify({ type: "error", error: `Invalid terminal directory: ${requestedCwd || cwd}` }),
-					),
-				);
+				rejectTerminalDirectory(socket, `Invalid terminal directory: ${requestedCwd || cwd}`);
 				return;
 			}
 			runTerminalSocket(socket, directory, requestedCwd, terminal);
@@ -2009,12 +2013,19 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 					if (index < 0) return;
 					continue;
 				}
-				if (message.type === "cd" && typeof message.path === "string") {
-					const target = await resolveTerminalDirectory(message.path, state.session.directory.path);
-					if (target && !state.running && !ws.destroyed) {
-						state.session.directory = target;
-						write({ type: "start", cwd: target.path, shell: state.session.shell });
+				if (message.type === "cd") {
+					const target =
+						!state.running && typeof message.path === "string"
+							? await resolveTerminalDirectory(message.path, state.session.directory.path)
+							: undefined;
+					if (ws.destroyed) return false;
+					if (!target) {
+						// A legacy client may have queued an exec for the requested directory.
+						rejectTerminalDirectory(ws, "Could not change the terminal working directory.");
+						return false;
 					}
+					state.session.directory = target;
+					write({ type: "start", cwd: target.path, shell: state.session.shell });
 					continue;
 				}
 				if (message.type === "cancel") {
@@ -2053,7 +2064,7 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				const frame = await reader.next();
 				// The close frame decodes to NUL; anything else is protocol text.
 				if (frame.startsWith("\u0000")) return;
-				await handleFrame(frame);
+				if ((await handleFrame(frame)) === false) return;
 			}
 		})();
 
@@ -3709,14 +3720,23 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 				json(res, 400, { error: "expected_version must be a file version" });
 				return;
 			}
+			const mode = body.save_mode;
+			if (mode !== undefined && (mode !== "in_place" || expected === undefined)) {
+				json(res, 400, { error: "In-place saves require save_mode in_place and an expected_version" });
+				return;
+			}
 			const bytes = Buffer.from(content, "utf8");
 			try {
-				await withFileMutationQueue(target, () =>
-					expected === undefined
-						? writeFile(target, bytes)
-						: saveVersionedFile(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES),
-				);
+				await withFileMutationQueue(target, () => {
+					if (expected === undefined) return writeFile(target, bytes);
+					const save = mode === "in_place" ? saveVersionedFileInPlace : saveVersionedFile;
+					return save(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES);
+				});
 			} catch (error) {
+				if (error instanceof VersionedSaveDirectoryPermission) {
+					json(res, 403, { error: error.message, code: "save_parent_directory_permission" });
+					return;
+				}
 				if (!(error instanceof VersionedSaveConflict)) throw error;
 				json(res, 409, { error: error.message });
 				return;

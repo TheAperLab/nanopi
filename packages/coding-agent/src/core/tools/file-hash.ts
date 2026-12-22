@@ -3,7 +3,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, createReadStream, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { access, link, lstat, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, link, lstat, mkdtemp, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { FileApproval } from "@nanopi/pi-extra";
@@ -29,22 +29,26 @@ export function readFileForApproval(path: string, maxBytes = MAX_PREVIEW_FILE_BY
 	try {
 		if (!statSync(path).isFile()) throw new Error("The target is not a regular file");
 		fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > maxBytes) throw new Error("Cannot preview this file");
-		const buffer = Buffer.allocUnsafe(stat.size + 1);
-		let offset = 0;
-		while (offset < buffer.length) {
-			const count = readSync(fd, buffer, offset, buffer.length - offset, null);
-			if (count === 0) return buffer.subarray(0, offset);
-			offset += count;
-		}
-		throw new Error("File grew while it was being read");
+		return readBoundedFile(fd, maxBytes);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		throw error;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
 	}
+}
+
+function readBoundedFile(fd: number, maxBytes: number): Buffer {
+	const info = fstatSync(fd);
+	if (!info.isFile() || info.size > maxBytes) throw new Error("Cannot preview this file");
+	const buffer = Buffer.allocUnsafe(info.size + 1);
+	let offset = 0;
+	while (offset < buffer.length) {
+		const count = readSync(fd, buffer, offset, buffer.length - offset, offset);
+		if (count === 0) return buffer.subarray(0, offset);
+		offset += count;
+	}
+	throw new Error("File grew while it was being read");
 }
 
 export function fileVersion(bytes: Buffer | undefined): string | null {
@@ -78,21 +82,71 @@ export function verifyFileApproval(path: string, approval: FileApproval): void {
 
 export class VersionedSaveConflict extends Error {}
 
+export class VersionedSaveDirectoryPermission extends Error {}
+
 const CHANGED = "The file changed on disk since it was opened.";
+
+function verifyEditableVersion(bytes: Buffer | undefined, path: string, expected: string): void {
+	if (!bytes || bytes.includes(0) || fileVersion(bytes) !== expected) throw new VersionedSaveConflict(CHANGED);
+	try {
+		decodeFileForEdit(bytes, path);
+	} catch {
+		throw new VersionedSaveConflict(CHANGED);
+	}
+}
 
 async function fileSnapshot(path: string, expected: string, maxBytes: number) {
 	try {
 		const target = await realpath(path);
 		const info = await stat(target);
-		const bytes = readFileForApproval(target, maxBytes);
-		if (bytes && !bytes.includes(0) && fileVersion(bytes) === expected) {
-			decodeFileForEdit(bytes, path);
-			return { target, info };
-		}
+		verifyEditableVersion(readFileForApproval(target, maxBytes), path, expected);
+		return { target, info };
 	} catch {
-		// A missing, unreadable or non-UTF-8 target cannot satisfy the save.
+		throw new VersionedSaveConflict(CHANGED);
 	}
-	throw new VersionedSaveConflict(CHANGED);
+}
+
+/** An explicitly requested in-place save while holding the file mutation queue. */
+export async function saveVersionedFileInPlace(
+	path: string,
+	bytes: Buffer,
+	expected: string,
+	maxBytes: number,
+): Promise<void> {
+	const target = await realpath(path).catch(() => undefined);
+	if (!target || !(await stat(target).catch(() => undefined))?.isFile()) throw new VersionedSaveConflict(CHANGED);
+	const handle = await open(target, constants.O_RDWR | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+	try {
+		const info = await handle.stat();
+		if (info.nlink !== 1)
+			throw new VersionedSaveConflict("Safe save is unavailable for files with multiple hard links.");
+		try {
+			verifyEditableVersion(readBoundedFile(handle.fd, maxBytes), path, expected);
+			const current = await stat(path);
+			if (
+				current.dev !== info.dev ||
+				current.ino !== info.ino ||
+				current.nlink !== 1 ||
+				current.ctimeMs !== info.ctimeMs
+			)
+				throw new VersionedSaveConflict(CHANGED);
+		} catch {
+			throw new VersionedSaveConflict(CHANGED);
+		}
+		await handle.writeFile(bytes);
+		await handle.truncate(bytes.length);
+	} finally {
+		await handle.close();
+	}
+}
+
+function rethrowDirectoryPermission(error: unknown): never {
+	if (error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
+		throw new VersionedSaveDirectoryPermission("Atomic save requires permission to modify the parent directory.", {
+			cause: error,
+		});
+	}
+	throw error;
 }
 
 /** Replace a complete file while the caller holds the file mutation queue. */
@@ -107,7 +161,7 @@ export async function saveVersionedFile(
 	if (info.nlink !== 1)
 		throw new VersionedSaveConflict("Safe save is unavailable for files with multiple hard links.");
 	await access(target, constants.W_OK);
-	const directory = await mkdtemp(join(dirname(target), ".nanopi-save-"));
+	const directory = await mkdtemp(join(dirname(target), ".nanopi-save-")).catch(rethrowDirectoryPermission);
 	const replacement = join(directory, "content");
 	const backup = join(directory, "original");
 	let keepBackup = false;
@@ -142,7 +196,7 @@ export async function saveVersionedFile(
 		)
 			throw new VersionedSaveConflict(CHANGED);
 		if (process.platform !== "win32") {
-			await rename(replacement, target);
+			await rename(replacement, target).catch(rethrowDirectoryPermission);
 			return;
 		}
 

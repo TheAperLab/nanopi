@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fileVersion, saveVersionedFile } from "../src/core/tools/file-hash.ts";
+import { fileVersion, saveVersionedFile, saveVersionedFileInPlace } from "../src/core/tools/file-hash.ts";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -25,26 +25,32 @@ async function fixture() {
 afterEach(async () => {
 	vi.restoreAllMocks();
 	vi.unstubAllEnvs();
+	vi.unstubAllGlobals();
 	await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
 describe("versioned Web UI saves", () => {
 	// PR #82: partially written staging data must never replace the original.
-	it("keeps the original and removes the temporary file after a short write", async () => {
-		const { directory, filename, version } = await fixture();
-		vi.mocked(fs.writeFile).mockImplementationOnce(async (path) => {
-			const output = await fs.open(path as string, "wx");
-			try {
-				await output.write("partial");
-			} finally {
-				await output.close();
-			}
-			throw new Error("disk full");
-		});
-		await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow("disk full");
-		expect(await fs.readFile(filename)).toEqual(original);
-		expect(await fs.readdir(directory)).toEqual(["example.txt"]);
-	});
+	it.each(process.platform === "linux" ? ["linux", "darwin"] : [process.platform])(
+		"keeps the original and removes the temporary file after a short write (%s)",
+		async (platform) => {
+			const { directory, filename, version } = await fixture();
+			if (platform !== process.platform)
+				vi.stubGlobal("process", Object.create(process, { platform: { value: platform } }));
+			vi.mocked(fs.writeFile).mockImplementationOnce(async (path) => {
+				const output = await fs.open(path as string, "w");
+				try {
+					await output.write("partial");
+				} finally {
+					await output.close();
+				}
+				throw new Error("disk full");
+			});
+			await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow("disk full");
+			expect(await fs.readFile(filename)).toEqual(original);
+			expect(await fs.readdir(directory)).toEqual(["example.txt"]);
+		},
+	);
 
 	it.skipIf(process.platform === "win32")("replaces the symlink target and retains its permissions", async () => {
 		const { directory, filename, version } = await fixture();
@@ -87,7 +93,27 @@ describe("versioned Web UI saves", () => {
 		const alias = join(directory, "alias.txt");
 		await fs.link(filename, alias);
 		await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(/multiple hard links/);
+		await expect(saveVersionedFileInPlace(filename, edited, version, 1024)).rejects.toThrow(/multiple hard links/);
 		expect(await fs.readFile(filename)).toEqual(original);
 		expect(await fs.readFile(alias)).toEqual(original);
+	});
+
+	it("does not open a stale in-place save for truncation", async () => {
+		const { filename, version } = await fixture();
+		await fs.writeFile(filename, "newer content");
+		await expect(saveVersionedFileInPlace(filename, edited, version, 1024)).rejects.toThrow(/changed on disk/);
+		expect(await fs.readFile(filename, "utf8")).toBe("newer content");
+	});
+
+	it.skipIf(!canTestLinuxAcl)("preserves the file identity and ACL on an in-place save", async () => {
+		const { filename, version } = await fixture();
+		const namedUser = process.getuid?.() === 12345 ? 12346 : 12345;
+		execFileSync("setfacl", ["-m", `u:${namedUser}:r--`, filename]);
+		const before = await fs.stat(filename);
+		const originalAcl = execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" });
+		await saveVersionedFileInPlace(filename, edited, version, 1024);
+		expect(await fs.readFile(filename)).toEqual(edited);
+		expect(await fs.stat(filename)).toMatchObject({ dev: before.dev, ino: before.ino });
+		expect(execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" })).toBe(originalAcl);
 	});
 });

@@ -21,6 +21,7 @@ const MAX_ENTRY_CHARS = 200_000;
 /** Keep the transcript bounded so long sessions stay responsive. */
 const MAX_ENTRIES = 40;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+const COMMAND_PENDING = Symbol("command pending");
 
 interface TerminalConnection {
 	socket: WebSocket;
@@ -54,7 +55,7 @@ function terminalUrl(): string {
 export function useTerminal(cwd: string, sessionId?: string | null) {
 	const [entries, setEntries] = useState<TerminalEntry[]>([]);
 	const [connected, setConnected] = useState(false);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<string | typeof COMMAND_PENDING | null>(null);
 	const connectionRef = useRef<TerminalConnection | null>(null);
 	const workspaceRef = useRef({ cwd, sessionId });
 	workspaceRef.current = { cwd, sessionId };
@@ -146,6 +147,7 @@ export function useTerminal(cwd: string, sessionId?: string | null) {
 					}
 					if (message.type === "exit" && message.id === id) {
 						connection.pending = undefined;
+						setError((current) => (current === COMMAND_PENDING ? null : current));
 						setEntries((current) =>
 							current.map((entry) =>
 								entry.id === id
@@ -175,7 +177,7 @@ export function useTerminal(cwd: string, sessionId?: string | null) {
 			const connection = connect();
 			if (!connection) return false;
 			if (connection.pending) {
-				setError(t("已有终端命令等待执行或正在运行"));
+				setError(COMMAND_PENDING);
 				return false;
 			}
 			const id = randomId();
@@ -207,5 +209,12 @@ export function useTerminal(cwd: string, sessionId?: string | null) {
 		};
 	}, [cwd]);
 
-	return { entries, connected, error, cwd, run, clear };
+	return {
+		entries,
+		connected,
+		error: error === COMMAND_PENDING ? t("已有终端命令等待执行或正在运行") : error,
+		cwd,
+		run,
+		clear,
+	};
 }

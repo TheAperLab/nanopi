@@ -987,11 +987,12 @@ export async function writeFile(
 	path: string,
 	content: string,
 	expectedVersion: string,
+	saveMode?: "in_place",
 ): Promise<{ path: string; size: number; version: string; truncated: boolean }> {
 	const response = await fetch("/fs/write", {
 		method: "POST",
 		headers: { "Content-Type": "application/json", ...authHeaders() },
-		body: JSON.stringify({ path, content, expected_version: expectedVersion }),
+		body: JSON.stringify({ path, content, expected_version: expectedVersion, save_mode: saveMode }),
 	});
 	return readJson(response);
 }

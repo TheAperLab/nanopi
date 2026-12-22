@@ -2,7 +2,7 @@
 
 import { FileWarning, Loader2, Save, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { type FileContent, readFile, writeFile } from "@/lib/api";
+import { ApiError, type FileContent, readFile, writeFile } from "@/lib/api";
 import { Markdown } from "@/components/markdown";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -48,12 +48,14 @@ export function FileViewer({
 	const [error, setError] = useState<string | null>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
+	const [offerInPlace, setOfferInPlace] = useState(false);
 
 	useEffect(() => {
 		let cancelled = false;
 		setFile(null);
 		setError(null);
 		setDraft(null);
+		setOfferInPlace(false);
 		void readFile(path)
 			.then((result) => {
 				if (!cancelled) setFile(result);
@@ -70,16 +72,25 @@ export function FileViewer({
 	const language = languageOf(path);
 	const dirty = draft !== null && draft !== file?.content;
 
-	async function save() {
+	async function save(mode?: "in_place") {
 		if (draft === null || !file?.version || saving) return;
 		setSaving(true);
 		setError(null);
+		setOfferInPlace(false);
 		try {
-			const saved = await writeFile(file.path, draft, file.version);
+			const saved = await writeFile(file.path, draft, file.version, mode);
 			setFile({ ...file, ...saved, content: draft });
 			setDraft((current) => (current === draft ? null : current));
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			const problem = cause instanceof Error ? cause.message : String(cause);
+			if (!mode && cause instanceof ApiError && cause.code === "save_parent_directory_permission") {
+				setOfferInPlace(true);
+				setError(t("父目录权限不足，无法原子保存。草稿已保留。"));
+			} else if (mode === "in_place" && !(cause instanceof ApiError && cause.status === 409)) {
+				setError(`${t("原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。")} ${problem}`);
+			} else {
+				setError(problem);
+			}
 		} finally {
 			setSaving(false);
 		}
@@ -128,8 +139,21 @@ export function FileViewer({
 
 			<div className="min-h-0 flex-1 overflow-auto px-4 py-4">
 				{error ? (
-					<div role="alert" className="mb-3 rounded-xl bg-destructive/12 px-3 py-2 text-label text-destructive">
-						{error}
+					<div className="mb-3 rounded-xl bg-destructive/12 px-3 py-2 text-label text-destructive">
+						<p role="alert">{error}</p>
+						{offerInPlace && dirty ? (
+							<>
+								<p className="mt-1">{t("原地保存会直接写入原文件，写入中断可能损坏文件。")}</p>
+								<button
+									type="button"
+									onClick={() => void save("in_place")}
+									disabled={saving}
+									className="mt-2 rounded-lg border border-current px-2.5 py-1 font-medium disabled:opacity-40"
+								>
+									{t("原地保存")}
+								</button>
+							</>
+						) : null}
 					</div>
 				) : null}
 				{file === null ? (

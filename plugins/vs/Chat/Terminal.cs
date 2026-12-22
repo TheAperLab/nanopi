@@ -160,9 +160,26 @@ public partial class ChatView
                 }
 
                 terminalSocket = socket;
-                await SendTerminalAsync(socket, new { session = selected?.Id ?? "" }, cancel);
-                if (!string.IsNullOrEmpty(terminalDirectory))
-                    await SendTerminalAsync(socket, new { type = "cd", path = terminalDirectory }, cancel);
+                var requestedDirectory = terminalDirectory;
+                await SendTerminalAsync(socket, new { session = selected?.Id ?? "", cwd = requestedDirectory }, cancel);
+                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                handshake.CancelAfter(TimeSpan.FromSeconds(15));
+                string? confirmation;
+                try
+                {
+                    confirmation = await ReceiveTerminalMessageAsync(socket, new byte[8192], handshake.Token);
+                }
+                catch (OperationCanceledException) when (!cancel.IsCancellationRequested && handshake.IsCancellationRequested)
+                {
+                    throw new IOException(L("Terminal connection timed out.", "终端连接超时。"));
+                }
+                var reply = confirmation == null ? null : JObject.Parse(confirmation);
+                if (reply?.Value<string>("type") == "error")
+                    throw new IOException(reply.Value<string>("error") ?? L("Terminal connection failed.", "终端连接失败。"));
+                if (reply == null || reply.Value<string>("type") != "start" || string.IsNullOrWhiteSpace(reply.Value<string>("cwd")) ||
+                    (requestedDirectory.Length > 0 && reply.Value<string>("requested_cwd") != requestedDirectory))
+                    throw new IOException(L("The terminal did not confirm the selected working directory.", "终端未确认所选工作目录。"));
+                ReadTerminalFrame(reply);
                 _ = ReadTerminalAsync(socket, cancel);
             }
 
@@ -196,27 +213,34 @@ public partial class ChatView
         return socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, endOfMessage: true, cancel);
     }
 
+    private static async Task<string?> ReceiveTerminalMessageAsync(ClientWebSocket socket, byte[] buffer, CancellationToken cancel)
+    {
+        using var message = new MemoryStream();
+        while (socket.State == WebSocketState.Open)
+        {
+            var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancel);
+            cancel.ThrowIfCancellationRequested();
+            if (result.MessageType == WebSocketMessageType.Close) return null;
+            if (result.MessageType != WebSocketMessageType.Text)
+                throw new IOException("NanoPi sent a non-text terminal frame.");
+            message.Write(buffer, 0, result.Count);
+            // A 200,000-character result can expand in UTF-8 and JSON.
+            if (message.Length > 1_250_000) throw new IOException("NanoPi sent an oversized terminal frame.");
+            if (result.EndOfMessage) return Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
+        }
+        return null;
+    }
+
     private async Task ReadTerminalAsync(ClientWebSocket socket, CancellationToken cancel)
     {
         string? fault = null;
         try
         {
             var buffer = new byte[8192];
-            using var message = new MemoryStream();
             while (socket.State == WebSocketState.Open)
             {
-                var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancel);
-                cancel.ThrowIfCancellationRequested();
-                if (result.MessageType == WebSocketMessageType.Close) break;
-                if (result.MessageType != WebSocketMessageType.Text)
-                    throw new IOException("NanoPi sent a non-text terminal frame.");
-                await message.WriteAsync(buffer, 0, result.Count, cancel);
-                // A 200,000-character result can expand in UTF-8 and JSON.
-                if (message.Length > 1_250_000) throw new IOException("NanoPi sent an oversized terminal frame.");
-                if (!result.EndOfMessage) continue;
-
-                var text = Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
-                message.SetLength(0);
+                var text = await ReceiveTerminalMessageAsync(socket, buffer, cancel);
+                if (text == null) break;
                 foreach (var line in text.Split('\n'))
                 {
                     if (!string.IsNullOrWhiteSpace(line)) ReadTerminalFrame(JObject.Parse(line));
