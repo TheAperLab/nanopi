@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fuzzy search ranks a model word followed by its version correctly: `opus55`, `55opus` and `opus5` now find Claude Opus 5.5 before Claude Sonnet 5.5, since the leading run of letters or digits is aligned at each of its occurrences and the swapped query is used whenever it scores better (upstream `b60ee7a4`, `f2fd9fe4`)
+
 ## [20261212]
 
 ### Changed
