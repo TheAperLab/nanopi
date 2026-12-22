@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, link, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -95,6 +95,37 @@ describe("withFileMutationQueue", () => {
 		]);
 
 		expect(order).toEqual(["target:start", "target:end", "alias:start", "alias:end"]);
+	});
+
+	// PR #87: hard links have different real paths but share a file identity.
+	it("serializes mutations through different hard-link names", async () => {
+		const dir = await createTempDir();
+		const file = join(dir, "file");
+		const alias = join(dir, "alias");
+		await writeFile(file, "original");
+		await link(file, alias);
+
+		const started = createDeferred();
+		const finish = createDeferred();
+		const first = withFileMutationQueue(file, async (identity) => {
+			started.resolve();
+			await finish.promise;
+			await writeFile(file, "first");
+			return identity;
+		});
+		await started.promise;
+		const second = withFileMutationQueue(alias, async (identity) => ({
+			identity,
+			text: await readFile(alias, "utf8"),
+		}));
+		try {
+			expect(await resolvesWithin(second, 25)).toBe(false);
+		} finally {
+			finish.resolve();
+		}
+		const identity = await first;
+		expect(identity).toBeDefined();
+		await expect(second).resolves.toEqual({ identity, text: "first" });
 	});
 });
 

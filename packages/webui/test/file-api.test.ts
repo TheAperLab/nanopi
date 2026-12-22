@@ -29,19 +29,23 @@ it("surfaces a version conflict without retrying as an unversioned write", async
 	expect(fetch).toHaveBeenCalledOnce();
 });
 
-it("reports parent directory permission and sends the version again on explicit in-place save", async () => {
+it.each([
+	{ status: 403, code: "save_parent_directory_permission" },
+	{ status: 409, code: "save_selinux_context" },
+	{ status: 409, code: "save_hard_links" },
+])("reports $code and sends the version again on explicit in-place save", async ({ status, code }) => {
 	const path = "/workspace/test.txt";
 	const fetch = vi
 		.fn()
 		.mockResolvedValueOnce(
-			Response.json({ error: "Directory access denied", code: "save_parent_directory_permission" }, { status: 403 }),
+			Response.json({ error: "Atomic save refused", code }, { status }),
 		)
 		.mockResolvedValueOnce(Response.json({ error: "The file changed on disk." }, { status: 409 }));
 	vi.stubGlobal("fetch", fetch);
 
 	await expect(writeFile(path, "draft", "before")).rejects.toMatchObject({
-		status: 403,
-		code: "save_parent_directory_permission",
+		status,
+		code,
 	});
 	expect(fetch).toHaveBeenCalledOnce();
 	await expect(writeFile(path, "draft", "before", "in_place")).rejects.toMatchObject({ status: 409 });

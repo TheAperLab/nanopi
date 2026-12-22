@@ -14,7 +14,9 @@ Both attachment readers joined the existing cells of an XLSX row in sequence. Wh
 
 - Browser saves send the version returned by the previous read or save. A conflict keeps the draft visible. React keys the pane by path, and a completed save clears the draft only if it still matches the submitted text. The browser uses the same versioned write as the [Visual Studio pane](2026-12-17-visual-studio-review.md).
 - POSIX versioned writes stage the replacement with the original ownership, mode and ACL and refuse the save if the copy cannot be completed. The final version check also checks the original file's metadata change time. Windows continues to use File.Replace.
-- A permission denial when creating the staging directory or publishing the replacement exposes a separate, explicit in-place save in the browser. The daemon checks the version on the same descriptor it will write and keeps the original file object. The UI retains the draft after failure.
+- A permission denial when creating the staging directory exposes a separate, explicit in-place save on every platform. POSIX also offers it when the final rename is denied. Windows reports File.Replace failures as save errors. The UI retains the draft after failure.
+- On Linux, an atomic save copies the original SELinux label when present and verifies the labels of both the staged file and the original before renaming. If the match cannot be confirmed, the browser keeps the draft and offers explicit in-place save.
+- A hard-linked file uses the same explicit in-place save. The mutation queue reserves both the path and the file's device and inode. The daemon checks the identity and version of the open descriptor after acquiring the reservation. Every hard-link name sees the new bytes.
 - The browser and Visual Studio pass their project directory and selected session in the terminal handshake. The daemon resolves symlinks, checks the workspace boundary, and acknowledges the requested path together with the resolved one. Both clients wait for that acknowledgement. In the browser, a busy notice expires when the active command finishes. A legacy client that sends a failing directory command before its first shell command receives an error and is disconnected. Each command's launcher checks the identity of its own directory before starting an inheriting shell.
 - XLSX readers keep the explicit column positions and defer generating separators until they encounter a nonblank row. The existing text limit applies to the resulting tabs and values. Cells without references use sequential positions.
 - The Agent SDK builds each request's header overlay from that request's hook result. An empty result leaves the configured default headers in place. Provider attribution continues to be merged in [request preparation](2026-11-10-attribution-headers-merge-in-prepare-request.md).
@@ -32,9 +34,9 @@ The POSIX atomic path depends on a copy utility that can preserve the ACL. A con
 
 ## Verification
 
-- `packages/webui/test/file-api.test.ts` checks version propagation, the parent permission response and explicit in-place saves.
-- `packages/coding-agent/test/webui-file-save.test.ts` checks named ACL preservation and failure before replacement when permissions cannot be copied.
-- `packages/coding-agent/test/webui-run-mode.test.ts` checks denied atomic saves, versioned in-place writes, resolved terminal directories and rejection of commands queued after a failed directory change.
+- `packages/webui/test/file-api.test.ts` checks version propagation, the responses that offer in-place save and explicit in-place requests.
+- `packages/coding-agent/test/webui-file-save.test.ts` checks named ACL and SELinux label preservation and failure before replacement when metadata cannot be copied or verified.
+- `packages/coding-agent/test/file-mutation-queue.test.ts` and `packages/coding-agent/test/webui-run-mode.test.ts` check that writes through hard-link aliases share a queue and a stale save is rejected after waiting. The server tests also cover denied atomic saves, resolved terminal directories and rejection of commands queued after a failed directory change.
 - `packages/webui/test/use-terminal.test.ts` checks pending commands, acknowledgement timeouts and when the busy notice clears.
 - `packages/webui/test/attachments.test.ts` checks sparse columns, truncation and large groups of formatted blank rows. Run `dotnet run --project plugins/vs/tests/AttachmentReader.Tests.csproj` to check blank rows, alignment and the text limit for the linked Visual Studio reader.
 - `packages/agent/test/agent-loop.test.ts` checks that a void or empty hook result clears route headers while retaining configured headers.

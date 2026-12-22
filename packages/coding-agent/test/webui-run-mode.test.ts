@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modeEngine } from "@nanopi/pi-extra";
@@ -522,6 +522,35 @@ describe("webui filesystem endpoints", () => {
 		});
 		expect(result.status).toBe(400);
 		expect(await readFile(path, "utf8")).toBe("original");
+	});
+
+	// PR #87: editing either name in place keeps the links and checks the version under the shared lock.
+	it("offers in-place save for a hard-linked file and rejects a competing stale write through its alias", async () => {
+		const path = join(cwd, "shared.txt");
+		const alias = join(cwd, "alias.txt");
+		await writeFile(path, "original");
+		await link(path, alias);
+		const before = await stat(path);
+		const { body: opened } = await api(`/fs/read?path=${encodeURIComponent(path)}`);
+		const save = (target: string, content: string, save_mode?: "in_place") =>
+			api("/fs/write", {
+				method: "POST",
+				body: JSON.stringify({ path: target, content, expected_version: opened.version, save_mode }),
+			});
+
+		await expect(save(path, "atomic draft")).resolves.toMatchObject({
+			status: 409,
+			body: { code: "save_hard_links" },
+		});
+		expect(await readFile(path, "utf8")).toBe("original");
+
+		const results = await Promise.all([save(path, "first", "in_place"), save(alias, "second", "in_place")]);
+		expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+		const saved = results[0].status === 200 ? "first" : "second";
+		expect(await readFile(path, "utf8")).toBe(saved);
+		expect(await readFile(alias, "utf8")).toBe(saved);
+		expect(await stat(path)).toMatchObject({ dev: before.dev, ino: before.ino, nlink: 2 });
+		expect(await stat(alias)).toMatchObject({ dev: before.dev, ino: before.ino, nlink: 2 });
 	});
 
 	// PR #87: an existing writable file can be saved without adding a directory entry.

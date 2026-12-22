@@ -53,8 +53,12 @@ export const EN: Record<string, string> = {
 	"保存中…": "Saving…",
 	"原地保存": "Save in place",
 	"父目录权限不足，无法原子保存。草稿已保留。": "Atomic save needs permission to modify the parent directory. Your draft is still open.",
-	"原地保存会直接写入原文件，写入中断可能损坏文件。":
-		"Saving in place writes directly to the file. An interrupted write may leave it incomplete.",
+	"无法确认原子保存能保留 SELinux 标签。草稿已保留。":
+		"Atomic save could not verify the SELinux label would be preserved. Your draft is still open.",
+	"这个文件有多个硬链接，无法原子保存。草稿已保留。":
+		"This file has multiple hard links, so it cannot be saved atomically. Your draft is still open.",
+	"原地保存会更新同一文件的所有硬链接名。写入中断可能留下不完整的文件。":
+		"Saving in place updates the file through all its hard-link names. An interrupted write may leave it incomplete.",
 	"原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。":
 		"The in-place save failed. The file on disk may be incomplete. Your draft is still open.",
 	"保存修改": "Save changes",

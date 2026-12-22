@@ -1,18 +1,39 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileVersion, saveVersionedFile, saveVersionedFileInPlace } from "../src/core/tools/file-hash.ts";
+import { withFileMutationQueue } from "../src/core/tools/file-mutation-queue.ts";
 
 vi.mock("node:fs/promises", { spy: true });
+
+const exec = vi.hoisted(() =>
+	vi.fn<
+		(
+			program: string,
+			args: readonly string[],
+			options: childProcess.ExecFileOptions,
+		) => Promise<{
+			stdout: string;
+			stderr: string;
+		}>
+	>(),
+);
+
+vi.mock("node:child_process", async (importOriginal) => {
+	const original = await importOriginal<typeof childProcess>();
+	const promisifyCustom = Symbol.for("nodejs.util.promisify.custom");
+	exec.mockImplementation(Reflect.get(original.execFile, promisifyCustom));
+	return { ...original, execFile: Object.assign(vi.fn(original.execFile), { [promisifyCustom]: exec }) };
+});
 
 const dirs: string[] = [];
 const original = Buffer.from("original\n");
 const edited = Buffer.from("edited\n");
 const canTestLinuxAcl =
 	process.platform === "linux" &&
-	["getfacl", "setfacl"].every((utility) => spawnSync(utility, ["--version"]).status === 0);
+	["getfacl", "setfacl"].every((utility) => childProcess.spawnSync(utility, ["--version"]).status === 0);
 
 async function fixture() {
 	const directory = await fs.mkdtemp(join(tmpdir(), "nanopi-webui-save-"));
@@ -66,8 +87,8 @@ describe("versioned Web UI saves", () => {
 	it.skipIf(!canTestLinuxAcl)("preserves a named ACL entry when replacing a file", async () => {
 		const { filename, version } = await fixture();
 		const namedUser = process.getuid?.() === 12345 ? 12346 : 12345;
-		execFileSync("setfacl", ["-m", `u:${namedUser}:r--`, filename]);
-		const acl = () => execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" });
+		childProcess.execFileSync("setfacl", ["-m", `u:${namedUser}:r--`, filename]);
+		const acl = () => childProcess.execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" });
 		const originalAcl = acl();
 		expect(originalAcl).toContain(`user:${namedUser}:r--`);
 		await saveVersionedFile(filename, edited, version, 1024);
@@ -79,23 +100,39 @@ describe("versioned Web UI saves", () => {
 		"preserves the original if its permission metadata cannot be copied",
 		async () => {
 			const { directory, filename, version } = await fixture();
-			vi.stubEnv("PATH", directory);
-			await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(
-				/preserve the original file permissions/,
+			const run = exec.getMockImplementation()!;
+			await exec.withImplementation(
+				async (file, args, options) => {
+					if (file === "cp") throw new Error("cp unavailable");
+					return run(file, args, options);
+				},
+				async () => {
+					await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(
+						/preserve the original file permissions/,
+					);
+				},
 			);
 			expect(await fs.readFile(filename)).toEqual(original);
 			expect(await fs.readdir(directory)).toEqual(["example.txt"]);
 		},
 	);
 
-	it("preserves both names of a hard-linked file", async () => {
+	it("refuses to split hard links and updates the original inode only on explicit in-place save", async () => {
 		const { directory, filename, version } = await fixture();
 		const alias = join(directory, "alias.txt");
 		await fs.link(filename, alias);
-		await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(/multiple hard links/);
-		await expect(saveVersionedFileInPlace(filename, edited, version, 1024)).rejects.toThrow(/multiple hard links/);
+		const before = await fs.stat(filename);
+		await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toMatchObject({
+			code: "save_hard_links",
+		});
 		expect(await fs.readFile(filename)).toEqual(original);
 		expect(await fs.readFile(alias)).toEqual(original);
+		await withFileMutationQueue(alias, (identity) =>
+			saveVersionedFileInPlace(alias, edited, version, 1024, identity),
+		);
+		expect(await fs.readFile(filename)).toEqual(edited);
+		expect(await fs.readFile(alias)).toEqual(edited);
+		expect(await fs.stat(filename)).toMatchObject({ dev: before.dev, ino: before.ino, nlink: 2 });
 	});
 
 	it("does not open a stale in-place save for truncation", async () => {
@@ -108,12 +145,72 @@ describe("versioned Web UI saves", () => {
 	it.skipIf(!canTestLinuxAcl)("preserves the file identity and ACL on an in-place save", async () => {
 		const { filename, version } = await fixture();
 		const namedUser = process.getuid?.() === 12345 ? 12346 : 12345;
-		execFileSync("setfacl", ["-m", `u:${namedUser}:r--`, filename]);
+		childProcess.execFileSync("setfacl", ["-m", `u:${namedUser}:r--`, filename]);
 		const before = await fs.stat(filename);
-		const originalAcl = execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" });
+		const originalAcl = childProcess.execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" });
 		await saveVersionedFileInPlace(filename, edited, version, 1024);
 		expect(await fs.readFile(filename)).toEqual(edited);
 		expect(await fs.stat(filename)).toMatchObject({ dev: before.dev, ino: before.ino });
-		expect(execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" })).toBe(originalAcl);
+		expect(childProcess.execFileSync("getfacl", ["-cnp", filename], { encoding: "utf8" })).toBe(originalAcl);
 	});
+});
+
+describe.skipIf(process.platform !== "linux")("SELinux labels on versioned saves", () => {
+	const originalLabel = "system_u:object_r:project_t:s0";
+	const defaultLabel = "system_u:object_r:user_tmp_t:s0";
+
+	// PR #87: simulate real SELinux command outcomes without requiring a labelled CI filesystem.
+	it.each(["preserved", "copy denied", "different label", "unknown label", "introduced label", "source relabeled"])(
+		"checks the staged label before publishing (%s)",
+		async (outcome) => {
+			const { directory, filename, version } = await fixture();
+			const run = exec.getMockImplementation()!;
+			let contextCopied = false;
+			await exec.withImplementation(
+				async (program, args, options) => {
+					if (program === "stat") {
+						expect(args.slice(0, 2)).toEqual(["--format=%C", "--"]);
+						expect(options.env?.LC_ALL).toBe("C");
+						if (args[2] === filename) {
+							if (outcome === "unknown label" || outcome === "introduced label") {
+								throw Object.assign(new Error("stat failed"), {
+									code: 1,
+									stdout: "?\n",
+									stderr:
+										outcome === "unknown label" ? "stat: Permission denied" : "stat: No data available\n",
+								});
+							}
+							return {
+								stdout: contextCopied && outcome === "source relabeled" ? defaultLabel : originalLabel,
+								stderr: "",
+							};
+						}
+						const matchesOriginal = contextCopied && outcome !== "different label";
+						return { stdout: matchesOriginal ? originalLabel : defaultLabel, stderr: "" };
+					}
+					if (program === "cp") {
+						const preserve = outcome === "introduced label" ? "mode,ownership" : "mode,ownership,context";
+						expect(args).toContain(`--preserve=${preserve}`);
+						if (outcome === "copy denied") throw new Error("cannot set SELinux context");
+						contextCopied = preserve.endsWith(",context");
+						return run(
+							program,
+							args.map((arg) => arg.replace(/,context$/, "")),
+							options,
+						);
+					}
+					return run(program, args, options);
+				},
+				async () => {
+					if (outcome === "preserved") await saveVersionedFile(filename, edited, version, 1024);
+					else
+						await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toMatchObject({
+							code: "save_selinux_context",
+						});
+				},
+			);
+			expect(await fs.readFile(filename)).toEqual(outcome === "preserved" ? edited : original);
+			expect(await fs.readdir(directory)).toEqual(["example.txt"]);
+		},
+	);
 });

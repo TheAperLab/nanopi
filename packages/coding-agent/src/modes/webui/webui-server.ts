@@ -76,7 +76,7 @@ import {
 	saveVersionedFile,
 	saveVersionedFileInPlace,
 	VersionedSaveConflict,
-	VersionedSaveDirectoryPermission,
+	VersionedSaveNeedsInPlace,
 } from "../../core/tools/file-hash.ts";
 import { withFileMutationQueue } from "../../core/tools/file-mutation-queue.ts";
 import {
@@ -3727,14 +3727,18 @@ export async function runWebuiMode(runtime: AgentSessionRuntime, options: WebuiM
 			}
 			const bytes = Buffer.from(content, "utf8");
 			try {
-				await withFileMutationQueue(target, () => {
+				await withFileMutationQueue(target, (identity) => {
 					if (expected === undefined) return writeFile(target, bytes);
-					const save = mode === "in_place" ? saveVersionedFileInPlace : saveVersionedFile;
-					return save(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES);
+					return mode === "in_place"
+						? saveVersionedFileInPlace(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES, identity)
+						: saveVersionedFile(target, bytes, expected, MAX_VIEWABLE_FILE_BYTES);
 				});
 			} catch (error) {
-				if (error instanceof VersionedSaveDirectoryPermission) {
-					json(res, 403, { error: error.message, code: "save_parent_directory_permission" });
+				if (error instanceof VersionedSaveNeedsInPlace) {
+					json(res, error.code === "save_parent_directory_permission" ? 403 : 409, {
+						error: error.message,
+						code: error.code,
+					});
 					return;
 				}
 				if (!(error instanceof VersionedSaveConflict)) throw error;

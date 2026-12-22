@@ -31,6 +31,20 @@ function languageOf(path: string): string {
 	return map[ext] ?? "";
 }
 
+function inPlaceSaveReason(cause: unknown): string | undefined {
+	if (!(cause instanceof ApiError)) return undefined;
+	switch (cause.code) {
+		case "save_parent_directory_permission":
+			return t("父目录权限不足，无法原子保存。草稿已保留。");
+		case "save_selinux_context":
+			return t("无法确认原子保存能保留 SELinux 标签。草稿已保留。");
+		case "save_hard_links":
+			return t("这个文件有多个硬链接，无法原子保存。草稿已保留。");
+		default:
+			return undefined;
+	}
+}
+
 /**
  * Inline file view for the workspace. The daemon cannot focus a host editor, so
  * the sidebar opens the file here: markdown renders, everything else shows as a
@@ -45,23 +59,21 @@ export function FileViewer({
 	onClose: () => void;
 }) {
 	const [file, setFile] = useState<FileContent | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<{ message: string; offerInPlace?: boolean } | null>(null);
 	const [draft, setDraft] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
-	const [offerInPlace, setOfferInPlace] = useState(false);
 
 	useEffect(() => {
 		let cancelled = false;
 		setFile(null);
 		setError(null);
 		setDraft(null);
-		setOfferInPlace(false);
 		void readFile(path)
 			.then((result) => {
 				if (!cancelled) setFile(result);
 			})
 			.catch((cause) => {
-				if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+				if (!cancelled) setError({ message: cause instanceof Error ? cause.message : String(cause) });
 			});
 		return () => {
 			cancelled = true;
@@ -76,20 +88,19 @@ export function FileViewer({
 		if (draft === null || !file?.version || saving) return;
 		setSaving(true);
 		setError(null);
-		setOfferInPlace(false);
 		try {
 			const saved = await writeFile(file.path, draft, file.version, mode);
 			setFile({ ...file, ...saved, content: draft });
 			setDraft((current) => (current === draft ? null : current));
 		} catch (cause) {
 			const problem = cause instanceof Error ? cause.message : String(cause);
-			if (!mode && cause instanceof ApiError && cause.code === "save_parent_directory_permission") {
-				setOfferInPlace(true);
-				setError(t("父目录权限不足，无法原子保存。草稿已保留。"));
+			const reason = !mode ? inPlaceSaveReason(cause) : undefined;
+			if (reason) {
+				setError({ message: reason, offerInPlace: true });
 			} else if (mode === "in_place" && !(cause instanceof ApiError && cause.status === 409)) {
-				setError(`${t("原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。")} ${problem}`);
+				setError({ message: `${t("原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。")} ${problem}` });
 			} else {
-				setError(problem);
+				setError({ message: problem });
 			}
 		} finally {
 			setSaving(false);
@@ -140,10 +151,10 @@ export function FileViewer({
 			<div className="min-h-0 flex-1 overflow-auto px-4 py-4">
 				{error ? (
 					<div className="mb-3 rounded-xl bg-destructive/12 px-3 py-2 text-label text-destructive">
-						<p role="alert">{error}</p>
-						{offerInPlace && dirty ? (
+						<p role="alert">{error.message}</p>
+						{error.offerInPlace && dirty ? (
 							<>
-								<p className="mt-1">{t("原地保存会直接写入原文件，写入中断可能损坏文件。")}</p>
+								<p className="mt-1">{t("原地保存会更新同一文件的所有硬链接名。写入中断可能留下不完整的文件。")}</p>
 								<button
 									type="button"
 									onClick={() => void save("in_place")}
