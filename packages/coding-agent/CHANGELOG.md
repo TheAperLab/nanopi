@@ -40,6 +40,7 @@
 
 ### Fixed
 
+- The thinking level selectors no longer show token budgets (`~1k`/`~2k`/`~8k`/`~16k`/`~32k tokens`) that most models do not use: adaptive Claude, GPT-5 and Gemini 3 take an effort level, and budget-based models send 16k tokens for `xhigh` too (upstream `ab8c49242`)
 - Cloud `/context` no longer counts the current turn's output as window occupancy, and cloud `/status` now reports per-turn input/output/cache-read token statistics. When the host reports its context breakdown, `/context` uses the host's real figures instead of estimating from per-turn usage ([#1142](https://cnb.cool/shinytale/agent/nanopi/-/issues/1142))
 - Disk extension modules now resolve workspace package subpaths such as `@nanopi/pi-ai/utils/retry` instead of failing to load with a path under `index.ts/`.
 - `NANOPI_IDE_ENDPOINT` — the loopback URL an editor shell hands its CLI child, whose query token is the whole check on `GET /ide/context` — no longer reaches the processes that child spawns: shell commands, `bash_bg` jobs, the `grep`/`find` ripgrep and fd children, subagents and their worktree `pnpm run check`, config `!command` values, MCP and LSP servers, the RPC client and the webui terminal all run without it, so a subagent sees no editor state and the model's commands never carry the token ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
