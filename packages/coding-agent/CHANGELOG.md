@@ -8,6 +8,7 @@
 
 ### Added
 
+- The `read` tool names the file in an image result (`Read image file shots/a.png [image/png]` instead of `Read image file [image/png]`), so after several image reads the model can tell which image came from which file (upstream `d1c51309e`)
 - Added `/login deepseek` and `nanopi auth login --provider deepseek` for DeepSeek account sign-in through `platform.deepseek.com`. Requests then authenticate with the account token instead of `DEEPSEEK_API_KEY` ([#1102](https://cnb.cool/shinytale/agent/nanopi/-/issues/1102))
 - `/usage` now shows DeepSeek account recharge and bonus balances for users signed in with `/login deepseek`, using the saved account token against the Platform wallet summary ([#1162](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1162))
 - `pi.getAllTools()` now reports each tool's `outputSchema`
