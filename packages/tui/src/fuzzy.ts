@@ -103,12 +103,19 @@ export function fuzzyMatch(query: string, text: string): FuzzyMatch {
 
 	// Try the swapped query even when the primary matches: in a long text it nearly always matches
 	// somewhere, e.g. "55opus" takes 5, 5 from "sonnet-5-5" and o, p, u, s from the words after it.
-	const parts = queryLower.match(/^([a-z]+)([0-9]+)$/) ?? queryLower.match(/^([0-9]+)([a-z]+)$/);
-	if (!parts) {
+	const alphaNumericMatch = queryLower.match(/^(?<letters>[a-z]+)(?<digits>[0-9]+)$/);
+	const numericAlphaMatch = queryLower.match(/^(?<digits>[0-9]+)(?<letters>[a-z]+)$/);
+	const swappedQuery = alphaNumericMatch
+		? `${alphaNumericMatch.groups?.digits ?? ""}${alphaNumericMatch.groups?.letters ?? ""}`
+		: numericAlphaMatch
+			? `${numericAlphaMatch.groups?.letters ?? ""}${numericAlphaMatch.groups?.digits ?? ""}`
+			: "";
+
+	if (!swappedQuery) {
 		return primaryMatch;
 	}
 
-	const swappedMatch = matchQuery(`${parts[2]}${parts[1]}`, textLower);
+	const swappedMatch = matchQuery(swappedQuery, textLower);
 	if (!swappedMatch.matches) {
 		return primaryMatch;
 	}
