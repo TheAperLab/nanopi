@@ -28,6 +28,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 	return { ...original, execFile: Object.assign(vi.fn(original.execFile), { [promisifyCustom]: exec }) };
 });
 
+const runExec = exec.getMockImplementation()!;
 const dirs: string[] = [];
 const original = Buffer.from("original\n");
 const edited = Buffer.from("edited\n");
@@ -45,6 +46,7 @@ async function fixture() {
 
 afterEach(async () => {
 	vi.restoreAllMocks();
+	exec.mockReset().mockImplementation(runExec);
 	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
 	await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
@@ -100,11 +102,11 @@ describe("versioned Web UI saves", () => {
 		"preserves the original if its permission metadata cannot be copied",
 		async () => {
 			const { directory, filename, version } = await fixture();
-			const run = exec.getMockImplementation()!;
 			await exec.withImplementation(
 				async (file, args, options) => {
+					if (file === "stat") return { stdout: "system_u:object_r:user_tmp_t:s0\n", stderr: "" };
 					if (file === "cp") throw new Error("cp unavailable");
-					return run(file, args, options);
+					return runExec(file, args, options);
 				},
 				async () => {
 					await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(
@@ -158,6 +160,17 @@ describe("versioned Web UI saves", () => {
 describe.skipIf(process.platform !== "linux")("SELinux labels on versioned saves", () => {
 	const originalLabel = "system_u:object_r:project_t:s0";
 	const defaultLabel = "system_u:object_r:user_tmp_t:s0";
+
+	it("copies permissions without relabeling a staging file that already matches", async () => {
+		const { filename, version } = await fixture();
+		exec.mockImplementation(async (program, args, options) => {
+			if (program === "stat") return { stdout: originalLabel, stderr: "" };
+			if (program === "cp") expect(args).toContain("--preserve=mode,ownership");
+			return runExec(program, args, options);
+		});
+		await saveVersionedFile(filename, edited, version, 1024);
+		expect(await fs.readFile(filename)).toEqual(edited);
+	});
 
 	// PR #87: simulate real SELinux command outcomes without requiring a labelled CI filesystem.
 	it.each(["preserved", "copy denied", "different label", "unknown label", "introduced label", "source relabeled"])(

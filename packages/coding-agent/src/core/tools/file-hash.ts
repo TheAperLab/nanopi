@@ -191,10 +191,12 @@ export async function saveVersionedFile(
 			await writeFile(replacement, bytes, { flag: "wx", mode: 0o600 });
 			if (process.platform !== "win32") {
 				// GNU cp's explicit mode preservation includes the access ACL.
-				const attributes = context === undefined ? "mode,ownership" : "mode,ownership,context";
+				// Some environments expose labels through stat but cannot set them through cp.
+				const preserveContext = context !== undefined && (await readSelinuxContext(replacement)) !== context;
+				const attributes = preserveContext ? "mode,ownership,context" : "mode,ownership";
 				await copySavePermissions(
 					["--attributes-only", `--preserve=${attributes}`, "--", target, replacement],
-					context,
+					preserveContext,
 				);
 			}
 		}
@@ -304,11 +306,11 @@ async function readSelinuxContext(path: string): Promise<string | undefined> {
 	return context;
 }
 
-async function copySavePermissions(args: string[], context?: string): Promise<void> {
+async function copySavePermissions(args: string[], preserveContext = false): Promise<void> {
 	try {
 		await execFileAsync("cp", args, { env: withoutSessionEnv() });
 	} catch (error) {
-		if (context !== undefined)
+		if (preserveContext)
 			throw new VersionedSaveNeedsInPlace("save_selinux_context", SELINUX_UNVERIFIED, { cause: error });
 		throw new VersionedSaveConflict("Could not preserve the original file permissions and ACL.", { cause: error });
 	}
