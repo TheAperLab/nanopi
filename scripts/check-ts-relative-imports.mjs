@@ -19,6 +19,7 @@ const vendoredModulePaths = new Set([
 	"packages/coding-agent/src/modules/ask-lite",
 	"packages/coding-agent/src/modules/mcp-lite",
 	"packages/coding-agent/src/modules/pi-btw",
+	"packages/coding-agent/src/modules/pi-env",
 	"packages/coding-agent/src/modules/pi-fake-codex",
 	"packages/coding-agent/src/modules/pi-image",
 	"packages/coding-agent/src/modules/pi-lsp-mini",

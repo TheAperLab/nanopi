@@ -7,6 +7,7 @@ const vendoredModulePaths = [
 	"ask-lite",
 	"mcp-lite",
 	"pi-btw",
+	"pi-env",
 	"pi-fake-codex",
 	"pi-image",
 	"pi-lsp-mini",

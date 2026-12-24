@@ -31,6 +31,7 @@
 		"src/modules/pi-btw/**/__tests__/**",
 		"src/modules/pi-btw/**/*.test.ts",
 		"src/modules/pi-btw/**/vitest.config.ts",
+		"src/modules/pi-env/**",
 		"src/modules/pi-fake-codex/**/__tests__/**",
 		"src/modules/pi-fake-codex/**/*.test.ts",
 		"src/modules/pi-fake-codex/**/vitest.config.ts",

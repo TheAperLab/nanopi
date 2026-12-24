@@ -100,6 +100,7 @@
 		"packages/coding-agent/src/modules/ask-lite/**/__tests__/**",
 		"packages/coding-agent/src/modules/mcp-lite/**/__tests__/**",
 		"packages/coding-agent/src/modules/pi-btw/**/__tests__/**",
+		"packages/coding-agent/src/modules/pi-env/**",
 		"packages/coding-agent/src/modules/pi-fake-codex/**/__tests__/**",
 		"packages/coding-agent/src/modules/pi-image/**/__tests__/**",
 		"packages/coding-agent/src/modules/pi-lsp-mini/**/__tests__/**",
