@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setTimeout } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LspManager } from "../src/modules/pi-lsp-mini/src/manager.ts";
 import { collectReadDiagnostics } from "../src/modules/pi-lsp-mini/src/read-diagnostics.ts";
 import { DEFAULT_READ_DIAGNOSTICS, loadReadDiagnosticsSettings } from "../src/modules/pi-lsp-mini/src/settings.ts";
+import { mockRemoteHost } from "./helpers/pi-lsp-tools.ts";
 
 const FAKE_SERVER = join(
 	import.meta.dirname,
@@ -106,6 +108,35 @@ describe("diagnostics before read", () => {
 		});
 		expect(report.lines).toEqual([]);
 	});
+
+	it.each(["stat", "commands", "root", "download"])(
+		"bounds read diagnostics during the SSH %s probe",
+		async (stage) => {
+			// #89
+			const { cwd, file } = project("UP TO 1\n");
+			const host = mockRemoteHost(cwd);
+			const stall = vi.fn(async (signal?: AbortSignal) => {
+				await setTimeout(1_000, undefined, { signal });
+				throw new Error("SSH probe stalled");
+			});
+			const stat = host.stat;
+			vi.spyOn(host, "stat").mockImplementation((name, signal) =>
+				stage === "stat" || (stage === "root" && name === join(cwd, ".git")) ? stall(signal) : stat(name, signal),
+			);
+			if (stage === "commands")
+				vi.spyOn(host, "run").mockImplementation((_script, options) => stall(options?.signal));
+			if (stage === "download") vi.mocked(host.download).mockImplementation((_name, signal) => stall(signal));
+			const manager = new LspManager(host);
+			managers.push(manager);
+			const report = await collectReadDiagnostics(manager, { cwd }, file, {
+				...DEFAULT_READ_DIAGNOSTICS,
+				timeoutMs: 100,
+			});
+			expect(report.lines).toEqual([]);
+			expect(stall).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+			expect(stall.mock.calls[0][0]?.aborted).toBe(true);
+		},
+	);
 });
 
 describe("read diagnostics settings", () => {

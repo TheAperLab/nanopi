@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installToolRenderers, installWriteDiffHooks } from "../src/modules/pi-ui/src/tools.ts";
 
 interface FakePi {
@@ -121,5 +121,31 @@ describe("pi-ui built-in tool overrides", () => {
 				isError: false,
 			} as never),
 		).toBeUndefined();
+	});
+
+	it.each([true, false])("uses only the SSH snapshot for the write diff (available=%s)", async (available) => {
+		// #89
+		const pi = fakePi();
+		installWriteDiffHooks(pi as never);
+		writeFileSync(join(tempDir, "file.txt"), "local\n");
+		const download = vi.fn(async () => {
+			if (!available) throw new Error("SSH read failed");
+			return Buffer.from("remote\n");
+		});
+		const call = { toolName: "write", toolCallId: "ssh-write", input: { path: "file.txt", content: "new\n" } };
+		await pi.handlers.tool_call!({ ...call, type: "tool_call" } as never, {
+			cwd: tempDir,
+			remoteHost: { download },
+		});
+		expect(download).toHaveBeenCalledExactlyOnceWith("file.txt", expect.any(AbortSignal));
+		const result = (await pi.handlers.tool_result!({ ...call, type: "tool_result", isError: false } as never)) as
+			| { details: { diff: string } }
+			| undefined;
+		if (available) {
+			expect(result?.details.diff).toContain("-1 remote");
+			expect(result?.details.diff).toContain("+1 new");
+		} else {
+			expect(result).toBeUndefined();
+		}
 	});
 });

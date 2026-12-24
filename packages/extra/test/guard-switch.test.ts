@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createExtraExtension } from "../src/extension.ts";
 import type { ExtraExtensionAPI, ExtraExtensionContext } from "../src/extension-api.ts";
 import { modeEngine } from "../src/mode-engine.ts";
@@ -48,9 +48,10 @@ interface Harness {
 	notes: string[];
 	questions: string[];
 	registered: string[];
+	registerBashOperations: NonNullable<ExtraExtensionAPI["registerBashOperations"]>;
 }
 
-function harness(options: { hasUI?: boolean } = {}): Harness {
+function harness(options: { hasUI?: boolean; remoteHost?: ExtraExtensionContext["remoteHost"] } = {}): Harness {
 	// Bound at creation: the module-level paths are reassigned per test, and a
 	// closure that reads them later would point at the previous test's tree.
 	const cwd = projectDir;
@@ -58,6 +59,7 @@ function harness(options: { hasUI?: boolean } = {}): Harness {
 	const commands = new Map<string, (args: string, ctx: ExtraExtensionContext) => unknown>();
 	const notes: string[] = [];
 	const questions: string[] = [];
+	const registerBashOperations = vi.fn<NonNullable<ExtraExtensionAPI["registerBashOperations"]>>();
 	const api = {
 		registerFlag: () => undefined,
 		registerCommand: (name: string, opts: { handler: (args: string, ctx: ExtraExtensionContext) => unknown }) => {
@@ -67,6 +69,7 @@ function harness(options: { hasUI?: boolean } = {}): Harness {
 			handlers.set(event, handler);
 		},
 		registerProvider: () => undefined,
+		registerBashOperations,
 		sendUserMessage: () => undefined,
 		getAllTools: () => TOOLS.map((name) => ({ name })),
 		getActiveTools: () => [...TOOLS],
@@ -79,6 +82,7 @@ function harness(options: { hasUI?: boolean } = {}): Harness {
 		({
 			mode: "tui",
 			cwd,
+			remoteHost: options.remoteHost,
 			hasUI: options.hasUI ?? false,
 			model: undefined,
 			modelRegistry: undefined,
@@ -100,6 +104,7 @@ function harness(options: { hasUI?: boolean } = {}): Harness {
 		notes,
 		questions,
 		registered: [...commands.keys()],
+		registerBashOperations,
 		run: async (name, args = "") => {
 			await commands.get(name)?.(args, makeCtx([]));
 			return notes.at(-1);
@@ -121,6 +126,23 @@ function writeProject(settings: Record<string, unknown>): void {
 	mkdirSync(join(projectDir, ".nanopi", "extra"), { recursive: true });
 	writeFileSync(projectExtraSettingsPath(projectDir), JSON.stringify(settings));
 }
+
+describe("/sandbox in SSH workspaces", () => {
+	test("reports the sandbox as unavailable and leaves local settings intact", async () => {
+		// #89
+		const h = harness({ remoteHost: { cwd: "/remote" } });
+		const settings = { sandbox: { allowNetwork: false } };
+		writeProject(settings);
+		await h.start([]);
+		expect(h.notes.at(-1)).toMatch(/sandbox is unavailable in SSH/);
+		expect(h.registerBashOperations).toHaveBeenCalledExactlyOnceWith("sandbox", undefined);
+		for (const args of ["", "on", "off"]) {
+			expect(await h.run("sandbox", args)).toMatch(/sandbox is unavailable in SSH/);
+		}
+		expect(readIfPresent(projectExtraSettingsPath(projectDir))).toEqual(settings);
+		expect(readIfPresent(globalExtraSettingsPath())).toBeUndefined();
+	});
+});
 
 describe("/gitguard and /shellguard", () => {
 	test("a bare command reports the value and the file it came from", async () => {

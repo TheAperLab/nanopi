@@ -638,6 +638,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 
 	// --- Shell sandbox (registered as a bash backend, inert until activated) ---
 	const SANDBOX_BACKEND_ID = "sandbox";
+	const SSH_SANDBOX_UNAVAILABLE = "The local shell sandbox is unavailable in SSH workspaces.";
 	let sandboxConfig: SandboxConfig | undefined;
 	let sandboxAvailability: SandboxAvailability | undefined;
 	/** Set when an unattended session must refuse shell calls because the configured sandbox cannot start. */
@@ -648,14 +649,15 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	 * shell tools. Runs on every session start, after settings were reloaded, so
 	 * `/sandbox` needs no separate plumbing beyond a reload.
 	 */
-	function applySandbox(cwd: string): void {
-		const configured = loadExtraSettings(cwd).settings.sandbox;
-		if (!configured) {
+	function applySandbox(ctx: ExtraExtensionContext): void {
+		const configured = loadExtraSettings(ctx.cwd).settings.sandbox;
+		if (!configured || ctx.remoteHost) {
 			sandboxConfig = undefined;
 			sandboxAvailability = undefined;
 			sandboxUnavailable = false;
 			nanopi.registerBashOperations?.(SANDBOX_BACKEND_ID, undefined);
 			nanopi.setActiveBashOperations?.(undefined);
+			if (configured) ctx.ui.notify(SSH_SANDBOX_UNAVAILABLE, "warning");
 			return;
 		}
 		sandboxConfig = { ...DEFAULT_SANDBOX_CONFIG, ...configured };
@@ -720,13 +722,17 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		handler: async (args, ctx) => {
 			const argv = args.trim().split(/\s+/).filter(Boolean);
 			const first = argv[0];
+			if (ctx.remoteHost) {
+				ctx.ui.notify(SSH_SANDBOX_UNAVAILABLE, first === undefined ? "info" : "error");
+				return;
+			}
 			if (first === undefined) {
 				ctx.ui.notify(`Sandbox: ${sandboxStatusLine()}`, "info");
 				return;
 			}
 			if (first === "off") {
 				saveExtraSettings({ sandbox: null });
-				applySandbox(ctx.cwd);
+				applySandbox(ctx);
 				ctx.ui.notify("Sandbox off; shell commands run unsandboxed", "info");
 				return;
 			}
@@ -770,7 +776,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 				return;
 			}
 			saveExtraSettings({ sandbox: next });
-			applySandbox(ctx.cwd);
+			applySandbox(ctx);
 			ctx.ui.notify(`Sandbox enabled: ${sandboxStatusLine()}`, "info");
 		},
 	});
@@ -1183,7 +1189,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			}
 		}
 		// Rebuilt on every start so a reloaded settings file (and /sandbox) applies.
-		applySandbox(ctx.cwd);
+		applySandbox(ctx);
 		// A reload keeps what this session already answered: the question below is
 		// about the files, and re-asking on every extension reload would turn a
 		// one-time confirmation into a nag. A fresh session re-reads both layers.

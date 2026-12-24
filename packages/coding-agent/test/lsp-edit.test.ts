@@ -1,14 +1,16 @@
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { RemoteHost } from "../src/cloud/remote-host/host.ts";
+import { type RemoteHost, RemoteProjectScopeError } from "../src/cloud/remote-host/host.ts";
 import { fileVersion } from "../src/core/tools/file-hash.ts";
 import { filePathToUri, LspClient } from "../src/modules/pi-lsp-mini/src/client.ts";
 import { resetServersCache } from "../src/modules/pi-lsp-mini/src/config.ts";
 import { LspManager } from "../src/modules/pi-lsp-mini/src/manager.ts";
 import { EDIT } from "../src/modules/pi-lsp-mini/src/schemas.ts";
+import { raceWithAbortSignal } from "../src/utils/abort.ts";
 import { contents, lspTools, mockRemoteHost, project, run } from "./helpers/pi-lsp-tools.ts";
 
 const savedEnv = { ...process.env };
@@ -177,6 +179,80 @@ it("skips references outside the remote project when applying a symbol deletion"
 	} finally {
 		references.mockRestore();
 		await shutdown?.();
+	}
+});
+
+it.each(["delete", "rename"])(
+	"skips secondary targets rejected by SSH scope during %s preview and apply",
+	async (kind) => {
+		// #89
+		const { cwd, file } = setup("parse(a)\n");
+		const linked = join(cwd, "linked.txt");
+		const usage = join(cwd, "usage.txt");
+		writeFileSync(usage, "parse(b)\n");
+		const upload = vi.fn<RemoteHost["upload"]>(async (target, content) => {
+			writeFileSync(target, content);
+			return target;
+		});
+		const host = mockRemoteHost(cwd, {
+			upload,
+			download: (target, _signal, roots) => {
+				if (target === linked && roots) throw new RemoteProjectScopeError("Outside the project");
+				return readFile(target);
+			},
+		});
+		const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } };
+		const mocked =
+			kind === "delete"
+				? vi
+						.spyOn(LspClient.prototype, "references")
+						.mockResolvedValue([linked, usage].map((target) => ({ uri: filePathToUri(target), range })))
+				: vi.spyOn(LspClient.prototype, "rename").mockResolvedValue({
+						changes: Object.fromEntries(
+							[file, linked, usage].map((target) => [filePathToUri(target), [{ range, newText: "parseAll" }]]),
+						),
+					});
+		let shutdown: (() => Promise<void>) | undefined;
+		try {
+			const tools = lspTools({
+				host,
+				onShutdown: (handler) => {
+					shutdown = handler;
+				},
+			});
+			const params = { path: file, line: 1, kind, newName: "parseAll" };
+			const preview = await run(tools, "lsp_edit", cwd, params, host);
+			expect(preview).toContain("skipped (outside project): linked.txt");
+			expect(preview).toContain("usage.txt");
+			expect(upload).not.toHaveBeenCalled();
+			const result = await run(tools, "lsp_edit", cwd, { ...params, apply: true }, host);
+			expect(result).toContain("skipped (outside project): linked.txt");
+			expect(upload.mock.calls.map(([target]) => target).sort()).toEqual([file, usage].sort());
+			expect(contents(usage)).toBe(kind === "delete" ? "" : "parseAll(b)\n");
+		} finally {
+			mocked.mockRestore();
+			await shutdown?.();
+		}
+	},
+);
+
+it("stops a remote language server that is still waiting to initialize", async () => {
+	// #89
+	const { cwd, file } = setup("parse(a)\n", { FAKE_LSP_SLOW_MS: "60000" });
+	const host = mockRemoteHost(cwd);
+	const manager = new LspManager(host);
+	const opening = expect(manager.openFile({ cwd }, file)).rejects.toThrow();
+	await vi.waitFor(() => expect(host.spawn).toHaveBeenCalledOnce());
+	const child = vi.mocked(host.spawn).mock.results[0].value;
+	const exited = once(child, "close");
+	try {
+		await raceWithAbortSignal(manager.shutdownAll(), AbortSignal.timeout(1_000));
+		expect(host.stopProcess).toHaveBeenCalledExactlyOnceWith(child);
+		await opening;
+	} finally {
+		child.kill();
+		await exited;
+		await manager.shutdownAll();
 	}
 });
 

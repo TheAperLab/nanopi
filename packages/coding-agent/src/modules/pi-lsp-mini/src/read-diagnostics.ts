@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { raceWithAbortSignal } from "../../../utils/abort.ts";
 import { delay, formatDiagnostic } from "./manager.ts";
 import type { EditDiagnosticsReport } from "./edit-diagnostics.ts";
 import type { LspManager } from "./manager.ts";
@@ -27,9 +28,8 @@ const NO_REPORT: ReadDiagnosticsReport = { lines: [], serverId: undefined };
  *
  * Three things keep it off the critical path:
  *
- * - A tool result hook can only *replace* content, never delay the result by
- *   more than the hook itself takes, so the wait is bounded by `timeoutMs`
- *   (4s by default) and a slow server costs a slightly late read, not a hang.
+ * - One deadline covers the filesystem probes, opening the document, and
+ *   waiting for diagnostics.
  * - A diagnostic pushed before the `didOpen` for this read describes whatever
  *   the server last saw, which may be an older version of the file. The
  *   revision gate takes the mark before opening and only accepts a report
@@ -44,18 +44,23 @@ export async function collectReadDiagnostics(
 	inputPath: string,
 	settings: ReadDiagnosticsSettings,
 ): Promise<ReadDiagnosticsReport> {
-	if (!settings.enabled) return NO_REPORT;
+	if (!settings.enabled || settings.timeoutMs === 0 || context.signal?.aborted) return NO_REPORT;
 
 	const absolute = path.resolve(context.cwd, inputPath);
+	const timeout = AbortSignal.timeout(settings.timeoutMs);
+	const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
 	try {
-		const stat = await (manager.remoteHost ? manager.remoteHost.stat(absolute, context.signal) : fs.stat(absolute));
+		const stat = await raceWithAbortSignal(
+			manager.remoteHost ? manager.remoteHost.stat(absolute, signal) : fs.stat(absolute),
+			signal,
+		);
 		if (!stat.isFile() || stat.size > settings.maxFileBytes) return NO_REPORT;
 
 		const mark = manager.markFor(absolute);
-		const opened = await manager.openFile({ cwd: context.cwd, signal: context.signal }, absolute);
+		const opened = await raceWithAbortSignal(manager.openFile({ cwd: context.cwd, signal }, absolute), signal);
 		if (!opened) return NO_REPORT;
 
-		const fresh = await waitForPublish(manager, absolute, mark, settings.timeoutMs, context.signal);
+		const fresh = await waitForPublish(manager, absolute, mark, signal);
 		const kept: Diagnostic[] = [];
 		for (const entry of fresh) {
 			for (const diagnostic of entry.diagnostics) {
@@ -90,14 +95,12 @@ async function waitForPublish(
 	manager: LspManager,
 	file: string,
 	mark: number,
-	timeoutMs: number,
-	signal?: AbortSignal,
+	signal: AbortSignal,
 ): Promise<{ serverId: string; diagnostics: Diagnostic[] }[]> {
-	const deadline = Date.now() + timeoutMs;
-	for (;;) {
+	while (!signal.aborted) {
 		const fresh = manager.diagnosticsSince(file, mark);
-		if (fresh.length > 0 || Date.now() >= deadline) return fresh;
+		if (fresh.length > 0) return fresh;
 		await delay(100, signal).catch(() => undefined);
-		if (signal?.aborted) return fresh;
 	}
+	return [];
 }

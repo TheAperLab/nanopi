@@ -239,6 +239,7 @@ function dryRunHint(kind: string): string {
 }
 
 type DocumentSnapshots = ReadonlyMap<string, OpenDocument>;
+type EditContext = Ctx & { roots: readonly string[]; readSource: (file: string) => Promise<string> };
 
 class MissingEditSnapshotsError extends Error {
   readonly files: string[];
@@ -259,6 +260,28 @@ function isProjectFile(file: string, roots: readonly string[]): boolean {
     const relative = path.relative(root, file);
     return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
   });
+}
+
+async function findOutsideEditPaths(
+  files: string[],
+  primary: string,
+  request: EditContext,
+  verifyRemoteScope: boolean,
+): Promise<Set<string>> {
+  const outside = new Set<string>();
+  for (const file of new Set(files)) {
+    if (!isProjectFile(file, request.roots)) {
+      outside.add(file);
+    } else if (verifyRemoteScope && file !== primary) {
+      try {
+        await request.readSource(file);
+      } catch (error) {
+        if (!(error instanceof RemoteProjectScopeError)) throw error;
+        outside.add(file);
+      }
+    }
+  }
+  return outside;
 }
 
 async function publishRemoteEdits(
@@ -298,7 +321,7 @@ async function renameSymbol(
   p: { line: number; character: number },
   newName: string,
   params: { apply?: boolean; timeoutMs?: number },
-  request: Ctx,
+  request: EditContext,
   documents?: DocumentSnapshots,
 ): Promise<ToolResult> {
   if (!target.client.supportsRename) return textResult(`${target.match.server.id} does not support rename`);
@@ -307,14 +330,13 @@ async function renameSymbol(
   if (fileEdits.length === 0) {
     return textResult(`cannot rename at ${path.relative(request.cwd, file)} (no edits returned${skipped.length ? `; skipped: ${skipped.join(", ")}` : ""})`);
   }
-  const roots = [target.match.root, request.cwd];
-  const outside = fileEdits.filter((fe) => !isProjectFile(fe.file, roots));
-  const usable = fileEdits.filter((fe) => !outside.includes(fe));
+  const outside = await findOutsideEditPaths(fileEdits.map(({ file }) => file), file, request, !!manager.remoteHost);
+  const usable = fileEdits.filter((fe) => !outside.has(fe.file));
 
   const total = usable.reduce((sum, fe) => sum + fe.edits.length, 0);
   const plan = usable.map((fe) => `  ${path.relative(request.cwd, fe.file)}: ${fe.edits.length} edit(s)`).join("\n");
   const notes: string[] = [];
-  if (outside.length > 0) notes.push(`skipped (outside project): ${outside.map((fe) => path.relative(request.cwd, fe.file)).join(", ")}`);
+  if (outside.size > 0) notes.push(`skipped (outside project): ${[...outside].map((file) => path.relative(request.cwd, file)).join(", ")}`);
   if (skipped.length > 0) notes.push(`unsupported ops skipped: ${skipped.join(", ")}`);
 
   const header = `rename to '${newName}': ${total} edit(s) in ${usable.length} file(s)`;
@@ -335,7 +357,7 @@ async function renameSymbol(
       }
       return { document, content: applyTextEdits(document.text, edits) };
     });
-    await publishRemoteEdits(manager.remoteHost, target.client, edits, roots, request.signal);
+    await publishRemoteEdits(manager.remoteHost, target.client, edits, request.roots, request.signal);
   } else {
     for (const { file, edits } of usable) {
       await fs.writeFile(file, applyTextEdits(await readText(file, undefined, request.signal), edits));
@@ -351,12 +373,11 @@ async function deleteSymbol(
   file: string,
   p: { line: number; character: number },
   params: { apply?: boolean; timeoutMs?: number },
-  request: Ctx,
+  request: EditContext,
   documents?: DocumentSnapshots,
 ): Promise<ToolResult> {
   const cwd = request.cwd;
   const remoteHost = manager.remoteHost;
-  const roots = [target.match.root, cwd];
   const symbols = await target.client.documentSymbol(file, perCall(target.match, undefined, request.signal));
   const decl = findSymbolAt(symbols, p.line, p.character);
   if (!decl) return textResult(`no symbol found at ${path.relative(cwd, file)}:${p.line + 1} — place the position on the declaration name`);
@@ -364,7 +385,7 @@ async function deleteSymbol(
   const refs = (await target.client.references(file, p.line, p.character, false, perCall(target.match, params.timeoutMs, request.signal))) ?? [];
   const usages = refs.map((ref) => ({ ref, file: uriToFilePath(ref.uri) }))
     .filter((usage) => usage.file !== file || usage.ref.range.start.line !== decl.range.start.line);
-  const outside = new Set(usages.filter((usage) => !isProjectFile(usage.file, roots)).map((usage) => usage.file));
+  const outside = await findOutsideEditPaths(usages.map((usage) => usage.file), file, request, !!remoteHost);
   const usable = usages.filter((usage) => !outside.has(usage.file));
   if (documents) requireEditSnapshots([file, ...usable.map((usage) => usage.file)], documents);
 
@@ -372,7 +393,7 @@ async function deleteSymbol(
   const linesOf = async (f: string): Promise<string[]> => {
     let text = originalText.get(f);
     if (text === undefined) {
-      text = documents?.get(f)?.text ?? (await readText(f, remoteHost, request.signal, roots));
+      text = documents?.get(f)?.text ?? (await request.readSource(f));
       originalText.set(f, text);
     }
     return text.split(/\r?\n/);
@@ -420,7 +441,7 @@ async function deleteSymbol(
     await publishRemoteEdits(remoteHost, target.client, edits.map(({ file, content }) => ({
       document: documents.get(file)!,
       content,
-    })), roots, request.signal);
+    })), request.roots, request.signal);
   } else {
     for (const { file, content } of edits) {
       await fs.writeFile(file, content);
@@ -440,7 +461,7 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
 	ModuleCommandsSurface): void {
   let manager = new LspManager();
   pi.on("session_start", (_event, ctx) => {
-    if (manager.remoteHost !== ctx.remoteHost) manager = new LspManager(ctx.remoteHost);
+    if (manager.closed || manager.remoteHost !== ctx.remoteHost) manager = new LspManager(ctx.remoteHost);
   });
   pi.on("session_shutdown", async () => {
     await manager.shutdownAll();
@@ -678,22 +699,34 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
       const target = await manager.openFile({ cwd, signal }, params.path);
       if (!target) return noServer(params.path);
       const file = path.resolve(cwd, params.path);
-      const request = { cwd, signal };
+      const host = ctx.remoteHost;
+      const roots = [target.match.root, cwd];
+      const sources = new Map<string, Promise<string>>();
+      const request: EditContext = {
+        cwd, signal, roots,
+        readSource: (name) => {
+          let source = sources.get(name);
+          if (!source) {
+            source = readText(name, host, signal, roots);
+            sources.set(name, source);
+          }
+          return source;
+        },
+      };
       const runEdit = async (documents?: DocumentSnapshots) => {
-        const text = documents?.get(file)?.text ?? (await readText(file, ctx.remoteHost, signal));
+        const text = documents?.get(file)?.text ?? (await request.readSource(file));
         const p = snapPos(text.split(/\r?\n/), pos(params));
         return params.kind === "rename"
           ? renameSymbol(manager, target, file, p, params.newName!.trim(), params, request, documents)
           : deleteSymbol(manager, target, file, p, params, request, documents);
       };
-      const host = ctx.remoteHost;
       if (!host || params.apply !== true) return runEdit();
       try {
         return await runEdit(target.client.documentSnapshots());
       } catch (error) {
         if (!(error instanceof MissingEditSnapshotsError)) throw error;
         for (const file of error.files) {
-          const text = await readText(file, host, signal, [target.match.root, cwd]);
+          const text = await request.readSource(file);
           await target.client.openOrChange(file, languageIdFor(target.match.server, file), text, signal);
         }
         return runEdit(target.client.documentSnapshots());

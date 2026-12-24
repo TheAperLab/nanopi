@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
 import { quoteRemoteArgument, type RemoteHost } from "../../../cloud/remote-host/host.ts";
+import { raceWithAbortSignal } from "../../../utils/abort.ts";
 import { loadServers, type LspServerConfig } from "./config.ts";
 import { LspClient } from "./client.ts";
 import { firstWord, isExecutableAvailable, resolveExecutable } from "./executables.ts";
@@ -27,53 +28,63 @@ const BUILD_DIR_PATTERN = /^(build|builddir|out|build-.+|cmake-build-.+)$/;
 /** Finds compile_commands.json in a non-standard build subdirectory under root (clangd's built-in
  *  detection only covers a plain "build/" directory). Returns undefined when root already has one
  *  or nothing is found. */
-export async function probeCompileCommandsDir(root: string, remote?: RemoteHost): Promise<string | undefined> {
-  if (await workspaceExists(path.join(root, "compile_commands.json"), remote)) return undefined;
+export async function probeCompileCommandsDir(root: string, remote?: RemoteHost, signal?: AbortSignal): Promise<string | undefined> {
+  if (await workspaceExists(path.join(root, "compile_commands.json"), remote, signal)) return undefined;
   let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
   try {
-    entries = await workspaceDirectory(root, remote);
+    entries = await workspaceDirectory(root, remote, signal);
   } catch {
+    signal?.throwIfAborted();
     return undefined;
   }
   for (const entry of entries) {
     if (!entry.isDirectory() || !BUILD_DIR_PATTERN.test(entry.name)) continue;
     const candidate = path.join(root, entry.name);
-    if (await workspaceExists(path.join(candidate, "compile_commands.json"), remote)) return candidate;
+    if (await workspaceExists(path.join(candidate, "compile_commands.json"), remote, signal)) return candidate;
   }
   return undefined;
 }
 
-function workspaceExists(file: string, remote?: RemoteHost): Promise<boolean> {
-  return (remote ? remote.stat(file) : fs.stat(file)).then(() => true, () => false);
+async function workspaceExists(file: string, remote?: RemoteHost, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
+  try {
+    await (remote ? remote.stat(file, signal) : fs.stat(file));
+    return true;
+  } catch {
+    signal?.throwIfAborted();
+    return false;
+  }
 }
 
-function workspaceDirectory(dir: string, remote?: RemoteHost) {
-  return remote ? remote.listDirectory(dir) : fs.readdir(dir, { withFileTypes: true });
+function workspaceDirectory(dir: string, remote?: RemoteHost, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return remote ? remote.listDirectory(dir, signal) : fs.readdir(dir, { withFileTypes: true });
 }
 
 /**
  * A root marker is a file name, a directory, or a glob (`*.sln`, `*.csproj`).
  * Java and .NET projects use glob markers for variable configuration file names.
  */
-async function markerExists(dir: string, marker: string, remote?: RemoteHost): Promise<boolean> {
+async function markerExists(dir: string, marker: string, remote?: RemoteHost, signal?: AbortSignal): Promise<boolean> {
   const candidate = path.join(dir, marker);
-  if (!marker.includes("*")) return workspaceExists(candidate, remote);
+  if (!marker.includes("*")) return workspaceExists(candidate, remote, signal);
   let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
   try {
-    entries = await workspaceDirectory(dir, remote);
+    entries = await workspaceDirectory(dir, remote, signal);
   } catch {
+    signal?.throwIfAborted();
     return false;
   }
   const pattern = new RegExp(`^${marker.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
   return entries.some((entry) => pattern.test(entry.name));
 }
 
-export async function findProjectRoot(file: string, markers: string[] | undefined, cwd: string, remote?: RemoteHost): Promise<string> {
+export async function findProjectRoot(file: string, markers: string[] | undefined, cwd: string, remote?: RemoteHost, signal?: AbortSignal): Promise<string> {
   let dir = path.dirname(file);
   const stop = path.parse(dir).root;
   while (true) {
     for (const marker of markers ?? []) {
-      if (await markerExists(dir, marker, remote)) return dir;
+      if (await markerExists(dir, marker, remote, signal)) return dir;
     }
     if (dir === stop || dir === path.dirname(dir)) break;
     dir = path.dirname(dir);
@@ -83,6 +94,7 @@ export async function findProjectRoot(file: string, markers: string[] | undefine
 
 export class LspManager {
   readonly remoteHost?: RemoteHost;
+  private readonly lifetime = new AbortController();
   private readonly clients = new Map<string, LspClient>();
   private readonly starting = new Map<string, Promise<LspClient>>();
   private readonly backoff = new Map<string, { retryAt: number; reason: string; failures: number }>();
@@ -100,26 +112,31 @@ export class LspManager {
     this.remoteHost = remoteHost;
   }
 
-  private async availableCommands(candidates: string[]): Promise<Set<string>> {
+  get closed(): boolean {
+    return this.lifetime.signal.aborted;
+  }
+
+  private async availableCommands(candidates: string[], signal?: AbortSignal): Promise<Set<string>> {
+    signal?.throwIfAborted();
     if (!this.remoteHost) return new Set(candidates.filter((candidate) => isExecutableAvailable(candidate)));
     if (candidates.length === 0) return new Set();
     const checks = candidates.map((candidate, index) =>
       `if command -v ${quoteRemoteArgument(firstWord(candidate))} >/dev/null 2>&1; then printf '%s\\n' ${index}; fi`);
-    const output = await this.remoteHost.run(checks.join("; "));
+    const output = await this.remoteHost.run(checks.join("; "), { signal });
     return new Set(output.split("\n").filter(Boolean).map((index) => candidates[Number(index)]).filter(Boolean));
   }
 
-  async listServers(extension?: string): Promise<LspServerConfig[]> {
+  async listServers(extension?: string, signal?: AbortSignal): Promise<LspServerConfig[]> {
     const servers = loadServers().filter((server) => !extension || !server.include || server.include.includes(extension));
-    const commands = await this.availableCommands(servers.flatMap((server) => server.command));
+    const commands = await this.availableCommands(servers.flatMap((server) => server.command), signal);
     return servers.filter((server) => (Array.isArray(server.command) ? server.command : [server.command]).some((candidate) => commands.has(candidate)));
   }
 
-  async matchServer(file: string, cwd: string): Promise<MatchedServer | undefined> {
+  async matchServer(file: string, cwd: string, signal?: AbortSignal): Promise<MatchedServer | undefined> {
     const ext = path.extname(file).toLowerCase();
-    for (const server of await this.listServers(ext)) {
+    for (const server of await this.listServers(ext, signal)) {
       if (server.include && !server.include.includes(ext)) continue;
-      const root = await findProjectRoot(file, server.rootMarkers, cwd, this.remoteHost);
+      const root = await findProjectRoot(file, server.rootMarkers, cwd, this.remoteHost, signal);
       const rel = path.relative(root, file);
       if (rel.startsWith("..")) continue; // file outside this root
       return { server, root };
@@ -146,16 +163,15 @@ export class LspManager {
       pending = this.startClient(match, key).finally(() => this.starting.delete(key));
       this.starting.set(key, pending);
     }
-    const started = await pending;
-    signal?.throwIfAborted();
-    return started;
+    return raceWithAbortSignal(pending, signal);
   }
 
   private async startClient(match: MatchedServer, key: string): Promise<LspClient> {
+    const signal = this.lifetime.signal;
     let client: LspClient | undefined;
     try {
       const candidates = Array.isArray(match.server.command) ? match.server.command : [match.server.command];
-      const available = await this.availableCommands(candidates);
+      const available = await this.availableCommands(candidates, signal);
       const chosen = candidates.find((candidate) => available.has(candidate)) ?? candidates[0];
       const parts = chosen.trim().split(/\s+/);
       // Spawn the absolute path: on Windows the executable on PATH is a
@@ -163,9 +179,10 @@ export class LspManager {
       const bin = this.remoteHost ? parts[0] : resolveExecutable(firstWord(chosen)) ?? parts[0];
       const extraArgs: string[] = [];
       if (match.server.compileCommandsProbe) {
-        const cdbDir = await probeCompileCommandsDir(match.root, this.remoteHost);
+        const cdbDir = await probeCompileCommandsDir(match.root, this.remoteHost, signal);
         if (cdbDir) extraArgs.push(`--compile-commands-dir=${cdbDir}`);
       }
+      signal.throwIfAborted();
       client = new LspClient(match.server, match.root, { bin, args: [...parts.slice(1), ...(match.server.args ?? []), ...extraArgs] }, (file, diags) => {
         // Keep an empty publish instead of deleting it: "the new content has no
         // issues" is the answer a post-edit check is waiting for, and a deleted
@@ -174,12 +191,14 @@ export class LspManager {
         this.published.add(key);
         this.diagnostics.set(key, { diagnostics: diags, revision: ++this.revision });
       }, this.remoteHost);
-      await client.ensureStarted();
+      await raceWithAbortSignal(client.ensureStarted(), signal);
+      signal.throwIfAborted();
       this.clients.set(key, client);
       this.backoff.delete(key);
       return client;
     } catch (error) {
       await client?.shutdown().catch(() => {});
+      signal.throwIfAborted();
       const reason = (error as Error).message;
       // Count consecutive failures, not "has ever failed": reading retryAt as a
       // truthy flag pinned the delay at 2s forever, so a server that keeps
@@ -193,13 +212,17 @@ export class LspManager {
 
   /** Opens the file on its matching server (starting one if needed). Returns undefined when no server matches. */
   async openFile(ctx: Ctx, file: string): Promise<{ client: LspClient; match: MatchedServer } | undefined> {
+    const lifetime = this.lifetime.signal;
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, lifetime]) : lifetime;
     const absolute = path.resolve(ctx.cwd, file);
-    const match = await this.matchServer(absolute, ctx.cwd);
+    const match = await this.matchServer(absolute, ctx.cwd, signal);
     if (!match) return undefined;
-    const text = this.remoteHost ? (await this.remoteHost.download(absolute, ctx.signal)).toString("utf8") : await fs.readFile(absolute, "utf8");
-    const client = await this.getClient(match, ctx.signal);
+    signal.throwIfAborted();
+    const text = this.remoteHost ? (await this.remoteHost.download(absolute, signal)).toString("utf8") : await fs.readFile(absolute, { encoding: "utf8", signal });
+    const client = await this.getClient(match, signal);
     const languageId = languageIdFor(match.server, absolute);
-    await client.openOrChange(absolute, languageId, text, ctx.signal);
+    signal.throwIfAborted();
+    await raceWithAbortSignal(client.openOrChange(absolute, languageId, text, signal), signal);
     return { client, match };
   }
 
@@ -336,10 +359,10 @@ export class LspManager {
   }
 
   async shutdownAll(): Promise<void> {
-    await Promise.allSettled(this.starting.values());
+    this.lifetime.abort();
     const clients = [...this.clients.values()];
     this.clients.clear();
-    await Promise.allSettled(clients.map((client) => client.shutdown()));
+    await Promise.allSettled([...this.starting.values(), ...clients.map((client) => client.shutdown())]);
   }
 }
 

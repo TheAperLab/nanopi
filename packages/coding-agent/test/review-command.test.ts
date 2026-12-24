@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@nanopi/pi-ai";
 import { describe, expect, it, vi } from "vitest";
+import { RemoteCommandOutputLimitError } from "../src/cloud/remote-host/host.ts";
 import type { ModuleApi, ModuleCommandContext } from "../src/core/modules/types.ts";
 import { initTheme } from "../src/index.ts";
 import { registerReview } from "../src/modules/builtin-commands/review.ts";
@@ -47,14 +48,15 @@ function makeRepo(initialCommit = true): Repo {
 	};
 }
 
-function sshWorkspace(cwd: string, localCwd: string) {
+function sshWorkspace(cwd: string, localCwd: string, outputLimit = Infinity) {
 	return {
 		cwd,
-		async run(script: string, _options: unknown, allowed: readonly number[] = [0]) {
+		run: vi.fn(async (script: string, _options?: unknown, allowed: readonly number[] = [0]) => {
 			const result = spawnSync("sh", ["-c", script], { cwd: localCwd, encoding: "utf8" });
 			if (result.status === null || !allowed.includes(result.status)) throw new Error(result.stderr.trim());
+			if (Buffer.byteLength(result.stdout) > outputLimit) throw new RemoteCommandOutputLimitError("Output limit");
 			return result.stdout;
-		},
+		}),
 	};
 }
 
@@ -157,6 +159,47 @@ describe("/review target diff", () => {
 				expect(diff).toContain("+staged change");
 				expect(diff).toContain("+unstaged change");
 				expect(diff).toContain("+untracked change");
+			} finally {
+				remote.cleanup();
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"collects all untracked diffs in one SSH command and clips the combined diff",
+		async () => {
+			// #89
+			const remote = makeRepo();
+			try {
+				const workspace = sshWorkspace(remote.dir, tmpdir());
+				for (let index = 0; index < 100; index++) {
+					const name = `file-${String(index).padStart(2, "0")} 'with spaces'\n.txt`;
+					writeFileSync(join(remote.dir, name), `file ${index}\n${"x".repeat(700)}\n`);
+				}
+				const diff = await collectReviewDiff(tmpdir(), { kind: "uncommitted" }, workspace);
+				expect(diff).toContain("+file 0\n");
+				expect(diff).toContain("+file 99\n");
+				expect(diff).toContain("diff clipped");
+				expect(workspace.run.mock.calls.filter(([script]) => script.includes("--no-index"))).toHaveLength(1);
+			} finally {
+				remote.cleanup();
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"splits oversized SSH review batches while preserving the diff order",
+		async () => {
+			// #89
+			const remote = makeRepo();
+			try {
+				const workspace = sshWorkspace(remote.dir, tmpdir(), 1_700);
+				for (let index = 0; index < 4; index++) {
+					writeFileSync(join(remote.dir, `new-${index}.txt`), `${"x".repeat(600)}\n`);
+				}
+				const diff = await collectReviewDiff(tmpdir(), { kind: "uncommitted" }, workspace);
+				expect(diff).toEqual(await collectReviewDiff(remote.dir, { kind: "uncommitted" }));
+				expect(workspace.run.mock.calls.filter(([script]) => script.includes("--no-index"))).toHaveLength(3);
 			} finally {
 				remote.cleanup();
 			}

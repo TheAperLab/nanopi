@@ -58,7 +58,13 @@ describe.skipIf(process.platform !== "linux")("RemoteHost command channels", () 
 				mode: 0o700,
 			},
 		);
-		const child = host!.spawn("fixture-worker", ["argument"], { env: { KEEP: "fixture" }, stopOnInputClose: true });
+		const later = join(directory, "later");
+		await mkdir(later);
+		await writeFile(join(later, "fixture-worker"), "#!/bin/sh\nprintf 'later\\n'\n", { mode: 0o700 });
+		const child = host!.spawn("fixture-worker", ["argument"], {
+			env: { KEEP: "fixture", PATH: [directory, later, process.env.PATH].join(delimiter) },
+			stopOnInputClose: true,
+		});
 		const stdout: Buffer[] = [];
 		const stderr: Buffer[] = [];
 		child.stdout.on("data", (data: Buffer) => stdout.push(data));
@@ -86,5 +92,15 @@ describe.skipIf(process.platform !== "linux")("RemoteHost command channels", () 
 		expect(await host!.download(inProject, undefined, [workspace])).toEqual(bytes);
 		await expect(host!.download(outside, undefined, [workspace])).rejects.toBeInstanceOf(RemoteProjectScopeError);
 		await expect(host!.download(link, undefined, [workspace])).rejects.toBeInstanceOf(RemoteProjectScopeError);
+	});
+
+	it("preserves trailing newlines in scoped filenames and roots", async () => {
+		// #89
+		const root = join(workspace, "project\n");
+		const name = join(root, "file.txt");
+		await mkdir(root);
+		await writeFile(name, "sibling contents");
+		await writeFile(`${name}\n`, "requested contents");
+		expect((await host!.download(`${name}\n`, undefined, [root])).toString()).toBe("requested contents");
 	});
 });

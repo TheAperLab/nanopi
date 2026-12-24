@@ -107,12 +107,23 @@ for name, value in json.loads(payload).items():
 for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
     if hasattr(signal, name):
         signal.signal(getattr(signal, name), signal.SIG_DFL)
-try:
-    os.execvpe(sys.argv[2], sys.argv[2:], environment)
-except OSError as error:
-    if error.errno != errno.ENOEXEC or error.filename is None:
-        raise
-    os.execve("/bin/sh", ["sh", "--", error.filename, *sys.argv[3:]], environment)
+command = os.fsencode(sys.argv[2])
+args = sys.argv[2:]
+candidates = [command] if b"/" in command else [
+    os.path.join(os.fsencode(directory or "."), command)
+    for directory in os.get_exec_path(environment)
+]
+first_error = None
+for candidate in candidates:
+    try:
+        os.execve(candidate, args, environment)
+    except OSError as error:
+        if error.errno == errno.ENOEXEC:
+            os.execve("/bin/sh", ["sh", "--", candidate, *args[1:]], environment)
+        if first_error is None and error.errno not in (errno.ENOENT, errno.ENOTDIR):
+            first_error = error
+        last_error = error
+raise first_error or last_error
 `;
 
 export interface RemoteHostOptions {
@@ -145,6 +156,11 @@ function removeCommandNewline(output: string): string {
 	return output.endsWith("\n") ? output.slice(0, -1) : output;
 }
 
+function captureRemotePath(variable: "root" | "target" | "resolved", command: string, onError = "exit 1"): string {
+	// The marker protects trailing newlines from command substitution. Remove it and the command's newline.
+	return `${variable}=$(${command} && printf .) || ${onError}\n${variable}=\${${variable}%??}`;
+}
+
 function sshHost(host: string): string {
 	return host.replace(/[[\]]/g, "");
 }
@@ -170,6 +186,8 @@ interface RemoteIdentity {
 }
 
 class SshConnectionLostError extends Error {}
+
+export class RemoteCommandOutputLimitError extends Error {}
 
 export class RemotePublishOutcomeUnknownError extends Error {}
 
@@ -226,7 +244,7 @@ async function runProgram(program: string, args: string[], options: RunOptions =
 		}
 		if (options.signal?.aborted) throw new Error("aborted");
 		if (timedOut) throw new ShellTimeoutError(options.timeoutMs! / 1000, code);
-		if (exceeded) throw new Error("SSH command output exceeded the transfer limit.");
+		if (exceeded) throw new RemoteCommandOutputLimitError("SSH command output exceeded the transfer limit.");
 		return { code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr).toString("utf8") };
 	} finally {
 		clearTimeout(killTimer);
@@ -603,7 +621,7 @@ export class RemoteHost {
 		return `
 allowed=no
 for project in ${allowedRoots.map((root) => quoteRemoteArgument(this.resolve(root))).join(" ")}; do
-	root=$(realpath -e -- "$project" 2>/dev/null) || continue
+	${captureRemotePath("root", 'realpath -e -- "$project" 2>/dev/null', "continue")}
 	case "$target" in "\${root%/}/"*) allowed=yes; break;; esac
 done
 [ "$allowed" = yes ] || { printf '%s\\n' 'The remote file is outside the LSP project.' >&2; exit ${OUTSIDE_PROJECT_EXIT_CODE}; }
@@ -618,12 +636,12 @@ done
 		// Verify the open file as well as its path so a concurrent symlink change cannot redirect the read.
 		const openTarget = allowedRoots
 			? `
-target=$(realpath -e -- ${requested}) || exit 1
+${captureRemotePath("target", `realpath -e -- ${requested}`)}
 ${checkScope}
 test -f "$target" && test -r "$target" || exit 1
 exec 9< "$target" || exit 1
 input="/proc/$$/fd/9"
-target=$(readlink -- "$input") || exit 1
+${captureRemotePath("target", 'readlink -- "$input"')}
 ${checkScope}
 `
 			: `input=${requested}`;
@@ -666,9 +684,10 @@ head -c ${MAX_DOWNLOAD + 1} -- "$input"
 		try {
 			await writeFile(localFile, bytes, { mode: 0o600, flag: "wx" });
 			const canonical = removeCommandNewline(
-				await this.run(`target=$(realpath -m -- ${requested}) || exit 1\n${checkScope}\nprintf '%s\\n' "$target"`, {
-					signal,
-				}),
+				await this.run(
+					`${captureRemotePath("target", `realpath -m -- ${requested}`)}\n${checkScope}\nprintf '%s\\n' "$target"`,
+					{ signal },
+				),
 			);
 			if (!posix.isAbsolute(canonical)) throw new Error("SSH did not report a valid destination path.");
 			this.scpPath(canonical);
@@ -712,7 +731,8 @@ file=${file}
 exec 9< ${parent} && flock -w 15 9 || exit 1
 fail() { printf '%s\\n' "$1" >&2; exit 1; }
 verify_destination() {
-	[ "$(realpath -m -- ${requested})" = "$target" ] || fail 'The remote destination changed before the write.'
+	${captureRemotePath("resolved", `realpath -m -- ${requested}`)}
+	[ "$resolved" = "$target" ] || fail 'The remote destination changed before the write.'
 }
 label() {
 	if value=$(LC_ALL=C stat -c %C -- "$1" 2>&1); then

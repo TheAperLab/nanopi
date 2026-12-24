@@ -19,6 +19,8 @@ The method changes where module tools run. When the complete nanopi process runs
 
 `/sandbox on` wraps the `bash` tool in `bubblewrap` (Linux) or `sandbox-exec` (macOS). Only the command execution is wrapped: the model keeps the same tool description and output handling, and the host nanopi process stays outside the boundary.
 
+The local shell sandbox is unavailable in SSH workspaces. In an SSH session, `/sandbox` reports that limitation and leaves your local settings intact.
+
 ```text
 /sandbox on
 /sandbox on --network

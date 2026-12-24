@@ -7,7 +7,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { quoteRemoteArgument, type RemoteHost } from "../../cloud/remote-host/host.ts";
+import { quoteRemoteArgument, RemoteCommandOutputLimitError, type RemoteHost } from "../../cloud/remote-host/host.ts";
 
 type ReviewWorkspace = Pick<RemoteHost, "cwd" | "run">;
 type ReviewGit = (args: string[], allowed?: readonly number[]) => Promise<string>;
@@ -125,7 +125,7 @@ async function mergeBase(git: ReviewGit, branch: string): Promise<string | undef
 	return (await git(["merge-base", head, comparison], [0, 1])).trim() || undefined;
 }
 
-/** Git arguments for the review diff; `untracked` needs a second command. */
+/** Git arguments for the tracked portion of the review diff. */
 function diffArgs(target: ReviewTarget, base: string | undefined): { args: string[]; label: string } | undefined {
 	switch (target.kind) {
 		case "uncommitted":
@@ -138,6 +138,44 @@ function diffArgs(target: ReviewTarget, base: string | undefined): { args: strin
 		case "custom":
 			return { args: ["diff", "HEAD"], label: "current code changes" };
 	}
+}
+
+async function collectRemoteUntrackedDiff(remote: ReviewWorkspace, paths: string[]): Promise<string> {
+	const cwd = quoteRemoteArgument(remote.cwd);
+	const runBatch = async (quotedPaths: string[]): Promise<string> => {
+		try {
+			return await remote.run(`cd -- ${cwd} || exit 1
+set -- ${quotedPaths.join(" ")}
+for file do
+	printf '\\n'
+	git diff --no-index -- /dev/null "$file" || {
+		status=$?
+		[ "$status" = 1 ] || exit "$status"
+	}
+done`);
+		} catch (error) {
+			if (!(error instanceof RemoteCommandOutputLimitError) || quotedPaths.length === 1) throw error;
+			const middle = Math.floor(quotedPaths.length / 2);
+			return (await runBatch(quotedPaths.slice(0, middle))) + (await runBatch(quotedPaths.slice(middle)));
+		}
+	};
+	let diff = "";
+	let quotedPaths: string[] = [];
+	let bytes = 0;
+	for (const path of paths) {
+		const quotedPath = quoteRemoteArgument(path);
+		const size = Buffer.byteLength(quotedPath) + 1;
+		// Bound both the number of git invocations and the SSH command argument size.
+		if (quotedPaths.length >= 128 || (quotedPaths.length > 0 && bytes + size > 32 * 1024)) {
+			diff += await runBatch(quotedPaths);
+			quotedPaths = [];
+			bytes = 0;
+		}
+		quotedPaths.push(quotedPath);
+		bytes += size;
+	}
+	if (quotedPaths.length > 0) diff += await runBatch(quotedPaths);
+	return diff;
 }
 
 /** Assemble the reviewer's user message, or undefined when there is nothing to review. */
@@ -158,8 +196,12 @@ export async function collectReviewDiff(
 	let diff = unborn ? `${await git(["diff", "--cached"])}\n${await git(["diff"])}` : await git(chosen.args);
 	if (workingTree) {
 		const paths = (await git(["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean);
-		for (const path of paths) {
-			diff += `\n${await git(["diff", "--no-index", "--", "/dev/null", path], [0, 1])}`;
+		if (remote) {
+			diff += await collectRemoteUntrackedDiff(remote, paths);
+		} else {
+			for (const path of paths) {
+				diff += `\n${await git(["diff", "--no-index", "--", "/dev/null", path], [0, 1])}`;
+			}
 		}
 	}
 	diff = diff.trim();

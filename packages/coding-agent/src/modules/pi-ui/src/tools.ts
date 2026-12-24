@@ -1,6 +1,7 @@
 /** Flat Codex-style renderers for Pi's built-in and selected extension tools. */
 
 import type {
+  ModuleContext,
   ModuleEventsSurface,
   ModuleRenderingSurface,
   ToolRenderers,
@@ -412,11 +413,16 @@ function renderExploredResult(
     .join("\n");
 }
 
-async function readPreviousWriteContent(path: string, cwd: string): Promise<string | undefined> {
+async function readPreviousWriteContent(path: string, ctx: ModuleContext): Promise<string | undefined> {
   try {
-    return await readFile(resolveToCwd(path, cwd), "utf8");
+    if (ctx.remoteHost) {
+      const timeout = AbortSignal.timeout(2_000);
+      const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+      return (await ctx.remoteHost.download(path, signal)).toString("utf8");
+    }
+    return await readFile(resolveToCwd(path, ctx.cwd), "utf8");
   } catch (error) {
-    if (error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (!ctx.remoteHost && error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT") {
       return "";
     }
     return undefined;
@@ -444,7 +450,7 @@ export function installWriteDiffHooks(pi: ModuleEventsSurface): void {
     const input = event.input as Record<string, unknown>;
     const path = str(input.path);
     if (!path) return;
-    const previous = await readPreviousWriteContent(path, ctx.cwd);
+    const previous = await readPreviousWriteContent(path, ctx);
     if (previous === undefined) return;
     if (pendingWrites.size >= MAX_PENDING_WRITES) {
       const oldest = pendingWrites.keys().next();

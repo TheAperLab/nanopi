@@ -45,6 +45,7 @@ export interface ExtraExtensionContext {
 	mode: string;
 	hasUI: boolean;
 	cwd: string;
+	remoteHost?: { readonly cwd: string };
 	sessionManager: { getSessionId(): string };
 	signal: AbortSignal | undefined;
 	model: JudgeModel | undefined;
