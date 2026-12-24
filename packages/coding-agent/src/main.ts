@@ -6,6 +6,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type ImageContent, modelsAreEqual } from "@nanopi/pi-ai";
 import { setCapabilityOverrides } from "@nanopi/pi-tui";
@@ -45,6 +46,7 @@ import { MCP_ONLY_SYSTEM_PROMPT } from "./cli/mcp-only-prompt.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { selectSession } from "./cli/session-picker.ts";
 import { showStartupSelector } from "./cli/startup-ui.ts";
+import type { RemoteHost } from "./cloud/remote-host/host.ts";
 import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir } from "./config.ts";
 import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
 import {
@@ -720,7 +722,27 @@ async function promptForMissingSessionCwd(
 interface MainOptions {
 	/** Extra programmatic modules to load in addition to the built-ins. */
 	modules?: SessionModule[];
+	remoteHost?: RemoteHost;
 }
+
+const remoteWorkspaceModules = new Set([
+	"extra",
+	"ask-lite",
+	"batch",
+	"builtin-commands",
+	"context-ledger",
+	"compaction",
+	"mcp-lite",
+	"pi-btw",
+	"pi-image",
+	"pi-lsp-mini",
+	"pi-ui",
+	"quota-guard",
+	"todo-lite",
+	"tool-result-store",
+	"tool-search",
+	"websearch",
+]);
 
 /**
  * Parse `--modules a,b` without going through `parseArgs`, which runs later and
@@ -755,7 +777,12 @@ export async function main(args: string[], options?: MainOptions) {
 			);
 			process.exit(1);
 		}
-		await runCloudCommand(args.slice(1), isTruthyEnvFlag(process.env.NANOPI_OFFLINE));
+		await runCloudCommand(
+			args.slice(1),
+			isTruthyEnvFlag(process.env.NANOPI_OFFLINE),
+			undefined,
+			(remoteHost, resume) => main(resume ? ["--session", resume] : [], { ...options, remoteHost }),
+		);
 		return;
 	}
 	resetTimings();
@@ -765,7 +792,11 @@ export async function main(args: string[], options?: MainOptions) {
 	const builtinModules = requestedModules
 		? enabledModules().filter((module) => requestedModules.has(module.name))
 		: enabledModules();
-	const modules = [...builtinModules, ...(options?.modules ?? [])];
+	const remoteHost = options?.remoteHost;
+	const modules = [
+		...builtinModules.filter((module) => !remoteHost || remoteWorkspaceModules.has(module.name)),
+		...(options?.modules ?? []),
+	];
 	const offlineMode = args.includes("--offline") || isTruthyEnvFlag(process.env.NANOPI_OFFLINE);
 	if (offlineMode) {
 		process.env.NANOPI_OFFLINE = "1";
@@ -920,6 +951,7 @@ export async function main(args: string[], options?: MainOptions) {
 	// sessionDir lookup during session selection.
 	const envSessionDir = process.env[ENV_SESSION_DIR];
 	const sessionDir =
+		(remoteHost ? join(agentDir, "remote-sessions", remoteHost.workspaceId) : undefined) ??
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
 		(envSessionDir ? expandTildePath(envSessionDir) : undefined) ??
 		startupSettingsManager.getSessionDir();
@@ -1085,6 +1117,7 @@ export async function main(args: string[], options?: MainOptions) {
 		const created = await createAgentSessionFromServices({
 			services,
 			sessionManager,
+			remoteHost,
 			sessionStartEvent,
 			model: sessionOptions.model,
 			thinkingLevel: sessionOptions.thinkingLevel,

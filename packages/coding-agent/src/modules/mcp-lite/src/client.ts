@@ -5,6 +5,8 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import { fetch as fetchRemote } from "undici";
+import type { RemoteHost } from "../../../cloud/remote-host/host.ts";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { launchSpec } from "./executables.ts";
 
@@ -168,10 +170,12 @@ class StdioTransport extends McpTransport {
 	private buffer = "";
 	private closed = false;
 	readonly config: StdioServerConfig;
+	private readonly remoteHost?: RemoteHost;
 
-	constructor(config: StdioServerConfig) {
+	constructor(config: StdioServerConfig, remoteHost?: RemoteHost) {
 		super();
 		this.config = config;
+		this.remoteHost = remoteHost;
 	}
 
 	private ensureProcess(): ChildProcess {
@@ -182,18 +186,12 @@ class StdioTransport extends McpTransport {
 		delete env.NODE_OPTIONS;
 		// Resolve the executable and route Windows `.cmd`/`.bat` shims through
 		// cmd.exe: `spawn("npx")` is ENOENT there, since the shim is `npx.cmd`.
-		const launch = launchSpec(this.config.command, this.config.args ?? []);
-		const proc = spawn(launch.command, launch.args, {
-			cwd: this.config.cwd,
-			env,
-			stdio: ["pipe", "pipe", "pipe"],
-			windowsHide: true,
-			// Own process group, so a wrapper's helper can be terminated with the server.
-			detached: USE_PROCESS_GROUPS,
-		});
+		const proc = this.remoteHost
+			? this.remoteHost.spawn(this.config.command, this.config.args ?? [], { cwd: this.config.cwd, env: this.config.env })
+			: this.spawnLocal(env);
 		this.proc = proc;
 		const pid = proc.pid;
-		if (USE_PROCESS_GROUPS && pid !== undefined) {
+		if (!this.remoteHost && USE_PROCESS_GROUPS && pid !== undefined) {
 			installExitHook();
 			liveProcessGroups.add(pid);
 			// Keep the group listed until the pipes close: a helper may hold them after the server exits.
@@ -211,11 +209,22 @@ class StdioTransport extends McpTransport {
 		proc.on("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
 		proc.on("exit", () => {
 			// A server that exited on its own can leave a wrapper's helper behind; signal the group before forgetting it.
-			if (!this.closed && USE_PROCESS_GROUPS) killProcessTree(proc, "SIGTERM");
+			if (!this.closed && !this.remoteHost && USE_PROCESS_GROUPS) killProcessTree(proc, "SIGTERM");
 			this.closed = true;
 			this.failAll(new Error("MCP server process exited"));
 		});
 		return proc;
+	}
+
+	private spawnLocal(env: NodeJS.ProcessEnv): ChildProcess {
+		const launch = launchSpec(this.config.command, this.config.args ?? []);
+		return spawn(launch.command, launch.args, {
+			cwd: this.config.cwd,
+			env,
+			stdio: "pipe",
+			windowsHide: true,
+			detached: USE_PROCESS_GROUPS,
+		});
 	}
 
 	rpc(
@@ -242,7 +251,16 @@ class StdioTransport extends McpTransport {
 	close(): void {
 		this.closed = true;
 		this.failAll(new Error("MCP client closed"));
-		if (this.proc) killProcessTree(this.proc, "SIGTERM");
+		const proc = this.proc;
+		if (!proc) return;
+		if (this.remoteHost) {
+			if (proc.exitCode !== null || proc.signalCode !== null) return;
+			proc.stdin?.end();
+			const timeout = setTimeout(() => proc.kill(), 1000).unref();
+			proc.once("close", () => clearTimeout(timeout));
+		} else {
+			killProcessTree(proc, "SIGTERM");
+		}
 	}
 }
 
@@ -250,10 +268,12 @@ class HttpTransport extends McpTransport {
 	private sessionId: string | undefined;
 	private closed = false;
 	readonly config: HttpServerConfig;
+	private readonly tunnel?: Awaited<ReturnType<RemoteHost["openHttpTransport"]>>;
 
-	constructor(config: HttpServerConfig) {
+	constructor(config: HttpServerConfig, tunnel?: Awaited<ReturnType<RemoteHost["openHttpTransport"]>>) {
 		super();
 		this.config = config;
+		this.tunnel = tunnel;
 	}
 
 	private async exchange(payload: Record<string, unknown>): Promise<string> {
@@ -264,11 +284,14 @@ class HttpTransport extends McpTransport {
 			...(this.config.headers ?? {}),
 		};
 		if (this.sessionId) headers["mcp-session-id"] = this.sessionId;
-		const response = await fetch(this.config.url, {
-			method: "POST",
+		const options = {
+			method: "POST" as const,
 			headers,
 			body: JSON.stringify(payload),
-		});
+		};
+		const response = this.tunnel
+			? await fetchRemote(this.config.url, { ...options, dispatcher: this.tunnel.dispatcher, redirect: "error" })
+			: await fetch(this.config.url, options);
 		const sessionHeader = response.headers.get("mcp-session-id");
 		if (sessionHeader) this.sessionId = sessionHeader;
 		if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
@@ -320,6 +343,7 @@ class HttpTransport extends McpTransport {
 
 	close(): void {
 		this.closed = true;
+		this.tunnel?.close();
 		this.failAll(new Error("MCP client closed"));
 	}
 }
@@ -331,10 +355,12 @@ export class McpClient {
 
 	readonly serverName: string;
 	readonly config: McpServerConfig;
+	private readonly remoteHost?: RemoteHost;
 
-	constructor(serverName: string, config: McpServerConfig) {
+	constructor(serverName: string, config: McpServerConfig, remoteHost?: RemoteHost) {
 		this.serverName = serverName;
 		this.config = config;
+		this.remoteHost = remoteHost;
 	}
 
 	get connected(): boolean {
@@ -342,12 +368,16 @@ export class McpClient {
 	}
 
 	async connect(): Promise<void> {
-		const transport =
-			this.config.transport === "stdio" ? new StdioTransport(this.config) : new HttpTransport(this.config);
+		const transport = this.config.transport === "stdio"
+			? new StdioTransport(this.config, this.remoteHost)
+			: new HttpTransport(this.config, await this.remoteHost?.openHttpTransport(this.config.url));
 		const result = (await transport.rpc("initialize", {
 			protocolVersion: PROTOCOL_VERSION,
 			capabilities: {},
 			clientInfo: { name: "nanopi-mcp-lite", version: "1.0.0" },
+		}).catch((error: unknown) => {
+			transport.close();
+			throw error;
 		})) as { serverInfo?: { name?: string; version?: string } };
 		if (result?.serverInfo) {
 			this.serverInfo.name = result.serverInfo.name;

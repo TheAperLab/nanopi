@@ -132,14 +132,15 @@ export function registerImageTool(pi: ModuleToolsSurface): void {
 				result.api === "openai-codex-images" ? "(auto model)" : `${result.provider}/${result.model}`;
 			const lines = [`Generated an image (${image.mimeType}) with ${modelLabel}.`];
 			if (params.path) {
-				const target = isAbsolute(params.path) ? params.path : resolve(ctx.cwd, params.path);
+				const target = ctx.remoteHost?.resolve(params.path) ?? (isAbsolute(params.path) ? params.path : resolve(ctx.cwd, params.path));
 				// Only the file name decides whether the caller already named a
 				// format; a dot in a parent directory is part of the path.
 				const withExtension = basename(target).includes(".")
 					? target
 					: `${target}${extensionForMimeType(image.mimeType)}`;
 				const bytes = Buffer.from(image.data, "base64");
-				await writeFile(withExtension, bytes);
+				if (ctx.remoteHost) await ctx.remoteHost.upload(withExtension, bytes, signal);
+				else await writeFile(withExtension, bytes);
 				details.path = withExtension;
 				details.bytes = bytes.byteLength;
 				lines.push(`Saved to ${withExtension} (${bytes.byteLength} bytes).`);

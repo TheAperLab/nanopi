@@ -4,6 +4,7 @@ import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { runCloudCommand } from "../src/cli/cloud-command.ts";
 import type * as Chat from "../src/cloud/chat.ts";
 import type * as OpenAI from "../src/cloud/openai.ts";
+import { RemoteHost } from "../src/cloud/remote-host/host.ts";
 import * as repository from "../src/cloud/repository.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { theme } from "../src/modes/interactive/theme/theme.ts";
@@ -65,7 +66,7 @@ it("requires an explicit cloud provider before authenticating", async () => {
 	const error = vi.spyOn(console, "error").mockImplementation(() => {});
 	try {
 		await runCloudCommand([], false);
-		expect(error).toHaveBeenCalledWith("--provider is required. Choose github-copilot, openai, or devin.");
+		expect(error).toHaveBeenCalledWith("--provider is required. Choose github-copilot, openai, devin, or local.");
 		expect(process.exitCode).toBe(1);
 		expect(mocks.authenticate).not.toHaveBeenCalled();
 	} finally {
@@ -80,6 +81,59 @@ it("dispatches the devin provider with --org and --resume options", async () => 
 	expect(mocks.runDevin).toHaveBeenCalledWith({ org: "org-123", resume: undefined }, expect.any(AbortSignal));
 	await runCloudCommand(["--provider=devin", "--resume", "devin-abc"], false);
 	expect(mocks.runDevin).toHaveBeenLastCalledWith({ resume: "devin-abc", org: undefined }, expect.any(AbortSignal));
+});
+
+it.each([undefined, true])("connects and closes the SSH target with passwordOnly=%s", async (passwordOnly) => {
+	const close = vi.fn();
+	const target = { destination: "dev@host:/workspace", close } as unknown as RemoteHost;
+	const connect = vi.spyOn(RemoteHost, "connect").mockResolvedValue(target);
+	const runLocal = vi.fn(async () => {});
+	const stdin = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+	const stdout = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+	Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+	Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const previousExitCode = process.exitCode;
+	const args = ["--provider", "local", "--host", "dev@host", "--cwd", "/workspace", "--resume", "session-123"];
+	if (passwordOnly) args.push("--password");
+	try {
+		await runCloudCommand(args, false, undefined, runLocal);
+		expect(connect).toHaveBeenCalledWith(
+			{ host: "dev@host", cwd: "/workspace", passwordOnly },
+			expect.any(AbortSignal),
+		);
+		expect(runLocal).toHaveBeenCalledWith(target, "session-123");
+		expect(close).toHaveBeenCalledTimes(1);
+		connect.mockRejectedValueOnce(new Error("Could not open an SSH connection to dev@host."));
+		await runCloudCommand(["--provider=local", "--host=dev@host"], false, undefined, runLocal);
+		expect(errors).toHaveBeenCalledWith("Could not open an SSH connection to dev@host.");
+		expect(process.exitCode).toBe(1);
+	} finally {
+		process.exitCode = previousExitCode;
+		if (stdin) Object.defineProperty(process.stdin, "isTTY", stdin);
+		else Reflect.deleteProperty(process.stdin, "isTTY");
+		if (stdout) Object.defineProperty(process.stdout, "isTTY", stdout);
+		else Reflect.deleteProperty(process.stdout, "isTTY");
+		connect.mockRestore();
+		stderr.mockRestore();
+		errors.mockRestore();
+	}
+});
+
+it("rejects --password for hosted providers", async () => {
+	const previousExitCode = process.exitCode;
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	mocks.runDevin.mockClear();
+	try {
+		await runCloudCommand(["--provider=devin", "--password"], false);
+		expect(error).toHaveBeenCalledWith("--password requires --provider local.");
+		expect(process.exitCode).toBe(1);
+		expect(mocks.runDevin).not.toHaveBeenCalled();
+	} finally {
+		process.exitCode = previousExitCode;
+		error.mockRestore();
+	}
 });
 
 it.each(["openai", "github-copilot"])("rejects --org for %s before authenticating", async (provider) => {

@@ -16,6 +16,7 @@ import { countCloudContext, pickModelLimits, showCloudContextDialog } from "../c
 import { CloudError, type CloudSession, cloudId } from "../cloud/github.ts";
 import { authenticateCloud } from "../cloud/github-auth.ts";
 import { openAICloudError } from "../cloud/openai.ts";
+import { RemoteHost } from "../cloud/remote-host/host.ts";
 import { detectGitHubRepository, isGitHubRepository } from "../cloud/repository.ts";
 import { cloudTokenStatsReport, cloudUsageReport } from "../cloud/usage.ts";
 import { APP_NAME, getAgentDir } from "../config.ts";
@@ -44,11 +45,15 @@ function showHelp(): void {
 Usage: ${APP_NAME} cloud --provider github-copilot [--repo owner/name | --no-repo | --resume task-id]
        ${APP_NAME} cloud --provider openai [--env environment-id | --resume session-id]
        ${APP_NAME} cloud --provider devin [--org org-id | --resume session-id]
+       ${APP_NAME} cloud --provider local --host user@host [--cwd remote-directory] [--password] [--resume session-id]
 
   --repo owner/name       Select a GitHub Copilot repository
   --no-repo               Open a GitHub Copilot sandbox without a repository
   --env environment-id    Select a saved Codex Cloud environment
   --org org-id            Target a Devin organization
+  --host user@host        Connect a local nanopi session to an SSH workspace
+  --cwd remote-directory  Select the remote directory (defaults to the SSH login directory)
+  --password             Skip SSH keys and prompt for a password
   --resume id             Reopen a cloud session by ID
   --help, -h              Show this help
 
@@ -56,13 +61,23 @@ OpenAI sign-in: ${APP_NAME} auth login --provider openai --cloud
 Devin sign-in: ${APP_NAME} auth login --provider devin`);
 }
 
-async function openCloud(args: string[], offline: boolean, signal: AbortSignal): Promise<void> {
+type RunLocalCloudSession = (host: RemoteHost, resume: string | undefined) => Promise<void>;
+
+async function openCloud(
+	args: string[],
+	offline: boolean,
+	signal: AbortSignal,
+	runLocal?: RunLocalCloudSession,
+): Promise<void> {
 	let options: {
 		provider?: string;
 		repo?: string;
 		"no-repo"?: boolean;
 		env?: string;
 		org?: string;
+		host?: string;
+		cwd?: string;
+		password?: boolean;
 		resume?: string;
 		help?: boolean;
 	};
@@ -75,6 +90,9 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 				"no-repo": { type: "boolean" },
 				env: { type: "string" },
 				org: { type: "string" },
+				host: { type: "string" },
+				cwd: { type: "string" },
+				password: { type: "boolean" },
 				resume: { type: "string" },
 				help: { type: "boolean", short: "h" },
 			},
@@ -86,9 +104,40 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 		showHelp();
 		return;
 	}
-	if (!options.provider) throw new CloudError("--provider is required. Choose github-copilot, openai, or devin.");
+	if (!options.provider)
+		throw new CloudError("--provider is required. Choose github-copilot, openai, devin, or local.");
+	if (options.provider === "local") {
+		if (offline) throw new CloudError("SSH requires network access.");
+		if (!options.host) throw new CloudError("--provider local requires --host user@host.");
+		if (options.repo !== undefined || options["no-repo"] || options.env !== undefined || options.org !== undefined) {
+			throw new CloudError("Use --host and --cwd to select an SSH workspace.");
+		}
+		if (options.resume !== undefined && !cloudId(options.resume))
+			throw new CloudError("--resume requires a session ID.");
+		if (!process.stdin.isTTY || !process.stdout.isTTY)
+			throw new CloudError("SSH workspace mode requires an interactive terminal.");
+		if (!runLocal) throw new CloudError("The local session runtime is unavailable.");
+		try {
+			const target = await RemoteHost.connect(
+				{ host: options.host, cwd: options.cwd, passwordOnly: options.password },
+				signal,
+			);
+			try {
+				process.stderr.write(`Connected to ${target.destination}\n`);
+				await runLocal(target, options.resume);
+			} finally {
+				target.close();
+			}
+		} catch (error) {
+			throw new CloudError(error instanceof Error ? error.message : "SSH workspace session failed.");
+		}
+		return;
+	}
+	if (options.host !== undefined || options.cwd !== undefined)
+		throw new CloudError("--host and --cwd require --provider local.");
+	if (options.password) throw new CloudError("--password requires --provider local.");
 	if (options.provider !== "openai" && options.provider !== "github-copilot" && options.provider !== "devin")
-		throw new CloudError("Unknown cloud provider. Choose github-copilot, openai, or devin.");
+		throw new CloudError("Unknown cloud provider. Choose github-copilot, openai, devin, or local.");
 	if (offline) throw new CloudError("Cloud chat requires network access.");
 	if (options.resume !== undefined && !cloudId(options.resume))
 		throw new CloudError("--resume requires a cloud session ID.");
@@ -745,14 +794,19 @@ async function openCloud(args: string[], offline: boolean, signal: AbortSignal):
 	}
 }
 
-export async function runCloudCommand(args: string[], offline: boolean, signal?: AbortSignal): Promise<void> {
+export async function runCloudCommand(
+	args: string[],
+	offline: boolean,
+	signal?: AbortSignal,
+	runLocal?: RunLocalCloudSession,
+): Promise<void> {
 	const controller = new AbortController();
 	const chatSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 	const cancel = () => controller.abort();
 	process.on("SIGINT", cancel);
 	process.on("SIGTERM", cancel);
 	try {
-		await openCloud(args, offline, chatSignal);
+		await openCloud(args, offline, chatSignal, runLocal);
 	} catch (error) {
 		if (chatSignal.aborted) return;
 		console.error(error instanceof CloudError ? error.message : openAICloudError(error));

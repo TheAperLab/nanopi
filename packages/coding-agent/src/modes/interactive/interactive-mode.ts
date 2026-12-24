@@ -320,12 +320,19 @@ function quoteIfNeeded(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-export function formatResumeCommand(sessionManager: SessionManager): string | undefined {
+export function formatResumeCommand(
+	sessionManager: SessionManager,
+	remoteHost?: { host: string; cwd: string; passwordOnly?: boolean },
+): string | undefined {
 	if (!process.stdout.isTTY) return undefined;
 	if (!sessionManager.isPersisted()) return undefined;
 
 	const sessionFile = sessionManager.getSessionFile();
 	if (!sessionFile || !fs.existsSync(sessionFile)) return undefined;
+	if (remoteHost) {
+		const password = remoteHost.passwordOnly ? " --password" : "";
+		return `${APP_NAME} cloud --provider local --host ${quoteIfNeeded(remoteHost.host)} --cwd ${quoteIfNeeded(remoteHost.cwd)}${password} --resume ${sessionManager.getSessionId()}`;
+	}
 
 	const args = [APP_NAME];
 	if (!sessionManager.usesDefaultSessionDir()) {
@@ -935,18 +942,18 @@ export class InteractiveMode {
 		if (this.shouldShowStartupHeader()) {
 			const header = new WelcomeHeader(() => {
 				const model = this.session.state.model;
+				const remote = this.session.remoteHost;
 				return {
 					version: BUILD_VERSION,
 					modelId: model?.id ?? "no-model",
 					provider: model?.provider,
 					thinkingLevel: this.session.state.thinkingLevel,
 					showThinking: Boolean(model?.reasoning),
-					cwd: formatCwdForFooter(
-						this.session.sessionManager.getCwd(),
-						process.env.HOME || process.env.USERPROFILE,
-					),
-					branch: this.footerDataProvider.getGitBranch() ?? undefined,
-					hostname: getHostname(),
+					cwd:
+						remote?.cwd ??
+						formatCwdForFooter(this.session.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE),
+					branch: remote ? undefined : (this.footerDataProvider.getGitBranch() ?? undefined),
+					hostname: remote?.host ?? getHostname(),
 				};
 			});
 			this.builtInHeader = header;
@@ -1063,12 +1070,12 @@ export class InteractiveMode {
 	 * Update terminal title with session name and cwd.
 	 */
 	private updateTerminalTitle(): void {
-		const cwdBasename = path.basename(this.sessionManager.getCwd());
+		const workspace = this.session.remoteHost?.destination ?? path.basename(this.sessionManager.getCwd());
 		const sessionName = this.sessionManager.getSessionName();
 		if (sessionName) {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${sessionName} - ${cwdBasename}`);
+			this.ui.terminal.setTitle(`${APP_TITLE} - ${sessionName} - ${workspace}`);
 		} else {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${cwdBasename}`);
+			this.ui.terminal.setTitle(`${APP_TITLE} - ${workspace}`);
 		}
 	}
 
@@ -1709,7 +1716,7 @@ export class InteractiveMode {
 			change.kind === "updated"
 				? `${APP_NAME} was updated to ${change.version} while this session was running (${VERSION})`
 				: `The ${APP_NAME} installation this session runs from was removed or replaced`;
-		const resumeCommand = formatResumeCommand(this.sessionManager);
+		const resumeCommand = formatResumeCommand(this.sessionManager, this.session.remoteHost);
 		const restart = resumeCommand
 			? `Restart with \`${resumeCommand}\` to continue this session.`
 			: `Restart ${APP_NAME}.`;
@@ -3880,7 +3887,7 @@ export class InteractiveMode {
 		this.stop();
 		await this.runtimeHost.dispose();
 
-		const resumeCommand = formatResumeCommand(this.sessionManager);
+		const resumeCommand = formatResumeCommand(this.sessionManager, this.session.remoteHost);
 		if (resumeCommand) {
 			process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
 		}

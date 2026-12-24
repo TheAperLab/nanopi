@@ -184,7 +184,7 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 			for (const [name, serverConfig] of loaded.servers) {
 				if (states.has(name)) continue;
 				const state: ServerState = {
-					client: new McpClient(name, serverConfig),
+					client: new McpClient(name, serverConfig, ctx.remoteHost),
 					status: "connected",
 					toolCount: 0,
 					tools: [],

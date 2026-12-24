@@ -124,7 +124,8 @@ export async function resolveTarget(
 	params: { line?: number; character?: number; symbol?: string },
 	budget: Budget | undefined,
 ): Promise<ResolvedTarget | undefined> {
-	const lines = (await fs.readFile(file, "utf8")).split(/\r?\n/);
+	const text = client.remoteHost ? (await client.remoteHost.download(file, budget?.signal)).toString("utf8") : await fs.readFile(file, "utf8");
+	const lines = text.split(/\r?\n/);
 	if (params.line !== undefined) {
 		const cursor = snapToIdentifier(lines, params.line, params.character ?? 1);
 		return { cursor, label: `${cursor.line + 1}:${cursor.character + 1}` };

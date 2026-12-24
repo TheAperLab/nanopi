@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
+import { quoteRemoteArgument, type RemoteHost } from "../../../cloud/remote-host/host.ts";
 import { loadServers, type LspServerConfig } from "./config.ts";
 import { LspClient } from "./client.ts";
 import { firstWord, isExecutableAvailable, resolveExecutable } from "./executables.ts";
@@ -26,33 +27,40 @@ const BUILD_DIR_PATTERN = /^(build|builddir|out|build-.+|cmake-build-.+)$/;
 /** Finds compile_commands.json in a non-standard build subdirectory under root (clangd's built-in
  *  detection only covers a plain "build/" directory). Returns undefined when root already has one
  *  or nothing is found. */
-export async function probeCompileCommandsDir(root: string): Promise<string | undefined> {
-  if (await fs.stat(path.join(root, "compile_commands.json")).then(() => true, () => false)) return undefined;
-  let entries: import("node:fs").Dirent[];
+export async function probeCompileCommandsDir(root: string, remote?: RemoteHost): Promise<string | undefined> {
+  if (await workspaceExists(path.join(root, "compile_commands.json"), remote)) return undefined;
+  let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
   try {
-    entries = await fs.readdir(root, { withFileTypes: true });
+    entries = await workspaceDirectory(root, remote);
   } catch {
     return undefined;
   }
   for (const entry of entries) {
     if (!entry.isDirectory() || !BUILD_DIR_PATTERN.test(entry.name)) continue;
     const candidate = path.join(root, entry.name);
-    if (await fs.stat(path.join(candidate, "compile_commands.json")).then(() => true, () => false)) return candidate;
+    if (await workspaceExists(path.join(candidate, "compile_commands.json"), remote)) return candidate;
   }
   return undefined;
 }
 
+function workspaceExists(file: string, remote?: RemoteHost): Promise<boolean> {
+  return (remote ? remote.stat(file) : fs.stat(file)).then(() => true, () => false);
+}
+
+function workspaceDirectory(dir: string, remote?: RemoteHost) {
+  return remote ? remote.listDirectory(dir) : fs.readdir(dir, { withFileTypes: true });
+}
+
 /**
- * A root marker is a file name, a directory, or a glob (`*.sln`, `*.csproj`) —
- * a Java or .NET repository has no fixed configuration file name, so an exact
- * match would walk past the project root and fall back to cwd.
+ * A root marker is a file name, a directory, or a glob (`*.sln`, `*.csproj`).
+ * Java and .NET projects use glob markers for variable configuration file names.
  */
-async function markerExists(dir: string, marker: string): Promise<boolean> {
+async function markerExists(dir: string, marker: string, remote?: RemoteHost): Promise<boolean> {
   const candidate = path.join(dir, marker);
-  if (!marker.includes("*")) return fs.stat(candidate).then(() => true, () => false);
-  let entries: import("node:fs").Dirent[];
+  if (!marker.includes("*")) return workspaceExists(candidate, remote);
+  let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
   try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
+    entries = await workspaceDirectory(dir, remote);
   } catch {
     return false;
   }
@@ -60,12 +68,12 @@ async function markerExists(dir: string, marker: string): Promise<boolean> {
   return entries.some((entry) => pattern.test(entry.name));
 }
 
-export async function findProjectRoot(file: string, markers: string[] | undefined, cwd: string): Promise<string> {
+export async function findProjectRoot(file: string, markers: string[] | undefined, cwd: string, remote?: RemoteHost): Promise<string> {
   let dir = path.dirname(file);
   const stop = path.parse(dir).root;
   while (true) {
     for (const marker of markers ?? []) {
-      if (await markerExists(dir, marker)) return dir;
+      if (await markerExists(dir, marker, remote)) return dir;
     }
     if (dir === stop || dir === path.dirname(dir)) break;
     dir = path.dirname(dir);
@@ -74,6 +82,7 @@ export async function findProjectRoot(file: string, markers: string[] | undefine
 }
 
 export class LspManager {
+  readonly remoteHost?: RemoteHost;
   private readonly clients = new Map<string, LspClient>();
   private readonly backoff = new Map<string, { retryAt: number; reason: string; failures: number }>();
   /** file+server -> latest publish. `revision` increases with every publish for that
@@ -86,18 +95,30 @@ export class LspManager {
   private readonly published = new Set<string>();
   private revision = 0;
 
-  listServers(): LspServerConfig[] {
-    return loadServers().filter((s) => {
-      const candidates = Array.isArray(s.command) ? s.command : [s.command];
-      return candidates.some((candidate) => isExecutableAvailable(candidate));
-    });
+  constructor(remoteHost?: RemoteHost) {
+    this.remoteHost = remoteHost;
+  }
+
+  private async availableCommands(candidates: string[]): Promise<Set<string>> {
+    if (!this.remoteHost) return new Set(candidates.filter((candidate) => isExecutableAvailable(candidate)));
+    if (candidates.length === 0) return new Set();
+    const checks = candidates.map((candidate, index) =>
+      `if command -v ${quoteRemoteArgument(firstWord(candidate))} >/dev/null 2>&1; then printf '%s\\n' ${index}; fi`);
+    const output = await this.remoteHost.run(checks.join("; "));
+    return new Set(output.split("\n").filter(Boolean).map((index) => candidates[Number(index)]).filter(Boolean));
+  }
+
+  async listServers(extension?: string): Promise<LspServerConfig[]> {
+    const servers = loadServers().filter((server) => !extension || !server.include || server.include.includes(extension));
+    const commands = await this.availableCommands(servers.flatMap((server) => server.command));
+    return servers.filter((server) => (Array.isArray(server.command) ? server.command : [server.command]).some((candidate) => commands.has(candidate)));
   }
 
   async matchServer(file: string, cwd: string): Promise<MatchedServer | undefined> {
     const ext = path.extname(file).toLowerCase();
-    for (const server of this.listServers()) {
+    for (const server of await this.listServers(ext)) {
       if (server.include && !server.include.includes(ext)) continue;
-      const root = await findProjectRoot(file, server.rootMarkers, cwd);
+      const root = await findProjectRoot(file, server.rootMarkers, cwd, this.remoteHost);
       const rel = path.relative(root, file);
       if (rel.startsWith("..")) continue; // file outside this root
       return { server, root };
@@ -119,14 +140,15 @@ export class LspManager {
     let client = this.clients.get(key);
     if (!client || client.dead) {
       const candidates = Array.isArray(match.server.command) ? match.server.command : [match.server.command];
-      const chosen = candidates.find((candidate) => isExecutableAvailable(candidate)) ?? candidates[0];
+      const available = await this.availableCommands(candidates);
+      const chosen = candidates.find((candidate) => available.has(candidate)) ?? candidates[0];
       const parts = chosen.trim().split(/\s+/);
       // Spawn the absolute path: on Windows the executable on PATH is a
       // `name.cmd` shim, which `spawn(name)` cannot start (no shell involved).
-      const bin = resolveExecutable(firstWord(chosen)) ?? parts[0];
+      const bin = this.remoteHost ? parts[0] : resolveExecutable(firstWord(chosen)) ?? parts[0];
       const extraArgs: string[] = [];
       if (match.server.compileCommandsProbe) {
-        const cdbDir = await probeCompileCommandsDir(match.root);
+        const cdbDir = await probeCompileCommandsDir(match.root, this.remoteHost);
         if (cdbDir) extraArgs.push(`--compile-commands-dir=${cdbDir}`);
       }
       client = new LspClient(match.server, match.root, { bin, args: [...parts.slice(1), ...(match.server.args ?? []), ...extraArgs] }, (file, diags) => {
@@ -136,7 +158,7 @@ export class LspManager {
         const key = `${match.server.id}\u0000${file}`;
         this.published.add(key);
         this.diagnostics.set(key, { diagnostics: diags, revision: ++this.revision });
-      });
+      }, this.remoteHost);
       this.clients.set(key, client);
     }
 
@@ -161,7 +183,7 @@ export class LspManager {
     const absolute = path.resolve(ctx.cwd, file);
     const match = await this.matchServer(absolute, ctx.cwd);
     if (!match) return undefined;
-    const text = await fs.readFile(absolute, "utf8");
+    const text = this.remoteHost ? (await this.remoteHost.download(absolute, ctx.signal)).toString("utf8") : await fs.readFile(absolute, "utf8");
     const client = await this.getClient(match, ctx.signal);
     const languageId = languageIdFor(match.server, absolute);
     await client.openOrChange(absolute, languageId, text, ctx.signal);
@@ -278,9 +300,9 @@ export class LspManager {
     const queue = [dir];
     while (queue.length > 0 && out.length < MAX_DIR_FILES) {
       const current = queue.shift()!;
-      let entries: import("node:fs").Dirent[];
+      let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
       try {
-        entries = await fs.readdir(current, { withFileTypes: true });
+        entries = await workspaceDirectory(current, this.remoteHost);
       } catch {
         continue;
       }

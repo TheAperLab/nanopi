@@ -11,8 +11,15 @@
  * throw below is the safety net for a caller that reaches the command anyway.
  */
 
+import type { RemoteHost } from "../cloud/remote-host/host.ts";
+
 const MESSAGE = 'The cloud chat is not included in this build (buildconfig.json component "cloud" is disabled)';
 
-export async function runCloudCommand(_args: string[], _offline: boolean, _signal?: AbortSignal): Promise<void> {
+export async function runCloudCommand(
+	_args: string[],
+	_offline: boolean,
+	_signal?: AbortSignal,
+	_runLocal?: (host: RemoteHost, resume: string | undefined) => Promise<void>,
+): Promise<void> {
 	throw new Error(MESSAGE);
 }

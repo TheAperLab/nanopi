@@ -56,6 +56,7 @@ const defaultLsOperations: LsOperations = {
 };
 
 export interface LsToolOptions {
+	resolvePath?: (path: string) => string;
 	/** Custom operations for directory listing. Default: local filesystem */
 	operations?: LsOperations;
 	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
@@ -92,7 +93,7 @@ export function createLsToolDefinition(
 
 				(async () => {
 					try {
-						const dirPath = resolveToCwd(path || ".", ctx?.cwd || cwd);
+						const dirPath = options?.resolvePath?.(path || ".") ?? resolveToCwd(path || ".", ctx?.cwd || cwd);
 						// A limit below 1 would list nothing at all, so it means 1.
 						const effectiveLimit = limit === undefined ? DEFAULT_LIMIT : Math.max(1, Math.floor(limit));
 

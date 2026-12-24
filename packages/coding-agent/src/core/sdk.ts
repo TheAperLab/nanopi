@@ -3,6 +3,7 @@ import { Agent, type AgentMessage, setDefaultStreamFn, type ThinkingLevel } from
 import type { ModelsSimpleStreamOptions } from "@nanopi/pi-ai";
 import { clampThinkingLevel, type Message, type Model, streamSimple } from "@nanopi/pi-ai/compat";
 import { builtinToolNames, isBashOnlyBuild } from "../build-components.ts";
+import type { RemoteHost } from "../cloud/remote-host/host.ts";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { AgentSession } from "./agent-session.ts";
@@ -50,6 +51,8 @@ setDefaultStreamFn(streamSimple);
 export interface CreateAgentSessionOptions {
 	/** Working directory for project-local discovery. Default: process.cwd() */
 	cwd?: string;
+	/** Remote execution target for workspace tools. Session state stays on this host. */
+	remoteHost?: RemoteHost;
 	/** Global config directory. Default: ~/.nanopi/agent */
 	agentDir?: string;
 
@@ -457,6 +460,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		sessionManager,
 		settingsManager,
 		cwd,
+		remoteHost: options.remoteHost,
 		scopedModels: options.scopedModels,
 		resourceLoader,
 		customTools: options.customTools,

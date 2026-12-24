@@ -58,6 +58,7 @@ import type {
 	TUI,
 } from "@nanopi/pi-tui";
 import type { Static, TSchema } from "typebox";
+import type { RemoteHost } from "../../cloud/remote-host/host.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { CompactionPreparation, CompactionResult } from "../compaction/index.ts";
 import type { EventBus } from "../event-bus.ts";
@@ -455,6 +456,8 @@ export interface CompactOptions {
 export type ModuleMode = "tui" | "rpc" | "json" | "print" | "webui";
 
 export interface ModuleContext {
+	/** SSH target for worktree access in a remote-host session. */
+	remoteHost?: RemoteHost;
 	/** UI methods for user interaction */
 	ui: ModuleUIContext;
 	/** Current run mode. Use "tui" to guard terminal-only UI such as custom components. */

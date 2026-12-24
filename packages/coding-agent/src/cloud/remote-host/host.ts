@@ -1,0 +1,502 @@
+import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join, posix } from "node:path";
+import { Agent, buildConnector } from "undici";
+import { type BashOperations, resolveTimeoutMs, ShellTimeoutError } from "../../core/tools/bash.ts";
+import type { ToolsOptions } from "../../core/tools/index.ts";
+import { waitForChildProcess, withoutSessionEnv } from "../../utils/child-process.ts";
+import { createRemoteTools } from "./tools.ts";
+
+const MAX_DOWNLOAD = 4 * 1024 * 1024;
+const FILE_TIMEOUT_MS = 30_000;
+const MAX_COMMAND_OUTPUT = 4 * 1024 * 1024;
+
+export interface RemoteHostOptions {
+	host: string;
+	cwd?: string;
+	passwordOnly?: boolean;
+}
+
+export function quoteRemoteArgument(value: string): string {
+	if (value.includes("\0")) throw new Error("SSH arguments cannot contain NUL bytes.");
+	return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+const connectionOptions = [
+	"-o",
+	"ClearAllForwardings=yes",
+	"-o",
+	"ForwardAgent=no",
+	"-o",
+	"ForwardX11=no",
+	"-o",
+	"SendEnv=-*",
+	"-o",
+	"RemoteCommand=none",
+	"-o",
+	"PermitLocalCommand=no",
+];
+
+function removeCommandNewline(output: string): string {
+	return output.endsWith("\n") ? output.slice(0, -1) : output;
+}
+
+function sshHost(host: string): string {
+	return host.replace(/[[\]]/g, "");
+}
+
+export function validateRemoteHost(host: string): void {
+	if (!/^(?:[a-zA-Z0-9_.-]+@)?(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*|\[[a-fA-F0-9:.%]+\])$/.test(host)) {
+		throw new Error("--host requires an SSH host alias or a destination such as user@host.");
+	}
+}
+
+interface RunOptions {
+	signal?: AbortSignal;
+	timeoutMs?: number;
+	onData?: (data: Buffer) => void;
+}
+
+async function runProgram(program: string, args: string[], options: RunOptions = {}) {
+	if (options.signal?.aborted) throw new Error("aborted");
+	const child = spawn(program, args, {
+		stdio: ["ignore", "pipe", "pipe"],
+		env: withoutSessionEnv(),
+	});
+	const stdout: Buffer[] = [];
+	const stderr: Buffer[] = [];
+	let size = 0;
+	let exceeded = false;
+	let timedOut = false;
+	const stop = () => child.kill("SIGKILL");
+	const receive = (chunks: Buffer[], data: Buffer) => {
+		if (options.onData) {
+			options.onData(data);
+			return;
+		}
+		size += data.length;
+		if (size > MAX_COMMAND_OUTPUT) {
+			exceeded = true;
+			stop();
+		} else {
+			chunks.push(data);
+		}
+	};
+	child.stdout.on("data", (data: Buffer) => receive(stdout, data));
+	child.stderr.on("data", (data: Buffer) => receive(stderr, data));
+	options.signal?.addEventListener("abort", stop, { once: true });
+	const timer =
+		options.timeoutMs === undefined
+			? undefined
+			: setTimeout(() => {
+					timedOut = true;
+					stop();
+				}, options.timeoutMs);
+	try {
+		const code = await waitForChildProcess(child);
+		if (options.signal?.aborted) throw new Error("aborted");
+		if (timedOut) throw new ShellTimeoutError(options.timeoutMs! / 1000, code);
+		if (exceeded) throw new Error("SSH command output exceeded the transfer limit.");
+		return { code, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") };
+	} finally {
+		clearTimeout(timer);
+		options.signal?.removeEventListener("abort", stop);
+	}
+}
+
+export class RemoteHost {
+	readonly host: string;
+	readonly directory: string;
+	readonly files: string;
+	readonly socket: string;
+	readonly home: string;
+	readonly cwd: string;
+	readonly passwordOnly: boolean;
+	#closed = false;
+	#httpSocketId = 0;
+
+	private constructor(host: string, directory: string, home: string, cwd: string, passwordOnly: boolean) {
+		this.host = host;
+		this.directory = directory;
+		this.files = join(directory, "files");
+		this.socket = join(directory, "ssh");
+		this.home = home;
+		this.cwd = cwd;
+		this.passwordOnly = passwordOnly;
+	}
+
+	static async connect(options: RemoteHostOptions, signal: AbortSignal): Promise<RemoteHost> {
+		validateRemoteHost(options.host);
+		if (process.platform === "win32")
+			throw new Error("Remote host mode requires an OpenSSH client with ControlMaster support.");
+		const version = spawnSync("ssh", ["-V"], { encoding: "utf8" });
+		const major = /OpenSSH_(\d+)\./.exec(version.stderr ?? "")?.[1];
+		if (!major || Number(major) < 9)
+			throw new Error("SSH workspace mode requires OpenSSH 9.0 or newer for SFTP-backed SCP.");
+		const directory = await mkdtemp(join(tmpdir(), "nanopi-session-"));
+		const passwordOnly = options.passwordOnly ?? false;
+		const pending = new RemoteHost(options.host, directory, "/", "/", passwordOnly);
+		try {
+			await mkdir(pending.files, { mode: 0o700 });
+			signal.throwIfAborted();
+			const child = spawn(
+				"ssh",
+				[
+					...connectionOptions,
+					"-fNTM",
+					"-o",
+					`ControlPath=${pending.socket}`,
+					"-o",
+					"ControlPersist=no",
+					"-o",
+					"BatchMode=no",
+					...(passwordOnly
+						? [
+								"-o",
+								"PreferredAuthentications=password,keyboard-interactive",
+								"-o",
+								"PasswordAuthentication=yes",
+								"-o",
+								"KbdInteractiveAuthentication=yes",
+							]
+						: ["-o", "PreferredAuthentications=publickey,keyboard-interactive,password"]),
+					"-o",
+					"StrictHostKeyChecking=ask",
+					"-o",
+					"ConnectTimeout=15",
+					"-o",
+					"ServerAliveInterval=15",
+					"--",
+					sshHost(options.host),
+				],
+				{ stdio: "inherit", env: withoutSessionEnv() },
+			);
+			const cancel = () => child.kill();
+			signal.addEventListener("abort", cancel, { once: true });
+			try {
+				if ((await waitForChildProcess(child)) !== 0)
+					throw new Error(`Could not open an SSH connection to ${options.host}.`);
+			} finally {
+				signal.removeEventListener("abort", cancel);
+			}
+			const output = removeCommandNewline(await pending.run(`printf '%s\\n' "$HOME"; pwd -P`, { signal }));
+			const [home, loginDirectory, ...extra] = output.split("\n");
+			if (
+				extra.length > 0 ||
+				![home, loginDirectory].every((path) => path && posix.isAbsolute(path) && !/[\x00-\x1f\x7f]/.test(path))
+			)
+				throw new Error("SSH did not report valid remote home and login directories.");
+			const requestedDirectory =
+				options.cwd === "~"
+					? quoteRemoteArgument(home)
+					: options.cwd?.startsWith("~/")
+						? quoteRemoteArgument(posix.join(home, options.cwd.slice(2)))
+						: options.cwd === undefined
+							? undefined
+							: quoteRemoteArgument(options.cwd);
+			const cwd =
+				requestedDirectory === undefined
+					? loginDirectory
+					: removeCommandNewline(await pending.run(`cd -- ${requestedDirectory} && pwd -P`, { signal }));
+			if (!posix.isAbsolute(cwd) || /[\x00-\x1f\x7f]/.test(cwd))
+				throw new Error("SSH did not report a valid remote working directory.");
+			const connected = new RemoteHost(options.host, directory, home, cwd, passwordOnly);
+			process.once("exit", connected.close);
+			return connected;
+		} catch (error) {
+			pending.close();
+			throw error;
+		}
+	}
+
+	get destination(): string {
+		return `${this.host}:${this.cwd}`;
+	}
+
+	get workspaceId(): string {
+		return createHash("sha256").update(this.host).update("\0").update(this.cwd).digest("hex");
+	}
+
+	resolve(path: string): string {
+		if (path === "~") return this.home;
+		if (path.startsWith("~/")) return posix.resolve(this.home, path.slice(2).replace(/^\/+/, ""));
+		return posix.resolve(this.cwd, path);
+	}
+
+	createTools(options: ToolsOptions, names?: readonly string[]) {
+		return createRemoteTools(this, options, names);
+	}
+
+	readonly close = (): void => {
+		if (this.#closed) return;
+		this.#closed = true;
+		process.removeListener("exit", this.close);
+		spawnSync("ssh", ["-S", this.socket, "-O", "exit", "--", sshHost(this.host)], {
+			stdio: "ignore",
+			timeout: 1000,
+			env: withoutSessionEnv(),
+		});
+		rmSync(this.directory, { recursive: true, force: true });
+	};
+
+	private multiplexOptions(): string[] {
+		if (this.#closed) throw new Error("The SSH connection is closed.");
+		// OpenSSH normally falls back to a fresh connection if the socket disappears.
+		// Here that would lose the session's authentication and execution boundary.
+		return [
+			"-o",
+			`ControlPath=${this.socket}`,
+			"-o",
+			"ControlMaster=no",
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			"ProxyCommand=false",
+		];
+	}
+
+	private sshOptions(script: string): string[] {
+		return [...this.multiplexOptions(), "-T", "--", sshHost(this.host), `sh -c ${quoteRemoteArgument(script)}`];
+	}
+
+	async run(script: string, options: RunOptions = {}, allowed: readonly number[] = [0]): Promise<string> {
+		const result = await runProgram("ssh", this.sshOptions(script), { timeoutMs: FILE_TIMEOUT_MS, ...options });
+		if (result.code === 255 || result.code === null)
+			throw new Error(`SSH connection lost to ${this.host}. The outcome may be unknown.`);
+		if (!allowed.includes(result.code))
+			throw new Error(result.stderr.trim() || `Remote command exited with status ${result.code}.`);
+		return result.stdout;
+	}
+
+	readonly bash: BashOperations = {
+		exec: async (command, _cwd, options) => {
+			const script = `cd -- ${quoteRemoteArgument(this.cwd)} && exec bash -c ${quoteRemoteArgument(command)}`;
+			const result = await runProgram("ssh", this.sshOptions(script), {
+				signal: options.signal,
+				timeoutMs: resolveTimeoutMs(options.timeout),
+				onData: options.onData,
+			});
+			if (result.code === 255 || result.code === null)
+				throw new Error(`SSH connection lost to ${this.host}. The command outcome may be unknown.`);
+			return { exitCode: result.code };
+		},
+	};
+
+	spawn(
+		command: string,
+		args: string[],
+		options: { cwd?: string; env?: Record<string, string> } = {},
+	): ChildProcessWithoutNullStreams {
+		const env = Object.entries(options.env ?? {});
+		for (const [name] of env) {
+			if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw new Error(`Invalid remote environment variable: ${name}`);
+		}
+		// Send explicitly configured values on stdin before the server starts, keeping secrets out of argv.
+		const loadEnvironment =
+			env.length === 0
+				? ""
+				: `for name in ${env.map(([name]) => name).join(" ")}; do IFS= read -r value || exit 1; ` +
+					`decoded=$(printf '%s' "$value" | base64 -d && printf '.') || exit 1; export "$name=\${decoded%.}"; done; `;
+		const invocation = [command, ...args].map(quoteRemoteArgument).join(" ");
+		const script = `${loadEnvironment}cd -- ${quoteRemoteArgument(this.resolve(options.cwd ?? "."))} && exec ${invocation}`;
+		const child = spawn("ssh", this.sshOptions(script), { stdio: "pipe", env: withoutSessionEnv() });
+		child.stdin.on("error", () => child.kill());
+		if (env.length > 0)
+			child.stdin.write(env.map(([, value]) => `${Buffer.from(value).toString("base64")}\n`).join(""));
+		return child;
+	}
+
+	async openHttpTransport(url: string): Promise<{ dispatcher: Agent; close: () => void }> {
+		const { protocol, hostname, port, username, password } = new URL(url);
+		if ((protocol !== "http:" && protocol !== "https:") || username || password)
+			throw new Error("Expected an HTTP(S) MCP URL without embedded credentials.");
+		const destination = `${hostname}:${port || (protocol === "https:" ? 443 : 80)}`;
+		const socketPath = join(this.directory, `mcp-${this.#httpSocketId++}`);
+		const options = this.multiplexOptions();
+		const sockets = new Set<Socket>();
+		const server = createServer((socket) => {
+			sockets.add(socket);
+			const child = spawn("ssh", [...options, "-W", destination, "--", sshHost(this.host)], {
+				stdio: "pipe",
+				env: withoutSessionEnv(),
+			});
+			child.stderr.resume();
+			child.once("error", () => socket.destroy());
+			child.once("close", () => socket.destroy());
+			child.stdin.on("error", () => socket.destroy());
+			socket.once("error", () => child.kill());
+			socket.once("close", () => {
+				sockets.delete(socket);
+				child.kill();
+			});
+			socket.pipe(child.stdin);
+			child.stdout.pipe(socket);
+		});
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(socketPath, resolve);
+		});
+		server.unref();
+		const dispatcher = new Agent({ connect: buildConnector({ socketPath }) });
+		return {
+			dispatcher,
+			close: () => {
+				for (const socket of sockets) socket.destroy();
+				server.close();
+				void dispatcher.destroy().catch(() => {});
+			},
+		};
+	}
+
+	private scpPath(path: string): string {
+		if (/[\x00-\x1f\x7f\\*?[\]]/.test(path))
+			throw new Error("The filename contains characters unsupported by remote SCP transfers.");
+		return `${this.host}:${path}`;
+	}
+
+	async stat(
+		path: string,
+		signal?: AbortSignal,
+	): Promise<{ size: number; isFile(): boolean; isDirectory(): boolean }> {
+		const output = await this.run(`stat -Lc '%s %f' -- ${quoteRemoteArgument(this.resolve(path))}`, { signal });
+		const match = /^(\d+) ([a-f0-9]+)\s*$/.exec(output);
+		if (!match) throw new Error(`Could not read remote file metadata: ${path}`);
+		const type = Number.parseInt(match[2], 16) & 0o170000;
+		return { size: Number(match[1]), isFile: () => type === 0o100000, isDirectory: () => type === 0o040000 };
+	}
+
+	async listDirectory(
+		path: string,
+		signal?: AbortSignal,
+	): Promise<Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>> {
+		const output = await this.run(
+			`find -H ${quoteRemoteArgument(this.resolve(path))} -mindepth 1 -maxdepth 1 -printf '%Y%f\\0'`,
+			{ signal },
+		);
+		return output
+			.split("\0")
+			.filter(Boolean)
+			.map((entry) => ({
+				name: entry.slice(1),
+				isFile: () => entry[0] === "f",
+				isDirectory: () => entry[0] === "d",
+			}));
+	}
+
+	async download(path: string, signal?: AbortSignal): Promise<Buffer> {
+		const source = this.resolve(path);
+		const sourceArgument = this.scpPath(source);
+		const target = quoteRemoteArgument(source);
+		const size = Number(
+			(await this.run(`test -f ${target} && test -r ${target} && stat -Lc %s -- ${target}`, { signal })).trim(),
+		);
+		if (!Number.isSafeInteger(size) || size < 0 || size > MAX_DOWNLOAD)
+			throw new Error(`Remote file exceeds the ${MAX_DOWNLOAD / 1024 / 1024} MiB download limit: ${source}`);
+		const temporary = await mkdtemp(join(this.files, "read-"));
+		const localFile = join(temporary, "content");
+		try {
+			// A file can grow after stat. Limit the SCP child's actual writes as well.
+			const result = await runProgram(
+				"sh",
+				[
+					"-c",
+					`ulimit -f ${MAX_DOWNLOAD / 512} && exec "$@"`,
+					"nanopi-scp",
+					"scp",
+					...this.multiplexOptions(),
+					"-Bq",
+					"--",
+					sourceArgument,
+					localFile,
+				],
+				{ signal, timeoutMs: FILE_TIMEOUT_MS },
+			);
+			if (result.code !== 0) throw new Error(result.stderr.trim() || `Could not download ${source}.`);
+			if ((await stat(localFile)).size > MAX_DOWNLOAD)
+				throw new Error(`Remote file grew past the download limit: ${source}`);
+			return await readFile(localFile);
+		} finally {
+			await rm(temporary, { recursive: true, force: true });
+		}
+	}
+
+	async upload(
+		path: string,
+		bytes: Uint8Array | string,
+		signal?: AbortSignal,
+		version?: string | null,
+	): Promise<string> {
+		const destination = this.resolve(path);
+		this.scpPath(destination);
+		const local = await mkdtemp(join(this.files, "write-"));
+		const localFile = join(local, "content");
+		let staged: string | undefined;
+		try {
+			await writeFile(localFile, bytes, { mode: 0o600, flag: "wx" });
+			const canonical = removeCommandNewline(
+				await this.run(`realpath -m -- ${quoteRemoteArgument(destination)}`, { signal }),
+			);
+			if (!posix.isAbsolute(canonical)) throw new Error("SSH did not report a valid destination path.");
+			this.scpPath(canonical);
+			const target = quoteRemoteArgument(canonical);
+			const parent = quoteRemoteArgument(posix.dirname(canonical));
+			const stage = (
+				await this.run(
+					`mkdir -p -- ${parent} && mktemp -d -- ${quoteRemoteArgument(posix.join(posix.dirname(canonical), ".nanopi-upload.XXXXXXXX"))}`,
+					{ signal },
+				)
+			).trimEnd();
+			if (
+				posix.dirname(stage) !== posix.dirname(canonical) ||
+				!/^\.nanopi-upload\.[a-zA-Z0-9]+$/.test(posix.basename(stage))
+			) {
+				throw new Error("SSH did not return a valid upload path.");
+			}
+			staged = stage;
+			const remoteFile = posix.join(staged, "content");
+			const result = await runProgram(
+				"scp",
+				[...this.multiplexOptions(), "-Bq", "--", localFile, this.scpPath(remoteFile)],
+				{ signal, timeoutMs: FILE_TIMEOUT_MS },
+			);
+			if (result.code !== 0) throw new Error(result.stderr.trim() || `Could not upload ${destination}.`);
+			const file = quoteRemoteArgument(remoteFile);
+			const verifyVersion =
+				version === undefined
+					? ""
+					: version === null
+						? `test ! -e ${target} || { echo 'The remote file appeared before the write.' >&2; exit 1; }; `
+						: `actual=$(sha256sum < ${target}) || exit 1; [ "\${actual%% *}" = ${quoteRemoteArgument(version)} ] || { echo 'The remote file changed before the write.' >&2; exit 1; }; `;
+			await this.run(
+				// Lock the parent while checking the version and publishing across concurrent nanopi sessions.
+				`exec 9< ${parent} && flock -w 15 9 || exit 1; ` +
+					`[ "$(realpath -m -- ${quoteRemoteArgument(destination)})" = ${target} ] || { echo 'The remote destination changed before the write.' >&2; exit 1; }; ` +
+					`label() { if value=$(LC_ALL=C stat -c %C -- "$1" 2>&1); then [ -n "$value" ] && [ "$value" != '?' ] && printf '%s' "$value"; ` +
+					`else case "$value" in *': No data available'*) return 0;; *) printf '%s\\n' "$value" >&2; return 1;; esac; fi; }; ` +
+					`if [ -e ${target} ]; then ` +
+					`test -f ${target} && test -w ${target} && test "$(stat -c %h -- ${target})" = 1 || { echo 'Cannot replace the remote file with its existing permissions.' >&2; exit 1; }; ` +
+					`from=$(label ${target}) && to=$(label ${file}) || exit 1; attributes=mode,ownership; ` +
+					`if [ -n "$from" ] && [ "$from" != "$to" ]; then attributes=$attributes,context; fi; ` +
+					`cp --attributes-only --preserve="$attributes" -- ${target} ${file} || exit 1; ` +
+					`to=$(label ${file}) && [ "$from" = "$to" ] || { echo 'Could not preserve the remote file security label.' >&2; exit 1; }; ` +
+					`else mask=$(umask); chmod "$(printf '%o' "$((0666 & ~0$mask))")" ${file} || exit 1; fi; ` +
+					verifyVersion +
+					`mv -fT -- ${file} ${target}`,
+				{ signal },
+			);
+			return destination;
+		} finally {
+			if (staged) {
+				await this.run(
+					`rm -f -- ${quoteRemoteArgument(posix.join(staged, "content"))} && rmdir -- ${quoteRemoteArgument(staged)}`,
+					{ timeoutMs: 1000 },
+				).catch(() => {});
+			}
+			await rm(local, { recursive: true, force: true });
+		}
+	}
+}

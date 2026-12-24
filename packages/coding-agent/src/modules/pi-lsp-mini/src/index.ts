@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModuleApi, ModuleEventsSurface, ModuleToolsSurface, ModuleCommandsSurface } from "@nanopi/pi-coding-agent";
+import type { RemoteHost } from "../../../cloud/remote-host/host.ts";
+import { fileVersion } from "../../../core/tools/file-hash.ts";
 import {
   LspManager,
   type Ctx,
@@ -30,8 +32,6 @@ import {
   planUsage,
   type LineRange,
 } from "./edits.ts";
-
-const manager = new LspManager();
 
 /** Single-request budget: the per-call `timeoutMs`, else the server's own deadline. */
 function perCall(match: { server: LspServerConfig }, timeoutMs: number | undefined, signal?: AbortSignal) {
@@ -110,12 +110,16 @@ function findSymbolAt(
   return best ? { name: best.name, range: best.range, kind: best.kind } : undefined;
 }
 
-async function readLines(file: string): Promise<string[]> {
-  return (await fs.readFile(file, "utf8")).split(/\r?\n/);
+async function readText(file: string, remoteHost?: RemoteHost, signal?: AbortSignal): Promise<string> {
+  return remoteHost ? (await remoteHost.download(file, signal)).toString("utf8") : fs.readFile(file, "utf8");
+}
+
+async function readLines(file: string, remoteHost?: RemoteHost, signal?: AbortSignal): Promise<string[]> {
+  return (await readText(file, remoteHost, signal)).split(/\r?\n/);
 }
 
 /** After applying edits to disk, push new content to the server and report fresh diagnostics. */
-async function rescan(ctx: { cwd: string; signal?: AbortSignal }, files: string[]): Promise<string> {
+async function rescan(manager: LspManager, ctx: Ctx, files: string[]): Promise<string> {
   const touched: string[] = [];
   for (const file of files) {
     try {
@@ -164,7 +168,7 @@ async function references(
   const lines = [`symbol used in ${refs.length} place(s):`];
   for (const [name, locations] of byFile) {
     lines.push(`\n${path.relative(cwd, name)}`);
-    const fileLines = await readLines(name);
+    const fileLines = await readLines(name, target.client.remoteHost, signal);
     for (const location of locations) {
       const ln = location.range.start.line;
       lines.push(`  ${ln + 1}: ${fileLines[ln]?.trim().slice(0, 120) ?? ""}`);
@@ -219,6 +223,7 @@ function dryRunHint(kind: string): string {
 }
 
 async function renameSymbol(
+  manager: LspManager,
   target: Opened,
   file: string,
   p: { line: number; character: number },
@@ -250,14 +255,17 @@ async function renameSymbol(
   if (params.apply !== true) return textResult(`dry-run: ${header}\n${body}${dryRunHint("rename")}`);
 
   for (const fe of usable) {
-    const text = await fs.readFile(fe.file, "utf8");
-    await fs.writeFile(fe.file, applyTextEdits(text, fe.edits));
+    const text = await readText(fe.file, manager.remoteHost, request.signal);
+    const edited = applyTextEdits(text, fe.edits);
+    if (manager.remoteHost) await manager.remoteHost.upload(fe.file, edited, request.signal, fileVersion(Buffer.from(text)));
+    else await fs.writeFile(fe.file, edited);
   }
-  const report = await rescan(request, usable.map((fe) => fe.file));
+  const report = await rescan(manager, request, usable.map((fe) => fe.file));
   return textResult([`✓ renamed to '${newName}': ${total} edit(s) in ${usable.length} file(s)`, body, report ? `\npost-rename check:\n${report}` : ""].filter(Boolean).join("\n"));
 }
 
 async function deleteSymbol(
+  manager: LspManager,
   target: Opened,
   file: string,
   p: { line: number; character: number },
@@ -265,11 +273,12 @@ async function deleteSymbol(
   request: Ctx,
 ): Promise<ToolResult> {
   const cwd = request.cwd;
+  const remoteHost = manager.remoteHost;
   const symbols = await target.client.documentSymbol(file, perCall(target.match, undefined, request.signal));
   const decl = findSymbolAt(symbols, p.line, p.character);
   if (!decl) return textResult(`no symbol found at ${path.relative(cwd, file)}:${p.line + 1} — place the position on the declaration name`);
 
-  const declRange = expandOverDocLines(await readLines(file), {
+  const declRange = expandOverDocLines(await readLines(file, remoteHost, request.signal), {
     start: decl.range.start.line,
     end: decl.range.end.line,
   });
@@ -286,8 +295,13 @@ async function deleteSymbol(
 
   const manual: string[] = [];
   const cacheLines = new Map<string, string[]>();
+  const originalText = new Map<string, string>();
   const linesOf = async (f: string): Promise<string[]> => {
-    if (!cacheLines.has(f)) cacheLines.set(f, await readLines(f));
+    if (!cacheLines.has(f)) {
+      const text = await readText(f, remoteHost, request.signal);
+      originalText.set(f, text);
+      cacheLines.set(f, text.split(/\r?\n/));
+    }
     return cacheLines.get(f)!;
   };
 
@@ -314,10 +328,15 @@ async function deleteSymbol(
   for (const [f, ranges] of rangesByFile) {
     const lines = await linesOf(f);
     const out = applyLineRangeDeletes(lines, mergeLineRanges(lines, ranges));
-    await fs.writeFile(f, out.join(dominantEolOf(await fs.readFile(f, "utf8"))));
+    if (remoteHost) {
+      const original = originalText.get(f)!;
+      await remoteHost.upload(f, out.join(dominantEolOf(original)), request.signal, fileVersion(Buffer.from(original)));
+    } else {
+      await fs.writeFile(f, out.join(dominantEolOf(await fs.readFile(f, "utf8"))));
+    }
     changed.push(f);
   }
-  const report = await rescan(request, changed);
+  const report = await rescan(manager, request, changed);
   return textResult([`✓ deleted '${decl.name}': ${changed.length} file(s) changed`, body, report ? `\npost-delete check:\n${report}` : ""].filter(Boolean).join("\n"));
 }
 
@@ -328,6 +347,10 @@ async function deleteSymbol(
 export default function lspMiniExtension(pi: ModuleEventsSurface &
 	ModuleToolsSurface &
 	ModuleCommandsSurface): void {
+  let manager = new LspManager();
+  pi.on("session_start", (_event, ctx) => {
+    if (manager.remoteHost !== ctx.remoteHost) manager = new LspManager(ctx.remoteHost);
+  });
   pi.on("session_shutdown", async () => {
     await manager.shutdownAll();
   });
@@ -339,12 +362,13 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     if (event.isError) return undefined;
     const inputPath = (event.input as { path?: string } | undefined)?.path;
     if (!inputPath) return undefined;
+    const context = { cwd: ctx.remoteHost?.cwd ?? ctx.cwd, signal: ctx.signal };
 
     // Before a file is opened: the errors it already has travel with the
     // content, so a session does not spend a turn finding out that the file it
     // just started editing was broken before it touched it.
     if (event.toolName === "read") {
-      const report = await collectReadDiagnostics(manager, ctx, inputPath, loadReadDiagnosticsSettings());
+      const report = await collectReadDiagnostics(manager, context, inputPath, loadReadDiagnosticsSettings());
       return report.lines.length === 0 ? undefined : { content: appendReport(event.content, report) };
     }
 
@@ -352,7 +376,7 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
 
     const editDiagnostics = loadEditDiagnosticsSettings();
     if (event.toolName === "edit" && editDiagnostics.enabled) {
-      const report = await collectEditDiagnostics(manager, ctx, inputPath, editDiagnostics);
+      const report = await collectEditDiagnostics(manager, context, inputPath, editDiagnostics);
       if (report.lines.length === 0) return undefined;
       return { content: appendReport(event.content, report) };
     }
@@ -360,15 +384,15 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     if (event.toolName !== "write") return undefined;
 
     try {
-      const absolute = path.resolve(ctx.cwd, inputPath);
-      const match = await manager.matchServer(absolute, ctx.cwd);
+      const absolute = path.resolve(context.cwd, inputPath);
+      const match = await manager.matchServer(absolute, context.cwd);
       if (!match) return undefined;
-      await manager.openFile(ctx, absolute);
+      await manager.openFile(context, absolute);
       await delay(match.server.diagnosticsWaitMs ?? 1200, ctx.signal);
       const entries = manager.latestDiagnostics(absolute).flatMap(({ diagnostics }) => diagnostics);
       const issues = entries.filter((d) => (d.severity ?? 1) <= 2);
       if (issues.length === 0) return undefined;
-      const label = path.relative(ctx.cwd, absolute) || path.basename(absolute);
+      const label = path.relative(context.cwd, absolute) || path.basename(absolute);
       return {
         content: [
           ...event.content,
@@ -383,7 +407,7 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
   pi.registerCommand("lsp", {
     description: "List configured language servers",
     handler: async (_args: string, ctx) => {
-      const available = manager.listServers();
+      const available = await manager.listServers();
       const availableIds = new Set(available.map((server) => server.id));
       const installed = available.length === 0
         ? ["  (none found on PATH)"]
@@ -417,24 +441,25 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     promptGuidelines: sharedGuidelines,
     parameters: DIAGNOSTICS.parameters,
     async execute(_id, params, signal, _u, ctx) {
-      const target = path.resolve(ctx.cwd, params.path ?? ".");
+      const cwd = ctx.remoteHost?.cwd ?? ctx.cwd;
+      const target = path.resolve(cwd, params.path ?? ".");
       const min = severityRank(params.severity ?? "warning");
       // `timeoutMs` on this tool is the wait allowance for the whole call, not
       // per server: a directory scan asks every matching server in parallel and
       // waits once. Without it, each server's own diagnosticsWaitMs decides.
       const waitFor = (server: LspServerConfig, fallback: number): number =>
         params.timeoutMs ?? server.diagnosticsWaitMs ?? fallback;
-      const stat = await fs.stat(target).catch(() => undefined);
+      const stat = await (ctx.remoteHost ? ctx.remoteHost.stat(target, signal) : fs.stat(target)).catch(() => undefined);
       if (!stat) return textResult(`not found: ${target}`);
 
       const render = (file: string, serverId: string, diags: Diagnostic[]): string[] => {
         const kept = diags.filter((d) => (d.severity ?? 1) <= min);
-        return kept.length === 0 ? [] : [`\n${path.relative(ctx.cwd, file)} [${serverId}]`, ...kept.slice(0, 12).map(formatDiagnostic)];
+        return kept.length === 0 ? [] : [`\n${path.relative(cwd, file)} [${serverId}]`, ...kept.slice(0, 12).map(formatDiagnostic)];
       };
       if (stat.isFile()) {
-        const match = await manager.matchServer(target, ctx.cwd);
+        const match = await manager.matchServer(target, cwd);
         if (!match) return noServer(target);
-        await manager.openFile(ctx, target);
+        await manager.openFile({ cwd, signal }, target);
         await delay(waitFor(match.server, 1500), signal);
         const sections: string[] = [];
         for (const { serverId, diagnostics } of manager.latestDiagnostics(target)) sections.push(...render(target, serverId, diagnostics));
@@ -444,11 +469,11 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
       // Directory scan: servers are independent, so they run together and the
       // call waits once rather than once per server.
       const scans = await Promise.all(
-        manager.listServers().map(async (server) => {
-          const root = await findProjectRoot(target, server.rootMarkers, ctx.cwd);
+        (await manager.listServers()).map(async (server) => {
+          const root = await findProjectRoot(target, server.rootMarkers, cwd, ctx.remoteHost);
           const files = await manager.listFiles(target, server, root);
           if (files.length === 0) return { files, result: new Map<string, { serverId: string; diagnostics: Diagnostic[] }[]>() };
-          const result = await manager.collectDiagnostics({ cwd: ctx.cwd, signal }, files, waitFor(server, 3000));
+          const result = await manager.collectDiagnostics({ cwd, signal }, files, waitFor(server, 3000));
           return { files, result };
         }),
       );
@@ -460,7 +485,7 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
           for (const { serverId, diagnostics } of entries) sections.push(...render(file, serverId, diagnostics));
         }
       }
-      if (scanned === 0) return textResult(`no supported source files under ${path.relative(ctx.cwd, target) || target}`);
+      if (scanned === 0) return textResult(`no supported source files under ${path.relative(cwd, target) || target}`);
       const count = sections.filter((line) => /^[EWHI] /.test(line)).length;
       if (sections.length === 0) return textResult(`✅ no LSP issues (>= ${params.severity ?? "warning"}) in ${scanned} file(s)`);
       return textResult(`LSP diagnostics (${count} issue(s) in ${scanned} file(s)):\n${sections.join("\n")}`);
@@ -476,17 +501,18 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     promptGuidelines: HOVER.promptGuidelines,
     parameters: HOVER.parameters,
     async execute(_id, params, signal, _u, ctx) {
-      const target = await manager.openFile({ cwd: ctx.cwd, signal }, params.path);
+      const cwd = ctx.remoteHost?.cwd ?? ctx.cwd;
+      const target = await manager.openFile({ cwd, signal }, params.path);
       if (!target) return noServer(params.path);
-      const file = path.resolve(ctx.cwd, params.path);
+      const file = path.resolve(cwd, params.path);
       const resolved = await resolveTarget(target.client, file, params, perCall(target.match, params.timeoutMs, signal));
       if (!resolved) {
-        return textResult(`no symbol '${params.symbol ?? ""}' in ${path.relative(ctx.cwd, file)}; pass line/character instead`);
+        return textResult(`no symbol '${params.symbol ?? ""}' in ${path.relative(cwd, file)}; pass line/character instead`);
       }
       if (!target.client.supportsHover) return textResult(`${target.match.server.id} does not support hover`);
       const hover = await target.client.hover(file, resolved.cursor.line, resolved.cursor.character, perCall(target.match, params.timeoutMs, signal));
       const text = hoverText(hover).trim();
-      if (!text) return textResult(`no hover information at ${path.relative(ctx.cwd, file)}:${resolved.label}`);
+      if (!text) return textResult(`no hover information at ${path.relative(cwd, file)}:${resolved.label}`);
       return textResult(clampHover(text));
     },
   });
@@ -500,22 +526,23 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     promptGuidelines: DEFINITION.promptGuidelines,
     parameters: DEFINITION.parameters,
     async execute(_id, params, signal, _u, ctx) {
-      const target = await manager.openFile({ cwd: ctx.cwd, signal }, params.path);
+      const cwd = ctx.remoteHost?.cwd ?? ctx.cwd;
+      const target = await manager.openFile({ cwd, signal }, params.path);
       if (!target) return noServer(params.path);
-      const file = path.resolve(ctx.cwd, params.path);
+      const file = path.resolve(cwd, params.path);
       const resolved = await resolveTarget(target.client, file, params, perCall(target.match, params.timeoutMs, signal));
       if (!resolved) {
-        return textResult(`no symbol '${params.symbol ?? ""}' in ${path.relative(ctx.cwd, file)}; pass line/character instead`);
+        return textResult(`no symbol '${params.symbol ?? ""}' in ${path.relative(cwd, file)}; pass line/character instead`);
       }
       if (!target.client.supportsDefinition) return textResult(`${target.match.server.id} does not support definition`);
       const answer = await target.client.definition(file, resolved.cursor.line, resolved.cursor.character, perCall(target.match, params.timeoutMs, signal));
       const locations = !answer ? [] : Array.isArray(answer) ? answer : [answer];
       if (locations.length === 0) {
-        return textResult(`no definition found for ${resolved.label} at ${path.relative(ctx.cwd, file)}:${resolved.cursor.line + 1}`);
+        return textResult(`no definition found for ${resolved.label} at ${path.relative(cwd, file)}:${resolved.cursor.line + 1}`);
       }
       const lines = locations.slice(0, 10).map((location) => {
         const declaredIn = uriToFilePath(location.uri);
-        return `${path.relative(ctx.cwd, declaredIn) || path.basename(declaredIn)}:${location.range.start.line + 1}`;
+        return `${path.relative(cwd, declaredIn) || path.basename(declaredIn)}:${location.range.start.line + 1}`;
       });
       const more = locations.length > lines.length ? `\n(${locations.length - lines.length} more)` : "";
       return textResult(`definition of ${resolved.label}:\n${lines.join("\n")}${more}`);
@@ -531,12 +558,13 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     promptGuidelines: QUERY.promptGuidelines,
     parameters: QUERY.parameters,
     async execute(_id, params, signal, _u, ctx) {
-      const target = await manager.openFile({ cwd: ctx.cwd, signal }, params.path);
+      const cwd = ctx.remoteHost?.cwd ?? ctx.cwd;
+      const target = await manager.openFile({ cwd, signal }, params.path);
       if (!target) return noServer(params.path);
-      const file = path.resolve(ctx.cwd, params.path);
-      const p = snapPos((await fs.readFile(file, "utf8")).split(/\r?\n/), pos(params));
-      if (params.kind === "callgraph") return callGraph(target, file, p, params, signal, ctx.cwd);
-      return references(target, file, p, params.timeoutMs, signal, ctx.cwd);
+      const file = path.resolve(cwd, params.path);
+      const p = snapPos(await readLines(file, ctx.remoteHost, signal), pos(params));
+      if (params.kind === "callgraph") return callGraph(target, file, p, params, signal, cwd);
+      return references(target, file, p, params.timeoutMs, signal, cwd);
     },
   });
 
@@ -554,15 +582,16 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     parameters: EDIT.parameters,
     async execute(_id, params, signal, _u, ctx) {
       if (params.kind === "rename" && !params.newName?.trim()) return textResult("kind=rename needs newName");
-      const target = await manager.openFile({ cwd: ctx.cwd, signal }, params.path);
+      const cwd = ctx.remoteHost?.cwd ?? ctx.cwd;
+      const target = await manager.openFile({ cwd, signal }, params.path);
       if (!target) return noServer(params.path);
-      const file = path.resolve(ctx.cwd, params.path);
-      const p = snapPos((await fs.readFile(file, "utf8")).split(/\r?\n/), pos(params));
-      const request = { cwd: ctx.cwd, signal };
+      const file = path.resolve(cwd, params.path);
+      const p = snapPos(await readLines(file, ctx.remoteHost, signal), pos(params));
+      const request = { cwd, signal };
       if (params.kind === "rename") {
-        return renameSymbol(target, file, p, params.newName!.trim(), params, request);
+        return renameSymbol(manager, target, file, p, params.newName!.trim(), params, request);
       }
-      return deleteSymbol(target, file, p, params, request);
+      return deleteSymbol(manager, target, file, p, params, request);
     },
   });
 }

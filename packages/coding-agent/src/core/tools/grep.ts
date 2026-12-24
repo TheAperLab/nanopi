@@ -1,7 +1,7 @@
 import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { AgentTool } from "@nanopi/pi-agent-core";
-import { spawn } from "child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "child_process";
 import { minimatch } from "minimatch";
 import path from "path";
 import { type Static, Type } from "typebox";
@@ -173,6 +173,8 @@ function ripgrepArgs(
 }
 
 export interface GrepToolOptions {
+	resolvePath?: (path: string) => string;
+	spawnRipgrep?: (args: string[], cwd: string) => ChildProcessWithoutNullStreams;
 	/** Custom operations for grep. Default: local filesystem plus ripgrep */
 	operations?: GrepOperations;
 	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
@@ -239,10 +241,11 @@ export function createGrepToolDefinition(
 
 				(async () => {
 					try {
-						const rgPath = await ensureTool("rg");
+						const rgPath = options?.spawnRipgrep ? "rg" : await ensureTool("rg");
 						if (settled) return;
 
-						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
+						const searchPath =
+							options?.resolvePath?.(searchDir || ".") ?? resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
 						const ops = customOps ?? defaultGrepOperations;
 						let isDirectory: boolean;
 						try {
@@ -294,17 +297,17 @@ export function createGrepToolDefinition(
 
 						// Context lines no ripgrep means the walker, and the walker has to read the
 						// file. ripgrep sends them as `context` events, so no file is read here.
-						const child = rgPath
-							? spawn(
-									rgPath,
-									ripgrepArgs(pattern, searchPath, {
-										ignoreCase,
-										literal,
-										glob,
-										context: contextValue,
-										isDirectory,
-									}),
-									{
+						const args = ripgrepArgs(pattern, searchPath, {
+							ignoreCase,
+							literal,
+							glob,
+							context: contextValue,
+							isDirectory,
+						});
+						const child = options?.spawnRipgrep
+							? options.spawnRipgrep(args, isDirectory ? searchPath : path.dirname(searchPath))
+							: rgPath
+								? spawn(rgPath, args, {
 										// --glob is rooted at the child's cwd (#634), so the search path has to
 										// be inside it or the glob means something else entirely.
 										cwd: isDirectory ? searchPath : undefined,
@@ -312,9 +315,8 @@ export function createGrepToolDefinition(
 										// metadata (see `withoutSessionEnv`).
 										env: withoutSessionEnv(),
 										stdio: ["ignore", "pipe", "pipe"],
-									},
-								)
-							: null;
+									})
+								: null;
 						const rl = child ? createInterface({ input: child.stdout }) : null;
 						let stderr = "";
 						let matchCount = 0;

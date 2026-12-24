@@ -53,7 +53,7 @@ function timedOutExitCode(err: unknown): number | null {
 	return err instanceof ShellTimeoutError ? err.exitCode : null;
 }
 
-function resolveTimeoutMs(timeout: number | undefined): number | undefined {
+export function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 	if (timeout === undefined) return undefined;
 	if (!Number.isFinite(timeout) || timeout <= 0) {
 		throw new Error("Invalid timeout: must be a finite number of seconds");

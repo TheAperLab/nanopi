@@ -111,6 +111,17 @@ describe("formatResumeCommand", () => {
 		expect(formatResumeCommand(sessionManager)).toBeUndefined();
 	});
 
+	it.each([false, true])("keeps the SSH password setting in the resume command (%s)", (passwordOnly) => {
+		setStdoutIsTTY(true);
+		const sessionManager = createSessionManager({ sessionFile: createTempFile(), sessionId: "test-session" });
+		const remoteHost = { host: "dev@host", cwd: "/remote workspace", passwordOnly };
+		const password = passwordOnly ? " --password" : "";
+
+		expect(formatResumeCommand(sessionManager, remoteHost)).toBe(
+			`${APP_NAME} cloud --provider local --host dev@host --cwd '/remote workspace'${password} --resume test-session`,
+		);
+	});
+
 	it("returns undefined for in-memory sessions", () => {
 		setStdoutIsTTY(true);
 		const sessionFile = createTempFile();

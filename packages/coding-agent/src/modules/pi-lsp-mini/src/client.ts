@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
+import type { RemoteHost } from "../../../cloud/remote-host/host.ts";
 import { RpcConnection } from "./jsonrpc.ts";
 import { Methods, type CallHierarchyItem, type Diagnostic, type DocumentSymbol, type Hover, type Location, type SymbolInformation, type TextEdit, type WorkspaceEdit } from "./lsp-types.ts";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
@@ -66,6 +67,7 @@ export class LspClient {
 
 	readonly server: LspServerConfig;
 	readonly root: string;
+	readonly remoteHost?: RemoteHost;
 	private readonly command: { bin: string; args: string[] };
 	private readonly onDiagnostics: (file: string, diagnostics: Diagnostic[]) => void;
 
@@ -74,11 +76,13 @@ export class LspClient {
 		root: string,
 		command: { bin: string; args: string[] },
 		onDiagnostics: (file: string, diagnostics: Diagnostic[]) => void,
+		remoteHost?: RemoteHost,
 	) {
 		this.server = server;
 		this.root = root;
 		this.command = command;
 		this.onDiagnostics = onDiagnostics;
+		this.remoteHost = remoteHost;
 	}
 
 	get dead(): boolean {
@@ -113,7 +117,7 @@ export class LspClient {
 	}
 
 	private async start(signal?: AbortSignal): Promise<void> {
-		const child = spawn(this.command.bin, this.command.args, {
+		const child = this.remoteHost?.spawn(this.command.bin, this.command.args, { cwd: this.root }) ?? spawn(this.command.bin, this.command.args, {
 			cwd: this.root,
 			// A language server is a child process: no editor channel URL, no
 			// parent session metadata.

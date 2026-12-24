@@ -13,7 +13,7 @@ Package: nanopi
 Architecture: all
 Depends: ${misc:Depends}, nodejs (>= 24)
 Recommends: ca-certificates, fd-find, git, ripgrep
-Suggests: bubblewrap
+Suggests: bubblewrap, openssh-client
 Description: Lightweight coding agent CLI and WebUI
  NanoPi is a lightweight agent harness tailored from Pi Coding Agent,
  featuring both a terminal UI and a browser WebUI. It provides an atomic

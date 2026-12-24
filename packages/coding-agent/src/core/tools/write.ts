@@ -44,6 +44,13 @@ const defaultWriteOperations: WriteOperations = {
 };
 
 export interface WriteToolOptions {
+	/** Resolve a workspace path belonging to a custom filesystem. */
+	resolvePath?: (path: string) => string;
+	/** Check approval against the same filesystem that will be written. */
+	verifyApproval?: (
+		path: string,
+		approval: NonNullable<ReturnType<typeof extraBridge.takeFileApproval>>,
+	) => Promise<void>;
 	/** Custom operations for file writing. Default: local filesystem */
 	operations?: WriteOperations;
 }
@@ -66,7 +73,7 @@ export function createWriteToolDefinition(
 			const approval = extraBridge.available ? extraBridge.takeFileApproval(input) : undefined;
 			const approvedContent =
 				typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN ? approval?.content : undefined;
-			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
+			const absolutePath = options?.resolvePath?.(path) ?? resolveToCwd(path, ctx?.cwd || cwd);
 			const dir = dirname(absolutePath);
 			return withFileMutationQueue(absolutePath, async () => {
 				// Do not reject from an abort event listener here: that would release the
@@ -83,7 +90,10 @@ export function createWriteToolDefinition(
 				throwIfAborted();
 
 				// Write the file contents.
-				if (approval) verifyFileApproval(absolutePath, approval);
+				if (approval) {
+					if (options?.verifyApproval) await options.verifyApproval(absolutePath, approval);
+					else verifyFileApproval(absolutePath, approval);
+				}
 				await ops.writeFile(absolutePath, approvedContent ?? content);
 				throwIfAborted();
 				clearReadViewsForPath(absolutePath);

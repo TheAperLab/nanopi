@@ -57,6 +57,7 @@ import {
 	streamSimple,
 } from "@nanopi/pi-ai/compat";
 import { builtinToolNames, isBashOnlyBuild, isShellToolName } from "../build-components.ts";
+import type { RemoteHost } from "../cloud/remote-host/host.ts";
 import { theme } from "../modes/interactive/theme/theme.ts";
 import { stripFrontmatter } from "../utils/frontmatter.ts";
 import { processImage } from "../utils/image-process.ts";
@@ -171,7 +172,7 @@ import {
 } from "./system-prompt.ts";
 import { createToolNameMatcher } from "./tool-patterns.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
-import { createAllToolDefinitions } from "./tools/index.ts";
+import { createAllToolDefinitions, type ToolsOptions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals, getSessionEntryUsage } from "./usage-totals.ts";
 import {
@@ -393,6 +394,7 @@ export interface AgentSessionConfig {
 	 * a definition-first registry even when callers provide plain AgentTool instances.
 	 */
 	baseToolsOverride?: Record<string, AgentTool>;
+	remoteHost?: RemoteHost;
 	/** Mutable ref used by Agent to access the current ModuleRegistry */
 	moduleRegistryRef?: { current?: ModuleRegistry };
 	/** Session start event metadata emitted when extensions bind to this runtime. */
@@ -647,6 +649,7 @@ export class AgentSession {
 	private _allowedTools?: (name: string) => boolean;
 	private _excludedTools?: (name: string) => boolean;
 	private _baseToolsOverride?: Record<string, AgentTool>;
+	readonly remoteHost?: RemoteHost;
 	private _sessionStartEvent: SessionStartEvent;
 	private _extensionUIContext?: ModuleUIContext;
 	private _extensionMode: ModuleMode = "print";
@@ -718,6 +721,7 @@ export class AgentSession {
 		}
 		this._excludedTools = config.excludedToolNames ? createToolNameMatcher(config.excludedToolNames) : undefined;
 		this._baseToolsOverride = config.baseToolsOverride;
+		this.remoteHost = config.remoteHost;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
 		this._cacheRewound = this._sessionStartEvent.reason === "fork";
 		const previousObserver = this.agent.observeRequest;
@@ -2336,7 +2340,12 @@ export class AgentSession {
 		const loadedContextFiles = this._resourceLoader.getAgentsFiles().agentsFiles;
 
 		this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({
-			cwd: this._cwd,
+			cwd: this.remoteHost?.cwd ?? this._cwd,
+			sections: this.remoteHost
+				? {
+						workspace: `Workspace tools operate on ${this.remoteHost.destination}. Remote commands use the SSH login environment.`,
+					}
+				: undefined,
 			skills: loadedSkills,
 			contextFiles: loadedContextFiles,
 			customPrompt: loaderSystemPrompt,
@@ -4660,6 +4669,22 @@ export class AgentSession {
 		const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
 		const outputLimits = this.settingsManager.getToolOutputLimits();
+		const toolOptions: ToolsOptions = {
+			read: { autoResizeImages, limits: outputLimits },
+			bash: {
+				commandPrefix: shellCommandPrefix,
+				shellPath,
+				limits: outputLimits,
+				operationsProviders: () => Object.fromEntries(this._bashOperationsBackends),
+				operationsProvider: () => this._activeBashOperations,
+			},
+			powershell: { limits: outputLimits },
+			grep: { limits: outputLimits },
+			find: { limits: outputLimits },
+			ls: { limits: outputLimits },
+		};
+		// A shell-only build must filter the tool factories before calling them.
+		const toolNames = isBashOnlyBuild() ? SHELL_ONLY_TOOL_NAMES : undefined;
 		const baseToolDefinitions = this._baseToolsOverride
 			? Object.fromEntries(
 					Object.entries(this._baseToolsOverride).map(([name, tool]) => [
@@ -4667,28 +4692,8 @@ export class AgentSession {
 						createToolDefinitionFromAgentTool(tool),
 					]),
 				)
-			: createAllToolDefinitions(
-					this._cwd,
-					{
-						read: { autoResizeImages, limits: outputLimits },
-						bash: {
-							commandPrefix: shellCommandPrefix,
-							shellPath,
-							limits: outputLimits,
-							operationsProviders: () => Object.fromEntries(this._bashOperationsBackends),
-							operationsProvider: () => this._activeBashOperations,
-						},
-						powershell: { limits: outputLimits },
-						grep: { limits: outputLimits },
-						find: { limits: outputLimits },
-						ls: { limits: outputLimits },
-					},
-					// A bash-only build (the buildconfig.json `toolset: "bash"` component)
-					// registers the shell tools alone, so the rest cannot be activated by
-					// settings, `--tools`, a resumed transcript, or a module. The list
-					// filters before construction: the other definitions are stubs.
-					isBashOnlyBuild() ? SHELL_ONLY_TOOL_NAMES : undefined,
-				);
+			: (this.remoteHost?.createTools(toolOptions, toolNames) ??
+				createAllToolDefinitions(this._cwd, toolOptions, toolNames));
 
 		this._baseToolDefinitions = new Map(
 			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),
@@ -4715,6 +4720,7 @@ export class AgentSession {
 				this._cwd,
 				this.sessionManager,
 				new ModelRegistry(this._modelRuntime, this.agent.streamFunction),
+				this.remoteHost,
 			);
 			if (this._moduleRegistryRef) {
 				this._moduleRegistryRef.current = this._moduleRegistry;
@@ -4931,7 +4937,7 @@ export class AgentSession {
 		this._bashAbortControllers.add(abortController);
 
 		// Apply command prefix if configured (e.g., "shopt -s expand_aliases" for alias support)
-		const prefix = this.settingsManager.getShellCommandPrefix();
+		const prefix = this.remoteHost ? undefined : this.settingsManager.getShellCommandPrefix();
 		const shellPath = this.settingsManager.getShellPath();
 		const resolvedCommand = prefix ? `${prefix}\n${command}` : command;
 
@@ -4939,7 +4945,7 @@ export class AgentSession {
 			const result = await executeBashWithOperations(
 				resolvedCommand,
 				this.sessionManager.getCwd(),
-				options?.operations ?? createLocalBashOperations({ shellPath }),
+				this.remoteHost?.bash ?? options?.operations ?? createLocalBashOperations({ shellPath }),
 				{
 					onChunk: (delta) => {
 						onChunk?.(delta);

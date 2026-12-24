@@ -62,6 +62,7 @@ export interface CreateAgentSessionFromServicesOptions {
 	excludeTools?: CreateAgentSessionOptions["excludeTools"];
 	noTools?: CreateAgentSessionOptions["noTools"];
 	customTools?: ToolDefinition[];
+	remoteHost?: CreateAgentSessionOptions["remoteHost"];
 }
 
 /**
@@ -241,6 +242,7 @@ export async function createAgentSessionFromServices(
 ): Promise<CreateAgentSessionResult> {
 	return createAgentSession({
 		cwd: options.services.cwd,
+		remoteHost: options.remoteHost,
 		agentDir: options.services.agentDir,
 		modelRuntime: options.services.modelRuntime,
 		settingsManager: options.services.settingsManager,

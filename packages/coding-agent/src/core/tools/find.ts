@@ -201,9 +201,13 @@ export interface FindToolDetails {
  */
 export interface FindOperations {
 	/** Check if path exists */
-	exists: (absolutePath: string) => Promise<boolean> | boolean;
+	exists: (absolutePath: string, signal?: AbortSignal) => Promise<boolean> | boolean;
 	/** Find files matching glob pattern. Returns relative or absolute paths. */
-	glob: (pattern: string, cwd: string, options: { ignore: string[]; limit: number }) => Promise<string[]> | string[];
+	glob: (
+		pattern: string,
+		cwd: string,
+		options: { ignore: string[]; limit: number; signal?: AbortSignal },
+	) => Promise<string[]> | string[];
 }
 
 const defaultFindOperations: FindOperations = {
@@ -213,6 +217,7 @@ const defaultFindOperations: FindOperations = {
 };
 
 export interface FindToolOptions {
+	resolvePath?: (path: string) => string;
 	/** Custom operations for find. Default: local filesystem plus fd */
 	operations?: FindOperations;
 	/** Limits the result is cut to. Defaults to the built-in tool output limits. */
@@ -261,14 +266,15 @@ export function createFindToolDefinition(
 
 				(async () => {
 					try {
-						const searchPath = resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
+						const searchPath =
+							options?.resolvePath?.(searchDir || ".") ?? resolveToCwd(searchDir || ".", ctx?.cwd || cwd);
 						// A limit below 1 would return nothing at all, so it means 1.
 						const effectiveLimit = limit === undefined ? DEFAULT_LIMIT : Math.max(1, Math.floor(limit));
 						const ops = customOps ?? defaultFindOperations;
 
 						// If custom operations provide glob(), use that instead of fd.
 						if (customOps?.glob) {
-							if (!(await ops.exists(searchPath))) {
+							if (!(await ops.exists(searchPath, signal))) {
 								settle(() => reject(new Error(`Path not found: ${searchPath}`)));
 								return;
 							}
@@ -279,6 +285,7 @@ export function createFindToolDefinition(
 							const results = await ops.glob(pattern, searchPath, {
 								ignore: ["**/node_modules/**", "**/.git/**"],
 								limit: effectiveLimit,
+								signal,
 							});
 							if (signal?.aborted) {
 								settle(() => reject(new Error("Operation aborted")));

@@ -6,6 +6,7 @@
 import type { AgentMessage, AgentTool } from "@nanopi/pi-agent-core";
 import type { AssistantMessage, ImageContent, Model, Provider, ProviderHeaders } from "@nanopi/pi-ai";
 import type { Component, KeyId } from "@nanopi/pi-tui";
+import type { RemoteHost } from "../../cloud/remote-host/host.ts";
 import { getAgentDir, resolveHostEntry } from "../../config.ts";
 import { type Theme, theme } from "../../modes/interactive/theme/theme.ts";
 import { resolvePath } from "../../utils/paths.ts";
@@ -369,6 +370,7 @@ export class ModuleRegistry {
 	private commandDiagnostics: ResourceDiagnostic[] = [];
 	/** Message kinds modules registered, on top of the built-in ones. */
 	private registryMessageTypes = new MessageTypeRegistry();
+	private readonly remoteHost?: RemoteHost;
 
 	constructor(
 		extensions: RegisteredModule[],
@@ -376,6 +378,7 @@ export class ModuleRegistry {
 		cwd: string,
 		sessionManager: SessionManager,
 		modelRegistry: ModelRegistry,
+		remoteHost?: RemoteHost,
 	) {
 		this.modules = extensions;
 		this.runtime = runtime;
@@ -383,6 +386,7 @@ export class ModuleRegistry {
 		this.cwd = cwd;
 		this.sessionManager = sessionManager;
 		this.modelRegistry = modelRegistry;
+		this.remoteHost = remoteHost;
 	}
 
 	bindCore(
@@ -989,6 +993,7 @@ export class ModuleRegistry {
 			get cwd() {
 				return runner.cwd;
 			},
+			remoteHost: this.remoteHost,
 			getAgentDir: () => getAgentDir(),
 			resolveHostEntry: () => resolveHostEntry(),
 			get sessionManager() {

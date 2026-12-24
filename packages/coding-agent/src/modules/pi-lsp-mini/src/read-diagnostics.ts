@@ -48,7 +48,7 @@ export async function collectReadDiagnostics(
 
 	const absolute = path.resolve(context.cwd, inputPath);
 	try {
-		const stat = await fs.stat(absolute);
+		const stat = await (manager.remoteHost ? manager.remoteHost.stat(absolute, context.signal) : fs.stat(absolute));
 		if (!stat.isFile() || stat.size > settings.maxFileBytes) return NO_REPORT;
 
 		const mark = manager.markFor(absolute);
