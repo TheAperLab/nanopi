@@ -84,7 +84,9 @@ export interface HttpServerConfig {
 	headers?: Record<string, string>;
 }
 
-export type McpServerConfig = StdioServerConfig | HttpServerConfig;
+export type McpServerConfig = (StdioServerConfig | HttpServerConfig) & {
+	ssh?: { host: string; hostKey: string; user: string };
+};
 
 let nextRequestId = 1;
 
@@ -187,7 +189,11 @@ class StdioTransport extends McpTransport {
 		// Resolve the executable and route Windows `.cmd`/`.bat` shims through
 		// cmd.exe: `spawn("npx")` is ENOENT there, since the shim is `npx.cmd`.
 		const proc = this.remoteHost
-			? this.remoteHost.spawn(this.config.command, this.config.args ?? [], { cwd: this.config.cwd, env: this.config.env })
+			? this.remoteHost.spawn(this.config.command, this.config.args ?? [], {
+					cwd: this.config.cwd,
+					env: this.config.env,
+					stopOnInputClose: true,
+				})
 			: this.spawnLocal(env);
 		this.proc = proc;
 		const pid = proc.pid;
@@ -365,6 +371,10 @@ export class McpClient {
 
 	get connected(): boolean {
 		return this.transport !== undefined;
+	}
+
+	get isRemote(): boolean {
+		return this.remoteHost !== undefined;
 	}
 
 	async connect(): Promise<void> {

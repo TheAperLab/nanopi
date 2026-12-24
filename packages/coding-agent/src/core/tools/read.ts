@@ -283,7 +283,7 @@ export function createReadToolDefinition(
 								// (`totalFileLines === undefined`), and every notice below has to read
 								// without it rather than claim a total it never counted.
 								const page = ops.textOnlyThroughReadFile
-									? pageBackendText((await ops.readFile(absolutePath)).toString("utf8"), {
+									? pageBackendText(await ops.readFile(absolutePath), {
 											startLine,
 											lineLimit: limit,
 										})

@@ -14,6 +14,47 @@ import { createRemoteTools } from "./tools.ts";
 const MAX_DOWNLOAD = 4 * 1024 * 1024;
 const FILE_TIMEOUT_MS = 30_000;
 const MAX_COMMAND_OUTPUT = 4 * 1024 * 1024;
+const PROCESS_CLOSE_TIMEOUT_MS = 2000;
+
+// The relay owns the FIFO writer. On SSH EOF it closes the writer first,
+// then stops the process group if the command ignores EOF.
+const processSupervisor = `
+scratch=$(mktemp -d) || exit 1
+stopOnExit=$1
+shift
+worker=
+relay=
+cleanup() {
+	if [ -n "$worker" ] && { [ "$stopOnExit" = yes ] || [ -e "$scratch/closed" ]; }; then
+		kill -KILL -- "-$worker" 2>/dev/null || true
+	fi
+	if [ -n "$relay" ]; then
+		kill -KILL -- "-$relay" 2>/dev/null || kill -KILL "$relay" 2>/dev/null || true
+		wait "$relay" 2>/dev/null || true
+	fi
+	rm -f -- "$scratch/input" "$scratch/closed"
+	rmdir -- "$scratch"
+}
+trap cleanup EXIT
+trap 'stopOnExit=yes; exit 143' TERM
+trap 'stopOnExit=yes; exit 129' HUP
+mkfifo -- "$scratch/input" || exit 1
+exec 3<&0
+setsid -- "$@" < "$scratch/input" 3<&- &
+worker=$!
+setsid -- bash -c '
+	cat
+	: > "$2"
+	exec >&-
+	sleep 0.25
+	kill -TERM -- "-$1" 2>/dev/null || kill -TERM "$1" 2>/dev/null
+	sleep 0.25
+	kill -KILL -- "-$1" 2>/dev/null || kill -KILL "$1" 2>/dev/null
+' nanopi-relay "$worker" "$scratch/closed" <&3 > "$scratch/input" 3<&- &
+relay=$!
+exec 3<&-
+wait "$worker"
+`;
 
 export interface RemoteHostOptions {
 	host: string;
@@ -59,12 +100,23 @@ interface RunOptions {
 	signal?: AbortSignal;
 	timeoutMs?: number;
 	onData?: (data: Buffer) => void;
+	stopViaStdin?: boolean;
 }
+
+interface RemoteIdentity {
+	peer: string;
+	hostKey: string;
+	user: string;
+}
+
+class SshConnectionLostError extends Error {}
+
+export class RemotePublishOutcomeUnknownError extends Error {}
 
 async function runProgram(program: string, args: string[], options: RunOptions = {}) {
 	if (options.signal?.aborted) throw new Error("aborted");
 	const child = spawn(program, args, {
-		stdio: ["ignore", "pipe", "pipe"],
+		stdio: [options.stopViaStdin ? "pipe" : "ignore", "pipe", "pipe"],
 		env: withoutSessionEnv(),
 	});
 	const stdout: Buffer[] = [];
@@ -72,7 +124,16 @@ async function runProgram(program: string, args: string[], options: RunOptions =
 	let size = 0;
 	let exceeded = false;
 	let timedOut = false;
-	const stop = () => child.kill("SIGKILL");
+	let killTimer: NodeJS.Timeout | undefined;
+	const stop = () => {
+		if (!options.stopViaStdin) {
+			child.kill("SIGKILL");
+		} else if (!killTimer) {
+			child.stdin?.end();
+			killTimer = setTimeout(() => child.kill("SIGKILL"), PROCESS_CLOSE_TIMEOUT_MS).unref();
+		}
+	};
+	child.stdin?.on("error", () => child.kill("SIGKILL"));
 	const receive = (chunks: Buffer[], data: Buffer) => {
 		if (options.onData) {
 			options.onData(data);
@@ -86,8 +147,8 @@ async function runProgram(program: string, args: string[], options: RunOptions =
 			chunks.push(data);
 		}
 	};
-	child.stdout.on("data", (data: Buffer) => receive(stdout, data));
-	child.stderr.on("data", (data: Buffer) => receive(stderr, data));
+	child.stdout?.on("data", (data: Buffer) => receive(stdout, data));
+	child.stderr?.on("data", (data: Buffer) => receive(stderr, data));
 	options.signal?.addEventListener("abort", stop, { once: true });
 	const timer =
 		options.timeoutMs === undefined
@@ -98,11 +159,15 @@ async function runProgram(program: string, args: string[], options: RunOptions =
 				}, options.timeoutMs);
 	try {
 		const code = await waitForChildProcess(child);
+		if (options.stopViaStdin && killTimer && (code === null || code === 255)) {
+			options.onData?.(Buffer.from("\nCould not confirm that the remote command stopped.\n"));
+		}
 		if (options.signal?.aborted) throw new Error("aborted");
 		if (timedOut) throw new ShellTimeoutError(options.timeoutMs! / 1000, code);
 		if (exceeded) throw new Error("SSH command output exceeded the transfer limit.");
 		return { code, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") };
 	} finally {
+		clearTimeout(killTimer);
 		clearTimeout(timer);
 		options.signal?.removeEventListener("abort", stop);
 	}
@@ -116,10 +181,18 @@ export class RemoteHost {
 	readonly home: string;
 	readonly cwd: string;
 	readonly passwordOnly: boolean;
+	readonly identity?: RemoteIdentity;
 	#closed = false;
 	#httpSocketId = 0;
 
-	private constructor(host: string, directory: string, home: string, cwd: string, passwordOnly: boolean) {
+	private constructor(
+		host: string,
+		directory: string,
+		home: string,
+		cwd: string,
+		passwordOnly: boolean,
+		identity?: RemoteIdentity,
+	) {
 		this.host = host;
 		this.directory = directory;
 		this.files = join(directory, "files");
@@ -127,6 +200,7 @@ export class RemoteHost {
 		this.home = home;
 		this.cwd = cwd;
 		this.passwordOnly = passwordOnly;
+		this.identity = identity;
 	}
 
 	static async connect(options: RemoteHostOptions, signal: AbortSignal): Promise<RemoteHost> {
@@ -138,6 +212,7 @@ export class RemoteHost {
 		if (!major || Number(major) < 9)
 			throw new Error("SSH workspace mode requires OpenSSH 9.0 or newer for SFTP-backed SCP.");
 		const directory = await mkdtemp(join(tmpdir(), "nanopi-session-"));
+		const connectionLog = join(directory, "connection.log");
 		const passwordOnly = options.passwordOnly ?? false;
 		const pending = new RemoteHost(options.host, directory, "/", "/", passwordOnly);
 		try {
@@ -147,6 +222,9 @@ export class RemoteHost {
 				"ssh",
 				[
 					...connectionOptions,
+					"-v",
+					"-E",
+					connectionLog,
 					"-fNTM",
 					"-o",
 					`ControlPath=${pending.socket}`,
@@ -167,6 +245,8 @@ export class RemoteHost {
 					"-o",
 					"StrictHostKeyChecking=ask",
 					"-o",
+					"FingerprintHash=sha256",
+					"-o",
 					"ConnectTimeout=15",
 					"-o",
 					"ServerAliveInterval=15",
@@ -178,15 +258,29 @@ export class RemoteHost {
 			const cancel = () => child.kill();
 			signal.addEventListener("abort", cancel, { once: true });
 			try {
-				if ((await waitForChildProcess(child)) !== 0)
-					throw new Error(`Could not open an SSH connection to ${options.host}.`);
+				if ((await waitForChildProcess(child)) !== 0) {
+					const diagnostics = (await readFile(connectionLog, "utf8").catch(() => ""))
+						.split("\n")
+						.filter((line) => line && !/^debug\d:/.test(line))
+						.slice(-3)
+						.join("\n");
+					throw new Error(
+						`Could not open an SSH connection to ${options.host}.${diagnostics ? `\n${diagnostics}` : ""}`,
+					);
+				}
 			} finally {
 				signal.removeEventListener("abort", cancel);
 			}
-			const output = removeCommandNewline(await pending.run(`printf '%s\\n' "$HOME"; pwd -P`, { signal }));
-			const [home, loginDirectory, ...extra] = output.split("\n");
+			const log = await readFile(connectionLog, "utf8");
+			const peer = /^debug1: Authenticating to (.+) as '.+'$/m.exec(log)?.[1];
+			const hostKey = /^debug1: Server host (?:key|certificate): \S+ (SHA256:[\w+/]+)(?=[\s,]|$)/m.exec(log)?.[1];
+			if (!peer || !hostKey) throw new Error("OpenSSH did not report the authenticated host identity.");
+			const output = removeCommandNewline(await pending.run(`printf '%s\\n' "$HOME"; pwd -P; id -un`, { signal }));
+			const [home, loginDirectory, user, ...extra] = output.split("\n");
 			if (
 				extra.length > 0 ||
+				!user ||
+				/[\x00-\x1f\x7f]/.test(user) ||
 				![home, loginDirectory].every((path) => path && posix.isAbsolute(path) && !/[\x00-\x1f\x7f]/.test(path))
 			)
 				throw new Error("SSH did not report valid remote home and login directories.");
@@ -204,7 +298,7 @@ export class RemoteHost {
 					: removeCommandNewline(await pending.run(`cd -- ${requestedDirectory} && pwd -P`, { signal }));
 			if (!posix.isAbsolute(cwd) || /[\x00-\x1f\x7f]/.test(cwd))
 				throw new Error("SSH did not report a valid remote working directory.");
-			const connected = new RemoteHost(options.host, directory, home, cwd, passwordOnly);
+			const connected = new RemoteHost(options.host, directory, home, cwd, passwordOnly, { peer, hostKey, user });
 			process.once("exit", connected.close);
 			return connected;
 		} catch (error) {
@@ -218,7 +312,11 @@ export class RemoteHost {
 	}
 
 	get workspaceId(): string {
-		return createHash("sha256").update(this.host).update("\0").update(this.cwd).digest("hex");
+		const identity = this.identity;
+		if (!identity) throw new Error("SSH workspace identity is unavailable.");
+		return createHash("sha256")
+			.update(JSON.stringify([this.host, identity.peer, identity.hostKey, identity.user, this.cwd]))
+			.digest("hex");
 	}
 
 	resolve(path: string): string {
@@ -266,7 +364,7 @@ export class RemoteHost {
 	async run(script: string, options: RunOptions = {}, allowed: readonly number[] = [0]): Promise<string> {
 		const result = await runProgram("ssh", this.sshOptions(script), { timeoutMs: FILE_TIMEOUT_MS, ...options });
 		if (result.code === 255 || result.code === null)
-			throw new Error(`SSH connection lost to ${this.host}. The outcome may be unknown.`);
+			throw new SshConnectionLostError(`SSH connection lost to ${this.host}. The outcome may be unknown.`);
 		if (!allowed.includes(result.code))
 			throw new Error(result.stderr.trim() || `Remote command exited with status ${result.code}.`);
 		return result.stdout;
@@ -274,11 +372,13 @@ export class RemoteHost {
 
 	readonly bash: BashOperations = {
 		exec: async (command, _cwd, options) => {
-			const script = `cd -- ${quoteRemoteArgument(this.cwd)} && exec bash -c ${quoteRemoteArgument(command)}`;
+			const shellCommand = quoteRemoteArgument(`exec </dev/null\n${command}`);
+			const script = `cd -- ${quoteRemoteArgument(this.cwd)} && exec bash -c ${quoteRemoteArgument(processSupervisor)} nanopi-bash no bash -c ${shellCommand}`;
 			const result = await runProgram("ssh", this.sshOptions(script), {
 				signal: options.signal,
 				timeoutMs: resolveTimeoutMs(options.timeout),
 				onData: options.onData,
+				stopViaStdin: true,
 			});
 			if (result.code === 255 || result.code === null)
 				throw new Error(`SSH connection lost to ${this.host}. The command outcome may be unknown.`);
@@ -289,7 +389,7 @@ export class RemoteHost {
 	spawn(
 		command: string,
 		args: string[],
-		options: { cwd?: string; env?: Record<string, string> } = {},
+		options: { cwd?: string; env?: Record<string, string>; stopOnInputClose?: boolean } = {},
 	): ChildProcessWithoutNullStreams {
 		const env = Object.entries(options.env ?? {});
 		for (const [name] of env) {
@@ -299,10 +399,13 @@ export class RemoteHost {
 		const loadEnvironment =
 			env.length === 0
 				? ""
-				: `for name in ${env.map(([name]) => name).join(" ")}; do IFS= read -r value || exit 1; ` +
-					`decoded=$(printf '%s' "$value" | base64 -d && printf '.') || exit 1; export "$name=\${decoded%.}"; done; `;
+				: `set --; for name in ${env.map(([name]) => name).join(" ")}; do IFS= read -r value || exit 1; ` +
+					`decoded=$(printf '%s' "$value" | base64 -d && printf '.') || exit 1; set -- "$@" "$name=\${decoded%.}"; done; `;
 		const invocation = [command, ...args].map(quoteRemoteArgument).join(" ");
-		const script = `${loadEnvironment}cd -- ${quoteRemoteArgument(this.resolve(options.cwd ?? "."))} && exec ${invocation}`;
+		const supervisor = options.stopOnInputClose
+			? `bash -c ${quoteRemoteArgument(processSupervisor)} nanopi-stdio yes `
+			: "";
+		const script = `${loadEnvironment}cd -- ${quoteRemoteArgument(this.resolve(options.cwd ?? "."))} && exec ${supervisor}${env.length > 0 ? 'env -- "$@" ' : ""}${invocation}`;
 		const child = spawn("ssh", this.sshOptions(script), { stdio: "pipe", env: withoutSessionEnv() });
 		child.stdin.on("error", () => child.kill());
 		if (env.length > 0)
@@ -372,18 +475,19 @@ export class RemoteHost {
 	async listDirectory(
 		path: string,
 		signal?: AbortSignal,
-	): Promise<Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>> {
+	): Promise<Array<{ name: string; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }>> {
 		const output = await this.run(
-			`find -H ${quoteRemoteArgument(this.resolve(path))} -mindepth 1 -maxdepth 1 -printf '%Y%f\\0'`,
+			`find -H ${quoteRemoteArgument(this.resolve(path))} -mindepth 1 -maxdepth 1 -printf '%y%Y%f\\0'`,
 			{ signal },
 		);
 		return output
 			.split("\0")
 			.filter(Boolean)
 			.map((entry) => ({
-				name: entry.slice(1),
-				isFile: () => entry[0] === "f",
-				isDirectory: () => entry[0] === "d",
+				name: entry.slice(2),
+				isFile: () => entry[1] === "f",
+				isDirectory: () => entry[1] === "d",
+				isSymbolicLink: () => entry[0] === "l",
 			}));
 	}
 
@@ -471,23 +575,33 @@ export class RemoteHost {
 					: version === null
 						? `test ! -e ${target} || { echo 'The remote file appeared before the write.' >&2; exit 1; }; `
 						: `actual=$(sha256sum < ${target}) || exit 1; [ "\${actual%% *}" = ${quoteRemoteArgument(version)} ] || { echo 'The remote file changed before the write.' >&2; exit 1; }; `;
-			await this.run(
-				// Lock the parent while checking the version and publishing across concurrent nanopi sessions.
-				`exec 9< ${parent} && flock -w 15 9 || exit 1; ` +
-					`[ "$(realpath -m -- ${quoteRemoteArgument(destination)})" = ${target} ] || { echo 'The remote destination changed before the write.' >&2; exit 1; }; ` +
-					`label() { if value=$(LC_ALL=C stat -c %C -- "$1" 2>&1); then [ -n "$value" ] && [ "$value" != '?' ] && printf '%s' "$value"; ` +
-					`else case "$value" in *': No data available'*) return 0;; *) printf '%s\\n' "$value" >&2; return 1;; esac; fi; }; ` +
-					`if [ -e ${target} ]; then ` +
-					`test -f ${target} && test -w ${target} && test "$(stat -c %h -- ${target})" = 1 || { echo 'Cannot replace the remote file with its existing permissions.' >&2; exit 1; }; ` +
-					`from=$(label ${target}) && to=$(label ${file}) || exit 1; attributes=mode,ownership; ` +
-					`if [ -n "$from" ] && [ "$from" != "$to" ]; then attributes=$attributes,context; fi; ` +
-					`cp --attributes-only --preserve="$attributes" -- ${target} ${file} || exit 1; ` +
-					`to=$(label ${file}) && [ "$from" = "$to" ] || { echo 'Could not preserve the remote file security label.' >&2; exit 1; }; ` +
-					`else mask=$(umask); chmod "$(printf '%o' "$((0666 & ~0$mask))")" ${file} || exit 1; fi; ` +
-					verifyVersion +
-					`mv -fT -- ${file} ${target}`,
-				{ signal },
-			);
+			signal?.throwIfAborted();
+			try {
+				await this.run(
+					// Lock the parent while checking the version and publishing across concurrent nanopi sessions.
+					`exec 9< ${parent} && flock -w 15 9 || exit 1; ` +
+						`[ "$(realpath -m -- ${quoteRemoteArgument(destination)})" = ${target} ] || { echo 'The remote destination changed before the write.' >&2; exit 1; }; ` +
+						`label() { if value=$(LC_ALL=C stat -c %C -- "$1" 2>&1); then [ -n "$value" ] && [ "$value" != '?' ] && printf '%s' "$value"; ` +
+						`else case "$value" in *': No data available'*) return 0;; *) printf '%s\\n' "$value" >&2; return 1;; esac; fi; }; ` +
+						`if [ -e ${target} ]; then ` +
+						`test -f ${target} && test -w ${target} && test "$(stat -c %h -- ${target})" = 1 || { echo 'Cannot replace the remote file with its existing permissions.' >&2; exit 1; }; ` +
+						`from=$(label ${target}) && to=$(label ${file}) || exit 1; attributes=mode,ownership; ` +
+						`if [ -n "$from" ] && [ "$from" != "$to" ]; then attributes=$attributes,context; fi; ` +
+						`cp --attributes-only --preserve="$attributes" -- ${target} ${file} || exit 1; ` +
+						`to=$(label ${file}) && [ "$from" = "$to" ] || { echo 'Could not preserve the remote file security label.' >&2; exit 1; }; ` +
+						`else mask=$(umask); chmod "$(printf '%o' "$((0666 & ~0$mask))")" ${file} || exit 1; fi; ` +
+						verifyVersion +
+						`mv -fT -- ${file} ${target}`,
+					{ signal },
+				);
+			} catch (error) {
+				if (signal?.aborted || error instanceof SshConnectionLostError || error instanceof ShellTimeoutError) {
+					throw new RemotePublishOutcomeUnknownError(`Could not confirm whether ${destination} was published.`, {
+						cause: error,
+					});
+				}
+				throw error;
+			}
 			return destination;
 		} finally {
 			if (staged) {
@@ -496,7 +610,7 @@ export class RemoteHost {
 					{ timeoutMs: 1000 },
 				).catch(() => {});
 			}
-			await rm(local, { recursive: true, force: true });
+			await rm(local, { recursive: true, force: true }).catch(() => {});
 		}
 	}
 }

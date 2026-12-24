@@ -44,6 +44,8 @@ const defaultWriteOperations: WriteOperations = {
 };
 
 export interface WriteToolOptions {
+	/** Workspace identity for paths that do not belong to the local filesystem. */
+	workspace?: string;
 	/** Resolve a workspace path belonging to a custom filesystem. */
 	resolvePath?: (path: string) => string;
 	/** Check approval against the same filesystem that will be written. */
@@ -75,7 +77,8 @@ export function createWriteToolDefinition(
 				typeof NANOPI_BUILD_PLUGIN === "undefined" || NANOPI_BUILD_PLUGIN ? approval?.content : undefined;
 			const absolutePath = options?.resolvePath?.(path) ?? resolveToCwd(path, ctx?.cwd || cwd);
 			const dir = dirname(absolutePath);
-			return withFileMutationQueue(absolutePath, async () => {
+			const target = options?.workspace ? { workspace: options.workspace, path: absolutePath } : absolutePath;
+			return withFileMutationQueue(target, async () => {
 				// Do not reject from an abort event listener here: that would release the
 				// mutation queue while an in-flight filesystem operation may still finish.
 				// Checking signal.aborted after each await observes the same aborts while

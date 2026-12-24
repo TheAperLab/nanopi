@@ -4,6 +4,7 @@ import { join } from "node:path";
 import chalk from "chalk";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { APP_NAME } from "../../../src/config.ts";
+import type { AgentSession } from "../../../src/core/agent-session.ts";
 import type { SessionManager } from "../../../src/core/session-manager.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 
@@ -25,6 +26,7 @@ type ShutdownThis = {
 	clearNextPromptSuggestion: () => void;
 	stop: () => void;
 	writeDiagnosticBundle: (phase: "startup" | "exit") => Promise<undefined>;
+	session: Pick<AgentSession, "remoteHost">;
 	sessionManager: SessionManager;
 };
 
@@ -97,6 +99,7 @@ function createContext(order: string[], sessionManager = createSessionManager())
 		stop: vi.fn(() => {
 			order.push("stop");
 		}),
+		session: { remoteHost: undefined },
 		sessionManager,
 	};
 }

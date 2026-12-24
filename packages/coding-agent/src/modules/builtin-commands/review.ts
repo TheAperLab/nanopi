@@ -79,7 +79,7 @@ async function chooseTarget(args: string, ctx: ModuleCommandContext): Promise<Re
 	if (!preset) return undefined;
 	if (preset.includes("uncommitted")) return { kind: "uncommitted" };
 	if (preset.includes("base branch")) {
-		const branches = localBranches(ctx.cwd);
+		const branches = await localBranches(ctx.cwd, ctx.remoteHost);
 		if (branches.length === 0) {
 			ctx.ui.notify("No local branches found to review against.", "warning");
 			return undefined;
@@ -88,7 +88,7 @@ async function chooseTarget(args: string, ctx: ModuleCommandContext): Promise<Re
 		return branch ? { kind: "branch", branch } : undefined;
 	}
 	if (preset.includes("commit")) {
-		const commits = recentCommits(ctx.cwd, 100);
+		const commits = await recentCommits(ctx.cwd, 100, ctx.remoteHost);
 		if (commits.length === 0) {
 			ctx.ui.notify("No commits found to review.", "warning");
 			return undefined;
@@ -113,14 +113,13 @@ async function startReview(pi: ModuleApi, ctx: ModuleCommandContext, target: Rev
 		return;
 	}
 	const label = reviewLabel(target);
-	const diff = collectReviewDiff(ctx.cwd, target);
-	if (!diff) {
-		ctx.ui.notify("No code changes found to review.", "info");
-		return;
-	}
-
-	ctx.ui.setWorkingMessage(`review: ${label}`);
 	try {
+		const diff = await collectReviewDiff(ctx.cwd, target, ctx.remoteHost);
+		if (!diff) {
+			ctx.ui.notify("No code changes found to review.", "info");
+			return;
+		}
+		ctx.ui.setWorkingMessage(`review: ${label}`);
 		const response = await ctx.modelRegistry.complete(model, {
 			systemPrompt: REVIEW_RUBRIC,
 			messages: [{ role: "user", content: [{ type: "text", text: diff }], timestamp: Date.now() }],

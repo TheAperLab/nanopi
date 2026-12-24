@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { RemoteHost } from "../../src/cloud/remote-host/host.ts";
 import type { ModuleApi, ModuleToolContext, ToolDefinition } from "../../src/core/modules/types.ts";
 import lspMiniExtension from "../../src/modules/pi-lsp-mini/src/index.ts";
 
@@ -25,10 +26,21 @@ export type ToolParams = Record<string, unknown>;
  * it captures are what a session would execute, so a test asserts behavior
  * instead of copying the handler body.
  */
-export function lspTools(): Map<string, ToolDefinition> {
+export function lspTools(remote?: {
+	host: RemoteHost;
+	onShutdown: (handler: () => Promise<void>) => void;
+}): Map<string, ToolDefinition> {
 	const tools = new Map<string, ToolDefinition>();
 	const stub = {
-		on: () => () => undefined,
+		on: (event: string, handler: (_event: object, ctx: { remoteHost?: RemoteHost }) => void | Promise<void>) => {
+			if (remote && event === "session_start") handler({}, { remoteHost: remote.host });
+			if (remote && event === "session_shutdown") {
+				remote.onShutdown(async () => {
+					await handler({}, { remoteHost: remote.host });
+				});
+			}
+			return () => undefined;
+		},
 		registerCommand: () => undefined,
 		registerTool: (tool: ToolDefinition) => {
 			tools.set(tool.name, tool);
@@ -75,11 +87,13 @@ export async function run(
 	name: string,
 	cwd: string,
 	params: ToolParams,
+	remoteHost?: RemoteHost,
 ): Promise<string> {
 	const tool = tools.get(name);
 	if (!tool) throw new Error(`tool ${name} was not registered; got ${[...tools.keys()].join(", ")}`);
 	const result = await tool.execute("test-call", params, undefined, undefined, {
 		cwd,
+		remoteHost,
 		ui: { notify: () => undefined },
 	} as unknown as ModuleToolContext);
 	const first = result.content[0];

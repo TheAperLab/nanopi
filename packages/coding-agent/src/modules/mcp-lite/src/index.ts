@@ -183,8 +183,13 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 			loaded = loadMcpConfig(ctx.cwd, { agentDir: ctx.getAgentDir(), includeProject: ctx.isProjectTrusted() });
 			for (const [name, serverConfig] of loaded.servers) {
 				if (states.has(name)) continue;
+				const target = serverConfig.ssh;
+				const remote = ctx.remoteHost;
+				if (target && (target.host !== remote?.host || target.hostKey !== remote.identity?.hostKey || target.user !== remote.identity?.user)) {
+					continue;
+				}
 				const state: ServerState = {
-					client: new McpClient(name, serverConfig, ctx.remoteHost),
+					client: new McpClient(name, serverConfig, target ? remote : undefined),
 					status: "connected",
 					toolCount: 0,
 					tools: [],
@@ -212,7 +217,7 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 			const missing = [...states.values()]
 				.filter((state) => {
 					const serverConfig = state.client.config;
-					return serverConfig.transport === "stdio" && !commandAvailable(serverConfig.command);
+					return serverConfig.transport === "stdio" && !state.client.isRemote && !commandAvailable(serverConfig.command);
 				})
 				.map((state) => {
 					const serverConfig = state.client.config;

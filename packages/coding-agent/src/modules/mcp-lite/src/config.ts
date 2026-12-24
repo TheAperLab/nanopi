@@ -44,10 +44,22 @@ export function parseServerEntry(name: string, value: unknown): McpServerConfig 
 	if (!value || typeof value !== "object") return undefined;
 	const record = value as Record<string, unknown>;
 	const transport = record.transport;
+	let target: { ssh?: McpServerConfig["ssh"] } = {};
+	if (record.ssh !== undefined) {
+		if (!record.ssh || typeof record.ssh !== "object") return undefined;
+		const { host, hostKey, user } = record.ssh as Record<string, unknown>;
+		if (
+			typeof host !== "string" || !host ||
+			typeof hostKey !== "string" || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKey) ||
+			typeof user !== "string" || !user
+		) return undefined;
+		target = { ssh: { host, hostKey, user } };
+	}
 	if (transport === "stdio" && typeof record.command === "string") {
 		return {
 			transport: "stdio",
 			command: record.command,
+			...target,
 			...(Array.isArray(record.args) && record.args.every((a) => typeof a === "string")
 				? { args: record.args as string[] }
 				: {}),
@@ -59,6 +71,7 @@ export function parseServerEntry(name: string, value: unknown): McpServerConfig 
 		return {
 			transport: transport === "streamable-http" ? "http" : (transport as "http" | "sse"),
 			url: record.url,
+			...target,
 			...(record.headers && typeof record.headers === "object"
 				? { headers: record.headers as Record<string, string> }
 				: {}),

@@ -1,5 +1,10 @@
-import { readFileSync, rmSync } from "node:fs";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { RemoteHost } from "../src/cloud/remote-host/host.ts";
+import { fileVersion } from "../src/core/tools/file-hash.ts";
+import { LspClient } from "../src/modules/pi-lsp-mini/src/client.ts";
 import { resetServersCache } from "../src/modules/pi-lsp-mini/src/config.ts";
 import { LspManager } from "../src/modules/pi-lsp-mini/src/manager.ts";
 import { EDIT } from "../src/modules/pi-lsp-mini/src/schemas.ts";
@@ -74,6 +79,62 @@ it("applies the rename when apply=true", async () => {
 	});
 	expect(text).toContain("renamed to 'parseAll'");
 	expect(contents(file)).toBe("parseAll(a)\n");
+});
+
+it("rejects a remote rename when the file changed after the server computed the edit", async () => {
+	// #89
+	const { cwd, file } = setup("parse(a)\n");
+	const upload = vi.fn(async (target: string, content: string, _signal: AbortSignal | undefined, version: string) => {
+		if (version !== fileVersion(await readFile(target))) throw new Error("The remote file changed before the write.");
+		writeFileSync(target, content);
+	});
+	const host = {
+		cwd,
+		stat,
+		download: readFile,
+		run: async () => "0\n",
+		spawn: (command: string, args: string[], options: { cwd: string }) =>
+			spawn(command, args, { cwd: options.cwd, stdio: "pipe" }),
+		upload,
+	} as unknown as RemoteHost;
+	const rename = LspClient.prototype.rename;
+	const spy = vi.spyOn(LspClient.prototype, "rename").mockImplementationOnce(async function (
+		this: LspClient,
+		...args
+	) {
+		const edit = await rename.call(this, ...args);
+		writeFileSync(file, "// concurrent change\nparse(a)\n");
+		return edit;
+	});
+	let shutdown: (() => Promise<void>) | undefined;
+	try {
+		const tools = lspTools({
+			host,
+			onShutdown: (handler) => {
+				shutdown = handler;
+			},
+		});
+		await expect(
+			run(
+				tools,
+				"lsp_edit",
+				cwd,
+				{
+					path: file,
+					line: 1,
+					kind: "rename",
+					newName: "parseAll",
+					apply: true,
+				},
+				host,
+			),
+		).rejects.toThrow("The remote file changed before the write.");
+		expect(upload).toHaveBeenCalledWith(file, "parseAll(a)\n", undefined, fileVersion(Buffer.from("parse(a)\n")));
+		expect(contents(file)).toBe("// concurrent change\nparse(a)\n");
+	} finally {
+		spy.mockRestore();
+		await shutdown?.();
+	}
 });
 
 it("previews a delete when apply is omitted", async () => {

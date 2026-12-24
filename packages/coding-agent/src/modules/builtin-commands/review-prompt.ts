@@ -7,6 +7,25 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { quoteRemoteArgument, type RemoteHost } from "../../cloud/remote-host/host.ts";
+
+type ReviewWorkspace = Pick<RemoteHost, "cwd" | "run">;
+type ReviewGit = (args: string[], allowDiff?: boolean) => Promise<string>;
+
+function reviewGit(cwd: string, remote?: ReviewWorkspace): ReviewGit {
+	return async (args, allowDiff) => {
+		if (remote) {
+			const command = ["git", ...args].map(quoteRemoteArgument).join(" ");
+			return remote.run(`cd -- ${quoteRemoteArgument(remote.cwd)} && ${command}`, {}, [0, 1, 128]);
+		}
+		try {
+			return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+		} catch (error) {
+			// git diff --no-index exits 1 when it has a diff.
+			return allowDiff && error && typeof error === "object" && "stdout" in error ? String(error.stdout ?? "") : "";
+		}
+	};
+}
 
 export type ReviewTarget =
 	| { kind: "uncommitted" }
@@ -61,12 +80,11 @@ export function reviewLabel(target: ReviewTarget): string {
 }
 
 /** Prompt describing the target; git lookups happen in `reviewDiffArgs`. */
-function targetPrompt(target: ReviewTarget, cwd: string): string {
+function targetPrompt(target: ReviewTarget, base: string | undefined): string {
 	switch (target.kind) {
 		case "uncommitted":
 			return UNCOMMITTED_PROMPT;
 		case "branch": {
-			const base = mergeBase(cwd, target.branch);
 			return base ? BASE_BRANCH_PROMPT(target.branch, base) : BASE_BRANCH_BACKUP_PROMPT(target.branch);
 		}
 		case "commit":
@@ -77,35 +95,27 @@ function targetPrompt(target: ReviewTarget, cwd: string): string {
 }
 
 /** Resolve the ref a base-branch review should actually compare against. */
-function mergeBase(cwd: string, branch: string): string | undefined {
-	const git = (args: string[]): string | undefined => {
-		try {
-			return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-		} catch {
-			return undefined;
-		}
-	};
-	const head = git(["rev-parse", "HEAD"]);
-	let comparison = git(["rev-parse", "--verify", branch]);
+async function mergeBase(git: ReviewGit, branch: string): Promise<string | undefined> {
+	const head = (await git(["rev-parse", "HEAD"])).trim();
+	let comparison = (await git(["rev-parse", "--verify", branch])).trim();
 	// Codex prefers the upstream when the remote branch is ahead: the diff that
 	// matters is what merging would bring in, not the local snapshot.
-	const upstream = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`]);
+	const upstream = (await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`])).trim();
 	if (upstream) {
-		const counts = git(["rev-list", "--left-right", "--count", `${branch}...${upstream}`]);
-		const ahead = Number(counts?.split(/\s+/)[1] ?? 0);
-		if (ahead > 0) comparison = git(["rev-parse", "--verify", upstream]) ?? comparison;
+		const counts = (await git(["rev-list", "--left-right", "--count", `${branch}...${upstream}`])).trim();
+		const ahead = Number(counts.split(/\s+/)[1] ?? 0);
+		if (ahead > 0) comparison = (await git(["rev-parse", "--verify", upstream])).trim() || comparison;
 	}
 	if (!head || !comparison) return undefined;
-	return git(["merge-base", head, comparison]);
+	return (await git(["merge-base", head, comparison])).trim() || undefined;
 }
 
 /** Git arguments for the review diff; `untracked` needs a second command. */
-function diffArgs(target: ReviewTarget, cwd: string): { args: string[]; label: string } | undefined {
+function diffArgs(target: ReviewTarget, base: string | undefined): { args: string[]; label: string } | undefined {
 	switch (target.kind) {
 		case "uncommitted":
 			return { args: ["diff", "HEAD"], label: "staged and unstaged changes" };
 		case "branch": {
-			const base = mergeBase(cwd, target.branch);
 			return base ? { args: ["diff", base], label: `changes against ${target.branch}` } : undefined;
 		}
 		case "commit":
@@ -116,72 +126,52 @@ function diffArgs(target: ReviewTarget, cwd: string): { args: string[]; label: s
 }
 
 /** Assemble the reviewer's user message, or undefined when there is nothing to review. */
-export function collectReviewDiff(cwd: string, target: ReviewTarget): string | undefined {
-	const chosen = diffArgs(target, cwd);
+export async function collectReviewDiff(
+	cwd: string,
+	target: ReviewTarget,
+	remote?: ReviewWorkspace,
+): Promise<string | undefined> {
+	const git = reviewGit(cwd, remote);
+	const base = target.kind === "branch" ? await mergeBase(git, target.branch) : undefined;
+	const chosen = diffArgs(target, base);
 	if (!chosen) return undefined;
-	const run = (args: string[], allowDiff = false): string => {
-		try {
-			return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-		} catch (error) {
-			// `git diff --no-index` exits 1 when files differ; its stdout is the diff.
-			if (allowDiff && error && typeof error === "object" && "stdout" in error) {
-				return String((error as { stdout: unknown }).stdout ?? "");
-			}
-			return "";
+	let diff = (await git(chosen.args)).trim();
+	if (target.kind === "uncommitted" || target.kind === "custom") {
+		const paths = (await git(["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean);
+		for (const path of paths) {
+			diff += `\n${await git(["diff", "--no-index", "--", "/dev/null", path], true)}`;
 		}
-	};
-	try {
-		let diff = run(chosen.args).trim();
-		let untracked = "";
-		if (target.kind === "uncommitted" || target.kind === "custom") {
-			const paths = run(["ls-files", "--others", "--exclude-standard"]).trim().split("\n").filter(Boolean);
-			for (const path of paths) {
-				untracked += run(["diff", "--no-index", "--", "/dev/null", path], true);
-			}
-		}
-		diff = `${diff}\n${untracked}`.trim();
-		if (!diff) return undefined;
-		if (diff.length > MAX_DIFF_CHARS) {
-			const head = diff.slice(0, Math.floor(MAX_DIFF_CHARS * 0.6));
-			const tail = diff.slice(-Math.floor(MAX_DIFF_CHARS * 0.4));
-			diff = `${head}\n…(diff clipped)…\n${tail}`;
-		}
-		return `<review-target>\n${targetPrompt(target, cwd)}\n</review-target>\n\n<diff label="${chosen.label}">\n${diff}\n</diff>`;
-	} catch {
-		return undefined;
 	}
+	diff = diff.trim();
+	if (!diff) return undefined;
+	if (diff.length > MAX_DIFF_CHARS) {
+		const head = diff.slice(0, Math.floor(MAX_DIFF_CHARS * 0.6));
+		const tail = diff.slice(-Math.floor(MAX_DIFF_CHARS * 0.4));
+		diff = `${head}\n…(diff clipped)…\n${tail}`;
+	}
+	return `<review-target>\n${targetPrompt(target, base)}\n</review-target>\n\n<diff label="${chosen.label}">\n${diff}\n</diff>`;
 }
 
 /** Recent commits for the picker. Returns [] outside a git repository. */
-export function recentCommits(cwd: string, limit = 100): Array<{ sha: string; title: string }> {
-	try {
-		const output = execFileSync("git", ["log", `--max-count=${limit}`, "--pretty=format:%H%x1f%s"], {
-			cwd,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		}).trim();
-		if (!output) return [];
-		return output.split("\n").map((line) => {
+export async function recentCommits(
+	cwd: string,
+	limit = 100,
+	remote?: ReviewWorkspace,
+): Promise<Array<{ sha: string; title: string }>> {
+	const output = (await reviewGit(cwd, remote)(["log", `--max-count=${limit}`, "--pretty=format:%H%x1f%s"])).trim();
+	return output
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => {
 			const [sha, title] = line.split("\x1f");
 			return { sha: sha ?? "", title: title ?? "" };
 		});
-	} catch {
-		return [];
-	}
 }
 
 /** Local branches for the base-branch picker. Returns [] outside a git repository. */
-export function localBranches(cwd: string): string[] {
-	try {
-		return execFileSync("git", ["for-each-ref", "--format=%(refname:short)", "refs/heads/"], {
-			cwd,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "ignore"],
-		})
-			.trim()
-			.split("\n")
-			.filter(Boolean);
-	} catch {
-		return [];
-	}
+export async function localBranches(cwd: string, remote?: ReviewWorkspace): Promise<string[]> {
+	return (await reviewGit(cwd, remote)(["for-each-ref", "--format=%(refname:short)", "refs/heads/"]))
+		.trim()
+		.split("\n")
+		.filter(Boolean);
 }

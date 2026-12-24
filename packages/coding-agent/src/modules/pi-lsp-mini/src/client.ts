@@ -165,7 +165,7 @@ export class LspClient {
 	private initializeParams() {
 		const rootUri = filePathToUri(this.root);
 		return {
-			processId: process.pid,
+			processId: this.remoteHost ? null : process.pid,
 			rootUri,
 			workspaceFolders: [{ name: path.basename(this.root), uri: rootUri }],
 			capabilities: {
@@ -261,6 +261,14 @@ export class LspClient {
 			textDocument: { uri, version },
 			contentChanges: [{ text }],
 		});
+	}
+
+	documentSnapshots(): ReadonlyMap<string, OpenDocument> {
+		return new Map(this.documents);
+	}
+
+	isCurrentDocument(document: OpenDocument): boolean {
+		return this.documents.get(document.file) === document;
 	}
 
 	async references(

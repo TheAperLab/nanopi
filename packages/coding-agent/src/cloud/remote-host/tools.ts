@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import type { FileApproval } from "@nanopi/pi-extra";
-import { minimatch } from "minimatch";
+import { Minimatch } from "minimatch";
 import { fileVersion } from "../../core/tools/file-hash.ts";
 import {
 	createAllToolDefinitions,
@@ -10,6 +10,8 @@ import {
 	createWriteToolDefinition,
 	type ToolsOptions,
 } from "../../core/tools/index.ts";
+import { registerFileApprovalConsumer } from "../../core/tools/tool-definition-wrapper.ts";
+import { waitForChildProcess } from "../../utils/child-process.ts";
 import { detectSupportedImageMimeType } from "../../utils/mime.ts";
 import { quoteRemoteArgument, type RemoteHost } from "./host.ts";
 
@@ -35,20 +37,49 @@ export function createRemoteTools(host: RemoteHost, options: ToolsOptions, names
 					exists: async (path, signal) =>
 						!!(await host.run(`test ! -d ${quoteRemoteArgument(path)} || printf yes`, { signal })),
 					glob: async (pattern, cwd, { limit, signal }) => {
-						const files = await host.run(
-							`cd -- ${quoteRemoteArgument(cwd)} && exec rg --files --hidden --null --no-require-git -g '!.git' -g '!node_modules'`,
-							{ signal },
-							[0, 1],
-						);
+						signal?.throwIfAborted();
 						const normalized = pattern.replaceAll("\\", "/").replace(/^\//, "");
 						const glob =
 							normalized.includes("/") && !normalized.startsWith("**/") ? `**/${normalized}` : normalized;
-						return files
-							.split("\0")
-							.filter(Boolean)
-							.filter((path) => minimatch(path, glob, { matchBase: true, dot: true }))
-							.slice(0, limit + 1)
-							.sort();
+						const matcher = new Minimatch(glob, { matchBase: true, dot: true });
+						const child = host.spawn(
+							"rg",
+							["--files", "--hidden", "--null", "--no-require-git", "-g", "!.git", "-g", "!node_modules"],
+							{ cwd },
+						);
+						child.stdin.end();
+						const matches: string[] = [];
+						let pending = "";
+						let stderr = "";
+						const stop = () => child.kill();
+						child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+							if (matches.length > limit) return;
+							const paths = (pending + chunk).split("\0");
+							pending = paths.pop() ?? "";
+							for (const path of paths) {
+								if (path && matcher.match(path)) matches.push(path);
+								if (matches.length > limit) {
+									stop();
+									break;
+								}
+							}
+						});
+						child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+							stderr = (stderr + chunk).slice(-4096);
+						});
+						signal?.addEventListener("abort", stop, { once: true });
+						const timeout = setTimeout(stop, 30_000).unref();
+						try {
+							const code = await waitForChildProcess(child);
+							signal?.throwIfAborted();
+							if (matches.length <= limit && code !== 0 && code !== 1) {
+								throw new Error(stderr.trim() || `Remote file search failed (status ${code ?? "unknown"}).`);
+							}
+							return matches.sort();
+						} finally {
+							clearTimeout(timeout);
+							signal?.removeEventListener("abort", stop);
+						}
 					},
 				},
 			},
@@ -100,6 +131,7 @@ export function createRemoteTools(host: RemoteHost, options: ToolsOptions, names
 			const readFile = (path: string) => (original ??= host.download(path, signal));
 			return createEditToolDefinition(host.cwd, {
 				resolvePath,
+				workspace: host.workspaceId,
 				verifyApproval: async (path, approval) => verifyApproval(path, approval, fileVersion(await readFile(path))),
 				operations: {
 					access: async (path) => {
@@ -112,7 +144,7 @@ export function createRemoteTools(host: RemoteHost, options: ToolsOptions, names
 				},
 			}).execute(id, input, signal, update, ctx);
 		};
-		tools.edit = definition;
+		tools.edit = registerFileApprovalConsumer(definition);
 	}
 
 	if (tools.write) {
@@ -121,6 +153,7 @@ export function createRemoteTools(host: RemoteHost, options: ToolsOptions, names
 			let version: string | null | undefined;
 			return createWriteToolDefinition(host.cwd, {
 				resolvePath,
+				workspace: host.workspaceId,
 				verifyApproval: async (path, approval) => {
 					if (approval.path !== path) throw new Error("The approved write targets a different file.");
 					version = approval.version;
@@ -133,7 +166,7 @@ export function createRemoteTools(host: RemoteHost, options: ToolsOptions, names
 				},
 			}).execute(id, input, signal, update, ctx);
 		};
-		tools.write = definition;
+		tools.write = registerFileApprovalConsumer(definition);
 	}
 
 	if (tools.ls) {

@@ -72,6 +72,26 @@ transport, so hand-editing `mcp.json` is the one thing a user should not have to
 do. `--project` targets `.nanopi/mcp.json`, everything else keys and servers in
 the file are preserved, and a malformed file is reported rather than replaced.
 
+### SSH workspaces
+
+Existing entries run from the machine that launches nanopi. To run a stdio
+server on an SSH host or to send HTTP requests through that host, add an
+explicit `ssh` target to that server entry in `mcp.json`.
+
+```jsonc
+"ssh": {
+	"host": "build",
+	"user": "developer",
+	"hostKey": "SHA256:replace-with-the-verified-host-key-fingerprint"
+}
+```
+
+Use the same destination string as `cloud --host`, the remote login account,
+and the host key fingerprint shown by OpenSSH. The entry connects only when
+all three match. The stdio process receives the entry's environment variables
+on the SSH host. HTTP requests use the entry's URL and headers from the SSH
+host's network. Use an HTTPS URL when sending credentials to a network service.
+
 ## Discovery
 
 A machine that already configured MCP for another client should not need the

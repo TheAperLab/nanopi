@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,9 +9,11 @@ import { initTheme } from "../src/index.ts";
 import { registerReview } from "../src/modules/builtin-commands/review.ts";
 import {
 	collectReviewDiff,
+	localBranches,
 	MAX_DIFF_CHARS,
 	REVIEW_RUBRIC,
 	type ReviewTarget,
+	recentCommits,
 	reviewLabel,
 } from "../src/modules/builtin-commands/review-prompt.ts";
 
@@ -44,7 +46,7 @@ function makeRepo(): Repo {
 }
 
 describe("/review target diff", () => {
-	it("includes staged, unstaged, and untracked changes", () => {
+	it("includes staged, unstaged, and untracked changes", async () => {
 		const repo = makeRepo();
 		try {
 			writeFileSync(join(repo.dir, "app.ts"), "export const value = 2;\n");
@@ -52,7 +54,7 @@ describe("/review target diff", () => {
 			writeFileSync(join(repo.dir, "app.ts"), "export const value = 3;\n");
 			writeFileSync(join(repo.dir, "new.ts"), "export const extra = true;\n");
 
-			const prompt = collectReviewDiff(repo.dir, { kind: "uncommitted" });
+			const prompt = await collectReviewDiff(repo.dir, { kind: "uncommitted" });
 			expect(prompt).toBeTruthy();
 			expect(prompt).toContain("Review the current code changes");
 			expect(prompt).toContain("-export const value = 1;");
@@ -63,7 +65,7 @@ describe("/review target diff", () => {
 		}
 	});
 
-	it("uses the merge base for a base-branch review", () => {
+	it("uses the merge base for a base-branch review", async () => {
 		const repo = makeRepo();
 		try {
 			git(repo.dir, ["checkout", "-qb", "feature"]);
@@ -72,7 +74,7 @@ describe("/review target diff", () => {
 			git(repo.dir, ["commit", "-qm", "feature change"]);
 			const mergeBase = git(repo.dir, ["merge-base", "HEAD", "master"]);
 
-			const prompt = collectReviewDiff(repo.dir, { kind: "branch", branch: "master" });
+			const prompt = await collectReviewDiff(repo.dir, { kind: "branch", branch: "master" });
 			expect(prompt).toContain(`The merge base is ${mergeBase}`);
 			expect(prompt).toContain("+export const value = 4;");
 		} finally {
@@ -80,14 +82,14 @@ describe("/review target diff", () => {
 		}
 	});
 
-	it("reviews a commit by sha and title", () => {
+	it("reviews a commit by sha and title", async () => {
 		const repo = makeRepo();
 		try {
 			writeFileSync(join(repo.dir, "app.ts"), "export const value = 5;\n");
 			git(repo.dir, ["add", "app.ts"]);
 			git(repo.dir, ["commit", "-qm", "bump value"]);
 			const sha = git(repo.dir, ["rev-parse", "HEAD"]);
-			const prompt = collectReviewDiff(repo.dir, { kind: "commit", sha, title: "bump value" });
+			const prompt = await collectReviewDiff(repo.dir, { kind: "commit", sha, title: "bump value" });
 			expect(prompt).toContain(`commit ${sha} ("bump value")`);
 			expect(prompt).toContain("+export const value = 5;");
 		} finally {
@@ -95,27 +97,59 @@ describe("/review target diff", () => {
 		}
 	});
 
-	it("returns undefined when there is no diff", () => {
+	it("returns undefined when there is no diff", async () => {
 		const repo = makeRepo();
 		try {
-			expect(collectReviewDiff(repo.dir, { kind: "uncommitted" })).toBeUndefined();
+			expect(await collectReviewDiff(repo.dir, { kind: "uncommitted" })).toBeUndefined();
 		} finally {
 			repo.cleanup();
 		}
 	});
 
-	it("clips very large diffs while keeping the tail", () => {
+	it("clips very large diffs while keeping the tail", async () => {
 		const repo = makeRepo();
 		try {
 			const big = `export const big = "${"x".repeat(MAX_DIFF_CHARS + 500)}";\n`;
 			writeFileSync(join(repo.dir, "app.ts"), big);
-			const prompt = collectReviewDiff(repo.dir, { kind: "uncommitted" });
+			const prompt = await collectReviewDiff(repo.dir, { kind: "uncommitted" });
 			expect(prompt?.length).toBeLessThan(MAX_DIFF_CHARS + 2_000);
 			expect(prompt).toContain("diff clipped");
 		} finally {
 			repo.cleanup();
 		}
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"runs diffs, branch lookup, and commit lookup in the SSH workspace",
+		async () => {
+			// #89
+			const local = makeRepo();
+			const remote = makeRepo();
+			try {
+				git(remote.dir, ["checkout", "-qb", "remote-branch"]);
+				writeFileSync(join(local.dir, "local.ts"), "local change\n");
+				writeFileSync(join(remote.dir, "remote file.ts"), "remote change\n");
+				const workspace = {
+					cwd: remote.dir,
+					async run(script: string, _options: unknown, allowed: readonly number[] = [0]) {
+						const result = spawnSync("sh", ["-c", script], { cwd: local.dir, encoding: "utf8" });
+						expect(allowed).toContain(result.status);
+						return result.stdout;
+					},
+				};
+				const diff = await collectReviewDiff(local.dir, { kind: "uncommitted" }, workspace);
+				expect(diff).toContain("+remote change");
+				expect(diff).not.toContain("+local change");
+				expect(await localBranches(local.dir, workspace)).toContain("remote-branch");
+				expect(await recentCommits(local.dir, 1, workspace)).toEqual([
+					{ sha: git(remote.dir, ["rev-parse", "HEAD"]), title: "initial" },
+				]);
+			} finally {
+				remote.cleanup();
+				local.cleanup();
+			}
+		},
+	);
 });
 
 describe("/review command", () => {

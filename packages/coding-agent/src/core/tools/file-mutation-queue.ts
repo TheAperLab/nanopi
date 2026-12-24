@@ -60,11 +60,14 @@ function reserveMutation(queues: Map<string, Promise<void>>, key: string) {
  * reservation also serializes writes through distinct hard-link names.
  */
 export async function withFileMutationQueue<T>(
-	filePath: string,
+	target: string | { workspace: string; path: string },
 	fn: (identity: FileMutationIdentity | undefined) => Promise<T>,
 ): Promise<T> {
 	const registration = registrationQueue.then(async () =>
-		reserveMutation(pathQueues, await getMutationQueueKey(filePath)),
+		reserveMutation(
+			pathQueues,
+			typeof target === "string" ? await getMutationQueueKey(target) : `${target.workspace}\0${target.path}`,
+		),
 	);
 	registrationQueue = registration.then(
 		() => undefined,
@@ -74,13 +77,14 @@ export async function withFileMutationQueue<T>(
 	const pathSlot = await registration;
 	await pathSlot.ready;
 	try {
+		if (typeof target !== "string") return await fn(undefined);
 		for (;;) {
-			const identity = await getMutationIdentity(filePath);
+			const identity = await getMutationIdentity(target);
 			if (!identity) return await fn(undefined);
 			const fileSlot = reserveMutation(identityQueues, `${identity.dev}:${identity.ino}`);
 			await fileSlot.ready;
 			try {
-				const current = await getMutationIdentity(filePath);
+				const current = await getMutationIdentity(target);
 				if (current?.dev === identity.dev && current.ino === identity.ino) return await fn(identity);
 			} finally {
 				fileSlot.release();

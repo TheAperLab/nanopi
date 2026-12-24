@@ -5278,12 +5278,14 @@ export class InteractiveMode {
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
 				(onProgress, signal) =>
-					SessionManager.list(
-						this.sessionManager.getCwd(),
-						this.sessionManager.getSessionDir(),
-						onProgress,
-						signal,
-					),
+					this.session.remoteHost
+						? SessionManager.listAll(this.sessionManager.getSessionDir(), onProgress, signal)
+						: SessionManager.list(
+								this.sessionManager.getCwd(),
+								this.sessionManager.getSessionDir(),
+								onProgress,
+								signal,
+							),
 				(onProgress, signal) =>
 					this.sessionManager.usesDefaultSessionDir()
 						? SessionManager.listAll(onProgress, signal)
@@ -5324,6 +5326,7 @@ export class InteractiveMode {
 		this.clearStatusIndicator();
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
+				cwdOverride: this.session.remoteHost ? this.sessionManager.getCwd() : undefined,
 				withSession: options?.withSession,
 				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 			});

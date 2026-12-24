@@ -83,6 +83,8 @@ If rebase conflicts occur:
 
 ## Issues and PRs
 
+- Run `gh` commands one at a time. Wait for each invocation to exit before starting the next.
+
 When reviewing PRs:
 
 - Do not run `gh pr checkout`, `git switch`, or otherwise move the worktree to the PR branch unless the user explicitly asks.

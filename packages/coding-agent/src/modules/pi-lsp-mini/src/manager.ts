@@ -84,6 +84,7 @@ export async function findProjectRoot(file: string, markers: string[] | undefine
 export class LspManager {
   readonly remoteHost?: RemoteHost;
   private readonly clients = new Map<string, LspClient>();
+  private readonly starting = new Map<string, Promise<LspClient>>();
   private readonly backoff = new Map<string, { retryAt: number; reason: string; failures: number }>();
   /** file+server -> latest publish. `revision` increases with every publish for that
    *  document, which is how a caller separates "diagnostics for the content I just
@@ -137,8 +138,22 @@ export class LspManager {
       throw new Error(`${match.server.id}: unavailable (${backoff.reason}); retry after ${Math.ceil((backoff.retryAt - Date.now()) / 1000)}s`);
     }
 
-    let client = this.clients.get(key);
-    if (!client || client.dead) {
+    signal?.throwIfAborted();
+    const client = this.clients.get(key);
+    if (client && !client.dead) return client;
+    let pending = this.starting.get(key);
+    if (!pending) {
+      pending = this.startClient(match, key).finally(() => this.starting.delete(key));
+      this.starting.set(key, pending);
+    }
+    const started = await pending;
+    signal?.throwIfAborted();
+    return started;
+  }
+
+  private async startClient(match: MatchedServer, key: string): Promise<LspClient> {
+    let client: LspClient | undefined;
+    try {
       const candidates = Array.isArray(match.server.command) ? match.server.command : [match.server.command];
       const available = await this.availableCommands(candidates);
       const chosen = candidates.find((candidate) => available.has(candidate)) ?? candidates[0];
@@ -159,14 +174,12 @@ export class LspManager {
         this.published.add(key);
         this.diagnostics.set(key, { diagnostics: diags, revision: ++this.revision });
       }, this.remoteHost);
+      await client.ensureStarted();
       this.clients.set(key, client);
-    }
-
-    try {
-      await client.ensureStarted(signal);
       this.backoff.delete(key);
       return client;
     } catch (error) {
+      await client?.shutdown().catch(() => {});
       const reason = (error as Error).message;
       // Count consecutive failures, not "has ever failed": reading retryAt as a
       // truthy flag pinned the delay at 2s forever, so a server that keeps
@@ -295,19 +308,22 @@ export class LspManager {
     return result;
   }
 
-  async listFiles(dir: string, server: LspServerConfig, root: string): Promise<string[]> {
+  async listFiles(dir: string, server: LspServerConfig, root: string, signal?: AbortSignal): Promise<string[]> {
     const out: string[] = [];
     const queue = [dir];
     while (queue.length > 0 && out.length < MAX_DIR_FILES) {
+      signal?.throwIfAborted();
       const current = queue.shift()!;
       let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
       try {
-        entries = await workspaceDirectory(current, this.remoteHost);
+        entries = await (this.remoteHost ? this.remoteHost.listDirectory(current, signal) : workspaceDirectory(current));
       } catch {
+        signal?.throwIfAborted();
         continue;
       }
       for (const entry of entries) {
         if (out.length >= MAX_DIR_FILES) break;
+        if (entry.isSymbolicLink()) continue;
         const full = path.join(current, entry.name);
         if (entry.isDirectory()) {
           if (!IGNORED_DIRS.has(entry.name)) queue.push(full);
@@ -320,6 +336,7 @@ export class LspManager {
   }
 
   async shutdownAll(): Promise<void> {
+    await Promise.allSettled(this.starting.values());
     const clients = [...this.clients.values()];
     this.clients.clear();
     await Promise.allSettled(clients.map((client) => client.shutdown()));

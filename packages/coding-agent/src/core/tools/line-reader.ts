@@ -56,21 +56,17 @@ export interface LinePage {
 }
 
 /**
- * Page text a backend already holds in memory.
+ * Decode and page bytes a backend already holds in memory.
  *
  * A custom `ReadOperations` has the file's bytes, not a path the local filesystem can open, so
  * `readLinePage` would read nothing. Slicing the decoded text keeps the same line and offset
  * contract: the page carries the file's trailing newline when it reaches the end, and
  * `totalLines` stays undefined when the requested `lineLimit` cut the read short.
- *
- * Already-decoded text has no BOM to detect, so `encoding` only reports what a local read of the
- * same bytes would have reported.
  */
-export function pageText(text: string, options: Pick<LinePageOptions, "startLine" | "lineLimit">): LinePage {
+export function pageText(bytes: Buffer, options: Pick<LinePageOptions, "startLine" | "lineLimit">): LinePage {
 	const { startLine, lineLimit } = options;
-	const encoding = detectTextEncoding(Buffer.from(text.slice(0, 3), "utf-8")) ?? "utf8";
-	const hasBom = text.startsWith("\uFEFF");
-	const body = hasBom ? text.slice(1) : text;
+	const encoding = detectTextEncoding(bytes) ?? "utf8";
+	const body = bytes.toString(encoding).replace(/^\uFEFF/, "");
 	const { starts, ends } = textLineBounds(body);
 	const totalLines = starts.length;
 	const stopAt = lineLimit === undefined ? Number.POSITIVE_INFINITY : startLine + lineLimit;

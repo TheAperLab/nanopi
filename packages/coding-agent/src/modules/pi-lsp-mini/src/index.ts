@@ -1,18 +1,19 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModuleApi, ModuleEventsSurface, ModuleToolsSurface, ModuleCommandsSurface } from "@nanopi/pi-coding-agent";
-import type { RemoteHost } from "../../../cloud/remote-host/host.ts";
+import { type RemoteHost, RemotePublishOutcomeUnknownError } from "../../../cloud/remote-host/host.ts";
 import { fileVersion } from "../../../core/tools/file-hash.ts";
 import {
   LspManager,
   type Ctx,
   formatDiagnostic,
+  languageIdFor,
   severityRank,
   delay,
   findProjectRoot,
   type MatchedServer,
 } from "./manager.ts";
-import { uriToFilePath, type LspClient } from "./client.ts";
+import { uriToFilePath, type LspClient, type OpenDocument } from "./client.ts";
 import { loadServers, requestTimeoutFor, type LspServerConfig } from "./config.ts";
 import { createBudget } from "./budget.ts";
 import { DIAGNOSTICS, HOVER, DEFINITION, QUERY, EDIT } from "./schemas.ts";
@@ -222,6 +223,51 @@ function dryRunHint(kind: string): string {
   return `\n\nre-run with apply=true to execute this ${kind}.`;
 }
 
+type DocumentSnapshots = ReadonlyMap<string, OpenDocument>;
+
+class MissingEditSnapshotsError extends Error {
+  readonly files: string[];
+
+  constructor(files: string[]) {
+    super("LSP edit requires synchronized snapshots for: " + files.join(", "));
+    this.files = files;
+  }
+}
+
+function requireEditSnapshots(files: string[], documents: DocumentSnapshots): void {
+  const missing = [...new Set(files)].filter((file) => !documents.has(file));
+  if (missing.length > 0) throw new MissingEditSnapshotsError(missing);
+}
+
+async function publishRemoteEdits(
+  host: RemoteHost,
+  client: LspClient,
+  edits: Array<{ document: OpenDocument; content: string }>,
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const { document } of edits) {
+    if (!client.isCurrentDocument(document)) {
+      throw new Error("LSP document changed while planning the edit: " + document.file);
+    }
+  }
+  const published: string[] = [];
+  for (const [index, { document, content }] of edits.entries()) {
+    try {
+      await host.upload(document.file, content, signal, fileVersion(Buffer.from(document.text)));
+      published.push(document.file);
+    } catch (error) {
+      const state = error instanceof RemotePublishOutcomeUnknownError ? "Outcome unknown" : "Write failed";
+      const remaining = edits.slice(index + 1).map(({ document }) => document.file);
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error([
+        state + " for " + document.file + ". " + reason,
+        "Published: " + (published.join(", ") || "none"),
+        "Pending: " + (remaining.join(", ") || "none"),
+      ].join("\n"), { cause: error });
+    }
+  }
+}
+
 async function renameSymbol(
   manager: LspManager,
   target: Opened,
@@ -230,6 +276,7 @@ async function renameSymbol(
   newName: string,
   params: { apply?: boolean; timeoutMs?: number },
   request: Ctx,
+  documents?: DocumentSnapshots,
 ): Promise<ToolResult> {
   if (!target.client.supportsRename) return textResult(`${target.match.server.id} does not support rename`);
   const ws = await target.client.rename(file, p.line, p.character, newName, perCall(target.match, params.timeoutMs, request.signal));
@@ -254,11 +301,25 @@ async function renameSymbol(
   const body = [plan, ...notes].filter(Boolean).join("\n");
   if (params.apply !== true) return textResult(`dry-run: ${header}\n${body}${dryRunHint("rename")}`);
 
-  for (const fe of usable) {
-    const text = await readText(fe.file, manager.remoteHost, request.signal);
-    const edited = applyTextEdits(text, fe.edits);
-    if (manager.remoteHost) await manager.remoteHost.upload(fe.file, edited, request.signal, fileVersion(Buffer.from(text)));
-    else await fs.writeFile(fe.file, edited);
+  if (manager.remoteHost) {
+    if (!documents) throw new Error("Remote LSP edits require synchronized document snapshots.");
+    requireEditSnapshots(usable.map(({ file }) => file), documents);
+    const versions = new Map((ws?.documentChanges ?? []).flatMap(({ textDocument }) =>
+      typeof textDocument?.version === "number" ? [[uriToFilePath(textDocument.uri), textDocument.version] as const] : [],
+    ));
+    const edits = usable.map(({ file, edits }) => {
+      const document = documents.get(file)!;
+      const version = versions.get(file);
+      if (version !== undefined && version !== document.version) {
+        throw new Error("LSP returned edits for a different document version: " + file);
+      }
+      return { document, content: applyTextEdits(document.text, edits) };
+    });
+    await publishRemoteEdits(manager.remoteHost, target.client, edits, request.signal);
+  } else {
+    for (const { file, edits } of usable) {
+      await fs.writeFile(file, applyTextEdits(await readText(file, undefined, request.signal), edits));
+    }
   }
   const report = await rescan(manager, request, usable.map((fe) => fe.file));
   return textResult([`✓ renamed to '${newName}': ${total} edit(s) in ${usable.length} file(s)`, body, report ? `\npost-rename check:\n${report}` : ""].filter(Boolean).join("\n"));
@@ -271,6 +332,7 @@ async function deleteSymbol(
   p: { line: number; character: number },
   params: { apply?: boolean; timeoutMs?: number },
   request: Ctx,
+  documents?: DocumentSnapshots,
 ): Promise<ToolResult> {
   const cwd = request.cwd;
   const remoteHost = manager.remoteHost;
@@ -278,13 +340,23 @@ async function deleteSymbol(
   const decl = findSymbolAt(symbols, p.line, p.character);
   if (!decl) return textResult(`no symbol found at ${path.relative(cwd, file)}:${p.line + 1} — place the position on the declaration name`);
 
-  const declRange = expandOverDocLines(await readLines(file, remoteHost, request.signal), {
+  const refs = (await target.client.references(file, p.line, p.character, false, perCall(target.match, params.timeoutMs, request.signal))) ?? [];
+  const usages = refs.filter((ref) => uriToFilePath(ref.uri) !== file || ref.range.start.line !== decl.range.start.line);
+  if (documents) requireEditSnapshots([file, ...usages.map((ref) => uriToFilePath(ref.uri))], documents);
+
+  const originalText = new Map<string, string>();
+  const linesOf = async (f: string): Promise<string[]> => {
+    let text = originalText.get(f);
+    if (text === undefined) {
+      text = documents?.get(f)?.text ?? (await readText(f, remoteHost, request.signal));
+      originalText.set(f, text);
+    }
+    return text.split(/\r?\n/);
+  };
+  const declRange = expandOverDocLines(await linesOf(file), {
     start: decl.range.start.line,
     end: decl.range.end.line,
   });
-
-  const refs = (await target.client.references(file, p.line, p.character, false, perCall(target.match, params.timeoutMs, request.signal))) ?? [];
-  const usages = refs.filter((ref) => !(fmtLoc(ref) === `${file}:${decl.range.start.line + 1}`));
 
   const plans: string[] = [];
   const rangesByFile = new Map<string, LineRange[]>();
@@ -294,19 +366,8 @@ async function deleteSymbol(
   plans.push(`declaration: ${path.relative(cwd, file)}:${declRange.start + 1}-${declRange.end + 1}  delete ${kindName} '${decl.name}' (${declRange.end - declRange.start + 1} line(s))`);
 
   const manual: string[] = [];
-  const cacheLines = new Map<string, string[]>();
-  const originalText = new Map<string, string>();
-  const linesOf = async (f: string): Promise<string[]> => {
-    if (!cacheLines.has(f)) {
-      const text = await readText(f, remoteHost, request.signal);
-      originalText.set(f, text);
-      cacheLines.set(f, text.split(/\r?\n/));
-    }
-    return cacheLines.get(f)!;
-  };
-
   for (const ref of usages) {
-    const f = fmtLoc(ref).replace(/:\d+$/, "");
+    const f = uriToFilePath(ref.uri);
     if (f === file && ref.range.start.line >= declRange.start && ref.range.start.line <= declRange.end) continue;
     const plan = planUsage(await linesOf(f), ref);
     if (plan.kind === "delete") {
@@ -324,18 +385,24 @@ async function deleteSymbol(
   ].join("\n");
   if (params.apply !== true) return textResult(`dry-run: ${header}\n${body}${dryRunHint("delete")}`);
 
-  const changed: string[] = [];
-  for (const [f, ranges] of rangesByFile) {
-    const lines = await linesOf(f);
+  const edits = [...rangesByFile].map(([f, ranges]) => {
+    const original = originalText.get(f)!;
+    const lines = original.split(/\r?\n/);
     const out = applyLineRangeDeletes(lines, mergeLineRanges(lines, ranges));
-    if (remoteHost) {
-      const original = originalText.get(f)!;
-      await remoteHost.upload(f, out.join(dominantEolOf(original)), request.signal, fileVersion(Buffer.from(original)));
-    } else {
-      await fs.writeFile(f, out.join(dominantEolOf(await fs.readFile(f, "utf8"))));
+    return { file: f, content: out.join(dominantEolOf(original)) };
+  });
+  if (remoteHost) {
+    if (!documents) throw new Error("Remote LSP edits require synchronized document snapshots.");
+    await publishRemoteEdits(remoteHost, target.client, edits.map(({ file, content }) => ({
+      document: documents.get(file)!,
+      content,
+    })), request.signal);
+  } else {
+    for (const { file, content } of edits) {
+      await fs.writeFile(file, content);
     }
-    changed.push(f);
   }
+  const changed = edits.map(({ file }) => file);
   const report = await rescan(manager, request, changed);
   return textResult([`✓ deleted '${decl.name}': ${changed.length} file(s) changed`, body, report ? `\npost-delete check:\n${report}` : ""].filter(Boolean).join("\n"));
 }
@@ -471,7 +538,7 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
       const scans = await Promise.all(
         (await manager.listServers()).map(async (server) => {
           const root = await findProjectRoot(target, server.rootMarkers, cwd, ctx.remoteHost);
-          const files = await manager.listFiles(target, server, root);
+          const files = await manager.listFiles(target, server, root, signal);
           if (files.length === 0) return { files, result: new Map<string, { serverId: string; diagnostics: Diagnostic[] }[]>() };
           const result = await manager.collectDiagnostics({ cwd, signal }, files, waitFor(server, 3000));
           return { files, result };
@@ -582,16 +649,31 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
     parameters: EDIT.parameters,
     async execute(_id, params, signal, _u, ctx) {
       if (params.kind === "rename" && !params.newName?.trim()) return textResult("kind=rename needs newName");
+      if (ctx.remoteHost !== manager.remoteHost) throw new Error("LSP workspace is not ready.");
       const cwd = ctx.remoteHost?.cwd ?? ctx.cwd;
       const target = await manager.openFile({ cwd, signal }, params.path);
       if (!target) return noServer(params.path);
       const file = path.resolve(cwd, params.path);
-      const p = snapPos(await readLines(file, ctx.remoteHost, signal), pos(params));
       const request = { cwd, signal };
-      if (params.kind === "rename") {
-        return renameSymbol(manager, target, file, p, params.newName!.trim(), params, request);
+      const runEdit = async (documents?: DocumentSnapshots) => {
+        const text = documents?.get(file)?.text ?? (await readText(file, ctx.remoteHost, signal));
+        const p = snapPos(text.split(/\r?\n/), pos(params));
+        return params.kind === "rename"
+          ? renameSymbol(manager, target, file, p, params.newName!.trim(), params, request, documents)
+          : deleteSymbol(manager, target, file, p, params, request, documents);
+      };
+      const host = ctx.remoteHost;
+      if (!host || params.apply !== true) return runEdit();
+      try {
+        return await runEdit(target.client.documentSnapshots());
+      } catch (error) {
+        if (!(error instanceof MissingEditSnapshotsError)) throw error;
+        for (const file of error.files) {
+          const text = await readText(file, host, signal);
+          await target.client.openOrChange(file, languageIdFor(target.match.server, file), text, signal);
+        }
+        return runEdit(target.client.documentSnapshots());
       }
-      return deleteSymbol(manager, target, file, p, params, request);
     },
   });
 }
