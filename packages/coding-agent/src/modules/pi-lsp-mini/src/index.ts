@@ -239,10 +239,18 @@ function requireEditSnapshots(files: string[], documents: DocumentSnapshots): vo
   if (missing.length > 0) throw new MissingEditSnapshotsError(missing);
 }
 
+function isProjectFile(file: string, roots: readonly string[]): boolean {
+  return roots.some((root) => {
+    const relative = path.relative(root, file);
+    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  });
+}
+
 async function publishRemoteEdits(
   host: RemoteHost,
   client: LspClient,
   edits: Array<{ document: OpenDocument; content: string }>,
+  roots: readonly string[],
   signal?: AbortSignal,
 ): Promise<void> {
   for (const { document } of edits) {
@@ -253,7 +261,7 @@ async function publishRemoteEdits(
   const published: string[] = [];
   for (const [index, { document, content }] of edits.entries()) {
     try {
-      await host.upload(document.file, content, signal, fileVersion(Buffer.from(document.text)));
+      await host.upload(document.file, content, signal, fileVersion(Buffer.from(document.text)), roots);
       published.push(document.file);
     } catch (error) {
       const state = error instanceof RemotePublishOutcomeUnknownError ? "Outcome unknown" : "Write failed";
@@ -284,11 +292,8 @@ async function renameSymbol(
   if (fileEdits.length === 0) {
     return textResult(`cannot rename at ${path.relative(request.cwd, file)} (no edits returned${skipped.length ? `; skipped: ${skipped.join(", ")}` : ""})`);
   }
-  const root = target.match.root;
-  const outside = fileEdits.filter((fe) => {
-    const rel = path.relative(root, fe.file);
-    return rel.startsWith("..") && path.relative(request.cwd, fe.file).startsWith("..");
-  });
+  const roots = [target.match.root, request.cwd];
+  const outside = fileEdits.filter((fe) => !isProjectFile(fe.file, roots));
   const usable = fileEdits.filter((fe) => !outside.includes(fe));
 
   const total = usable.reduce((sum, fe) => sum + fe.edits.length, 0);
@@ -315,7 +320,7 @@ async function renameSymbol(
       }
       return { document, content: applyTextEdits(document.text, edits) };
     });
-    await publishRemoteEdits(manager.remoteHost, target.client, edits, request.signal);
+    await publishRemoteEdits(manager.remoteHost, target.client, edits, roots, request.signal);
   } else {
     for (const { file, edits } of usable) {
       await fs.writeFile(file, applyTextEdits(await readText(file, undefined, request.signal), edits));
@@ -336,13 +341,17 @@ async function deleteSymbol(
 ): Promise<ToolResult> {
   const cwd = request.cwd;
   const remoteHost = manager.remoteHost;
+  const roots = [target.match.root, cwd];
   const symbols = await target.client.documentSymbol(file, perCall(target.match, undefined, request.signal));
   const decl = findSymbolAt(symbols, p.line, p.character);
   if (!decl) return textResult(`no symbol found at ${path.relative(cwd, file)}:${p.line + 1} — place the position on the declaration name`);
 
   const refs = (await target.client.references(file, p.line, p.character, false, perCall(target.match, params.timeoutMs, request.signal))) ?? [];
-  const usages = refs.filter((ref) => uriToFilePath(ref.uri) !== file || ref.range.start.line !== decl.range.start.line);
-  if (documents) requireEditSnapshots([file, ...usages.map((ref) => uriToFilePath(ref.uri))], documents);
+  const usages = refs.map((ref) => ({ ref, file: uriToFilePath(ref.uri) }))
+    .filter((usage) => usage.file !== file || usage.ref.range.start.line !== decl.range.start.line);
+  const outside = new Set(usages.filter((usage) => !isProjectFile(usage.file, roots)).map((usage) => usage.file));
+  const usable = usages.filter((usage) => !outside.has(usage.file));
+  if (documents) requireEditSnapshots([file, ...usable.map((usage) => usage.file)], documents);
 
   const originalText = new Map<string, string>();
   const linesOf = async (f: string): Promise<string[]> => {
@@ -366,8 +375,7 @@ async function deleteSymbol(
   plans.push(`declaration: ${path.relative(cwd, file)}:${declRange.start + 1}-${declRange.end + 1}  delete ${kindName} '${decl.name}' (${declRange.end - declRange.start + 1} line(s))`);
 
   const manual: string[] = [];
-  for (const ref of usages) {
-    const f = uriToFilePath(ref.uri);
+  for (const { ref, file: f } of usable) {
     if (f === file && ref.range.start.line >= declRange.start && ref.range.start.line <= declRange.end) continue;
     const plan = planUsage(await linesOf(f), ref);
     if (plan.kind === "delete") {
@@ -378,9 +386,10 @@ async function deleteSymbol(
     }
   }
 
-  const header = `delete '${decl.name}': ${usages.length} usage(s)`;
+  const header = `delete '${decl.name}': ${usable.length} usage(s)`;
   const body = [
     ...plans.sort(),
+    ...(outside.size > 0 ? [`skipped (outside project): ${[...outside].map((file) => path.relative(cwd, file)).join(", ")}`] : []),
     ...(manual.length > 0 ? ["", "needs MANUAL cleanup (not standalone statements):", ...manual.sort().map((m) => `  ✋ ${m}`)] : []),
   ].join("\n");
   if (params.apply !== true) return textResult(`dry-run: ${header}\n${body}${dryRunHint("delete")}`);
@@ -396,7 +405,7 @@ async function deleteSymbol(
     await publishRemoteEdits(remoteHost, target.client, edits.map(({ file, content }) => ({
       document: documents.get(file)!,
       content,
-    })), request.signal);
+    })), roots, request.signal);
   } else {
     for (const { file, content } of edits) {
       await fs.writeFile(file, content);

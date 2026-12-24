@@ -8,6 +8,7 @@ import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 
 type NewTreeCommandContext = {
 	runtimeHost: { cwd: string };
+	session: { remoteHost?: { host: string } };
 	startNewSession: (options?: { cwdOverride?: string; fatalOnError?: boolean }) => Promise<boolean>;
 	showStatus: (message: string) => void;
 	showError: (message: string) => void;
@@ -47,6 +48,26 @@ describe("InteractiveMode /newtree", () => {
 		expect(builtinSlashCommands().map((command) => command.name)).toContain("newtree");
 	});
 
+	it("rejects SSH workspaces before creating a local worktree", async () => {
+		// #89
+		const repo = createRepo();
+		cleanups.push(repo);
+		const before = git(repo, ["worktree", "list", "--porcelain"]);
+		const context: NewTreeCommandContext = {
+			runtimeHost: { cwd: repo },
+			session: { remoteHost: { host: "fixture" } },
+			startNewSession: vi.fn(async () => true),
+			showStatus: vi.fn(),
+			showError: vi.fn(),
+		};
+
+		await interactiveModePrototype.handleNewTreeCommand.call(context);
+
+		expect(context.showError).toHaveBeenCalledWith("/newtree is unavailable in SSH workspaces.");
+		expect(context.startNewSession).not.toHaveBeenCalled();
+		expect(git(repo, ["worktree", "list", "--porcelain"])).toBe(before);
+	});
+
 	it("starts the new session in a worktree beside the repository", async () => {
 		const repo = createRepo();
 		cleanups.push(repo);
@@ -55,6 +76,7 @@ describe("InteractiveMode /newtree", () => {
 		const showError = vi.fn();
 		const context: NewTreeCommandContext = {
 			runtimeHost: { cwd: repo },
+			session: {},
 			startNewSession,
 			showStatus,
 			showError,
@@ -79,6 +101,7 @@ describe("InteractiveMode /newtree", () => {
 		const showError = vi.fn();
 		const context: NewTreeCommandContext = {
 			runtimeHost: { cwd: mkdtempSync(join(tmpdir(), "nanopi-newtree-not-git-")) },
+			session: {},
 			startNewSession,
 			showStatus: vi.fn(),
 			showError,
@@ -101,6 +124,7 @@ describe("InteractiveMode /newtree", () => {
 		const showError = vi.fn();
 		const context: NewTreeCommandContext = {
 			runtimeHost: { cwd: repo },
+			session: {},
 			startNewSession,
 			showStatus,
 			showError,
@@ -124,6 +148,7 @@ describe("InteractiveMode /newtree", () => {
 		const showStatus = vi.fn();
 		const context: NewTreeCommandContext = {
 			runtimeHost: { cwd: repo },
+			session: {},
 			startNewSession,
 			showStatus,
 			showError: vi.fn(),

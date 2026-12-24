@@ -28,19 +28,32 @@ interface Repo {
 	cleanup(): void;
 }
 
-function makeRepo(): Repo {
+function makeRepo(initialCommit = true): Repo {
 	const dir = mkdtempSync(join(tmpdir(), "nanopi-review-"));
 	git(dir, ["init", "-q"]);
-	git(dir, ["config", "user.email", "review@example.com"]);
-	git(dir, ["config", "user.name", "Reviewer"]);
-	git(dir, ["config", "commit.gpgsign", "false"]);
-	writeFileSync(join(dir, "app.ts"), "export const value = 1;\n");
-	git(dir, ["add", "app.ts"]);
-	git(dir, ["commit", "-qm", "initial"]);
+	if (initialCommit) {
+		git(dir, ["config", "user.email", "review@example.com"]);
+		git(dir, ["config", "user.name", "Reviewer"]);
+		git(dir, ["config", "commit.gpgsign", "false"]);
+		writeFileSync(join(dir, "app.ts"), "export const value = 1;\n");
+		git(dir, ["add", "app.ts"]);
+		git(dir, ["commit", "-qm", "initial"]);
+	}
 	return {
 		dir,
 		cleanup() {
 			rmSync(dir, { recursive: true, force: true });
+		},
+	};
+}
+
+function sshWorkspace(cwd: string, localCwd: string) {
+	return {
+		cwd,
+		async run(script: string, _options: unknown, allowed: readonly number[] = [0]) {
+			const result = spawnSync("sh", ["-c", script], { cwd: localCwd, encoding: "utf8" });
+			if (result.status === null || !allowed.includes(result.status)) throw new Error(result.stderr.trim());
+			return result.stdout;
 		},
 	};
 }
@@ -119,6 +132,37 @@ describe("/review target diff", () => {
 		}
 	});
 
+	it("reports Git output exceeding the local buffer while reading an untracked file", async () => {
+		// #89
+		const repo = makeRepo();
+		try {
+			writeFileSync(join(repo.dir, "large.txt"), "x".repeat(2 * 1024 * 1024));
+			await expect(collectReviewDiff(repo.dir, { kind: "uncommitted" })).rejects.toThrow("Git output exceeded");
+		} finally {
+			repo.cleanup();
+		}
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"reviews staged, unstaged, and untracked changes before the first remote commit",
+		async () => {
+			// #89
+			const remote = makeRepo(false);
+			try {
+				writeFileSync(join(remote.dir, "app.ts"), "staged change\n");
+				git(remote.dir, ["add", "app.ts"]);
+				writeFileSync(join(remote.dir, "app.ts"), "unstaged change\n");
+				writeFileSync(join(remote.dir, "extra.ts"), "untracked change\n");
+				const diff = await collectReviewDiff(tmpdir(), { kind: "uncommitted" }, sshWorkspace(remote.dir, tmpdir()));
+				expect(diff).toContain("+staged change");
+				expect(diff).toContain("+unstaged change");
+				expect(diff).toContain("+untracked change");
+			} finally {
+				remote.cleanup();
+			}
+		},
+	);
+
 	it.skipIf(process.platform === "win32")(
 		"runs diffs, branch lookup, and commit lookup in the SSH workspace",
 		async () => {
@@ -129,14 +173,7 @@ describe("/review target diff", () => {
 				git(remote.dir, ["checkout", "-qb", "remote-branch"]);
 				writeFileSync(join(local.dir, "local.ts"), "local change\n");
 				writeFileSync(join(remote.dir, "remote file.ts"), "remote change\n");
-				const workspace = {
-					cwd: remote.dir,
-					async run(script: string, _options: unknown, allowed: readonly number[] = [0]) {
-						const result = spawnSync("sh", ["-c", script], { cwd: local.dir, encoding: "utf8" });
-						if (result.status === null || !allowed.includes(result.status)) throw new Error(result.stderr.trim());
-						return result.stdout;
-					},
-				};
+				const workspace = sshWorkspace(remote.dir, local.dir);
 				const diff = await collectReviewDiff(local.dir, { kind: "uncommitted" }, workspace);
 				expect(diff).toContain("+remote change");
 				expect(diff).not.toContain("+local change");
@@ -151,6 +188,14 @@ describe("/review target diff", () => {
 					workspace,
 				);
 				expect(branchDiff).toContain("+tracked remote change");
+				git(remote.dir, ["remote", "add", "origin", "https://example.invalid/repo"]);
+				git(remote.dir, ["config", "branch.remote-branch.remote", "origin"]);
+				git(remote.dir, ["config", "branch.remote-branch.merge", "refs/heads/remote-branch"]);
+				git(remote.dir, ["update-ref", "refs/remotes/origin/remote-branch", "HEAD"]);
+				git(remote.dir, ["update-ref", "-d", "refs/remotes/origin/remote-branch"]);
+				expect(await collectReviewDiff(local.dir, { kind: "branch", branch: "remote-branch" }, workspace)).toBe(
+					branchDiff,
+				);
 				writeFileSync(join(remote.dir, ".git", "index"), "bad-index");
 				await expect(collectReviewDiff(local.dir, { kind: "uncommitted" }, workspace)).rejects.toThrow(/index/i);
 			} finally {

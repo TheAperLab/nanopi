@@ -88,9 +88,10 @@ explicit `ssh` target to that server entry in `mcp.json`.
 
 Use the same destination string as `cloud --host`, the remote login account,
 and the host key fingerprint shown by OpenSSH. The entry connects only when
-all three match. The stdio process receives the entry's environment variables
-on the SSH host. HTTP requests use the entry's URL and headers from the SSH
-host's network. Use an HTTPS URL when sending credentials to a network service.
+all three match. SSH stdio entries with environment variables use `python3` on
+the SSH host to pass them to the service. The stdio launcher clears
+`NODE_OPTIONS`. HTTP requests use the entry's URL and headers from the SSH host's
+network. Use an HTTPS URL when sending credentials to a network service.
 
 ## Discovery
 

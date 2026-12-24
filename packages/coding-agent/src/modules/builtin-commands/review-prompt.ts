@@ -21,6 +21,9 @@ function reviewGit(cwd: string, remote?: ReviewWorkspace): ReviewGit {
 		try {
 			return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 		} catch (error) {
+			if (error && typeof error === "object" && "code" in error && error.code === "ENOBUFS") {
+				throw new Error("Git output exceeded the review buffer limit.", { cause: error });
+			}
 			// git diff --no-index exits 1 when it has a diff.
 			return error &&
 				typeof error === "object" &&
@@ -101,20 +104,24 @@ function targetPrompt(target: ReviewTarget, base: string | undefined): string {
 	}
 }
 
+async function resolveRevision(git: ReviewGit, revision: string): Promise<string> {
+	return (await git(["rev-parse", "--verify", "--quiet", "--end-of-options", revision], [0, 1])).trim();
+}
+
 /** Resolve the ref a base-branch review should actually compare against. */
 async function mergeBase(git: ReviewGit, branch: string): Promise<string | undefined> {
-	const head = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], [0, 1])).trim();
-	let comparison = (await git(["rev-parse", "--verify", "--quiet", branch], [0, 1])).trim();
+	const head = await resolveRevision(git, "HEAD");
+	let comparison = await resolveRevision(git, branch);
+	if (!head || !comparison) return undefined;
 	// Codex prefers the upstream when the remote branch is ahead: the diff that
 	// matters is what merging would bring in, not the local snapshot.
-	const upstream = (await git(["for-each-ref", "--format=%(upstream:short)", "--", `refs/heads/${branch}`])).trim();
-	if (upstream) {
-		const counts = (await git(["rev-list", "--left-right", "--count", `${branch}...${upstream}`])).trim();
+	const upstream = (await git(["for-each-ref", "--format=%(upstream)", "--", `refs/heads/${branch}`])).trim();
+	const upstreamRevision = upstream ? await resolveRevision(git, upstream) : "";
+	if (upstreamRevision) {
+		const counts = (await git(["rev-list", "--left-right", "--count", `${comparison}...${upstreamRevision}`])).trim();
 		const ahead = Number(counts.split(/\s+/)[1] ?? 0);
-		if (ahead > 0)
-			comparison = (await git(["rev-parse", "--verify", "--quiet", upstream], [0, 1])).trim() || comparison;
+		if (ahead > 0) comparison = upstreamRevision;
 	}
-	if (!head || !comparison) return undefined;
 	return (await git(["merge-base", head, comparison], [0, 1])).trim() || undefined;
 }
 
@@ -143,8 +150,13 @@ export async function collectReviewDiff(
 	const base = target.kind === "branch" ? await mergeBase(git, target.branch) : undefined;
 	const chosen = diffArgs(target, base);
 	if (!chosen) return undefined;
-	let diff = (await git(chosen.args)).trim();
-	if (target.kind === "uncommitted" || target.kind === "custom") {
+	const workingTree = target.kind === "uncommitted" || target.kind === "custom";
+	const unborn =
+		workingTree &&
+		!(await resolveRevision(git, "HEAD")) &&
+		Boolean((await git(["symbolic-ref", "--quiet", "HEAD"], [0, 1])).trim());
+	let diff = unborn ? `${await git(["diff", "--cached"])}\n${await git(["diff"])}` : await git(chosen.args);
+	if (workingTree) {
 		const paths = (await git(["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean);
 		for (const path of paths) {
 			diff += `\n${await git(["diff", "--no-index", "--", "/dev/null", path], [0, 1])}`;

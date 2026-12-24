@@ -82,20 +82,30 @@ workerFinished=yes
 exit "$status"
 `;
 
-// Decode all values before exporting any of them, so settings such as PATH affect only the configured command.
+// Read exactly the environment frame, then exec with an explicit environment. The worker's
+// protocol bytes stay on stdin and the environment values stay out of process arguments.
 const loadProcessEnvironment = `
-count=$1
-shift
-environment=()
-while [ "$count" -gt 0 ]; do
-	IFS= read -r value || exit 1
-	decoded=$(printf '%s' "$value" | base64 -d && printf '.') || exit 1
-	environment+=("$1=\${decoded%.}")
-	shift
-	count=$((count - 1))
-done
-export "\${environment[@]}" || exit 1
-exec -- "$@"
+import json
+import os
+import signal
+import sys
+
+remaining = int(sys.argv[1])
+payload = bytearray()
+while remaining:
+    chunk = os.read(0, min(remaining, 65536))
+    if not chunk:
+        sys.exit("Incomplete SSH process environment")
+    payload.extend(chunk)
+    remaining -= len(chunk)
+
+environment = os.environb.copy()
+for name, value in json.loads(payload).items():
+    environment[name.encode("ascii")] = value.encode("utf-8")
+for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
+    if hasattr(signal, name):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+os.execvpe(sys.argv[2], sys.argv[2:], environment)
 `;
 
 export interface RemoteHostOptions {
@@ -274,8 +284,6 @@ export class RemoteHost {
 					`ControlPath=${pending.socket}`,
 					"-o",
 					"ControlPersist=no",
-					"-o",
-					"BatchMode=no",
 					...(passwordOnly
 						? [
 								"-o",
@@ -431,22 +439,28 @@ export class RemoteHost {
 	spawn(
 		command: string,
 		args: string[],
-		options: { cwd?: string; env?: Record<string, string>; stopOnInputClose?: boolean } = {},
+		options: {
+			cwd?: string;
+			env?: Record<string, string>;
+			unsetEnv?: readonly string[];
+			stopOnInputClose?: boolean;
+		} = {},
 	): ChildProcessWithoutNullStreams {
-		const env = Object.entries(options.env ?? {});
-		const input = env
-			.map(([name, configuredValue]) => {
-				if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw new Error(`Invalid remote environment variable: ${name}`);
-				const value = String(configuredValue);
-				if (value.includes("\0")) throw new Error(`Remote environment variable contains a NUL byte: ${name}`);
-				return `${Buffer.from(value).toString("base64")}\n`;
-			})
-			.join("");
+		const configured = options.env ?? {};
+		const unsetEnv = options.unsetEnv ?? [];
+		for (const name of [...Object.keys(configured), ...unsetEnv]) {
+			if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw new Error(`Invalid remote environment variable: ${name}`);
+		}
+		const env = Object.entries(configured).map(([name, configuredValue]) => {
+			const value = String(configuredValue).toWellFormed();
+			if (value.includes("\0")) throw new Error(`Remote environment variable contains a NUL byte: ${name}`);
+			return [name, value] as const;
+		});
+		const input = env.length > 0 ? Buffer.from(JSON.stringify(Object.fromEntries(env))) : undefined;
 		const scratch = options.stopOnInputClose ? `"\${TMPDIR:-/tmp}/nanopi-process-${randomUUID()}"` : undefined;
-		const loadEnvironment =
-			env.length > 0
-				? `bash -c ${quoteRemoteArgument(loadProcessEnvironment)} nanopi-env ${env.length} ${env.map(([name]) => name).join(" ")} `
-				: "";
+		const loadEnvironment = input
+			? `python3 -I -S -c ${quoteRemoteArgument(loadProcessEnvironment)} ${input.length} `
+			: "";
 		const invocation = [command, ...args].map(quoteRemoteArgument).join(" ");
 		const prepareScratch = scratch
 			? `scratch=${scratch}; case "$scratch" in /*) ;; *) scratch="$PWD/$scratch";; esac; `
@@ -454,7 +468,8 @@ export class RemoteHost {
 		const supervisor = scratch
 			? `bash -c ${quoteRemoteArgument(processSupervisor)} nanopi-stdio yes "$scratch" `
 			: "";
-		const script = `${prepareScratch}cd -- ${quoteRemoteArgument(this.resolve(options.cwd ?? "."))} && exec ${supervisor}${loadEnvironment}${invocation}`;
+		const clearEnvironment = unsetEnv.length > 0 ? `unset -v ${unsetEnv.join(" ")} && ` : "";
+		const script = `${prepareScratch}${clearEnvironment}cd -- ${quoteRemoteArgument(this.resolve(options.cwd ?? "."))} && exec ${supervisor}${loadEnvironment}${invocation}`;
 		const child = spawn("ssh", this.sshOptions(script), { stdio: "pipe", env: withoutSessionEnv() });
 		if (scratch) this.#processes.set(child, { scratch });
 		child.stdin.on("error", () => child.kill());
@@ -598,16 +613,30 @@ export class RemoteHost {
 		bytes: Uint8Array | string,
 		signal?: AbortSignal,
 		version?: string | null,
+		allowedRoots?: readonly string[],
 	): Promise<string> {
 		const destination = this.resolve(path);
 		this.scpPath(destination);
+		const requested = quoteRemoteArgument(destination);
+		const checkScope = allowedRoots
+			? `
+allowed=no
+for project in ${allowedRoots.map((root) => quoteRemoteArgument(this.resolve(root))).join(" ")}; do
+	root=$(realpath -e -- "$project" 2>/dev/null) || continue
+	case "$target" in "\${root%/}/"*) allowed=yes; break;; esac
+done
+[ "$allowed" = yes ] || { printf '%s\\n' 'The remote destination is outside the LSP project.' >&2; exit 1; }
+`
+			: "";
 		const local = await mkdtemp(join(this.files, "write-"));
 		const localFile = join(local, "content");
 		let staged: string | undefined;
 		try {
 			await writeFile(localFile, bytes, { mode: 0o600, flag: "wx" });
 			const canonical = removeCommandNewline(
-				await this.run(`realpath -m -- ${quoteRemoteArgument(destination)}`, { signal }),
+				await this.run(`target=$(realpath -m -- ${requested}) || exit 1\n${checkScope}\nprintf '%s\\n' "$target"`, {
+					signal,
+				}),
 			);
 			if (!posix.isAbsolute(canonical)) throw new Error("SSH did not report a valid destination path.");
 			this.scpPath(canonical);
@@ -638,25 +667,53 @@ export class RemoteHost {
 				version === undefined
 					? ""
 					: version === null
-						? `test ! -e ${target} || { echo 'The remote file appeared before the write.' >&2; exit 1; }; `
-						: `actual=$(sha256sum < ${target}) || exit 1; [ "\${actual%% *}" = ${quoteRemoteArgument(version)} ] || { echo 'The remote file changed before the write.' >&2; exit 1; }; `;
+						? `test ! -e "$target" || fail 'The remote file appeared before the write.'`
+						: `actual=$(sha256sum < "$target") || exit 1
+[ "\${actual%% *}" = ${quoteRemoteArgument(version)} ] || fail 'The remote file changed before the write.'`;
 			signal?.throwIfAborted();
 			try {
 				await this.run(
 					// Lock the parent while checking the version and publishing across concurrent nanopi sessions.
-					`exec 9< ${parent} && flock -w 15 9 || exit 1; ` +
-						`[ "$(realpath -m -- ${quoteRemoteArgument(destination)})" = ${target} ] || { echo 'The remote destination changed before the write.' >&2; exit 1; }; ` +
-						`label() { if value=$(LC_ALL=C stat -c %C -- "$1" 2>&1); then [ -n "$value" ] && [ "$value" != '?' ] && printf '%s' "$value"; ` +
-						`else case "$value" in *': No data available'*) return 0;; *) printf '%s\\n' "$value" >&2; return 1;; esac; fi; }; ` +
-						`if [ -e ${target} ]; then ` +
-						`test -f ${target} && test -w ${target} && test "$(stat -c %h -- ${target})" = 1 || { echo 'Cannot replace the remote file with its existing permissions.' >&2; exit 1; }; ` +
-						`from=$(label ${target}) && to=$(label ${file}) || exit 1; attributes=mode,ownership; ` +
-						`if [ -n "$from" ] && [ "$from" != "$to" ]; then attributes=$attributes,context; fi; ` +
-						`cp --attributes-only --preserve="$attributes" -- ${target} ${file} || exit 1; ` +
-						`to=$(label ${file}) && [ "$from" = "$to" ] || { echo 'Could not preserve the remote file security label.' >&2; exit 1; }; ` +
-						`else mask=$(umask); chmod "$(printf '%o' "$((0666 & ~0$mask))")" ${file} || exit 1; fi; ` +
-						verifyVersion +
-						`mv -fT -- ${file} ${target}`,
+					`
+target=${target}
+file=${file}
+exec 9< ${parent} && flock -w 15 9 || exit 1
+fail() { printf '%s\\n' "$1" >&2; exit 1; }
+verify_destination() {
+	[ "$(realpath -m -- ${requested})" = "$target" ] || fail 'The remote destination changed before the write.'
+}
+label() {
+	if value=$(LC_ALL=C stat -c %C -- "$1" 2>&1); then
+		if [ -n "$value" ] && [ "$value" != '?' ]; then printf '%s' "$value"; fi
+	else
+		case "$value" in *': No data available'*) return 0;; *) printf '%s\\n' "$value" >&2; return 1;; esac
+	fi
+}
+metadata() { stat -Lc '%d:%i:%h:%f:%u:%g:%z' -- "$target"; }
+verify_destination
+original=
+if [ -e "$target" ]; then
+	test -f "$target" && test -w "$target" && test "$(stat -c %h -- "$target")" = 1 || fail 'Cannot replace the remote file with its existing permissions.'
+	original=$(metadata) && from=$(label "$target") && to=$(label "$file") || exit 1
+	attributes=mode,ownership
+	if [ -n "$from" ] && [ "$from" != "$to" ]; then attributes=$attributes,context; fi
+	cp --attributes-only --preserve="$attributes" -- "$target" "$file" || exit 1
+	to=$(label "$file") && [ "$from" = "$to" ] || fail 'Could not preserve the remote file security label.'
+else
+	mask=$(umask)
+	chmod "$(printf '%o' "$((0666 & ~0$mask))")" "$file" || exit 1
+fi
+${verifyVersion}
+verify_destination
+${checkScope}
+if [ -n "$original" ]; then
+	current_label=$(label "$target") && [ "$from" = "$current_label" ] || fail 'The remote file security label changed before the write.'
+	[ "$(metadata)" = "$original" ] || fail 'The remote file changed before the write.'
+else
+	test ! -e "$target" || fail 'The remote file appeared before the write.'
+fi
+mv -fT -- "$file" "$target"
+`,
 					{ signal },
 				);
 			} catch (error) {

@@ -79,10 +79,25 @@ it("closes the remote stdio transport while it is still initializing", async () 
 		child.kill();
 		await exited;
 	});
-	const remoteHost = { spawn: () => child, stopProcess } as unknown as RemoteHost;
-	const client = new McpClient("fixture", { transport: "stdio", command: "fixture" }, remoteHost);
+	const startProcess = vi.fn(() => child);
+	const remoteHost = { spawn: startProcess, stopProcess } as unknown as RemoteHost;
+	const client = new McpClient(
+		"fixture",
+		{
+			transport: "stdio",
+			command: "fixture",
+			env: { NODE_OPTIONS: "--no-warnings", KEEP: "fixture" },
+		},
+		remoteHost,
+	);
 	try {
 		const initialized = expect(client.connect()).rejects.toThrow("MCP client closed");
+		expect(startProcess).toHaveBeenCalledWith("fixture", [], {
+			cwd: undefined,
+			env: { KEEP: "fixture" },
+			unsetEnv: ["NODE_OPTIONS"],
+			stopOnInputClose: true,
+		});
 		await client.close();
 		await initialized;
 		expect(stopProcess).toHaveBeenCalledWith(child);

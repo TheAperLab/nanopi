@@ -185,14 +185,15 @@ class StdioTransport extends McpTransport {
 		if (this.proc) return this.proc;
 		// An MCP server is a child process: the editor channel URL and the session
 		// metadata do not belong in its environment.
-		const env = { ...withoutSessionEnv(), ...this.config.env };
+		const env = { ...this.config.env };
 		delete env.NODE_OPTIONS;
 		// Resolve the executable and route Windows `.cmd`/`.bat` shims through
 		// cmd.exe: `spawn("npx")` is ENOENT there, since the shim is `npx.cmd`.
 		const proc = this.remoteHost
 			? this.remoteHost.spawn(this.config.command, this.config.args ?? [], {
 					cwd: this.config.cwd,
-					env: this.config.env,
+					env,
+					unsetEnv: ["NODE_OPTIONS"],
 					stopOnInputClose: true,
 				})
 			: this.spawnLocal(env);
@@ -225,9 +226,11 @@ class StdioTransport extends McpTransport {
 
 	private spawnLocal(env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
 		const launch = launchSpec(this.config.command, this.config.args ?? []);
+		const inherited = withoutSessionEnv();
+		delete inherited.NODE_OPTIONS;
 		return spawn(launch.command, launch.args, {
 			cwd: this.config.cwd,
-			env,
+			env: { ...inherited, ...env },
 			stdio: "pipe",
 			windowsHide: true,
 			detached: USE_PROCESS_GROUPS,
