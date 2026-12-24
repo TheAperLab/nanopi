@@ -1,6 +1,9 @@
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { vi } from "vitest";
 import type { RemoteHost } from "../../src/cloud/remote-host/host.ts";
 import type { ModuleApi, ModuleToolContext, ToolDefinition } from "../../src/core/modules/types.ts";
 import lspMiniExtension from "../../src/modules/pi-lsp-mini/src/index.ts";
@@ -19,6 +22,25 @@ export const FAKE_SERVER = join(
 );
 
 export type ToolParams = Record<string, unknown>;
+
+export function mockRemoteHost(
+	cwd: string,
+	operations: Partial<Pick<RemoteHost, "download" | "upload">> = {},
+): RemoteHost {
+	return {
+		cwd,
+		stat,
+		download: vi.fn(operations.download ?? ((file) => readFile(file))),
+		run: async () => "0\n",
+		spawn: vi.fn((command: string, args: string[], options: { cwd: string }) =>
+			spawn(command, args, { cwd: options.cwd, stdio: "pipe" }),
+		),
+		stopProcess: vi.fn(async (child: ChildProcessWithoutNullStreams) => {
+			child.kill();
+		}),
+		upload: operations.upload,
+	} as unknown as RemoteHost;
+}
 
 /**
  * Registers the extension against a stub `ModuleApi` and returns the tools it

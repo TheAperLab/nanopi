@@ -74,17 +74,28 @@ the file are preserved, and a malformed file is reported rather than replaced.
 
 ### SSH workspaces
 
-Existing entries run from the machine that launches nanopi. To run a stdio
-server on an SSH host or to send HTTP requests through that host, add an
-explicit `ssh` target to that server entry in `mcp.json`.
+Ordinary entries run from the machine that launches nanopi. To run a stdio
+server on an SSH host or send HTTP requests through it, use `transport: "ssh"`
+and put the original transport and launch settings under `server`.
 
 ```jsonc
-"ssh": {
-	"host": "build",
-	"user": "developer",
-	"hostKey": "SHA256:replace-with-the-verified-host-key-fingerprint"
+"project-tools": {
+	"transport": "ssh",
+	"ssh": {
+		"host": "build",
+		"user": "developer",
+		"hostKey": "SHA256:replace-with-the-verified-host-key-fingerprint"
+	},
+	"server": {
+		"transport": "stdio",
+		"command": "project-mcp-server"
+	}
 }
 ```
+
+Older builds skip entries in this shape. Migrate any flat SSH entries to this
+shape before downgrading. Invalid SSH entries reserve their server name and
+show a diagnostic under `problems` in `/mcp`.
 
 Use the same destination string as `cloud --host`, the remote login account,
 and the host key fingerprint shown by OpenSSH. The entry connects only when

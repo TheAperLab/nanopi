@@ -157,6 +157,7 @@ export function normalizeServer(raw: unknown, env: Record<string, string | undef
 	const record = asRecord(raw);
 	if (!record) return undefined;
 	if (record.enabled === false || record.disabled === true) return undefined;
+	if (record.transport === "ssh" || Object.hasOwn(record, "ssh")) return undefined;
 
 	const headers = stringMap(record.headers);
 	const expandAll = (record: Record<string, string>): Record<string, string> =>

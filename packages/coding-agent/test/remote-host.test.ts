@@ -1,0 +1,90 @@
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RemoteHost, RemoteProjectScopeError } from "../src/cloud/remote-host/host.ts";
+
+// The SSH fixture runs command channels locally and supplies a master handshake log.
+const sshFixture = `#!/bin/sh
+case "$1" in
+	-V) printf '%s\n' OpenSSH_9.9 >&2; exit 0;;
+	-S) exit 0;;
+esac
+log=
+master=no
+for argument do
+	case "$previous" in -E) log=$argument;; esac
+	case "$argument" in -fNTM) master=yes;; esac
+	previous=$argument
+done
+if [ "$master" = yes ]; then
+	printf '%s\n' "debug1: Authenticating to fixture:22 as 'developer'" 'debug1: Server host key: ssh-ed25519 SHA256:fixture' > "$log"
+	exit 0
+fi
+exec /bin/sh -c "$argument"
+`;
+
+const hasPython = process.platform === "linux" && spawnSync("python3", ["--version"], { stdio: "ignore" }).status === 0;
+
+describe.skipIf(process.platform !== "linux")("RemoteHost command channels", () => {
+	let directory: string;
+	let workspace: string;
+	let host: RemoteHost | undefined;
+
+	beforeEach(async () => {
+		directory = await mkdtemp(join(tmpdir(), "nanopi-ssh-test-"));
+		workspace = join(directory, "project");
+		await mkdir(workspace);
+		await writeFile(join(directory, "ssh"), sshFixture, { mode: 0o700 });
+		vi.stubEnv("PATH", `${directory}${delimiter}${process.env.PATH}`);
+		host = await RemoteHost.connect({ host: "fixture", cwd: workspace }, AbortSignal.timeout(5_000));
+	});
+
+	afterEach(async () => {
+		host?.close();
+		host = undefined;
+		vi.unstubAllEnvs();
+		if (directory) await rm(directory, { recursive: true, force: true });
+	});
+
+	it.skipIf(!hasPython)("starts a shebang-less MCP worker with its environment, arguments and input", async () => {
+		// #89
+		await writeFile(
+			join(directory, "fixture-worker"),
+			'IFS= read -r line\nprintf "%s|%s|%s\\n" "$KEEP" "$1" "$line"\n',
+			{
+				mode: 0o700,
+			},
+		);
+		const child = host!.spawn("fixture-worker", ["argument"], { env: { KEEP: "fixture" }, stopOnInputClose: true });
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		child.stdout.on("data", (data: Buffer) => stdout.push(data));
+		child.stderr.on("data", (data: Buffer) => stderr.push(data));
+		try {
+			const exited = once(child, "close", { signal: AbortSignal.timeout(5_000) });
+			child.stdin.write("protocol input\n");
+			const [code] = await exited;
+			expect(code, Buffer.concat(stderr).toString()).toBe(0);
+			expect(Buffer.concat(stdout).toString()).toBe("fixture|argument|protocol input\n");
+		} finally {
+			await host!.stopProcess(child);
+		}
+	});
+
+	it("reads scoped files and rejects paths and symlinks outside the project", async () => {
+		// #89
+		const bytes = Buffer.from([0xff, 0xfe, 0, 0x0a]);
+		const inProject = join(workspace, "local.bin");
+		const outside = join(directory, "external.bin");
+		const link = join(workspace, "linked.bin");
+		await writeFile(inProject, bytes);
+		await writeFile(outside, bytes);
+		await symlink(outside, link);
+		expect(await host!.download(inProject, undefined, [workspace])).toEqual(bytes);
+		await expect(host!.download(outside, undefined, [workspace])).rejects.toBeInstanceOf(RemoteProjectScopeError);
+		await expect(host!.download(link, undefined, [workspace])).rejects.toBeInstanceOf(RemoteProjectScopeError);
+	});
+});

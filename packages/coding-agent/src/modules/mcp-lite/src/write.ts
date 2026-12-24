@@ -97,20 +97,21 @@ function readDocument(file: string): ConfigDocument {
 
 /** One server entry in the file's own shape, from the parsed form the client reads. */
 export function serializeServer(config: McpServerConfig): Record<string, unknown> {
-	if (config.transport === "stdio") {
-		return {
+	const server = config.transport === "stdio"
+		? {
 			transport: "stdio",
 			command: config.command,
 			...(config.args && config.args.length > 0 ? { args: config.args } : {}),
 			...(config.env && Object.keys(config.env).length > 0 ? { env: config.env } : {}),
 			...(config.cwd ? { cwd: config.cwd } : {}),
+		}
+		: {
+			transport: config.transport,
+			url: config.url,
+			...(config.headers && Object.keys(config.headers).length > 0 ? { headers: config.headers } : {}),
 		};
-	}
-	return {
-		transport: config.transport,
-		url: config.url,
-		...(config.headers && Object.keys(config.headers).length > 0 ? { headers: config.headers } : {}),
-	};
+	// Keep executable fields out of the outer entry so older readers skip it.
+	return config.ssh ? { transport: "ssh", ssh: config.ssh, server } : server;
 }
 
 function writeDocument(target: McpWriteTarget, document: ConfigDocument): void {

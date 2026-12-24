@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ModuleApi, ModuleEventsSurface, ModuleToolsSurface, ModuleCommandsSurface } from "@nanopi/pi-coding-agent";
-import { type RemoteHost, RemotePublishOutcomeUnknownError } from "../../../cloud/remote-host/host.ts";
+import { type RemoteHost, RemoteProjectScopeError, RemotePublishOutcomeUnknownError } from "../../../cloud/remote-host/host.ts";
 import { fileVersion } from "../../../core/tools/file-hash.ts";
 import {
   LspManager,
@@ -70,10 +71,6 @@ function snapPos(lines: string[], p: { line: number; character: number }): { lin
   return p;
 }
 
-function fmtLoc(location: Location): string {
-  return `${location.uri.replace(/^file:\/\//, "")}:${location.range.start.line + 1}`;
-}
-
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -111,12 +108,12 @@ function findSymbolAt(
   return best ? { name: best.name, range: best.range, kind: best.kind } : undefined;
 }
 
-async function readText(file: string, remoteHost?: RemoteHost, signal?: AbortSignal): Promise<string> {
-  return remoteHost ? (await remoteHost.download(file, signal)).toString("utf8") : fs.readFile(file, "utf8");
+async function readText(file: string, remoteHost?: RemoteHost, signal?: AbortSignal, roots?: readonly string[]): Promise<string> {
+  return remoteHost ? (await remoteHost.download(file, signal, roots)).toString("utf8") : fs.readFile(file, "utf8");
 }
 
-async function readLines(file: string, remoteHost?: RemoteHost, signal?: AbortSignal): Promise<string[]> {
-  return (await readText(file, remoteHost, signal)).split(/\r?\n/);
+async function readLines(file: string, remoteHost?: RemoteHost, signal?: AbortSignal, roots?: readonly string[]): Promise<string[]> {
+  return (await readText(file, remoteHost, signal, roots)).split(/\r?\n/);
 }
 
 /** After applying edits to disk, push new content to the server and report fresh diagnostics. */
@@ -161,20 +158,38 @@ async function references(
 ): Promise<ToolResult> {
   const refs = await target.client.references(file, p.line, p.character, false, perCall(target.match, timeoutMs, signal));
   if (!refs || refs.length === 0) return textResult("no references found");
+  const host = target.client.remoteHost;
+  const roots = host ? [target.match.root, cwd] : undefined;
   const byFile = new Map<string, Location[]>();
   for (const ref of refs) {
-    const name = fmtLoc(ref).replace(/:\d+$/, "");
+    let name: string;
+    try {
+      name = fileURLToPath(ref.uri);
+    } catch {
+      continue;
+    }
+    if (roots && !isProjectFile(name, roots)) continue;
     byFile.set(name, [...(byFile.get(name) ?? []), ref]);
   }
-  const lines = [`symbol used in ${refs.length} place(s):`];
+  const lines: string[] = [];
+  let shown = 0;
   for (const [name, locations] of byFile) {
+    let fileLines: string[];
+    try {
+      fileLines = await readLines(name, host, signal, roots);
+    } catch (error) {
+      if (error instanceof RemoteProjectScopeError) continue;
+      throw error;
+    }
     lines.push(`\n${path.relative(cwd, name)}`);
-    const fileLines = await readLines(name, target.client.remoteHost, signal);
+    shown += locations.length;
     for (const location of locations) {
       const ln = location.range.start.line;
       lines.push(`  ${ln + 1}: ${fileLines[ln]?.trim().slice(0, 120) ?? ""}`);
     }
   }
+  lines.unshift(shown > 0 ? `symbol used in ${shown} place(s):` : "no references found");
+  if (shown < refs.length) lines.push(`\nSkipped ${refs.length - shown} unsupported or out-of-project reference(s).`);
   return textResult(lines.join("\n"));
 }
 
@@ -357,7 +372,7 @@ async function deleteSymbol(
   const linesOf = async (f: string): Promise<string[]> => {
     let text = originalText.get(f);
     if (text === undefined) {
-      text = documents?.get(f)?.text ?? (await readText(f, remoteHost, request.signal));
+      text = documents?.get(f)?.text ?? (await readText(f, remoteHost, request.signal, roots));
       originalText.set(f, text);
     }
     return text.split(/\r?\n/);
@@ -678,7 +693,7 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
       } catch (error) {
         if (!(error instanceof MissingEditSnapshotsError)) throw error;
         for (const file of error.files) {
-          const text = await readText(file, host, signal);
+          const text = await readText(file, host, signal, [target.match.root, cwd]);
           await target.client.openOrChange(file, languageIdFor(target.match.server, file), text, signal);
         }
         return runEdit(target.client.documentSnapshots());

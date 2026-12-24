@@ -40,26 +40,14 @@ export interface McpConfig {
 	discoveryFiles: string[];
 }
 
-export function parseServerEntry(name: string, value: unknown): McpServerConfig | undefined {
+function parseTransport(value: unknown): McpServerConfig | undefined {
 	if (!value || typeof value !== "object") return undefined;
 	const record = value as Record<string, unknown>;
 	const transport = record.transport;
-	let target: { ssh?: McpServerConfig["ssh"] } = {};
-	if (record.ssh !== undefined) {
-		if (!record.ssh || typeof record.ssh !== "object") return undefined;
-		const { host, hostKey, user } = record.ssh as Record<string, unknown>;
-		if (
-			typeof host !== "string" || !host ||
-			typeof hostKey !== "string" || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKey) ||
-			typeof user !== "string" || !user
-		) return undefined;
-		target = { ssh: { host, hostKey, user } };
-	}
 	if (transport === "stdio" && typeof record.command === "string") {
 		return {
 			transport: "stdio",
 			command: record.command,
-			...target,
 			...(Array.isArray(record.args) && record.args.every((a) => typeof a === "string")
 				? { args: record.args as string[] }
 				: {}),
@@ -71,14 +59,33 @@ export function parseServerEntry(name: string, value: unknown): McpServerConfig 
 		return {
 			transport: transport === "streamable-http" ? "http" : (transport as "http" | "sse"),
 			url: record.url,
-			...target,
 			...(record.headers && typeof record.headers === "object"
 				? { headers: record.headers as Record<string, string> }
 				: {}),
 		};
 	}
-	void name;
 	return undefined;
+}
+
+type ConfiguredServer = McpServerConfig | { problem: string };
+
+export function parseServerEntry(name: string, value: unknown): ConfiguredServer | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const record = value as Record<string, unknown>;
+	if (record.transport !== "ssh" && !Object.hasOwn(record, "ssh")) return parseTransport(record);
+	if (record.transport !== "ssh" || Object.hasOwn(record, "command") || Object.hasOwn(record, "url")) {
+		return { problem: `server "${name}" must use transport "ssh" and put its launch settings under "server"` };
+	}
+	const target = record.ssh && typeof record.ssh === "object" ? record.ssh as Record<string, unknown> : {};
+	const { host, hostKey, user } = target;
+	if (
+		typeof host !== "string" || !host ||
+		typeof hostKey !== "string" || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(hostKey) ||
+		typeof user !== "string" || !user
+	) return { problem: `server "${name}" needs a valid SSH host, host key fingerprint, and user` };
+	const server = parseTransport(record.server);
+	if (!server) return { problem: `server "${name}" needs a valid stdio or HTTP configuration under "server"` };
+	return { ...server, ssh: { host, hostKey, user } };
 }
 
 /** Parse a config file, tolerating the UTF-8 BOM that Windows PowerShell writes. */
@@ -87,8 +94,8 @@ export function readJsonConfig(file: string): unknown {
 	return JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 }
 
-function readConfigFile(file: string): Map<string, McpServerConfig> {
-	const servers = new Map<string, McpServerConfig>();
+function readConfigFile(file: string): Map<string, ConfiguredServer> {
+	const servers = new Map<string, ConfiguredServer>();
 	if (!existsSync(file)) return servers;
 	try {
 		const parsed: unknown = readJsonConfig(file);
@@ -190,14 +197,20 @@ export function loadMcpConfig(
 	const servers = new Map<string, McpServerConfig>();
 	const origins = new Map<string, string>();
 	const sources: string[] = [];
+	const problems: string[] = [];
 
 	const globalServers = readConfigFile(globalFile);
-	const projectServers = options.includeProject ? readConfigFile(projectFile) : new Map<string, McpServerConfig>();
+	const projectServers = options.includeProject ? readConfigFile(projectFile) : new Map<string, ConfiguredServer>();
 	// Global first, then project: a project entry overrides a global one by name.
 	const explicit = new Map([...globalServers, ...projectServers]);
 	for (const [name, config] of explicit) {
+		const source = projectServers.has(name) ? projectFile : globalFile;
+		if ("problem" in config) {
+			problems.push(`${source}: ${config.problem}`);
+			continue;
+		}
 		servers.set(name, config);
-		origins.set(name, projectServers.has(name) ? projectFile : globalFile);
+		origins.set(name, source);
 	}
 	if (globalServers.size > 0) sources.push(globalFile);
 	if (projectServers.size > 0) sources.push(projectFile);
@@ -208,9 +221,9 @@ export function loadMcpConfig(
 	);
 	const found = discoverServers(discoveryOptions(cwd, discovery, options));
 	for (const server of found.servers) {
-		if (servers.has(server.name)) continue; // the user's own entry wins
+		if (explicit.has(server.name)) continue; // an invalid SSH entry also claims its name
 		servers.set(server.name, server.config);
 		origins.set(server.name, server.source);
 	}
-	return { servers, sources, origins, problems: found.problems, discovery, discoveryFiles: found.sources };
+	return { servers, sources, origins, problems: [...problems, ...found.problems], discovery, discoveryFiles: found.sources };
 }

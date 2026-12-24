@@ -1,6 +1,5 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,7 +9,7 @@ import { filePathToUri, LspClient } from "../src/modules/pi-lsp-mini/src/client.
 import { resetServersCache } from "../src/modules/pi-lsp-mini/src/config.ts";
 import { LspManager } from "../src/modules/pi-lsp-mini/src/manager.ts";
 import { EDIT } from "../src/modules/pi-lsp-mini/src/schemas.ts";
-import { contents, lspTools, project, run } from "./helpers/pi-lsp-tools.ts";
+import { contents, lspTools, mockRemoteHost, project, run } from "./helpers/pi-lsp-tools.ts";
 
 const savedEnv = { ...process.env };
 const temps: string[] = [];
@@ -22,22 +21,6 @@ function setup(content: string, env: Record<string, string> = {}) {
 	resetServersCache();
 	managers.push(new LspManager());
 	return created;
-}
-
-function mockRemoteHost(cwd: string, upload: RemoteHost["upload"]): RemoteHost {
-	return {
-		cwd,
-		stat,
-		download: vi.fn((file: string) => readFile(file)),
-		run: async () => "0\n",
-		spawn: vi.fn((command: string, args: string[], options: { cwd: string }) =>
-			spawn(command, args, { cwd: options.cwd, stdio: "pipe" }),
-		),
-		stopProcess: vi.fn(async (child: ChildProcessWithoutNullStreams) => {
-			child.kill();
-		}),
-		upload,
-	} as unknown as RemoteHost;
 }
 
 beforeEach(() => {
@@ -107,7 +90,7 @@ it("rejects a remote rename when the file changed after the server computed the 
 		writeFileSync(target, content);
 		return target;
 	});
-	const host = mockRemoteHost(cwd, upload);
+	const host = mockRemoteHost(cwd, { upload });
 	const rename = LspClient.prototype.rename;
 	const spy = vi.spyOn(LspClient.prototype, "rename").mockImplementationOnce(async function (
 		this: LspClient,
@@ -164,7 +147,7 @@ it("skips references outside the remote project when applying a symbol deletion"
 		writeFileSync(target, content);
 		return target;
 	});
-	const host = mockRemoteHost(cwd, upload);
+	const host = mockRemoteHost(cwd, { upload });
 	const references = vi.spyOn(LspClient.prototype, "references").mockResolvedValueOnce([
 		{
 			uri: filePathToUri(outsideFile),

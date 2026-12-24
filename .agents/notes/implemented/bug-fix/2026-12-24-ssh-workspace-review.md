@@ -12,9 +12,9 @@ Status: implemented
 
 OpenSSH 主连接按本机 SSH 配置执行主机密钥检查和 `BatchMode` 限制。握手后记录目标地址、主机密钥指纹、登录账号和远端工作目录。会话在该身份对应的目录里按 ID 恢复。本机启动目录用于加载本机配置。SSH 会话在执行本地 Git 命令前拒绝 `/newtree`。`/review` 在首次提交前分别收集已暂存和未暂存的变更。比较前先解析上游引用，跟踪引用被清理后使用本地分支。读取失败或输出超限时向用户显示诊断。
 
-MCP 条目默认从本机连接。条目的 `ssh` 配置绑定目的字符串、主机密钥指纹和远端账号。匹配后的 stdio 进程和 HTTP 出站连接由对应的 SSH 会话启动。stdio 环境变量在启动前转换为字符串，经 stdin 传给远端 Python 3 装载器。装载器读取指定字节数后，通过 `exec` 的环境参数交给服务。stdio 启动时清除 `NODE_OPTIONS`。会话关闭时取消服务器枚举并关闭初始化中的传输。
+MCP 条目默认从本机连接。SSH 条目使用 `transport: "ssh"`，启动设置放在 `server` 中，旧版配置读取器会跳过这一形状。条目的 `ssh` 配置绑定目的字符串、主机密钥指纹和远端账号。无效的显式 SSH 条目也占用该名称，配置诊断显示在 `/mcp`。匹配后的 stdio 进程和 HTTP 出站连接由对应的 SSH 会话启动。stdio 环境变量在启动前转换为字符串，经 stdin 传给远端 Python 3 装载器。装载器读取指定字节数后，通过 `exec` 的环境参数交给服务。遇到 `ENOEXEC` 时用同一环境启动 Shell 解释脚本。stdio 启动时清除 `NODE_OPTIONS`。会话关闭时取消服务器枚举并关闭初始化中的传输。
 
-LSP 重命名和符号删除跳过项目外的目标文件。远端上传校验解析符号链接后的目标范围。LSP 应用编辑前记录语言服务器已同步的文档版本和内容，并用这些字节的版本校验每次上传。首次计划涉及尚未同步的文件时，将其打开后重新请求编辑。远端替换文件前复核目标身份、元数据和 SELinux 标签。批量上传出错时，报告已发布的文件、出错文件的结果和剩余文件。
+LSP 重命名、符号删除和远端引用查询跳过项目外的目标。远端读取语言服务器选出的文件时，检查打开的文件描述符指向的路径。远端上传校验解析符号链接后的目标范围。LSP 应用编辑前记录语言服务器已同步的文档版本和内容，并用这些字节的版本校验每次上传。首次计划涉及尚未同步的文件时，将其打开后重新请求编辑。远端替换文件前复核目标身份、元数据和 SELinux 标签。批量上传出错时，报告已发布的文件、出错文件的结果和剩余文件。
 
 远端 Bash、MCP stdio 和语言服务器使用独立的进程组。SSH 输入结束后，转发进程关闭写入端，给工作进程退出时间，随后终止其进程组。MCP 和语言服务器退出超出宽限期时，通过同一 SSH 主连接的独立通道通知监督进程。控制请求写入私有的命名管道，可以在数据管道阻塞时送达。
 
@@ -35,12 +35,15 @@ LSP 重命名和符号删除跳过项目外的目标文件。远端上传校验�
 - 打开更多文档会增加远端 LSP 调用。逐文件发布仍可能部分成功，网络中断时的发布结果也可能未知。
 - Bash、MCP stdio 和语言服务器依赖远端的 `setsid` 和 `mkfifo`。MCP 和语言服务器的停止通道依赖 GNU `timeout` 和 `dd`。网络分区下无法确认远端状态。
 - 有环境变量的远端 MCP stdio 条目依赖 Python 3。按字节数读取环境数据后，stdin 中剩余的内容由服务处理。
+- 原来平铺的 SSH MCP 条目需要迁移到 `transport: "ssh"` 和嵌套的 `server`，再用旧版本运行同一工作区。受项目限制的下载通过远端 Linux 的 `/proc` 核对打开的文件身份。
 - 父目录锁协调使用同一发布流程的写入方。标签和元数据复查缩短了外部重标记的竞争窗口。
 
 ## Verification
 
 - `packages/coding-agent/test/review-command.test.ts` 覆盖 SSH 工作区的差异、分支、提交、索引损坏、首次提交前的改动和上游引用被清理。
 - `packages/coding-agent/test/lsp-edit.test.ts` 覆盖计划与发布之间的远端文件变更和项目外引用。
-- `packages/coding-agent/test/mcp-ssh-scope.test.ts` 覆盖本机条目、SSH 授权匹配、`NODE_OPTIONS` 过滤和初始化期间关闭会话。
+- `packages/coding-agent/test/mcp-ssh-scope.test.ts` 覆盖本机条目、远端配置形状、无效 SSH 条目保留名称、SSH 授权匹配、`NODE_OPTIONS` 过滤和初始化期间关闭会话。
+- `packages/coding-agent/test/lsp-query.test.ts` 覆盖项目外引用被跳过和项目内片段返回。
+- `packages/coding-agent/test/remote-host.test.ts` 覆盖无 shebang 脚本的环境与数据传递，以及项目外文件和符号链接被拒绝。
 - `packages/coding-agent/test/interactive-mode-newtree-command.test.ts` 覆盖本机 worktree 与 SSH 会话拒绝行为。
 - 回环 OpenSSH 覆盖身份、`BatchMode`、超时、取消、MCP 关闭、环境变量、文件读写和搜索。另验证远端进程停止读取 8 MiB 输入时的关闭、语言服务器初始化失败后的清理、指向项目外的链接被拒绝，以及模拟改变目标 SELinux 标签时发布被拒绝。

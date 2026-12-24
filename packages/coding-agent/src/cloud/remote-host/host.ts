@@ -16,6 +16,7 @@ const FILE_TIMEOUT_MS = 30_000;
 const MAX_COMMAND_OUTPUT = 4 * 1024 * 1024;
 const PROCESS_CLOSE_TIMEOUT_MS = 2000;
 const PROCESS_EOF_GRACE_MS = 500;
+const OUTSIDE_PROJECT_EXIT_CODE = 77;
 
 // The relay owns the FIFO writer. On SSH EOF it closes the writer first,
 // then stops the process group if the command ignores EOF.
@@ -85,6 +86,7 @@ exit "$status"
 // Read exactly the environment frame, then exec with an explicit environment. The worker's
 // protocol bytes stay on stdin and the environment values stay out of process arguments.
 const loadProcessEnvironment = `
+import errno
 import json
 import os
 import signal
@@ -105,7 +107,12 @@ for name, value in json.loads(payload).items():
 for name in ("SIGPIPE", "SIGXFZ", "SIGXFSZ"):
     if hasattr(signal, name):
         signal.signal(getattr(signal, name), signal.SIG_DFL)
-os.execvpe(sys.argv[2], sys.argv[2:], environment)
+try:
+    os.execvpe(sys.argv[2], sys.argv[2:], environment)
+except OSError as error:
+    if error.errno != errno.ENOEXEC or error.filename is None:
+        raise
+    os.execve("/bin/sh", ["sh", "--", error.filename, *sys.argv[3:]], environment)
 `;
 
 export interface RemoteHostOptions {
@@ -165,6 +172,8 @@ interface RemoteIdentity {
 class SshConnectionLostError extends Error {}
 
 export class RemotePublishOutcomeUnknownError extends Error {}
+
+export class RemoteProjectScopeError extends Error {}
 
 async function runProgram(program: string, args: string[], options: RunOptions = {}) {
 	if (options.signal?.aborted) throw new Error("aborted");
@@ -589,20 +598,52 @@ export class RemoteHost {
 			}));
 	}
 
-	async download(path: string, signal?: AbortSignal): Promise<Buffer> {
+	private checkProjectScope(allowedRoots?: readonly string[]): string {
+		if (!allowedRoots) return "";
+		return `
+allowed=no
+for project in ${allowedRoots.map((root) => quoteRemoteArgument(this.resolve(root))).join(" ")}; do
+	root=$(realpath -e -- "$project" 2>/dev/null) || continue
+	case "$target" in "\${root%/}/"*) allowed=yes; break;; esac
+done
+[ "$allowed" = yes ] || { printf '%s\\n' 'The remote file is outside the LSP project.' >&2; exit ${OUTSIDE_PROJECT_EXIT_CODE}; }
+`;
+	}
+
+	async download(path: string, signal?: AbortSignal, allowedRoots?: readonly string[]): Promise<Buffer> {
 		const source = this.resolve(path);
-		const target = quoteRemoteArgument(source);
-		const size = Number(
-			(await this.run(`test -f ${target} && test -r ${target} && stat -Lc %s -- ${target}`, { signal })).trim(),
-		);
-		if (!Number.isSafeInteger(size) || size < 0 || size > MAX_DOWNLOAD)
-			throw new Error(`Remote file exceeds the ${MAX_DOWNLOAD / 1024 / 1024} MiB download limit: ${source}`);
 		// A file can grow after stat. Read one extra byte to detect that without copying the rest.
+		const requested = quoteRemoteArgument(source);
+		const checkScope = this.checkProjectScope(allowedRoots);
+		// Verify the open file as well as its path so a concurrent symlink change cannot redirect the read.
+		const openTarget = allowedRoots
+			? `
+target=$(realpath -e -- ${requested}) || exit 1
+${checkScope}
+test -f "$target" && test -r "$target" || exit 1
+exec 9< "$target" || exit 1
+input="/proc/$$/fd/9"
+target=$(readlink -- "$input") || exit 1
+${checkScope}
+`
+			: `input=${requested}`;
+		const tooLarge = quoteRemoteArgument(
+			`Remote file exceeds the ${MAX_DOWNLOAD / 1024 / 1024} MiB download limit: ${source}`,
+		);
 		const result = await runProgram(
 			"ssh",
-			this.sshOptions(`test -f ${target} && head -c ${MAX_DOWNLOAD + 1} -- ${target}`),
+			this.sshOptions(`
+${openTarget}
+test -f "$input" && test -r "$input" || exit 1
+size=$(stat -Lc %s -- "$input") || exit 1
+[ "$size" -le ${MAX_DOWNLOAD} ] || { printf '%s\\n' ${tooLarge} >&2; exit 1; }
+head -c ${MAX_DOWNLOAD + 1} -- "$input"
+`),
 			{ signal, timeoutMs: FILE_TIMEOUT_MS, maxOutputBytes: MAX_DOWNLOAD + 1 + 4096 },
 		);
+		if (allowedRoots && result.code === OUTSIDE_PROJECT_EXIT_CODE) {
+			throw new RemoteProjectScopeError(result.stderr.trim());
+		}
 		if (result.code !== 0) throw new Error(result.stderr.trim() || `Could not download ${source}.`);
 		if (result.stdout.length > MAX_DOWNLOAD) throw new Error(`Remote file grew past the download limit: ${source}`);
 		return result.stdout;
@@ -618,16 +659,7 @@ export class RemoteHost {
 		const destination = this.resolve(path);
 		this.scpPath(destination);
 		const requested = quoteRemoteArgument(destination);
-		const checkScope = allowedRoots
-			? `
-allowed=no
-for project in ${allowedRoots.map((root) => quoteRemoteArgument(this.resolve(root))).join(" ")}; do
-	root=$(realpath -e -- "$project" 2>/dev/null) || continue
-	case "$target" in "\${root%/}/"*) allowed=yes; break;; esac
-done
-[ "$allowed" = yes ] || { printf '%s\\n' 'The remote destination is outside the LSP project.' >&2; exit 1; }
-`
-			: "";
+		const checkScope = this.checkProjectScope(allowedRoots);
 		const local = await mkdtemp(join(this.files, "write-"));
 		const localFile = join(local, "content");
 		let staged: string | undefined;

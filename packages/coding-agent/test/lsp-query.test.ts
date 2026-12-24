@@ -1,9 +1,13 @@
 import { rmSync } from "node:fs";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RemoteProjectScopeError } from "../src/cloud/remote-host/host.ts";
+import { filePathToUri, LspClient } from "../src/modules/pi-lsp-mini/src/client.ts";
 import { resetServersCache } from "../src/modules/pi-lsp-mini/src/config.ts";
 import { LspManager } from "../src/modules/pi-lsp-mini/src/manager.ts";
 import { DEFINITION, DIAGNOSTICS, EDIT, HOVER, LSP_GUIDANCE, QUERY } from "../src/modules/pi-lsp-mini/src/schemas.ts";
-import { lspTools, project, run } from "./helpers/pi-lsp-tools.ts";
+import { lspTools, mockRemoteHost, project, run } from "./helpers/pi-lsp-tools.ts";
 
 const savedEnv = { ...process.env };
 const temps: string[] = [];
@@ -52,6 +56,43 @@ it("lists uses of the symbol under the cursor with the source line", async () =>
 	expect(text).toContain("symbol used in 2 place(s)");
 	expect(text).toContain("1: parse(a)");
 	expect(text).toContain("3: parse(b)");
+});
+
+it("skips remote references outside the project and keeps in-project snippets", async () => {
+	// #89
+	const { cwd, file } = setup("parse(a)\n");
+	const outside = join(dirname(cwd), "outside-project.txt");
+	const link = join(cwd, "linked reference.txt");
+	const host = mockRemoteHost(cwd, {
+		download: async (name) => {
+			if (name === link) throw new RemoteProjectScopeError("The remote file is outside the LSP project.");
+			return readFile(name);
+		},
+	});
+	const references = vi.spyOn(LspClient.prototype, "references").mockResolvedValueOnce(
+		[file, outside, link].map((name) => ({
+			uri: filePathToUri(name),
+			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } },
+		})),
+	);
+	let shutdown: (() => Promise<void>) | undefined;
+	try {
+		const tools = lspTools({
+			host,
+			onShutdown: (handler) => {
+				shutdown = handler;
+			},
+		});
+		const text = await run(tools, "lsp_query", cwd, { path: file, line: 1 }, host);
+		expect(text).toContain("symbol used in 1 place(s)");
+		expect(text).toContain("1: parse(a)");
+		expect(text).toContain("Skipped 2 unsupported or out-of-project reference(s).");
+		expect(vi.mocked(host.download).mock.calls.map(([name]) => name)).not.toContain(outside);
+		expect(host.download).toHaveBeenCalledWith(link, undefined, [cwd, cwd]);
+	} finally {
+		references.mockRestore();
+		await shutdown?.();
+	}
 });
 
 it("walks the call graph when kind is callgraph", async () => {
