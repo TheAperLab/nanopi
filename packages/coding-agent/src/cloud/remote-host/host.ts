@@ -1,7 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
@@ -15,24 +15,41 @@ const MAX_DOWNLOAD = 4 * 1024 * 1024;
 const FILE_TIMEOUT_MS = 30_000;
 const MAX_COMMAND_OUTPUT = 4 * 1024 * 1024;
 const PROCESS_CLOSE_TIMEOUT_MS = 2000;
+const PROCESS_EOF_GRACE_MS = 500;
 
 // The relay owns the FIFO writer. On SSH EOF it closes the writer first,
 // then stops the process group if the command ignores EOF.
 const processSupervisor = `
-scratch=$(mktemp -d) || exit 1
 stopOnExit=$1
-shift
+scratch=$2
+shift 2
+if [ -n "$scratch" ]; then
+	(umask 077; mkdir -- "$scratch") || exit 1
+	stop="$scratch/stop"
+else
+	scratch=$(mktemp -d) || exit 1
+	stop=
+fi
 worker=
+workerFinished=no
 relay=
+watcher=
 cleanup() {
 	if [ -n "$worker" ] && { [ "$stopOnExit" = yes ] || [ -e "$scratch/closed" ]; }; then
-		kill -KILL -- "-$worker" 2>/dev/null || true
+		if ! kill -KILL -- "-$worker" 2>/dev/null && [ "$workerFinished" = no ]; then
+			kill -KILL "$worker" 2>/dev/null || true
+		fi
+		wait "$worker" 2>/dev/null || true
+	fi
+	if [ -n "$watcher" ]; then
+		kill "$watcher" 2>/dev/null || true
+		wait "$watcher" 2>/dev/null || true
 	fi
 	if [ -n "$relay" ]; then
 		kill -KILL -- "-$relay" 2>/dev/null || kill -KILL "$relay" 2>/dev/null || true
 		wait "$relay" 2>/dev/null || true
 	fi
-	rm -f -- "$scratch/input" "$scratch/closed"
+	rm -f -- "$scratch/input" "$scratch/closed" "$scratch/stop"
 	rmdir -- "$scratch"
 }
 trap cleanup EXIT
@@ -53,7 +70,32 @@ setsid -- bash -c '
 ' nanopi-relay "$worker" "$scratch/closed" <&3 > "$scratch/input" 3<&- &
 relay=$!
 exec 3<&-
+if [ -n "$stop" ]; then
+	mkfifo -- "$stop" || exit 1
+	supervisor=$BASHPID
+	(if IFS= read -r _ < "$stop"; then kill -TERM "$supervisor"; fi) &
+	watcher=$!
+fi
 wait "$worker"
+status=$?
+workerFinished=yes
+exit "$status"
+`;
+
+// Decode all values before exporting any of them, so settings such as PATH affect only the configured command.
+const loadProcessEnvironment = `
+count=$1
+shift
+environment=()
+while [ "$count" -gt 0 ]; do
+	IFS= read -r value || exit 1
+	decoded=$(printf '%s' "$value" | base64 -d && printf '.') || exit 1
+	environment+=("$1=\${decoded%.}")
+	shift
+	count=$((count - 1))
+done
+export "\${environment[@]}" || exit 1
+exec -- "$@"
 `;
 
 export interface RemoteHostOptions {
@@ -101,6 +143,7 @@ interface RunOptions {
 	timeoutMs?: number;
 	onData?: (data: Buffer) => void;
 	stopViaStdin?: boolean;
+	maxOutputBytes?: number;
 }
 
 interface RemoteIdentity {
@@ -140,7 +183,7 @@ async function runProgram(program: string, args: string[], options: RunOptions =
 			return;
 		}
 		size += data.length;
-		if (size > MAX_COMMAND_OUTPUT) {
+		if (size > (options.maxOutputBytes ?? MAX_COMMAND_OUTPUT)) {
 			exceeded = true;
 			stop();
 		} else {
@@ -165,7 +208,7 @@ async function runProgram(program: string, args: string[], options: RunOptions =
 		if (options.signal?.aborted) throw new Error("aborted");
 		if (timedOut) throw new ShellTimeoutError(options.timeoutMs! / 1000, code);
 		if (exceeded) throw new Error("SSH command output exceeded the transfer limit.");
-		return { code, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") };
+		return { code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr).toString("utf8") };
 	} finally {
 		clearTimeout(killTimer);
 		clearTimeout(timer);
@@ -184,6 +227,7 @@ export class RemoteHost {
 	readonly identity?: RemoteIdentity;
 	#closed = false;
 	#httpSocketId = 0;
+	#processes = new WeakMap<ChildProcessWithoutNullStreams, { scratch: string; stopping?: Promise<void> }>();
 
 	private constructor(
 		host: string,
@@ -242,8 +286,6 @@ export class RemoteHost {
 								"KbdInteractiveAuthentication=yes",
 							]
 						: ["-o", "PreferredAuthentications=publickey,keyboard-interactive,password"]),
-					"-o",
-					"StrictHostKeyChecking=ask",
 					"-o",
 					"FingerprintHash=sha256",
 					"-o",
@@ -367,13 +409,13 @@ export class RemoteHost {
 			throw new SshConnectionLostError(`SSH connection lost to ${this.host}. The outcome may be unknown.`);
 		if (!allowed.includes(result.code))
 			throw new Error(result.stderr.trim() || `Remote command exited with status ${result.code}.`);
-		return result.stdout;
+		return result.stdout.toString("utf8");
 	}
 
 	readonly bash: BashOperations = {
 		exec: async (command, _cwd, options) => {
 			const shellCommand = quoteRemoteArgument(`exec </dev/null\n${command}`);
-			const script = `cd -- ${quoteRemoteArgument(this.cwd)} && exec bash -c ${quoteRemoteArgument(processSupervisor)} nanopi-bash no bash -c ${shellCommand}`;
+			const script = `cd -- ${quoteRemoteArgument(this.cwd)} && exec bash -c ${quoteRemoteArgument(processSupervisor)} nanopi-bash no '' bash -c ${shellCommand}`;
 			const result = await runProgram("ssh", this.sshOptions(script), {
 				signal: options.signal,
 				timeoutMs: resolveTimeoutMs(options.timeout),
@@ -392,25 +434,66 @@ export class RemoteHost {
 		options: { cwd?: string; env?: Record<string, string>; stopOnInputClose?: boolean } = {},
 	): ChildProcessWithoutNullStreams {
 		const env = Object.entries(options.env ?? {});
-		for (const [name] of env) {
-			if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw new Error(`Invalid remote environment variable: ${name}`);
-		}
-		// Send explicitly configured values on stdin before the server starts, keeping secrets out of argv.
+		const input = env
+			.map(([name, configuredValue]) => {
+				if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name)) throw new Error(`Invalid remote environment variable: ${name}`);
+				const value = String(configuredValue);
+				if (value.includes("\0")) throw new Error(`Remote environment variable contains a NUL byte: ${name}`);
+				return `${Buffer.from(value).toString("base64")}\n`;
+			})
+			.join("");
+		const scratch = options.stopOnInputClose ? `"\${TMPDIR:-/tmp}/nanopi-process-${randomUUID()}"` : undefined;
 		const loadEnvironment =
-			env.length === 0
-				? ""
-				: `set --; for name in ${env.map(([name]) => name).join(" ")}; do IFS= read -r value || exit 1; ` +
-					`decoded=$(printf '%s' "$value" | base64 -d && printf '.') || exit 1; set -- "$@" "$name=\${decoded%.}"; done; `;
+			env.length > 0
+				? `bash -c ${quoteRemoteArgument(loadProcessEnvironment)} nanopi-env ${env.length} ${env.map(([name]) => name).join(" ")} `
+				: "";
 		const invocation = [command, ...args].map(quoteRemoteArgument).join(" ");
-		const supervisor = options.stopOnInputClose
-			? `bash -c ${quoteRemoteArgument(processSupervisor)} nanopi-stdio yes `
+		const prepareScratch = scratch
+			? `scratch=${scratch}; case "$scratch" in /*) ;; *) scratch="$PWD/$scratch";; esac; `
 			: "";
-		const script = `${loadEnvironment}cd -- ${quoteRemoteArgument(this.resolve(options.cwd ?? "."))} && exec ${supervisor}${env.length > 0 ? 'env -- "$@" ' : ""}${invocation}`;
+		const supervisor = scratch
+			? `bash -c ${quoteRemoteArgument(processSupervisor)} nanopi-stdio yes "$scratch" `
+			: "";
+		const script = `${prepareScratch}cd -- ${quoteRemoteArgument(this.resolve(options.cwd ?? "."))} && exec ${supervisor}${loadEnvironment}${invocation}`;
 		const child = spawn("ssh", this.sshOptions(script), { stdio: "pipe", env: withoutSessionEnv() });
+		if (scratch) this.#processes.set(child, { scratch });
 		child.stdin.on("error", () => child.kill());
-		if (env.length > 0)
-			child.stdin.write(env.map(([, value]) => `${Buffer.from(value).toString("base64")}\n`).join(""));
+		if (input) child.stdin.write(input);
 		return child;
+	}
+
+	async stopProcess(child: ChildProcessWithoutNullStreams): Promise<void> {
+		if (child.exitCode !== null || child.signalCode !== null) return;
+		const process = this.#processes.get(child);
+		if (process?.stopping) return process.stopping;
+		const stopping = new Promise<void>((resolve) => {
+			const finish = () => {
+				clearTimeout(stop);
+				child.removeListener("close", finish);
+				resolve();
+			};
+			const stop = setTimeout(async () => {
+				try {
+					if (process) {
+						// A full input FIFO can prevent EOF delivery. Use a separate SSH channel to stop the worker.
+						await this.run(
+							`stop=${process.scratch}/stop; for attempt in 1 2 3 4 5; do ` +
+								`if [ -p "$stop" ]; then printf 'stop\\n' | timeout 1 dd of="$stop" conv=nocreat,notrunc status=none; exit $?; fi; sleep 0.1; done`,
+							{ timeoutMs: PROCESS_CLOSE_TIMEOUT_MS },
+						);
+					}
+				} catch {
+					// The SSH connection may already have closed.
+				} finally {
+					child.kill();
+					finish();
+				}
+			}, PROCESS_EOF_GRACE_MS).unref();
+			child.once("close", finish);
+			child.stdin.end();
+		});
+		if (process) process.stopping = stopping;
+		return stopping;
 	}
 
 	async openHttpTransport(url: string): Promise<{ dispatcher: Agent; close: () => void }> {
@@ -493,39 +576,21 @@ export class RemoteHost {
 
 	async download(path: string, signal?: AbortSignal): Promise<Buffer> {
 		const source = this.resolve(path);
-		const sourceArgument = this.scpPath(source);
 		const target = quoteRemoteArgument(source);
 		const size = Number(
 			(await this.run(`test -f ${target} && test -r ${target} && stat -Lc %s -- ${target}`, { signal })).trim(),
 		);
 		if (!Number.isSafeInteger(size) || size < 0 || size > MAX_DOWNLOAD)
 			throw new Error(`Remote file exceeds the ${MAX_DOWNLOAD / 1024 / 1024} MiB download limit: ${source}`);
-		const temporary = await mkdtemp(join(this.files, "read-"));
-		const localFile = join(temporary, "content");
-		try {
-			// A file can grow after stat. Limit the SCP child's actual writes as well.
-			const result = await runProgram(
-				"sh",
-				[
-					"-c",
-					`ulimit -f ${MAX_DOWNLOAD / 512} && exec "$@"`,
-					"nanopi-scp",
-					"scp",
-					...this.multiplexOptions(),
-					"-Bq",
-					"--",
-					sourceArgument,
-					localFile,
-				],
-				{ signal, timeoutMs: FILE_TIMEOUT_MS },
-			);
-			if (result.code !== 0) throw new Error(result.stderr.trim() || `Could not download ${source}.`);
-			if ((await stat(localFile)).size > MAX_DOWNLOAD)
-				throw new Error(`Remote file grew past the download limit: ${source}`);
-			return await readFile(localFile);
-		} finally {
-			await rm(temporary, { recursive: true, force: true });
-		}
+		// A file can grow after stat. Read one extra byte to detect that without copying the rest.
+		const result = await runProgram(
+			"ssh",
+			this.sshOptions(`test -f ${target} && head -c ${MAX_DOWNLOAD + 1} -- ${target}`),
+			{ signal, timeoutMs: FILE_TIMEOUT_MS, maxOutputBytes: MAX_DOWNLOAD + 1 + 4096 },
+		);
+		if (result.code !== 0) throw new Error(result.stderr.trim() || `Could not download ${source}.`);
+		if (result.stdout.length > MAX_DOWNLOAD) throw new Error(`Remote file grew past the download limit: ${source}`);
+		return result.stdout;
 	}
 
 	async upload(

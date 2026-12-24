@@ -58,9 +58,12 @@ export function registerReview(pi: ModuleApi): void {
 	pi.registerCommand(COMMAND, {
 		description: DESCRIPTION,
 		handler: async (args, ctx) => {
-			const target = await chooseTarget(args.trim(), ctx);
-			if (!target) return;
-			await startReview(pi, ctx, target);
+			try {
+				const target = await chooseTarget(args.trim(), ctx);
+				if (target) await startReview(pi, ctx, target);
+			} catch (error) {
+				ctx.ui.notify(`Review failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+			}
 		},
 	});
 }
@@ -135,8 +138,6 @@ async function startReview(pi: ModuleApi, ctx: ModuleCommandContext, target: Rev
 		}
 		// No triggerTurn: the findings are a report, not a request for another turn.
 		pi.sendMessage({ customType: MESSAGE_TYPE, content: report, display: true, details: { target: label } });
-	} catch (error) {
-		ctx.ui.notify(`Review failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
 	} finally {
 		ctx.ui.setWorkingMessage();
 	}

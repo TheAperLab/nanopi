@@ -133,7 +133,7 @@ describe("/review target diff", () => {
 					cwd: remote.dir,
 					async run(script: string, _options: unknown, allowed: readonly number[] = [0]) {
 						const result = spawnSync("sh", ["-c", script], { cwd: local.dir, encoding: "utf8" });
-						expect(allowed).toContain(result.status);
+						if (result.status === null || !allowed.includes(result.status)) throw new Error(result.stderr.trim());
 						return result.stdout;
 					},
 				};
@@ -144,6 +144,15 @@ describe("/review target diff", () => {
 				expect(await recentCommits(local.dir, 1, workspace)).toEqual([
 					{ sha: git(remote.dir, ["rev-parse", "HEAD"]), title: "initial" },
 				]);
+				writeFileSync(join(remote.dir, "app.ts"), "tracked remote change\n");
+				const branchDiff = await collectReviewDiff(
+					local.dir,
+					{ kind: "branch", branch: "remote-branch" },
+					workspace,
+				);
+				expect(branchDiff).toContain("+tracked remote change");
+				writeFileSync(join(remote.dir, ".git", "index"), "bad-index");
+				await expect(collectReviewDiff(local.dir, { kind: "uncommitted" }, workspace)).rejects.toThrow(/index/i);
 			} finally {
 				remote.cleanup();
 				local.cleanup();

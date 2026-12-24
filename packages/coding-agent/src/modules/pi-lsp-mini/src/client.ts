@@ -117,7 +117,7 @@ export class LspClient {
 	}
 
 	private async start(signal?: AbortSignal): Promise<void> {
-		const child = this.remoteHost?.spawn(this.command.bin, this.command.args, { cwd: this.root }) ?? spawn(this.command.bin, this.command.args, {
+		const child = this.remoteHost?.spawn(this.command.bin, this.command.args, { cwd: this.root, stopOnInputClose: true }) ?? spawn(this.command.bin, this.command.args, {
 			cwd: this.root,
 			// A language server is a child process: no editor channel URL, no
 			// parent session metadata.
@@ -361,8 +361,12 @@ export class LspClient {
 		}
 		connection?.dispose();
 		if (child && child.exitCode === null) {
-			child.kill("SIGTERM");
-			setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+			if (this.remoteHost) {
+				await this.remoteHost.stopProcess(child);
+			} else {
+				child.kill("SIGTERM");
+				setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+			}
 		}
 	}
 }

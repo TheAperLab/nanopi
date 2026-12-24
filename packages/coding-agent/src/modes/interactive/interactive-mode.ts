@@ -6450,6 +6450,10 @@ export class InteractiveMode {
 	}
 
 	private async handleNewTreeCommand(): Promise<void> {
+		if (this.session.remoteHost) {
+			this.showError("/newtree is unavailable in SSH workspaces.");
+			return;
+		}
 		let worktree: NewWorktree;
 		try {
 			worktree = createNewSessionWorktree(this.runtimeHost.cwd);

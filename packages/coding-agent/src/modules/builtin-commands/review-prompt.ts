@@ -10,19 +10,26 @@ import { execFileSync } from "node:child_process";
 import { quoteRemoteArgument, type RemoteHost } from "../../cloud/remote-host/host.ts";
 
 type ReviewWorkspace = Pick<RemoteHost, "cwd" | "run">;
-type ReviewGit = (args: string[], allowDiff?: boolean) => Promise<string>;
+type ReviewGit = (args: string[], allowed?: readonly number[]) => Promise<string>;
 
 function reviewGit(cwd: string, remote?: ReviewWorkspace): ReviewGit {
-	return async (args, allowDiff) => {
+	return async (args, allowed = [0]) => {
 		if (remote) {
 			const command = ["git", ...args].map(quoteRemoteArgument).join(" ");
-			return remote.run(`cd -- ${quoteRemoteArgument(remote.cwd)} && ${command}`, {}, [0, 1, 128]);
+			return remote.run(`cd -- ${quoteRemoteArgument(remote.cwd)} && ${command}`, {}, allowed);
 		}
 		try {
 			return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 		} catch (error) {
 			// git diff --no-index exits 1 when it has a diff.
-			return allowDiff && error && typeof error === "object" && "stdout" in error ? String(error.stdout ?? "") : "";
+			return error &&
+				typeof error === "object" &&
+				"status" in error &&
+				typeof error.status === "number" &&
+				allowed.includes(error.status) &&
+				"stdout" in error
+				? String(error.stdout ?? "")
+				: "";
 		}
 	};
 }
@@ -96,18 +103,19 @@ function targetPrompt(target: ReviewTarget, base: string | undefined): string {
 
 /** Resolve the ref a base-branch review should actually compare against. */
 async function mergeBase(git: ReviewGit, branch: string): Promise<string | undefined> {
-	const head = (await git(["rev-parse", "HEAD"])).trim();
-	let comparison = (await git(["rev-parse", "--verify", branch])).trim();
+	const head = (await git(["rev-parse", "--verify", "--quiet", "HEAD"], [0, 1])).trim();
+	let comparison = (await git(["rev-parse", "--verify", "--quiet", branch], [0, 1])).trim();
 	// Codex prefers the upstream when the remote branch is ahead: the diff that
 	// matters is what merging would bring in, not the local snapshot.
-	const upstream = (await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`])).trim();
+	const upstream = (await git(["for-each-ref", "--format=%(upstream:short)", "--", `refs/heads/${branch}`])).trim();
 	if (upstream) {
 		const counts = (await git(["rev-list", "--left-right", "--count", `${branch}...${upstream}`])).trim();
 		const ahead = Number(counts.split(/\s+/)[1] ?? 0);
-		if (ahead > 0) comparison = (await git(["rev-parse", "--verify", upstream])).trim() || comparison;
+		if (ahead > 0)
+			comparison = (await git(["rev-parse", "--verify", "--quiet", upstream], [0, 1])).trim() || comparison;
 	}
 	if (!head || !comparison) return undefined;
-	return (await git(["merge-base", head, comparison])).trim() || undefined;
+	return (await git(["merge-base", head, comparison], [0, 1])).trim() || undefined;
 }
 
 /** Git arguments for the review diff; `untracked` needs a second command. */
@@ -139,7 +147,7 @@ export async function collectReviewDiff(
 	if (target.kind === "uncommitted" || target.kind === "custom") {
 		const paths = (await git(["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean);
 		for (const path of paths) {
-			diff += `\n${await git(["diff", "--no-index", "--", "/dev/null", path], true)}`;
+			diff += `\n${await git(["diff", "--no-index", "--", "/dev/null", path], [0, 1])}`;
 		}
 	}
 	diff = diff.trim();
@@ -152,7 +160,7 @@ export async function collectReviewDiff(
 	return `<review-target>\n${targetPrompt(target, base)}\n</review-target>\n\n<diff label="${chosen.label}">\n${diff}\n</diff>`;
 }
 
-/** Recent commits for the picker. Returns [] outside a git repository. */
+/** Recent commits for the picker. */
 export async function recentCommits(
 	cwd: string,
 	limit = 100,

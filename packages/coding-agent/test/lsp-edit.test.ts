@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -93,8 +93,12 @@ it("rejects a remote rename when the file changed after the server computed the 
 		stat,
 		download: readFile,
 		run: async () => "0\n",
-		spawn: (command: string, args: string[], options: { cwd: string }) =>
+		spawn: vi.fn((command: string, args: string[], options: { cwd: string }) =>
 			spawn(command, args, { cwd: options.cwd, stdio: "pipe" }),
+		),
+		stopProcess: vi.fn(async (child: ChildProcessWithoutNullStreams) => {
+			child.kill();
+		}),
 		upload,
 	} as unknown as RemoteHost;
 	const rename = LspClient.prototype.rename;
@@ -135,6 +139,8 @@ it("rejects a remote rename when the file changed after the server computed the 
 		spy.mockRestore();
 		await shutdown?.();
 	}
+	expect(host.spawn).toHaveBeenCalledWith(expect.any(String), expect.any(Array), { cwd, stopOnInputClose: true });
+	expect(host.stopProcess).toHaveBeenCalledOnce();
 });
 
 it("previews a delete when apply is omitted", async () => {

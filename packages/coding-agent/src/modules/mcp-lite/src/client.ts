@@ -4,7 +4,7 @@
  * reconnect backoff — connect, list tools, call tools, cancel, close.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fetch as fetchRemote } from "undici";
 import type { RemoteHost } from "../../../cloud/remote-host/host.ts";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
@@ -164,11 +164,11 @@ abstract class McpTransport {
 		options?: { signal?: AbortSignal },
 	): Promise<unknown>;
 	abstract notify(method: string, params?: Record<string, unknown>): void;
-	abstract close(): void;
+	abstract close(): void | Promise<void>;
 }
 
 class StdioTransport extends McpTransport {
-	private proc: ChildProcess | undefined;
+	private proc: ChildProcessWithoutNullStreams | undefined;
 	private buffer = "";
 	private closed = false;
 	readonly config: StdioServerConfig;
@@ -180,7 +180,8 @@ class StdioTransport extends McpTransport {
 		this.remoteHost = remoteHost;
 	}
 
-	private ensureProcess(): ChildProcess {
+	private ensureProcess(): ChildProcessWithoutNullStreams {
+		if (this.closed) throw new Error("MCP client closed");
 		if (this.proc) return this.proc;
 		// An MCP server is a child process: the editor channel URL and the session
 		// metadata do not belong in its environment.
@@ -222,7 +223,7 @@ class StdioTransport extends McpTransport {
 		return proc;
 	}
 
-	private spawnLocal(env: NodeJS.ProcessEnv): ChildProcess {
+	private spawnLocal(env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
 		const launch = launchSpec(this.config.command, this.config.args ?? []);
 		return spawn(launch.command, launch.args, {
 			cwd: this.config.cwd,
@@ -254,25 +255,22 @@ class StdioTransport extends McpTransport {
 		proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
 	}
 
-	close(): void {
+	close(): void | Promise<void> {
+		if (this.closed) return;
 		this.closed = true;
 		this.failAll(new Error("MCP client closed"));
 		const proc = this.proc;
 		if (!proc) return;
 		if (this.remoteHost) {
-			if (proc.exitCode !== null || proc.signalCode !== null) return;
-			proc.stdin?.end();
-			const timeout = setTimeout(() => proc.kill(), 1000).unref();
-			proc.once("close", () => clearTimeout(timeout));
-		} else {
-			killProcessTree(proc, "SIGTERM");
+			return this.remoteHost.stopProcess(proc);
 		}
+		killProcessTree(proc, "SIGTERM");
 	}
 }
 
 class HttpTransport extends McpTransport {
 	private sessionId: string | undefined;
-	private closed = false;
+	private readonly lifetime = new AbortController();
 	readonly config: HttpServerConfig;
 	private readonly tunnel?: Awaited<ReturnType<RemoteHost["openHttpTransport"]>>;
 
@@ -282,8 +280,9 @@ class HttpTransport extends McpTransport {
 		this.tunnel = tunnel;
 	}
 
-	private async exchange(payload: Record<string, unknown>): Promise<string> {
-		if (this.closed) throw new Error("MCP client closed");
+	private async exchange(payload: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+		const requestSignal = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal;
+		requestSignal.throwIfAborted();
 		const headers: Record<string, string> = {
 			"content-type": "application/json",
 			accept: "application/json, text/event-stream",
@@ -294,6 +293,7 @@ class HttpTransport extends McpTransport {
 			method: "POST" as const,
 			headers,
 			body: JSON.stringify(payload),
+			signal: requestSignal,
 		};
 		const response = this.tunnel
 			? await fetchRemote(this.config.url, { ...options, dispatcher: this.tunnel.dispatcher, redirect: "error" })
@@ -330,8 +330,7 @@ class HttpTransport extends McpTransport {
 	): Promise<unknown> {
 		const id = nextRequestId++;
 		const frame = { jsonrpc: "2.0", id, method, params };
-		options?.signal?.throwIfAborted();
-		const body = await this.exchange(frame);
+		const body = await this.exchange(frame, options?.signal);
 		let message: unknown;
 		try {
 			message = JSON.parse(body);
@@ -348,7 +347,7 @@ class HttpTransport extends McpTransport {
 	}
 
 	close(): void {
-		this.closed = true;
+		this.lifetime.abort(new Error("MCP client closed"));
 		this.tunnel?.close();
 		this.failAll(new Error("MCP client closed"));
 	}
@@ -357,6 +356,9 @@ class HttpTransport extends McpTransport {
 /** One connected MCP server. */
 export class McpClient {
 	private transport: McpTransport | undefined;
+	private closed = false;
+	private initialized = false;
+	private closing: Promise<void> | undefined;
 	readonly serverInfo: { name?: string; version?: string } = {};
 
 	readonly serverName: string;
@@ -370,7 +372,7 @@ export class McpClient {
 	}
 
 	get connected(): boolean {
-		return this.transport !== undefined;
+		return this.initialized;
 	}
 
 	get isRemote(): boolean {
@@ -378,31 +380,41 @@ export class McpClient {
 	}
 
 	async connect(): Promise<void> {
+		if (this.closed) throw new Error("MCP client closed");
 		const transport = this.config.transport === "stdio"
 			? new StdioTransport(this.config, this.remoteHost)
 			: new HttpTransport(this.config, await this.remoteHost?.openHttpTransport(this.config.url));
-		const result = (await transport.rpc("initialize", {
-			protocolVersion: PROTOCOL_VERSION,
-			capabilities: {},
-			clientInfo: { name: "nanopi-mcp-lite", version: "1.0.0" },
-		}).catch((error: unknown) => {
-			transport.close();
-			throw error;
-		})) as { serverInfo?: { name?: string; version?: string } };
-		if (result?.serverInfo) {
-			this.serverInfo.name = result.serverInfo.name;
-			this.serverInfo.version = result.serverInfo.version;
+		if (this.closed) {
+			await transport.close();
+			throw new Error("MCP client closed");
 		}
-		transport.notify("notifications/initialized");
 		this.transport = transport;
+		try {
+			const result = (await transport.rpc("initialize", {
+				protocolVersion: PROTOCOL_VERSION,
+				capabilities: {},
+				clientInfo: { name: "nanopi-mcp-lite", version: "1.0.0" },
+			})) as { serverInfo?: { name?: string; version?: string } };
+			if (this.closed) throw new Error("MCP client closed");
+			if (result?.serverInfo) {
+				this.serverInfo.name = result.serverInfo.name;
+				this.serverInfo.version = result.serverInfo.version;
+			}
+			transport.notify("notifications/initialized");
+			this.initialized = true;
+		} catch (error) {
+			await this.close();
+			throw error;
+		}
 	}
 
 	async listTools(): Promise<McpToolDefinition[]> {
-		if (!this.transport) return [];
+		const transport = this.transport;
+		if (!this.initialized || !transport) return [];
 		const tools: McpToolDefinition[] = [];
 		let cursor: string | undefined;
 		do {
-			const result = (await this.transport.rpc("tools/list", cursor ? { cursor } : {})) as {
+			const result = (await transport.rpc("tools/list", cursor ? { cursor } : {})) as {
 				tools?: McpToolDefinition[];
 				nextCursor?: string;
 			};
@@ -413,7 +425,7 @@ export class McpClient {
 	}
 
 	async callTool(name: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<McpCallResult> {
-		if (!this.transport) throw new Error(`MCP server "${this.serverName}" is not connected`);
+		if (!this.initialized || !this.transport) throw new Error(`MCP server "${this.serverName}" is not connected`);
 		const result = (await this.transport.rpc("tools/call", { name, arguments: args }, { signal })) as McpCallResult;
 		return {
 			content: result?.content ?? [{ type: "text", text: "(empty result)" }],
@@ -421,8 +433,11 @@ export class McpClient {
 		};
 	}
 
-	close(): void {
-		this.transport?.close();
+	async close(): Promise<void> {
+		this.closed = true;
+		this.initialized = false;
+		const transport = this.transport;
 		this.transport = undefined;
+		await (this.closing ??= Promise.resolve(transport?.close()));
 	}
 }

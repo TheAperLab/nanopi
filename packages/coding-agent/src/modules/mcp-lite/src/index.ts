@@ -135,11 +135,14 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 	ModuleSessionSurface): void {
 	const states = new Map<string, ServerState>();
 	let loaded: McpConfig | undefined;
+	let startup: AbortController | undefined;
 
-	const connectServer = async (name: string, state: ServerState, session: ActiveToolSet): Promise<void> => {
+	const connectServer = async (name: string, state: ServerState, session: ActiveToolSet, signal: AbortSignal): Promise<void> => {
 		try {
 			await state.client.connect();
+			if (signal.aborted) return;
 			const tools = await state.client.listTools();
+			if (signal.aborted) return;
 			state.toolCount = tools.length;
 			state.tools = tools;
 			for (const tool of tools) {
@@ -149,7 +152,7 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 		} catch (error) {
 			state.status = "failed";
 			state.error = error instanceof Error ? error.message : String(error);
-			state.client.close();
+			await state.client.close();
 		}
 	};
 
@@ -174,14 +177,18 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 
 	pi.on("session_start", (event, ctx) => {
 		if (event.reason === "reload") return;
+		const controller = new AbortController();
+		startup = controller;
 		const { getActiveTools, setActiveTools } = pi;
 		const session: ActiveToolSet = {
 			getActiveTools: () => getActiveTools.call(pi),
 			setActiveTools: (toolNames) => setActiveTools.call(pi, toolNames),
 		};
 		void (async () => {
-			loaded = loadMcpConfig(ctx.cwd, { agentDir: ctx.getAgentDir(), includeProject: ctx.isProjectTrusted() });
-			for (const [name, serverConfig] of loaded.servers) {
+			const config = loadMcpConfig(ctx.cwd, { agentDir: ctx.getAgentDir(), includeProject: ctx.isProjectTrusted() });
+			loaded = config;
+			for (const [name, serverConfig] of config.servers) {
+				if (controller.signal.aborted) break;
 				if (states.has(name)) continue;
 				const target = serverConfig.ssh;
 				const remote = ctx.remoteHost;
@@ -193,18 +200,21 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 					status: "connected",
 					toolCount: 0,
 					tools: [],
-					source: loaded.origins.get(name),
+					source: config.origins.get(name),
 				};
 				states.set(name, state);
-				await connectServer(name, state, session);
+				await connectServer(name, state, session, controller.signal);
 			}
 		})();
 	});
 
-	pi.on("session_shutdown", () => {
-		for (const state of states.values()) state.client.close();
+	pi.on("session_shutdown", async () => {
+		startup?.abort();
+		startup = undefined;
+		const closing = [...states.values()].map((state) => state.client.close());
 		states.clear();
 		loaded = undefined;
+		await Promise.all(closing);
 	});
 
 	pi.registerCommand("mcp", {
