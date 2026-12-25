@@ -47,9 +47,9 @@ export async function collectReadDiagnostics(
 	if (!settings.enabled || settings.timeoutMs === 0 || context.signal?.aborted) return NO_REPORT;
 
 	const absolute = path.resolve(context.cwd, inputPath);
-	const timeout = AbortSignal.timeout(settings.timeoutMs);
-	const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
 	try {
+		const timeout = AbortSignal.timeout(Math.ceil(settings.timeoutMs));
+		const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
 		const stat = await raceWithAbortSignal(
 			manager.remoteHost ? manager.remoteHost.stat(absolute, signal) : fs.stat(absolute),
 			signal,

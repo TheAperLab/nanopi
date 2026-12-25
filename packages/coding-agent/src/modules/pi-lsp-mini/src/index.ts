@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ModuleApi, ModuleEventsSurface, ModuleToolsSurface, ModuleCommandsSurface } from "@nanopi/pi-coding-agent";
 import { type RemoteHost, RemoteProjectScopeError, RemotePublishOutcomeUnknownError } from "../../../cloud/remote-host/host.ts";
 import { fileVersion } from "../../../core/tools/file-hash.ts";
+import { withFileMutationQueue } from "../../../core/tools/file-mutation-queue.ts";
 import {
   LspManager,
   type Ctx,
@@ -299,7 +300,7 @@ async function publishRemoteEdits(
   const published: string[] = [];
   for (const [index, { document, content }] of edits.entries()) {
     try {
-      await host.upload(document.file, content, signal, fileVersion(Buffer.from(document.text)), roots);
+      await host.upload(document.file, content, signal, fileVersion(Buffer.from(document.text)), { allowedRoots: roots });
       published.push(document.file);
     } catch (error) {
       const state = error instanceof RemotePublishOutcomeUnknownError ? "Outcome unknown" : "Write failed";
@@ -444,7 +445,12 @@ async function deleteSymbol(
     })), request.roots, request.signal);
   } else {
     for (const { file, content } of edits) {
-      await fs.writeFile(file, content);
+      await withFileMutationQueue(file, async () => {
+        if (await readText(file) !== originalText.get(file)) {
+          throw new Error("Local file changed while planning the LSP deletion: " + file);
+        }
+        await fs.writeFile(file, content);
+      });
     }
   }
   const changed = edits.map(({ file }) => file);

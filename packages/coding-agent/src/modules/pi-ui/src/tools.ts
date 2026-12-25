@@ -1,11 +1,6 @@
 /** Flat Codex-style renderers for Pi's built-in and selected extension tools. */
 
-import type {
-  ModuleContext,
-  ModuleEventsSurface,
-  ModuleRenderingSurface,
-  ToolRenderers,
-} from "../../../core/modules/types.ts";
+import type { ModuleEventsSurface, ModuleRenderingSurface, ToolRenderers } from "../../../core/modules/types.ts";
 import type { AgentToolResult, ToolRenderResultOptions } from "@nanopi/pi-coding-agent";
 import { Text } from "@nanopi/pi-tui";
 import { readFile } from "node:fs/promises";
@@ -413,16 +408,11 @@ function renderExploredResult(
     .join("\n");
 }
 
-async function readPreviousWriteContent(path: string, ctx: ModuleContext): Promise<string | undefined> {
+async function readPreviousWriteContent(path: string, cwd: string): Promise<string | undefined> {
   try {
-    if (ctx.remoteHost) {
-      const timeout = AbortSignal.timeout(2_000);
-      const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
-      return (await ctx.remoteHost.download(path, signal)).toString("utf8");
-    }
-    return await readFile(resolveToCwd(path, ctx.cwd), "utf8");
+    return await readFile(resolveToCwd(path, cwd), "utf8");
   } catch (error) {
-    if (!ctx.remoteHost && error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT") {
       return "";
     }
     return undefined;
@@ -439,18 +429,17 @@ interface PendingWrite {
 const MAX_PENDING_WRITES = 64;
 
 /**
- * Attach the display diff to a `write` result without wrapping the tool's
- * `execute`: the file has to be read before it is overwritten, so the call is
- * captured on `tool_call` and the diff is added on `tool_result`.
+ * Capture local `write` previews around the tool call. SSH writes supply
+ * their own diff with the publish result.
  */
 export function installWriteDiffHooks(pi: ModuleEventsSurface): void {
   const pendingWrites = new Map<string, PendingWrite>();
   pi.on("tool_call", async (event, ctx) => {
-    if (event.toolName !== "write") return;
+    if (event.toolName !== "write" || ctx.remoteHost) return;
     const input = event.input as Record<string, unknown>;
     const path = str(input.path);
     if (!path) return;
-    const previous = await readPreviousWriteContent(path, ctx);
+    const previous = await readPreviousWriteContent(path, ctx.cwd);
     if (previous === undefined) return;
     if (pendingWrites.size >= MAX_PENDING_WRITES) {
       const oldest = pendingWrites.keys().next();

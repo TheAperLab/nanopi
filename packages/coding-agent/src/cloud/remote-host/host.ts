@@ -179,6 +179,11 @@ interface RunOptions {
 	maxOutputBytes?: number;
 }
 
+interface UploadOptions {
+	allowedRoots?: readonly string[];
+	capturePrevious?: boolean;
+}
+
 interface RemoteIdentity {
 	peer: string;
 	hostKey: string;
@@ -439,12 +444,16 @@ export class RemoteHost {
 	}
 
 	async run(script: string, options: RunOptions = {}, allowed: readonly number[] = [0]): Promise<string> {
+		return (await this.runCommand(script, options, allowed)).toString("utf8");
+	}
+
+	private async runCommand(script: string, options: RunOptions, allowed: readonly number[] = [0]): Promise<Buffer> {
 		const result = await runProgram("ssh", this.sshOptions(script), { timeoutMs: FILE_TIMEOUT_MS, ...options });
 		if (result.code === 255 || result.code === null)
 			throw new SshConnectionLostError(`SSH connection lost to ${this.host}. The outcome may be unknown.`);
 		if (!allowed.includes(result.code))
 			throw new Error(result.stderr.trim() || `Remote command exited with status ${result.code}.`);
-		return result.stdout.toString("utf8");
+		return result.stdout;
 	}
 
 	readonly bash: BashOperations = {
@@ -672,12 +681,12 @@ head -c ${MAX_DOWNLOAD + 1} -- "$input"
 		bytes: Uint8Array | string,
 		signal?: AbortSignal,
 		version?: string | null,
-		allowedRoots?: readonly string[],
-	): Promise<string> {
+		options: UploadOptions = {},
+	): Promise<{ path: string; previousContent?: string }> {
 		const destination = this.resolve(path);
 		this.scpPath(destination);
 		const requested = quoteRemoteArgument(destination);
-		const checkScope = this.checkProjectScope(allowedRoots);
+		const checkScope = this.checkProjectScope(options.allowedRoots);
 		const local = await mkdtemp(join(this.files, "write-"));
 		const localFile = join(local, "content");
 		let staged: string | undefined;
@@ -721,9 +730,28 @@ head -c ${MAX_DOWNLOAD + 1} -- "$input"
 						? `test ! -e "$target" || fail 'The remote file appeared before the write.'`
 						: `actual=$(sha256sum < "$target") || exit 1
 [ "\${actual%% *}" = ${quoteRemoteArgument(version)} ] || fail 'The remote file changed before the write.'`;
+			const metadataFormat = "%d:%i:%h:%f:%u:%g:%z";
+			// A final newline marks a complete snapshot, including the empty snapshot for a new file.
+			const snapshot = options.capturePrevious
+				? `
+if [ -z "$original" ] || timeout -k 1 2 sh -c ${quoteRemoteArgument(`
+	exec 8< "$1" || exit 1
+	input="/proc/$$/fd/8"
+	[ "$(stat -Lc '${metadataFormat}' -- "$input")" = "$2" ] || exit 1
+	size=$(stat -Lc %s -- "$input") || exit 1
+	[ "$size" -le ${MAX_DOWNLOAD} ] || exit 1
+	head -c ${MAX_DOWNLOAD + 1} <&8
+`)} nanopi-write-snapshot "$target" "$original" 2>/dev/null; then
+	printf '\\n'
+else
+	printf '%s' '-'
+fi
+`
+				: "";
 			signal?.throwIfAborted();
+			let output: Buffer;
 			try {
-				await this.run(
+				output = await this.runCommand(
 					// Lock the parent while checking the version and publishing across concurrent nanopi sessions.
 					`
 target=${target}
@@ -741,7 +769,7 @@ label() {
 		case "$value" in *': No data available'*) return 0;; *) printf '%s\\n' "$value" >&2; return 1;; esac
 	fi
 }
-metadata() { stat -Lc '%d:%i:%h:%f:%u:%g:%z' -- "$target"; }
+metadata() { stat -Lc '${metadataFormat}' -- "$target"; }
 verify_destination
 original=
 if [ -e "$target" ]; then
@@ -755,6 +783,7 @@ else
 	mask=$(umask)
 	chmod "$(printf '%o' "$((0666 & ~0$mask))")" "$file" || exit 1
 fi
+${snapshot}
 ${verifyVersion}
 verify_destination
 ${checkScope}
@@ -766,7 +795,7 @@ else
 fi
 mv -fT -- "$file" "$target"
 `,
-					{ signal },
+					{ signal, maxOutputBytes: options.capturePrevious ? MAX_DOWNLOAD + 1 + 4096 : undefined },
 				);
 			} catch (error) {
 				if (signal?.aborted || error instanceof SshConnectionLostError || error instanceof ShellTimeoutError) {
@@ -776,7 +805,11 @@ mv -fT -- "$file" "$target"
 				}
 				throw error;
 			}
-			return destination;
+			const previousContent =
+				options.capturePrevious && output.length <= MAX_DOWNLOAD + 1 && output.at(-1) === 0x0a
+					? output.subarray(0, -1).toString("utf8")
+					: undefined;
+			return { path: destination, previousContent };
 		} finally {
 			if (staged) {
 				await this.run(

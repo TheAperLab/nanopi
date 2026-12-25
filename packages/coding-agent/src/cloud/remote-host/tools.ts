@@ -161,7 +161,8 @@ export function createRemoteTools(host: RemoteHost, options: ToolsOptions, names
 				operations: {
 					mkdir: async () => {}, // Upload prepares the destination and its parent directories.
 					writeFile: async (path, content) => {
-						await host.upload(path, content, signal, version);
+						const result = await host.upload(path, content, signal, version, { capturePrevious: true });
+						return result.previousContent;
 					},
 				},
 			}).execute(id, input, signal, update, ctx);

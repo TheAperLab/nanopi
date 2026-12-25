@@ -85,6 +85,14 @@ describe("diagnostics before read", () => {
 		expect(report.lines.join("\n")).toContain("error from version 1");
 	});
 
+	it("reports errors with a fractional deadline loaded from lsp.json", async () => {
+		// PR #90
+		const { cwd, agentDir, file } = project("UP TO 1\n", { readDiagnostics: { timeoutMs: 4_000.5 } });
+		const settings = loadReadDiagnosticsSettings(join(agentDir, "lsp.json"));
+		const report = await collectReadDiagnostics(newManager(), { cwd }, file, settings);
+		expect(report.lines.join("\n")).toContain("error from version 1");
+	});
+
 	it("stays silent for a clean file", async () => {
 		const { cwd, file } = project("nothing wrong here\n");
 		const report = await collectReadDiagnostics(newManager(), { cwd }, file, DEFAULT_READ_DIAGNOSTICS);

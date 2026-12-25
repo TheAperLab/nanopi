@@ -8,6 +8,7 @@ import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
+import { generateDiffString } from "./edit-diff.ts";
 import { verifyFileApproval } from "./file-hash.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
@@ -32,8 +33,8 @@ export type WriteToolInput = Static<typeof writeSchema>;
  * Override these to delegate file writing to remote systems (for example SSH).
  */
 export interface WriteOperations {
-	/** Write content to a file */
-	writeFile: (absolutePath: string, content: string) => Promise<void>;
+	/** Write content to a file. A backend may return the previous content from publication. */
+	writeFile: (absolutePath: string, content: string) => Promise<void> | Promise<string | undefined>;
 	/** Create directory recursively */
 	mkdir: (dir: string) => Promise<void>;
 }
@@ -60,9 +61,9 @@ export interface WriteToolOptions {
 export function createWriteToolDefinition(
 	cwd: string,
 	options?: WriteToolOptions,
-): ToolDefinition<typeof writeSchema, undefined> {
+): ToolDefinition<typeof writeSchema, { diff: string } | undefined> {
 	const ops = options?.operations ?? defaultWriteOperations;
-	const definition: ToolDefinition<typeof writeSchema, undefined> = {
+	const definition: ToolDefinition<typeof writeSchema, { diff: string } | undefined> = {
 		name: "write",
 		label: "write",
 		description: "Write content to a file, creating parent directories; overwrites an existing file.",
@@ -78,7 +79,8 @@ export function createWriteToolDefinition(
 			const absolutePath = options?.resolvePath?.(path) ?? resolveToCwd(path, ctx?.cwd || cwd);
 			const dir = dirname(absolutePath);
 			const target = options?.workspace ? { workspace: options.workspace, path: absolutePath } : absolutePath;
-			return withFileMutationQueue(target, async () => {
+			const writtenContent = approvedContent ?? content;
+			const previousContent = await withFileMutationQueue(target, async () => {
 				// Do not reject from an abort event listener here: that would release the
 				// mutation queue while an in-flight filesystem operation may still finish.
 				// Checking signal.aborted after each await observes the same aborts while
@@ -97,15 +99,18 @@ export function createWriteToolDefinition(
 					if (options?.verifyApproval) await options.verifyApproval(absolutePath, approval);
 					else verifyFileApproval(absolutePath, approval);
 				}
-				await ops.writeFile(absolutePath, approvedContent ?? content);
+				const replacedContent = await ops.writeFile(absolutePath, writtenContent);
 				throwIfAborted();
 				clearReadViewsForPath(absolutePath);
-
-				return {
-					content: [{ type: "text", text: `Successfully wrote to ${path}` }],
-					details: undefined,
-				};
+				return replacedContent;
 			});
+			return {
+				content: [{ type: "text", text: `Successfully wrote to ${path}` }],
+				details:
+					typeof previousContent === "string"
+						? { diff: generateDiffString(previousContent, writtenContent).diff }
+						: undefined,
+			};
 		},
 		...writeRenderers,
 	};

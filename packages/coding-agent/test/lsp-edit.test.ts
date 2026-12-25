@@ -90,7 +90,7 @@ it("rejects a remote rename when the file changed after the server computed the 
 	const upload = vi.fn<RemoteHost["upload"]>(async (target, content, _signal, version) => {
 		if (version !== fileVersion(await readFile(target))) throw new Error("The remote file changed before the write.");
 		writeFileSync(target, content);
-		return target;
+		return { path: target };
 	});
 	const host = mockRemoteHost(cwd, { upload });
 	const rename = LspClient.prototype.rename;
@@ -125,10 +125,9 @@ it("rejects a remote rename when the file changed after the server computed the 
 				host,
 			),
 		).rejects.toThrow("The remote file changed before the write.");
-		expect(upload).toHaveBeenCalledWith(file, "parseAll(a)\n", undefined, fileVersion(Buffer.from("parse(a)\n")), [
-			cwd,
-			cwd,
-		]);
+		expect(upload).toHaveBeenCalledWith(file, "parseAll(a)\n", undefined, fileVersion(Buffer.from("parse(a)\n")), {
+			allowedRoots: [cwd, cwd],
+		});
 		expect(contents(file)).toBe("// concurrent change\nparse(a)\n");
 	} finally {
 		spy.mockRestore();
@@ -147,7 +146,7 @@ it("skips references outside the remote project when applying a symbol deletion"
 	writeFileSync(outsideFile, "parse(a)\n");
 	const upload = vi.fn<RemoteHost["upload"]>(async (target, content) => {
 		writeFileSync(target, content);
-		return target;
+		return { path: target };
 	});
 	const host = mockRemoteHost(cwd, { upload });
 	const references = vi.spyOn(LspClient.prototype, "references").mockResolvedValueOnce([
@@ -174,7 +173,9 @@ it("skips references outside the remote project when applying a symbol deletion"
 		expect(text).toContain("skipped (outside project)");
 		expect(vi.mocked(host.download).mock.calls.map(([path]) => path)).not.toContain(outsideFile);
 		expect(upload).toHaveBeenCalledOnce();
-		expect(upload).toHaveBeenCalledWith(file, expect.any(String), undefined, expect.any(String), [cwd, cwd]);
+		expect(upload).toHaveBeenCalledWith(file, expect.any(String), undefined, expect.any(String), {
+			allowedRoots: [cwd, cwd],
+		});
 		expect(contents(outsideFile)).toBe("parse(a)\n");
 	} finally {
 		references.mockRestore();
@@ -192,7 +193,7 @@ it.each(["delete", "rename"])(
 		writeFileSync(usage, "parse(b)\n");
 		const upload = vi.fn<RemoteHost["upload"]>(async (target, content) => {
 			writeFileSync(target, content);
-			return target;
+			return { path: target };
 		});
 		const host = mockRemoteHost(cwd, {
 			upload,
@@ -262,6 +263,27 @@ it("previews a delete when apply is omitted", async () => {
 	expect(text).toContain("dry-run");
 	expect(text).toContain("delete 'parse'");
 	expect(contents(file)).toBe("root()\n  parse(a)\n");
+});
+
+it("preserves a local save made while the language server resolves a deletion", async () => {
+	// PR #90
+	const { cwd, file } = setup("root()\n  parse(a)\n");
+	const updated = "root()\n  parse(a)\n// concurrent save\n";
+	const opened = await managers.at(-1)!.openFile({ cwd }, file);
+	const openFile = vi.spyOn(LspManager.prototype, "openFile").mockResolvedValue(opened);
+	const references = vi.spyOn(LspClient.prototype, "references").mockImplementationOnce(async () => {
+		writeFileSync(file, updated);
+		return [];
+	});
+	try {
+		await expect(
+			run(lspTools(), "lsp_edit", cwd, { path: file, line: 2, character: 3, kind: "delete", apply: true }),
+		).rejects.toThrow("Local file changed while planning the LSP deletion");
+		expect(contents(file)).toBe(updated);
+	} finally {
+		openFile.mockRestore();
+		references.mockRestore();
+	}
 });
 
 it("asks for newName on a rename instead of guessing", async () => {

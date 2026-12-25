@@ -6,6 +6,7 @@ import { fauxAssistantMessage } from "@nanopi/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 import { RemoteCommandOutputLimitError } from "../src/cloud/remote-host/host.ts";
 import type { ModuleApi, ModuleCommandContext } from "../src/core/modules/types.ts";
+import { ShellTimeoutError } from "../src/core/tools/bash.ts";
 import { initTheme } from "../src/index.ts";
 import { registerReview } from "../src/modules/builtin-commands/review.ts";
 import {
@@ -200,6 +201,39 @@ describe("/review target diff", () => {
 				const diff = await collectReviewDiff(tmpdir(), { kind: "uncommitted" }, workspace);
 				expect(diff).toEqual(await collectReviewDiff(remote.dir, { kind: "uncommitted" }));
 				expect(workspace.run.mock.calls.filter(([script]) => script.includes("--no-index"))).toHaveLength(3);
+			} finally {
+				remote.cleanup();
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"splits timed-out SSH batches and stops on a single-file timeout",
+		async () => {
+			// PR #90
+			const remote = makeRepo();
+			try {
+				writeFileSync(join(remote.dir, "a.txt"), "first\n");
+				writeFileSync(join(remote.dir, "b.txt"), "second\n");
+				const workspace = sshWorkspace(remote.dir, tmpdir());
+				const run = workspace.run.getMockImplementation()!;
+				const timeout = new ShellTimeoutError(30, null);
+				workspace.run.mockImplementation(async (script, ...args) => {
+					if (script.includes("set -- 'a.txt' 'b.txt'")) throw timeout;
+					return run(script, ...args);
+				});
+				const target = { kind: "uncommitted" } as const;
+				expect(await collectReviewDiff(tmpdir(), target, workspace)).toEqual(
+					await collectReviewDiff(remote.dir, target),
+				);
+				expect(workspace.run.mock.calls.filter(([script]) => script.includes("--no-index"))).toHaveLength(3);
+
+				workspace.run.mockClear().mockImplementation(async (script, ...args) => {
+					if (script.includes("--no-index")) throw timeout;
+					return run(script, ...args);
+				});
+				await expect(collectReviewDiff(tmpdir(), target, workspace)).rejects.toBe(timeout);
+				expect(workspace.run.mock.calls.filter(([script]) => script.includes("--no-index"))).toHaveLength(2);
 			} finally {
 				remote.cleanup();
 			}

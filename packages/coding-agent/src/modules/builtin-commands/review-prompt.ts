@@ -8,6 +8,7 @@
 
 import { execFileSync } from "node:child_process";
 import { quoteRemoteArgument, RemoteCommandOutputLimitError, type RemoteHost } from "../../cloud/remote-host/host.ts";
+import { ShellTimeoutError } from "../../core/tools/bash.ts";
 
 type ReviewWorkspace = Pick<RemoteHost, "cwd" | "run">;
 type ReviewGit = (args: string[], allowed?: readonly number[]) => Promise<string>;
@@ -154,7 +155,12 @@ for file do
 	}
 done`);
 		} catch (error) {
-			if (!(error instanceof RemoteCommandOutputLimitError) || quotedPaths.length === 1) throw error;
+			if (
+				quotedPaths.length === 1 ||
+				!(error instanceof RemoteCommandOutputLimitError || error instanceof ShellTimeoutError)
+			) {
+				throw error;
+			}
 			const middle = Math.floor(quotedPaths.length / 2);
 			return (await runBatch(quotedPaths.slice(0, middle))) + (await runBatch(quotedPaths.slice(middle)));
 		}
