@@ -121,6 +121,7 @@ export interface HarnessOptions {
 	modelsJson?: Record<string, unknown>;
 	/** Session to continue, for example to test a resume. Default: a new in-memory session. */
 	sessionManager?: SessionManager;
+	remoteHost?: AgentSessionConfig["remoteHost"];
 	cacheWarmer?: AgentSessionConfig["cacheWarmer"];
 	prepareRequest?: PrepareRequest;
 }
@@ -227,6 +228,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		sessionManager,
 		settingsManager,
 		cwd: tempDir,
+		remoteHost: options.remoteHost,
 		modelRuntime: getModelRuntime(modelRegistry),
 		cacheWarmer: options.cacheWarmer,
 		resourceLoader,

@@ -3,11 +3,15 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@nanopi/pi-ai";
 import { extraBridge } from "@nanopi/pi-extra";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteHost, RemoteProjectScopeError } from "../src/cloud/remote-host/host.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { fileVersion } from "../src/core/tools/file-hash.ts";
 import { wrapToolDefinition } from "../src/core/tools/tool-definition-wrapper.ts";
+import { isWriteToolResult } from "../src/modules-api.ts";
+import { createHarness } from "./suite/harness.ts";
 
 // The SSH fixture runs command channels locally and supplies a master handshake log.
 const sshFixture = `#!/bin/sh
@@ -114,6 +118,16 @@ describe.skipIf(process.platform !== "linux")("RemoteHost command channels", () 
 		expect((await host!.download(`${name}\n`, undefined, [root])).toString()).toBe("requested contents");
 	});
 
+	it("rejects an array passed as SSH upload options", async () => {
+		// PR #90
+		const target = join(workspace, "example.txt");
+		const oldOptions = [workspace] as unknown as Parameters<RemoteHost["upload"]>[4];
+		await expect(host!.upload(target, "example\n", undefined, undefined, oldOptions)).rejects.toThrow(
+			"SSH upload expects an options object",
+		);
+		await expect(readFile(target)).rejects.toMatchObject({ code: "ENOENT" });
+	});
+
 	it("diffs each SSH write against the file it replaced and the content it published", async () => {
 		// PR #90
 		const path = join(workspace, "file.txt");
@@ -147,5 +161,51 @@ describe.skipIf(process.platform !== "linux")("RemoteHost command channels", () 
 		const replaced = await write.execute("replace", { path, content: "replacement\n" });
 		expect(replaced.details).toBeUndefined();
 		expect(await readFile(path, "utf8")).toBe("replacement\n");
+	});
+
+	it.each([
+		{ limit: "edit distance", content: "new line\n".repeat(1001) },
+		{ limit: "input size", content: "x".repeat(256 * 1024 + 1) },
+	])("reports a successful write without a diff over the $limit budget", async ({ content }) => {
+		// PR #90
+		const path = join(workspace, "file.txt");
+		const write = wrapToolDefinition(host!.createTools({}, ["write"]).write!);
+		const result = await write.execute("create", { path, content });
+		expect(result.content).toEqual([{ type: "text", text: `Successfully wrote to ${path}` }]);
+		expect(result.details).toBeUndefined();
+		expect(await readFile(path, "utf8")).toBe(content);
+	});
+
+	it("exposes the SSH write diff to live handlers without persisting it", async () => {
+		// PR #90
+		const path = join(workspace, "file.txt");
+		await writeFile(path, "old remote body\n");
+		const sessionManager = SessionManager.create(workspace, join(directory, "sessions"));
+		let diff: string | undefined;
+		const harness = await createHarness({
+			remoteHost: host,
+			sessionManager,
+			initialActiveToolNames: ["write"],
+			modules: [
+				(pi) => {
+					pi.on("tool_result", (event) => {
+						if (isWriteToolResult(event)) diff = event.details?.diff;
+					});
+				},
+			],
+		});
+		try {
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("write", { path, content: "updated\n" })], { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("Update the file");
+			expect(diff).toBe("-1 old remote body\n+1 updated");
+			const history = await readFile(sessionManager.getSessionFile()!, "utf8");
+			expect(history).toContain("Successfully wrote to");
+			expect(history).not.toContain("old remote body");
+		} finally {
+			harness.cleanup();
+		}
 	});
 });

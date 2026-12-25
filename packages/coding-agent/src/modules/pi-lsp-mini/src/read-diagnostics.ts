@@ -61,6 +61,7 @@ export async function collectReadDiagnostics(
 		if (!opened) return NO_REPORT;
 
 		const fresh = await waitForPublish(manager, absolute, mark, signal);
+		if (context.signal?.aborted) return NO_REPORT;
 		const kept: Diagnostic[] = [];
 		for (const entry of fresh) {
 			for (const diagnostic of entry.diagnostics) {
@@ -102,5 +103,5 @@ async function waitForPublish(
 		if (fresh.length > 0) return fresh;
 		await delay(100, signal).catch(() => undefined);
 	}
-	return [];
+	return manager.diagnosticsSince(file, mark);
 }

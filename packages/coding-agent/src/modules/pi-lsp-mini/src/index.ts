@@ -285,6 +285,16 @@ async function findOutsideEditPaths(
   return outside;
 }
 
+function createEditPublishError(file: string, error: unknown, published: string[], pending: string[]): Error {
+  const state = error instanceof RemotePublishOutcomeUnknownError ? "Outcome unknown" : "Write failed";
+  const reason = error instanceof Error ? error.message : String(error);
+  return new Error([
+    state + " for " + file + ". " + reason,
+    "Published: " + (published.join(", ") || "none"),
+    "Pending: " + (pending.join(", ") || "none"),
+  ].join("\n"), { cause: error });
+}
+
 async function publishRemoteEdits(
   host: RemoteHost,
   client: LspClient,
@@ -303,14 +313,7 @@ async function publishRemoteEdits(
       await host.upload(document.file, content, signal, fileVersion(Buffer.from(document.text)), { allowedRoots: roots });
       published.push(document.file);
     } catch (error) {
-      const state = error instanceof RemotePublishOutcomeUnknownError ? "Outcome unknown" : "Write failed";
-      const remaining = edits.slice(index + 1).map(({ document }) => document.file);
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new Error([
-        state + " for " + document.file + ". " + reason,
-        "Published: " + (published.join(", ") || "none"),
-        "Pending: " + (remaining.join(", ") || "none"),
-      ].join("\n"), { cause: error });
+      throw createEditPublishError(document.file, error, published, edits.slice(index + 1).map(({ document }) => document.file));
     }
   }
 }
@@ -444,13 +447,22 @@ async function deleteSymbol(
       content,
     })), request.roots, request.signal);
   } else {
-    for (const { file, content } of edits) {
-      await withFileMutationQueue(file, async () => {
-        if (await readText(file) !== originalText.get(file)) {
-          throw new Error("Local file changed while planning the LSP deletion: " + file);
-        }
-        await fs.writeFile(file, content);
-      });
+    for (const [index, { file, content }] of edits.entries()) {
+      try {
+        await withFileMutationQueue(file, async () => {
+          if (await readText(file) !== originalText.get(file)) {
+            throw new Error("Local file changed while planning the LSP deletion: " + file);
+          }
+          await fs.writeFile(file, content);
+        });
+      } catch (error) {
+        throw createEditPublishError(
+          file,
+          error,
+          edits.slice(0, index).map(({ file }) => file),
+          edits.slice(index + 1).map(({ file }) => file),
+        );
+      }
     }
   }
   const changed = edits.map(({ file }) => file);

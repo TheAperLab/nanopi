@@ -683,10 +683,20 @@ head -c ${MAX_DOWNLOAD + 1} -- "$input"
 		version?: string | null,
 		options: UploadOptions = {},
 	): Promise<{ path: string; previousContent?: string }> {
+		if (options === null || typeof options !== "object" || Array.isArray(options)) {
+			throw new TypeError("SSH upload expects an options object. Pass project roots as { allowedRoots }.");
+		}
+		const { allowedRoots, capturePrevious } = options;
+		if (
+			allowedRoots !== undefined &&
+			(!Array.isArray(allowedRoots) || allowedRoots.some((root) => typeof root !== "string"))
+		) {
+			throw new TypeError("SSH upload allowedRoots must be an array of directory paths.");
+		}
 		const destination = this.resolve(path);
 		this.scpPath(destination);
 		const requested = quoteRemoteArgument(destination);
-		const checkScope = this.checkProjectScope(options.allowedRoots);
+		const checkScope = this.checkProjectScope(allowedRoots);
 		const local = await mkdtemp(join(this.files, "write-"));
 		const localFile = join(local, "content");
 		let staged: string | undefined;
@@ -732,7 +742,7 @@ head -c ${MAX_DOWNLOAD + 1} -- "$input"
 [ "\${actual%% *}" = ${quoteRemoteArgument(version)} ] || fail 'The remote file changed before the write.'`;
 			const metadataFormat = "%d:%i:%h:%f:%u:%g:%z";
 			// A final newline marks a complete snapshot, including the empty snapshot for a new file.
-			const snapshot = options.capturePrevious
+			const snapshot = capturePrevious
 				? `
 if [ -z "$original" ] || timeout -k 1 2 sh -c ${quoteRemoteArgument(`
 	exec 8< "$1" || exit 1
@@ -795,7 +805,7 @@ else
 fi
 mv -fT -- "$file" "$target"
 `,
-					{ signal, maxOutputBytes: options.capturePrevious ? MAX_DOWNLOAD + 1 + 4096 : undefined },
+					{ signal, maxOutputBytes: capturePrevious ? MAX_DOWNLOAD + 1 + 4096 : undefined },
 				);
 			} catch (error) {
 				if (signal?.aborted || error instanceof SshConnectionLostError || error instanceof ShellTimeoutError) {
@@ -806,7 +816,7 @@ mv -fT -- "$file" "$target"
 				throw error;
 			}
 			const previousContent =
-				options.capturePrevious && output.length <= MAX_DOWNLOAD + 1 && output.at(-1) === 0x0a
+				capturePrevious && output.length <= MAX_DOWNLOAD + 1 && output.at(-1) === 0x0a
 					? output.subarray(0, -1).toString("utf8")
 					: undefined;
 			return { path: destination, previousContent };

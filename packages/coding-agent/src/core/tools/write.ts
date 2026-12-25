@@ -8,7 +8,7 @@ import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
-import { generateDiffString } from "./edit-diff.ts";
+import { generateBoundedDiffString } from "./edit-diff.ts";
 import { verifyFileApproval } from "./file-hash.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
@@ -21,12 +21,20 @@ const writeSchema = Type.Object({
 	content: Type.String({ description: "Content to write to the file" }),
 });
 
+// Tokenizing the input and formatting the diff also run synchronously.
+const MAX_WRITE_DIFF_INPUT_CHARS = 256 * 1024;
+const WRITE_DIFF_BUDGET = { maxEditLength: 1000, timeout: 50 };
+
 export const writeToolSystemPromptContribution = {
 	snippet: "Create or overwrite files",
 	guidelines: ["Use write only for new files or complete rewrites."],
 } as const;
 
 export type WriteToolInput = Static<typeof writeSchema>;
+
+export interface WriteToolDetails {
+	diff: string;
+}
 
 /**
  * Pluggable operations for the write tool.
@@ -61,9 +69,9 @@ export interface WriteToolOptions {
 export function createWriteToolDefinition(
 	cwd: string,
 	options?: WriteToolOptions,
-): ToolDefinition<typeof writeSchema, { diff: string } | undefined> {
+): ToolDefinition<typeof writeSchema, WriteToolDetails | undefined> {
 	const ops = options?.operations ?? defaultWriteOperations;
-	const definition: ToolDefinition<typeof writeSchema, { diff: string } | undefined> = {
+	const definition: ToolDefinition<typeof writeSchema, WriteToolDetails | undefined> = {
 		name: "write",
 		label: "write",
 		description: "Write content to a file, creating parent directories; overwrites an existing file.",
@@ -104,12 +112,14 @@ export function createWriteToolDefinition(
 				clearReadViewsForPath(absolutePath);
 				return replacedContent;
 			});
+			const preview =
+				typeof previousContent === "string" &&
+				previousContent.length + writtenContent.length <= MAX_WRITE_DIFF_INPUT_CHARS
+					? generateBoundedDiffString(previousContent, writtenContent, WRITE_DIFF_BUDGET)
+					: undefined;
 			return {
 				content: [{ type: "text", text: `Successfully wrote to ${path}` }],
-				details:
-					typeof previousContent === "string"
-						? { diff: generateDiffString(previousContent, writtenContent).diff }
-						: undefined,
+				details: preview && { diff: preview.diff },
 			};
 		},
 		...writeRenderers,

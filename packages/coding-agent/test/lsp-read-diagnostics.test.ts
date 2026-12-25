@@ -93,6 +93,53 @@ describe("diagnostics before read", () => {
 		expect(report.lines.join("\n")).toContain("error from version 1");
 	});
 
+	it.each([false, true])("handles a fresh publish during the last wait (caller canceled: %s)", async (canceled) => {
+		// PR #90
+		const { cwd, file } = project("UP TO 1\n");
+		const manager = newManager();
+		const opened = await manager.openFile({ cwd }, file);
+		const deadline = new AbortController();
+		const caller = new AbortController();
+		const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+		vi.spyOn(manager, "openFile").mockResolvedValueOnce(opened);
+		let published = false;
+		vi.spyOn(manager, "diagnosticsSince").mockImplementation((_file, mark) => {
+			if (published) {
+				return [
+					{
+						serverId: "fake",
+						mark: mark + 1,
+						diagnostics: [
+							{
+								range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+								severity: 1,
+								message: "late diagnostic",
+							},
+						],
+					},
+				];
+			}
+			queueMicrotask(() => {
+				published = true;
+				if (canceled) caller.abort();
+				else deadline.abort();
+			});
+			return [];
+		});
+		try {
+			const report = await collectReadDiagnostics(
+				manager,
+				{ cwd, signal: caller.signal },
+				file,
+				DEFAULT_READ_DIAGNOSTICS,
+			);
+			if (canceled) expect(report.lines).toEqual([]);
+			else expect(report.lines.join("\n")).toContain("late diagnostic");
+		} finally {
+			timeout.mockRestore();
+		}
+	});
+
 	it("stays silent for a clean file", async () => {
 		const { cwd, file } = project("nothing wrong here\n");
 		const report = await collectReadDiagnostics(newManager(), { cwd }, file, DEFAULT_READ_DIAGNOSTICS);

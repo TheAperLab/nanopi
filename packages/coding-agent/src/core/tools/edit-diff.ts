@@ -605,12 +605,25 @@ export function generateBoundedUnifiedPatch(
  * Generate a display-oriented diff string with line numbers and context.
  * Returns both the diff string and the first changed line number (in the new file).
  */
-export function generateDiffString(
+export function generateDiffString(oldContent: string, newContent: string, contextLines = 4): EditDiffResult {
+	return formatDiffString(Diff.diffLines(oldContent, newContent), oldContent, newContent, contextLines);
+}
+
+export function generateBoundedDiffString(
 	oldContent: string,
 	newContent: string,
-	contextLines = 4,
-): { diff: string; firstChangedLine: number | undefined } {
-	const parts = Diff.diffLines(oldContent, newContent);
+	budget: Diff.DiffLinesOptionsAbortable,
+): EditDiffResult | undefined {
+	const parts = Diff.diffLines(oldContent, newContent, budget);
+	return parts && formatDiffString(parts, oldContent, newContent, 4);
+}
+
+function formatDiffString(
+	parts: Diff.ChangeObject<string>[],
+	oldContent: string,
+	newContent: string,
+	contextLines: number,
+): EditDiffResult {
 	const output: string[] = [];
 
 	const oldLines = oldContent.split("\n");

@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import fs, { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -282,6 +282,38 @@ it("preserves a local save made while the language server resolves a deletion", 
 		expect(contents(file)).toBe(updated);
 	} finally {
 		openFile.mockRestore();
+		references.mockRestore();
+	}
+});
+
+it("reports files already deleted and still pending when a local deletion conflicts", async () => {
+	// PR #90
+	const { cwd, file } = setup("root()\n  parse(a)\n");
+	const conflict = join(cwd, "conflict.txt");
+	const pending = join(cwd, "pending.txt");
+	writeFileSync(conflict, "parse(b)\n");
+	writeFileSync(pending, "parse(c)\n");
+	const updated = "// concurrent save\nparse(b)\n";
+	const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } };
+	const references = vi
+		.spyOn(LspClient.prototype, "references")
+		.mockResolvedValueOnce([conflict, pending].map((target) => ({ uri: filePathToUri(target), range })));
+	const writeFile = fs.writeFile;
+	const writes = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+		await writeFile(...args);
+		if (args[0] === file) writeFileSync(conflict, updated);
+	});
+	try {
+		await expect(
+			run(lspTools(), "lsp_edit", cwd, { path: file, line: 2, character: 3, kind: "delete", apply: true }),
+		).rejects.toThrow(
+			`Write failed for ${conflict}. Local file changed while planning the LSP deletion: ${conflict}\nPublished: ${file}\nPending: ${pending}`,
+		);
+		expect(contents(file)).toBe("root()\n");
+		expect(contents(conflict)).toBe(updated);
+		expect(contents(pending)).toBe("parse(c)\n");
+	} finally {
+		writes.mockRestore();
 		references.mockRestore();
 	}
 });

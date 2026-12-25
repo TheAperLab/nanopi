@@ -1663,8 +1663,20 @@ export class AgentSession {
 				event.message.role === "assistant" ||
 				event.message.role === "toolResult"
 			) {
-				// Regular LLM message - persist as SessionMessageEntry
-				entryId = this.sessionManager.appendMessage(event.message);
+				let message = event.message;
+				if (
+					this.remoteHost &&
+					message.role === "toolResult" &&
+					message.toolName === "write" &&
+					message.details &&
+					typeof message.details === "object" &&
+					"diff" in message.details
+				) {
+					// The live result can show replaced SSH file content. Keep it out of session history.
+					const { diff: _diff, ...details } = message.details;
+					message = { ...message, details: Object.keys(details).length > 0 ? details : undefined };
+				}
+				entryId = this.sessionManager.appendMessage(message);
 			}
 			if (entryId) {
 				this._entryIdsByMessage.set(event.message, entryId);
