@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type undici from "undici";
 import connect from "undici/lib/api/api-connect.js";
 import request from "undici/lib/api/api-request.js";
+import Agent from "undici/lib/dispatcher/agent.js";
 import Client from "undici/lib/dispatcher/client.js";
 import Dispatcher from "undici/lib/dispatcher/dispatcher.js";
 import EnvHttpProxyAgent from "undici/lib/dispatcher/env-http-proxy-agent.js";
@@ -20,6 +21,8 @@ import type {
 } from "undici/lib/web/websocket/events.js";
 import type { WebSocket as UndiciWebSocket } from "undici/lib/web/websocket/websocket.js";
 import * as undiciGlobals from "../shims/undici-globals.ts";
+
+export { undiciFetch };
 
 export const DEFAULT_HTTP_IDLE_TIMEOUT_MS = 300_000;
 // Node's 250ms default can terminate valid connection attempts on high-latency routes.
@@ -67,6 +70,10 @@ export function applyHttpProxySettings(httpProxy: string | undefined): void {
 	if (!proxy) return;
 	process.env.HTTP_PROXY ??= proxy;
 	process.env.HTTPS_PROXY ??= proxy;
+}
+
+export function createUnixSocketDispatcher(socketPath: string): undici.Dispatcher {
+	return new Agent({ connect: { socketPath } });
 }
 
 const ignoreUndiciDispatcherError = (_error: unknown): void => {};

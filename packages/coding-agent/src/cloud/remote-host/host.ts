@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import { Agent, buildConnector } from "undici";
+import { createUnixSocketDispatcher } from "../../core/http-dispatcher.ts";
 import { type BashOperations, resolveTimeoutMs, ShellTimeoutError } from "../../core/tools/bash.ts";
 import type { ToolsOptions } from "../../core/tools/index.ts";
 import { waitForChildProcess, withoutSessionEnv } from "../../utils/child-process.ts";
@@ -547,7 +547,7 @@ export class RemoteHost {
 		return stopping;
 	}
 
-	async openHttpTransport(url: string): Promise<{ dispatcher: Agent; close: () => void }> {
+	async openHttpTransport(url: string) {
 		const { protocol, hostname, port, username, password } = new URL(url);
 		if ((protocol !== "http:" && protocol !== "https:") || username || password)
 			throw new Error("Expected an HTTP(S) MCP URL without embedded credentials.");
@@ -578,7 +578,7 @@ export class RemoteHost {
 			server.listen(socketPath, resolve);
 		});
 		server.unref();
-		const dispatcher = new Agent({ connect: buildConnector({ socketPath }) });
+		const dispatcher = createUnixSocketDispatcher(socketPath);
 		return {
 			dispatcher,
 			close: () => {

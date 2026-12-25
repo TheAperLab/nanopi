@@ -8,6 +8,13 @@
  * specifiers are type-only, so nothing reaches the emitted module.
  */
 
+declare module "undici/lib/dispatcher/agent.js" {
+	import type AgentClass from "undici/types/agent";
+
+	const Agent: typeof AgentClass;
+	export default Agent;
+}
+
 declare module "undici/lib/dispatcher/client.js" {
 	import type ClientClass from "undici/types/client";
 

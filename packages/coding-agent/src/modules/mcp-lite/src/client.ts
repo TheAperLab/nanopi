@@ -5,8 +5,8 @@
  */
 
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { fetch as fetchRemote } from "undici";
 import type { RemoteHost } from "../../../cloud/remote-host/host.ts";
+import { undiciFetch } from "../../../core/http-dispatcher.ts";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
 import { launchSpec } from "./executables.ts";
 
@@ -299,7 +299,7 @@ class HttpTransport extends McpTransport {
 			signal: requestSignal,
 		};
 		const response = this.tunnel
-			? await fetchRemote(this.config.url, { ...options, dispatcher: this.tunnel.dispatcher, redirect: "error" })
+			? await undiciFetch(this.config.url, { ...options, dispatcher: this.tunnel.dispatcher, redirect: "error" })
 			: await fetch(this.config.url, options);
 		const sessionHeader = response.headers.get("mcp-session-id");
 		if (sessionHeader) this.sessionId = sessionHeader;
