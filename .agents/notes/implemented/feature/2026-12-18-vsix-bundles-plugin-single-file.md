@@ -27,6 +27,13 @@ inside the VSIX:
   (`workflow_call`) and upload stable artifact files `nanopi-vscode.vsix` and
   `nanopi-visual-studio.vsix`.
 
+The Visual Studio workflow installs its pinned pnpm with lifecycle scripts
+disabled. The pnpm package ships a launcher for this installation mode.
+Once workspace dependencies are installed, `resolvePnpmCommand` on Windows
+uses the repository's `pnpm.mjs` entry through Node. This lets the bundler pass
+arguments directly and avoids the shell-based invocation flagged by Node's
+DEP0190 warning.
+
 At runtime both extensions prefer the bundle over `PATH`: VS Code's
 `launchCommand()` uses the bundled file when `nanopi.executable` is unset and
 runs it as `node <bundle> webui -p 0`; Visual Studio's `ResolveProgram` resolves

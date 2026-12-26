@@ -223,7 +223,7 @@ public partial class ChatView
             if (result.MessageType == WebSocketMessageType.Close) return null;
             if (result.MessageType != WebSocketMessageType.Text)
                 throw new IOException("NanoPi sent a non-text terminal frame.");
-            message.Write(buffer, 0, result.Count);
+            await message.WriteAsync(buffer, 0, result.Count, cancel);
             // A 200,000-character result can expand in UTF-8 and JSON.
             if (message.Length > 1_250_000) throw new IOException("NanoPi sent an oversized terminal frame.");
             if (result.EndOfMessage) return Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);

@@ -15,6 +15,12 @@ function isRunnable(command, args, { env, shell }) {
  */
 export function resolvePnpmCommand({ repoRoot = repositoryRoot, env = process.env, nodeExecPath = process.execPath } = {}) {
 	const win32 = process.platform === "win32";
+	const localPnpmCli = join(repoRoot, "node_modules", "pnpm", "bin", "pnpm.mjs");
+	// The installed workspace CLI gives Windows a direct invocation through Node.
+	if (win32 && existsSync(localPnpmCli)) {
+		return { command: nodeExecPath, prefixArgs: [localPnpmCli], shell: false, env };
+	}
+
 	if (isRunnable("pnpm", ["--version"], { env, shell: win32 })) {
 		return { command: "pnpm", prefixArgs: [], shell: win32, env };
 	}
@@ -24,7 +30,6 @@ export function resolvePnpmCommand({ repoRoot = repositoryRoot, env = process.en
 		return { command: siblingPnpm, prefixArgs: [], shell: win32, env };
 	}
 
-	const localPnpmCli = join(repoRoot, "node_modules", "pnpm", "bin", "pnpm.mjs");
 	if (existsSync(localPnpmCli)) {
 		return { command: nodeExecPath, prefixArgs: [localPnpmCli], shell: false, env };
 	}

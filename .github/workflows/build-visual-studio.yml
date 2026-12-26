@@ -61,7 +61,7 @@ jobs:
           node-version: '24.24.0'
 
       - name: Setup pnpm
-        run: npm install -g pnpm@12.29.0
+        run: npm install -g --ignore-scripts pnpm@12.29.0
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
