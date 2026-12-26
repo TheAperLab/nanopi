@@ -13,6 +13,7 @@
 - `"sandbox": null` in a settings file disables the sandbox consistently with `saveExtraSettings({ sandbox: null })`, and `/sandbox off` reports the effective state after reloading settings instead of claiming the sandbox is off when a project `sandbox` block still applies.
 - Restore each session's active tools when leaving minimal mode and apply the current MXC PowerShell fallback.
 - Block model shell calls when MXC preflight cleanup fails, and run long MXC PowerShell commands from a temporary script.
+- Keep saved subsystem switches in effect when a session starts in minimal mode and later returns to standard mode.
 
 ## [20261226]
 

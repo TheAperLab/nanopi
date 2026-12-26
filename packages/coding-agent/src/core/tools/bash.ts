@@ -170,14 +170,12 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 				windowsHide: true,
 			});
+			const startedAt = performance.now();
 			if (commandFromStdin) {
 				child.stdin?.on("error", () => {});
 				child.stdin?.end(command);
 			}
 			if (child.pid) trackDetachedChildPid(child.pid);
-			// The shell runs once spawn() returns: its run time and the deadline count from here, not from after the
-			// setup above, and not the work of spawn() itself.
-			const startedAt = performance.now();
 			let shellExitedAfterMs: number | undefined;
 			child.once("exit", () => {
 				shellExitedAfterMs = performance.now() - startedAt;
@@ -560,7 +558,7 @@ export function createShellToolDefinition(
 								: `Command timed out after ${timeoutSecs} seconds and exited with code ${exitCode}`;
 						const exitedAfterSeconds = err instanceof ShellTimeoutError ? err.exitedAfterSeconds : undefined;
 						if (exitedAfterSeconds !== undefined) {
-							status += ` after ${exitedAfterSeconds} seconds, but background processes it started kept writing output until the timeout`;
+							status += ` after ${exitedAfterSeconds} seconds, but the output pipes did not close before the deadline`;
 						}
 						const { text } = await formatFailure(snapshot, status);
 						throw new Error(text);

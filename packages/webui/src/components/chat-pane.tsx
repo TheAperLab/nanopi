@@ -143,7 +143,17 @@ export function ChatPane({
 }) {
 	const scrollRef = useRef<HTMLDivElement>(null);
 	const bottomRef = useRef<HTMLDivElement>(null);
+	const dockCardsRef = useRef<HTMLDivElement>(null);
 	const stickRef = useRef(true);
+	const permissionRequestId = permission?.requestId;
+	const userInputRequestId = userInput?.request_id;
+
+	useEffect(() => {
+		const cards = dockCardsRef.current;
+		if (cards && (permissionRequestId !== undefined || userInputRequestId !== undefined)) {
+			cards.scrollTop = 0;
+		}
+	}, [permissionRequestId, userInputRequestId]);
 
 	useEffect(() => {
 		const element = scrollRef.current;
@@ -212,7 +222,23 @@ export function ChatPane({
 					className={cn("mx-auto w-full px-4 sm:px-6 lg:px-10", welcome ? "max-w-[44rem]" : "max-w-[840px]")}
 					data-composer-dock
 				>
-					<div className="chat-cards overflow-y-auto overscroll-y-contain">
+					<div ref={dockCardsRef} className="chat-cards overflow-y-auto overscroll-y-contain">
+						{permission ? (
+							<PermissionCard
+								hostReady={hostReady}
+								key={permission.requestId}
+								pending={permission}
+								onAnswer={onAnswerPermission}
+							/>
+						) : null}
+						{userInput ? (
+							<UserInputCard
+								key={userInput.request_id}
+								request={userInput}
+								onAnswer={onAnswerUserInput}
+							/>
+						) : null}
+
 						{error ? (
 							<Banner tone="error" onDismiss={onDismissError}>
 								{error.code ? (
@@ -234,22 +260,6 @@ export function ChatPane({
 						<SubagentCard jobs={subagents} />
 
 						<PlanCard items={plan} streaming={streaming} />
-
-						{permission ? (
-							<PermissionCard
-								hostReady={hostReady}
-								key={permission.requestId}
-								pending={permission}
-								onAnswer={onAnswerPermission}
-							/>
-						) : null}
-						{userInput ? (
-							<UserInputCard
-								key={userInput.request_id}
-								request={userInput}
-								onAnswer={onAnswerUserInput}
-							/>
-						) : null}
 					</div>
 
 					<Composer

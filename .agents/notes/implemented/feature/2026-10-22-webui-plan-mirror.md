@@ -40,7 +40,7 @@ a string) and a malformed row is dropped rather than poisoning the list. A
 Frontend: `use-chat.ts` keeps `plan` in hook state and replaces it on every
 `tool_result` carrying `plan`. It resets on `loadSession` and `newSession`,
 because the plan belongs to the session, not to the render. `components/
-plan-card.tsx` sits in the composer dock above `PermissionCard`/`UserInputCard`
+plan-card.tsx` sits in the composer dock below [pending prompts](../bug-fix/2026-12-27-webui-dock-pending-prompts.md)
 with the same `max-w-[840px]` gutters: `N/total 步骤` header plus the current
 step's text, one row per item (`completed` muted with a check, `in_progress`
 with a spinner, `cancelled` struck through, pending as a dot, verification

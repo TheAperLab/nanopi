@@ -1050,7 +1050,7 @@ export function createExtraExtension(
 	 * `--mode <name>`: `--mode` is the CLI's output mode (see the flag comment).
 	 * A session that runs `--plan` never opens /plan's exit confirmation — the
 	 * user asked for a mode, not for a turn — and minimal's restore point is the
-	 * full tool set, since the session never ran with anything else.
+	 * tool set configured for the session.
 	 */
 	function requestedMode(): { mode: RunMode; reason: string } | undefined {
 		if (nanopi.getFlag("plan") === true) return { mode: "plan", reason: "--plan" };
@@ -1207,16 +1207,22 @@ export function createExtraExtension(
 	// --- Session lifecycle ---
 	nanopi.on("session_start", (event, ctx) => {
 		sessionCtx = ctx;
+		const settings = event.reason === "reload" ? undefined : loadExtraSettings(ctx.cwd).settings;
+		if (settings) {
+			// Mode notifications can capture the minimal restore point during startup.
+			for (const key of SUBSYSTEM_KEYS) {
+				if (settings.subsystems[key] === false) applySubsystem(key, false);
+			}
+		}
 		// Pre-trust factories can run without ever binding a runtime. Only a live
 		// session may react to process-wide changes by calling tool or UI actions.
 		unsubscribeModeChange ??= engine.subscribe(onModeChange);
 		engine.setYolo(nanopi.getFlag("yolo") === true);
-		if (event.reason !== "reload") {
+		if (settings) {
 			// New sessions pick up the configured default mode. The webui is the
 			// exception: the engine is process-wide and the settings page switches
 			// it live, so resetting here wiped the mode the user had just picked
 			// (the SPA creates a session on the first send, after the switch).
-			const settings = loadExtraSettings(ctx.cwd).settings;
 			if (ctx.mode !== "webui") {
 				const requested = requestedMode();
 				if (requested) engine.setMode(requested.mode, requested.reason);
@@ -1228,11 +1234,6 @@ export function createExtraExtension(
 			questionTurns = 0;
 			planIntroActive = false;
 			applyModeToolSet();
-			// Persisted subsystem switches apply to fresh sessions too, not just
-			// when toggled live from the webui settings page.
-			for (const key of SUBSYSTEM_KEYS) {
-				if (settings.subsystems[key] === false) applySubsystem(key, false);
-			}
 		}
 		// Rebuilt on every start so a reloaded settings file (and /sandbox) applies.
 		applySandbox(ctx);

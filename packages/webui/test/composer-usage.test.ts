@@ -91,6 +91,39 @@ function summaryOf(html: string): string {
 // together below the composer without putting the totals inside the disclosure
 // or moving the todo card to a different seat in the dock.
 describe("composer usage summary", () => {
+	it("puts pending approvals and questions ahead of status cards in the scrollable dock", () => {
+		const html = renderChat({
+			permission: {
+				sessionId: "session",
+				requestId: 1,
+				toolName: "bash",
+				reason: "Approval needed",
+				arguments: { command: "pwd" },
+			},
+			userInput: {
+				type: "user_input_request",
+				session_id: "session",
+				request_id: 2,
+				header: "Question",
+				question: "Which option?",
+				mode: "single",
+				options: [{ label: "Option A" }],
+			},
+			notice: "Status notice",
+			plan: [{ id: 1, text: "Pending status step", status: "pending" }],
+		});
+		const dock = html.indexOf('class="chat-cards overflow-y-auto');
+		const firstStatus = html.indexOf("Status notice");
+		expect(dock).toBeGreaterThan(-1);
+		expect(firstStatus).toBeGreaterThan(dock);
+		expect(html.indexOf("Pending status step")).toBeGreaterThan(firstStatus);
+		for (const prompt of ["Approval needed", "Which option?"]) {
+			const position = html.indexOf(prompt);
+			expect(position).toBeGreaterThan(dock);
+			expect(position).toBeLessThan(firstStatus);
+		}
+	});
+
 	it("puts clickable context before billed tokens below the composer and leaves todo above the composer", () => {
 		const html = renderChat({ plan: [{ id: 1, text: "Keep todo placement", status: "pending" }] });
 		const composer = html.indexOf('class="composer-shell');

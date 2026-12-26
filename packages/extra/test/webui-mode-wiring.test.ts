@@ -238,6 +238,24 @@ describe("webui mode switching", () => {
 		expect(second.active()).toEqual(["bash", "edit"]);
 	});
 
+	test.each([false, true])("a session opened in minimal respects saved switches (previous yolo: %s)", (yolo) => {
+		mkdirSync(join(home, "extra"), { recursive: true });
+		writeFileSync(globalExtraSettingsPath(), JSON.stringify({ subsystems: { lsp: false } }), "utf8");
+		const fake = fakeApi();
+		const initialTools = [...TOOLS, "lsp_diagnostics"];
+		vi.spyOn(fake.api, "getAllTools").mockReturnValue(initialTools.map((name) => ({ name })));
+		fake.api.setActiveTools(initialTools);
+		createExtraExtension(fake.api);
+
+		modeEngine.setMode("minimal", "webui");
+		modeEngine.setYolo(yolo);
+		fake.start("webui");
+		expect(fake.active()).toEqual(["bash"]);
+
+		expect(extraBridge.setMode("standard")).toEqual({ ok: true, mode: "standard" });
+		expect(fake.active()).toEqual(TOOLS);
+	});
+
 	test("restoring tools reconciles the PowerShell fallback with the current MXC backend", async () => {
 		vi.spyOn(mxc, "detectMxc").mockReturnValue({
 			available: true,

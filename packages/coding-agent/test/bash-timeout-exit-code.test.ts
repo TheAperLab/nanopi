@@ -131,7 +131,7 @@ describe("bash timeout reporting", () => {
 			},
 		};
 		expect(await executeFailureText("anything", 1, operations)).toContain(
-			"Command timed out after 1 seconds and exited with code 3 after 0.2 seconds, but background processes it started kept writing output until the timeout",
+			"Command timed out after 1 seconds and exited with code 3 after 0.2 seconds, but the output pipes did not close before the deadline",
 		);
 	});
 

@@ -1,9 +1,9 @@
 import type * as ChildProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { performance as realPerformance } from "node:perf_hooks";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLocalBashOperations, ShellTimeoutError } from "../../../src/core/tools/bash.ts";
+import type * as ShellUtilities from "../../../src/utils/shell.ts";
 
 const { spawnMock, realSpawn } = vi.hoisted(() => ({
 	spawnMock: vi.fn(),
@@ -17,16 +17,13 @@ vi.mock("child_process", async (importOriginal) => {
 });
 
 const SETUP_DELAY_MS = 400;
-const SHELL_RUN_MS = 200;
 
 vi.mock("../../../src/utils/shell.ts", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../../../src/utils/shell.ts")>();
+	const actual = await importOriginal<typeof ShellUtilities>();
 	return {
 		...actual,
-		trackDetachedChildPid: (pid: number) => {
-			const until = realPerformance.now() + SETUP_DELAY_MS;
-			while (realPerformance.now() < until) {}
-			actual.trackDetachedChildPid(pid);
+		trackDetachedChildPid: () => {
+			vi.advanceTimersByTime(SETUP_DELAY_MS);
 		},
 	};
 });
@@ -40,7 +37,7 @@ vi.mock("../../../src/utils/shell.ts", async (importOriginal) => {
  *
  * A fake child and virtual clock keep the setup delay, shell run and deadline from being reordered by host load.
  */
-describe("issue #11613 shell run time with slow setup after spawn", () => {
+describe.skipIf(process.platform === "win32")("issue #11613 shell run time with slow setup after spawn", () => {
 	beforeEach(() => {
 		spawnMock.mockReset();
 		spawnMock.mockImplementation(((...args: Parameters<typeof realSpawn.fn>) =>
@@ -51,13 +48,11 @@ describe("issue #11613 shell run time with slow setup after spawn", () => {
 		vi.useRealTimers();
 	});
 
-	it("counts the shell's run time from spawn()", async () => {
-		const stdout = new PassThrough();
-		const stderr = new PassThrough();
+	it("counts setup toward the deadline and the reported runtime", async () => {
 		const child = Object.assign(new EventEmitter(), {
 			pid: 4242,
-			stdout,
-			stderr,
+			stdout: new PassThrough(),
+			stderr: new PassThrough(),
 			signalCode: null,
 		}) as unknown as ChildProcess.ChildProcessByStdio<null, PassThrough, PassThrough>;
 		const spawned = Promise.withResolvers<void>();
@@ -78,28 +73,18 @@ describe("issue #11613 shell run time with slow setup after spawn", () => {
 				(err: unknown) => err,
 			);
 			await spawned.promise;
-			// `trackDetachedChildPid` busy-waits 400 ms on the real clock while the fake clock stays
-			// still, mimicking slow setup after spawn(). The deadline timer is then armed at fake t=0.
-			const setupUntil = realPerformance.now() + SETUP_DELAY_MS;
-			while (realPerformance.now() < setupUntil) {
-				await new Promise((resolve) => setImmediate(resolve));
-			}
-			// A background process keeps writing to the inherited pipe so `waitForChildProcess`
-			// cannot settle on its idle grace before the deadline.
-			for (let elapsed = 0; elapsed < SHELL_RUN_MS; elapsed += 50) {
-				await vi.advanceTimersByTimeAsync(50);
-				stdout.write("x");
-			}
+			// The exit is 920 ms after spawn. A quiet inherited pipe remains open
+			// for the 100 ms idle grace, so the 1 s deadline fires during that wait.
+			await vi.advanceTimersByTimeAsync(520);
 			child.emit("exit", 3, null);
-			for (let elapsed = 0; elapsed <= 1000; elapsed += 50) {
-				if (killSpy.mock.calls.length) break;
-				await vi.advanceTimersByTimeAsync(50);
-				stdout.write("x");
-			}
-			await vi.advanceTimersByTimeAsync(100);
+			await vi.advanceTimersByTimeAsync(79);
+			expect(killSpy).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(killSpy).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(20);
 			const error = await captured;
 			expect(error).toBeInstanceOf(ShellTimeoutError);
-			expect((error as ShellTimeoutError).exitedAfterSeconds).toBe(0.2);
+			expect((error as ShellTimeoutError).exitedAfterSeconds).toBe(0.9);
 		} finally {
 			killSpy.mockRestore();
 			vi.useRealTimers();

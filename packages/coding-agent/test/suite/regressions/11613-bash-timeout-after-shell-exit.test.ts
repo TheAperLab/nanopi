@@ -39,7 +39,10 @@ describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after t
 		vi.useRealTimers();
 	});
 
-	it("reports the shell's exit code when background processes kept writing until the timeout", async () => {
+	it.each([
+		{ description: "active output", exitMs: 200, writesAfterExit: true },
+		{ description: "quiet open pipes", exitMs: 950, writesAfterExit: false },
+	])("reports the exit code and unclosed pipes with $description", async ({ exitMs, writesAfterExit }) => {
 		const child = Object.assign(new EventEmitter(), {
 			pid: 4242,
 			stdout: new PassThrough(),
@@ -61,24 +64,24 @@ describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after t
 					(err: unknown) => (err instanceof Error ? err.message : String(err)),
 				);
 			await spawned.promise;
-			// The shell runs `sleep 0.2`, echoes "boom", and exits with code 3; a background
-			// process keeps writing to the inherited pipe until the 1 s deadline.
-			for (let elapsed = 0; elapsed < 200; elapsed += 20) {
-				await vi.advanceTimersByTimeAsync(20);
-				child.stdout.write("x");
-			}
+			await vi.advanceTimersByTimeAsync(exitMs);
 			child.stdout.write("boom");
 			child.emit("exit", 3, null);
-			for (let elapsed = 0; elapsed <= 1000; elapsed += 20) {
-				if (killSpy.mock.calls.length) break;
-				await vi.advanceTimersByTimeAsync(20);
-				child.stdout.write("x");
+			if (writesAfterExit) {
+				for (let elapsed = exitMs; elapsed < 1000; elapsed += 20) {
+					await vi.advanceTimersByTimeAsync(20);
+					child.stdout.write("x");
+				}
+			} else {
+				// A silent descendant can hold the pipes open past a deadline inside the idle grace.
+				await vi.advanceTimersByTimeAsync(1000 - exitMs);
 			}
+			expect(killSpy).toHaveBeenCalledTimes(1);
 			await vi.advanceTimersByTimeAsync(100);
 			const message = await failure;
 			expect(message).toContain("boom");
 			expect(message).toContain(
-				"Command timed out after 1 seconds and exited with code 3 after 0.2 seconds, but background processes it started kept writing output until the timeout",
+				`Command timed out after 1 seconds and exited with code 3 after ${Math.round(exitMs / 100) / 10} seconds, but the output pipes did not close before the deadline`,
 			);
 		} finally {
 			killSpy.mockRestore();

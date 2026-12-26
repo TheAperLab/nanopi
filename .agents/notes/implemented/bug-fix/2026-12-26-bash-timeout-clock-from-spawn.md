@@ -8,13 +8,15 @@ Status: implemented
 
 nanopi 的 `packages/coding-agent/src/core/tools/bash.ts` 已经通过 `55c8acd60` 本地化了上游 `06aa6563e` 的退出码报告：本地后端抛 `ShellTimeoutError`（`message = timeout:<seconds>` + `exitCode`），工具把它格式化成 `Command timed out after N seconds and exited with code C`。沿用这套契约，而不是照搬上游把 `shellExit` 挂在错误上、另起一套文案。
 
+后台 `sleep` 也能让输出管道保持打开。如果总期限落在 shell 退出后的 100ms 等待期内，命令超时，管道里可能没有新数据。
+
 ## Decision
 
 `createLocalShellOperations()` 在 `spawn()` 返回后立刻取 `startedAt = performance.now()`，再执行 stdin 写入和 `trackDetachedChildPid`；`child.once("exit")` 记录 `performance.now() - startedAt`。deadline 用 `Math.max(0, timeoutMs - (performance.now() - startedAt))` 抵消 setup 耗时，触发时快照当时的 `shellExitedAfterMs`：即使 `waitForChildProcess` 还在 100ms 的 stdio idle grace 中未 settle，exit 事件已记录的运行时长也会随 `ShellTimeoutError` 一起报出。
 
-`ShellTimeoutError` 增加可选的 `exitedAfterSeconds`（0.1s 精度），仅在 shell 于 deadline 前已退出时设置；`createShellToolDefinition()` 在本地错误文案后追加 ` after ${exitedAfterSeconds} seconds, but background processes it started kept writing output until the timeout`。外部 `BashOperations` 抛裸 `timeout:N` 的行为不变，仍走原来的纯超时文案。
+`ShellTimeoutError` 的可选字段 `exitedAfterSeconds` 精确到 0.1s。shell 退出事件先于超时回调时，本地后端把这个字段交给 `createShellToolDefinition()`。工具报告退出时间和输出管道未在期限前关闭。这个字段记录的是退出时间，无法证明后台进程持续写入。外部 `BashOperations` 抛裸 `timeout:N` 时仍使用普通超时文案。
 
-测试按本地契约重写，而非照搬上游用真实子进程的两个用例（本机 8 核下 `sleep 0.2` 与 idle grace 会被主机负载重排）：`11613-bash-shell-exit-time.test.ts` 与 `11613-bash-timeout-after-shell-exit.test.ts` 用假 `child_process.spawn` + 假时钟驱动，分别验证慢 setup 下 0.2s 的运行时间和退出码/文案；`bash-timeout-exit-code.test.ts` 补一条 `ShellTimeoutError` 带运行时长的格式化用例。
+测试使用虚拟时钟驱动子进程。`packages/coding-agent/test/suite/regressions/11613-bash-shell-exit-time.test.ts` 用同一时钟推进 400ms 的初始化延迟，检查 1s 期限和 0.9s 的退出时间。`packages/coding-agent/test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts` 分别覆盖退出后仍有输出和管道安静的情况。`packages/coding-agent/test/bash-timeout-exit-code.test.ts` 覆盖带运行时长的格式化。
 
 ## Alternatives considered
 
@@ -23,6 +25,6 @@ nanopi 的 `packages/coding-agent/src/core/tools/bash.ts` 已经通过 `55c8acd6
 
 ## Consequences
 
-- 慢机器上 `sleep 0.2` 的超时不再报 "after 0 seconds"，运行时间也不会超过 timeout 本身；deadline 与 shell 计时共用同一起点。
-- 原先仅包含退出码的超时文案现在多出运行时长和后台进程说明，属于本地错误文本的变化；`packages/coding-agent/test/bash-timeout-exit-code.test.ts` 中 `exitedAfterSeconds` 缺省时仍保持旧文案。
+- deadline 和 shell 计时都包含 `spawn()` 返回后的初始化。退出时间根据 Node 收到 `exit` 事件的时刻计算，仍受事件循环调度影响。
+- 本地错误文本可包含运行时长和管道等待原因。`exitedAfterSeconds` 缺省时仍使用原有文案。
 - 只 pick 了 `12bc72fe5` 中 `coding-agent` 的部分；`packages/durable`、`packages/env` 在 nanopi 中不存在。
