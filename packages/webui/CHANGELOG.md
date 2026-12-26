@@ -1,16 +1,24 @@
 # Changelog
 
-## [Unreleased]
+## [20261226]
 
 ### Added
 
 - The permission card for an `edit`/`write` call shows the unified patch the call would make, with additions/deletions and a created-file marker, so the change is approved as a diff ([#1124](https://cnb.cool/shinytale/agent/nanopi/-/issues/1124))
 - The change block offers `在编辑器中查看` when the page is hosted in an editor's webview, so the pending change opens in that editor's own diff view ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
+- The editor-hosted composer can attach code selections, inline comments, and terminal output. Context stays with its draft until the message is accepted.
+
+### Changed
+
+- Editor-hosted features ship in the `plugin` build flavor, which is bundled with the editor extensions.
 
 ### Fixed
 
 - Terminal startup failures appear beside the command and clear its running state.
-- Attachment reads finish in the draft that started them when the user switches chats.
+- Attachment reads finish in the draft that started them when the user switches chats ([#85](https://github.com/TheAperLab/nanopi/pull/85) by [@NikoSnowCat](https://github.com/NikoSnowCat)).
+- File saves check the version originally read and keep drafts on conflicts. An explicit in-place save is available for hard-linked files and when the daemon reports that an atomic replacement is unavailable ([#87](https://github.com/TheAperLab/nanopi/pull/87) by [@dabao1955](https://github.com/dabao1955)).
+- Scratch terminals confirm the workspace directory before running queued commands and clear their busy notice when the active command ends ([#87](https://github.com/TheAperLab/nanopi/pull/87) by [@dabao1955](https://github.com/dabao1955)).
+- XLSX attachments keep cells in their original columns when a row has gaps and skip blank formatted rows ([#87](https://github.com/TheAperLab/nanopi/pull/87) by [@dabao1955](https://github.com/dabao1955)).
 
 ## [20261212]
 

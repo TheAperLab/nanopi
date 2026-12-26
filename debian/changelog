@@ -1,3 +1,13 @@
+nanopi (20261226.0.0) unstable; urgency=medium
+
+  * Add SSH workspaces and Copilot, Codex, and Devin cloud sessions.
+  * Add VS Code and Visual Studio integration, DeepSeek account balances,
+    and configurable subagent CLIs and models.
+  * Review Debian Policy 4.7.4 and use the default optional priority.
+  * Keep the release changelog entry when building the Debian package.
+
+ -- SekaiMoe <sekaimoe@proton.me>  Sat, 26 Dec 2026 12:44:13 +0800
+
 nanopi (20261128.0.0) unstable; urgency=medium
 
   * Initial Debian packaging.

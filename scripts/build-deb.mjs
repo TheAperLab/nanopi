@@ -65,8 +65,10 @@ export function formatRfc2822Utc(date) {
 	);
 }
 
-/** Build a fresh top debian/changelog entry for `version` ahead of any existing history. */
+/** Keep the release entry or prepend one when the build uses a different version. */
 export function prependChangelogEntry({ existing = "", version, maintainer = DEFAULT_MAINTAINER, date = new Date() }) {
+	if (existing.startsWith(`${PACKAGE_NAME} (${version}) `)) return existing;
+
 	const entry = [
 		`${PACKAGE_NAME} (${version}) unstable; urgency=medium`,
 		"",

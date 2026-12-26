@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [20261226]
+
+### Fixed
+
+- Cancelling a tool batch records an aborted result for every pending call, so the next request can replay a complete transcript.
+- Scoped route-specific headers to the request that supplied them, so later requests use their own headers and the configured defaults ([#87](https://github.com/TheAperLab/nanopi/pull/87) by [@dabao1955](https://github.com/dabao1955)).
 
 ## [20261212]
 

@@ -1,11 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [20261226]
+
+### Added
+
+- `EditorOptions.promptColor` and the optional color argument to `Editor.setPrompt()` let callers color the composer prompt independently of the editor border.
 
 ### Fixed
 
 - `Editor` and `Input` undo history is capped at 1,000 steps: `UndoStack` drops the oldest snapshot on overflow, so typing into a large prompt no longer grows the heap by one full text copy per word (upstream `0bad8ee5`)
 - Fuzzy search ranks a model word followed by its version correctly: `opus55`, `55opus` and `opus5` now find Claude Opus 5.5 before Claude Sonnet 5.5, since the leading run of letters or digits is aligned at each of its occurrences and the swapped query is used whenever it scores better (upstream `b60ee7a4`, `f2fd9fe4`)
+- Terminal images hide while a dialog or other overlay covers them and reappear when it closes ([#12109](https://github.com/earendil-works/pi/pull/12109) by [@petrroll](https://github.com/petrroll)).
+- Deeply nested Markdown blockquotes render without exponential growth in narrow terminals.
+- Markdown rendering handles long runs of unterminated HTML comment markers in a single pass ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122)).
 
 ## [20261212]
 

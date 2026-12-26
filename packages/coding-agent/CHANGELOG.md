@@ -1,10 +1,19 @@
 # Changelog
 
-## [Unreleased]
+## [20261226]
+
+### New Features
+
+- Connect to an SSH workspace with `nanopi cloud --provider local --host user@host`. File tools, shell commands, search, and language servers run remotely. Model access, approvals, and session history stay local. [SSH workspace setup](../../.agents/notes/implemented/feature/2026-12-24-ssh-remote-host.md#decision)
+- Start or resume a hosted session from the terminal with `nanopi cloud --provider <name>`. [GitHub Copilot](docs/cli.md#github-copilot-cloud-chat), [Codex Cloud](docs/cli.md#openai-cloud-chat), and [Devin Cloud](docs/cli.md#devin-cloud-chat)
+- Chat from VS Code or Visual Studio, attach selections and terminal output, review proposed edits in the editor's diff view, and receive inline completions. [VS Code extension](../../plugins/vsc/README.md), [Visual Studio extension](../../plugins/vs/README.md)
+- Sign in with `/login deepseek` and check your recharge and bonus balances with `/usage`. [Provider sign-in](docs/models.md#authenticate), [Session commands](docs/slash-commands.md#sessions-and-context)
+- Choose a subagent CLI with `subagents.preferredCli` or set `subagents.modelInNanoPi` to pick the model for a NanoPi child. [Subagent settings](docs/settings.md#subagents)
 
 ### Breaking Changes
 
 - `nanopi cloud` requires `--provider`. Use `nanopi cloud --provider github-copilot` for Copilot sessions.
+- Editor inline completion and the editor-specific WebUI approval and context routes require the `plugin` build. Use the CLI bundled with the extension or the npm `plugin` build when configuring a custom executable.
 
 ### Added
 
@@ -24,20 +33,24 @@
 - Editor inline completion now adapts each OAuth sign-in to the endpoint it actually has: DeepSeek's account token uses its FIM endpoint (`POST https://api.deepseek.com/beta/completions`), Kiro uses the CodeWhisperer completions route its OAuth scope covers (`POST {host}/generatecompletions` with `fileContext`), and a provider with no completion endpoint is skipped instead of being asked one chat turn per keystroke. The extension sends the file's workspace-relative name and language alongside `prefix`/`suffix` ([#1105](https://cnb.cool/shinytale/agent/nanopi/-/issues/1105)).
 - Added `/context` to cloud chat. It shows context-window occupancy against the model window: the host's context breakdown when reported, otherwise the latest turn's prompt (input plus cache read); per-turn token statistics are under `/status` ([#1109](https://cnb.cool/shinytale/agent/nanopi/-/issues/1109), [#1142](https://cnb.cool/shinytale/agent/nanopi/-/issues/1142))
 - Cloud chat passes `/review` through to the cloud agent instead of reporting that it is only available in local sessions, and lists `/init`, which already passed through, in completion
-- Visual Studio and VS Code can use OpenAI or Devin OAuth for inline completion by setting `completion.model` to `openai` or `devin`.
-- Visual Studio and VS Code settings can select Devin, OpenAI, or GitHub Copilot for inline completion.
-- `subagents.preferredCli` and `subagents.modelInNanoPi` in `settings.json` configure subagent children: the first picks the CLI (`nanopi` by default, or `claude`, `codex`, `agy`, `codebuddy-code`, `devin`, `opencode`, `atomcode`), the second the model a nanopi child runs. The two are mutually exclusive; setting both fails the spawn.
+- Visual Studio and VS Code settings can select Devin, OpenAI, or GitHub Copilot for inline completion. NanoPi settings also accept `completion.model` values `openai` and `devin` for OAuth-backed suggestions.
+- `subagents.preferredCli` selects the CLI in `settings.json`. It defaults to `nanopi` and also accepts `claude`, `codex`, `agy`, `codebuddy-code`, `devin`, `opencode`, and `atomcode`. Use `subagents.modelInNanoPi` to select the model for a NanoPi child. Set only one of these options. The OpenCode and AtomCode entries run external CLIs ([#1160](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1160)).
 - Expanded Devin Cloud to 18 slash commands, matching GitHub Copilot Cloud's count. Devin commands include model and sandbox selection, session switching, usage, and cancellation.
+- Added SSH workspaces with `nanopi cloud --provider local --host user@host [--cwd directory]`. Workspace file tools, shell commands, search, and language servers run remotely while model access, approvals, and session history stay local. Use `--password` to skip public-key authentication and let OpenSSH prompt ([#89](https://github.com/TheAperLab/nanopi/pull/89) by [@NikoSnowCat](https://github.com/NikoSnowCat)).
+- Added the [VS Code extension](../../plugins/vsc/README.md) and the native [Visual Studio extension](../../plugins/vs/README.md), with bundled CLI builds. The extensions support editor diff review, code selection and comment attachments, and terminal context. The Visual Studio VSIX supports x64 and ARM64.
+- Added `/ledger` to save session constraints, preferences, and corrections through compaction, and `/ledger recall` to show context recall statistics ([#1096](https://cnb.cool/shinytale/agent/nanopi/-/issues/1096)).
+- Added `tool_search` to discover and activate tools on demand, exposed `execute_many` to the model, limited the skill catalog in prompts, and added per-request token and cache figures to `/status` ([#1094](https://cnb.cool/shinytale/agent/nanopi/-/issues/1094)).
 
 ### Changed
 
 - `POST /ide/context` is gone: the editor's open files are pulled from the shell's channel instead of pushed to the daemon, so no snapshot is stored between turns ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
 - `GET /chat/permission/change` serves both sides of a pending `edit`/`write` card in full, for an editor shell's own diff view ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
-- `nanopi cloud` and editor inline completion (`POST /completions`) are `full`-flavor features (issue [#1120](https://cnb.cool/shinytale/agent/nanopi/-/issues/1120)). The `cloud` and `inline-completion` build components are off in `base` and `minimal`: the cloud chat, its GitHub relay and OpenAI cloud gRPC client, and the GitHub credential readers go with them, `nanopi cloud` and `nanopi auth login --provider openai --cloud` answer "not included in this build", and the webui completion route answers with the same error instead of an empty suggestion. `full` is unchanged.
+- Cloud chat and `nanopi auth login --provider openai --cloud` are available in `full` and `plugin` builds ([#1120](https://cnb.cool/shinytale/agent/nanopi/-/issues/1120)).
 - Terminal input uses a blue `>` for chat, a red `>` for shell commands, and a yellow `>` for Plan mode.
 - `/review` and `/simplify` now name their difference in the command description: `/review` is a read-only defect reviewer, `/simplify` edits the changed lines. `/simplify` leaves defect auditing to `/review` and reports what it noticed in its summary ([#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Cloud tool calls use the same tool rows and output expansion shortcut as local interactive sessions.
 - The `subagent` tool no longer declares `model` and `modules`: `subagents.modelInNanoPi` and the registered module set own them, and only programmatic callers pass them. `subagents.preferredCli` is read from `settings.json` instead of `<agentDir>/extra/settings.json`; `modelRouting.worker` is replaced by `subagents.modelInNanoPi`.
+- Cloud `/context` uses the local context dialog, and cloud chat displays the same working animation as local sessions.
 
 ### Fixed
 
@@ -45,7 +58,7 @@
 - Cloud `/context` no longer counts the current turn's output as window occupancy, and cloud `/status` now reports per-turn input/output/cache-read token statistics. When the host reports its context breakdown, `/context` uses the host's real figures instead of estimating from per-turn usage ([#1142](https://cnb.cool/shinytale/agent/nanopi/-/issues/1142))
 - Disk extension modules now resolve workspace package subpaths such as `@nanopi/pi-ai/utils/retry` instead of failing to load with a path under `index.ts/`.
 - `NANOPI_IDE_ENDPOINT` — the loopback URL an editor shell hands its CLI child, whose query token is the whole check on `GET /ide/context` — no longer reaches the processes that child spawns: shell commands, `bash_bg` jobs, the `grep`/`find` ripgrep and fd children, subagents and their worktree `pnpm run check`, config `!command` values, MCP and LSP servers, the RPC client and the webui terminal all run without it, so a subagent sees no editor state and the model's commands never carry the token ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
-- Summary `<refs>` parsing, prompt-template placeholder expansion, Markdown export newline trimming, and inline-completion whitespace trimming now scan each input once instead of backtracking on long runs ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
+- Summary `<refs>` parsing, prompt-template placeholder expansion, Markdown export newline trimming, Markdown comment stripping, and inline-completion whitespace trimming now scan each input once ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122)).
 - OpenRouter attribution and `pi-fake-opencode` spoofing compare the URL hostname instead of a baseUrl substring, so a proxy path or a lookalike host no longer receives another provider's headers ([#1122](https://cnb.cool/shinytale/agent/nanopi/-/issues/1122))
 - Fixed Cloud model selection and Auto recovery. Hosted turn errors now display GitHub's error type and message in the shared interactive transcript.
 - Fixed the cache miss notice blaming a model switch after cache warming on providers whose returned model ID differs from the configured one (e.g. GitHub Copilot `claude-opus-5.5` served as `claude-opus-5-5`)
@@ -58,6 +71,22 @@
 - External-CLI subagents (`claude`, `codex`, `agy`, `codebuddy-code`, `devin`) read the child's `close` arguments in the wrong order, so a clean exit reported `exit null` and every job settled as failed even when the CLI had answered, and a signal-terminated process was never reported as killed.
 - The raw-text CLI path (`agy`, `devin`) strips terminal control sequences from the report; devin writes a bracketed-paste reset to stdout even in `-p` mode.
 - Delegated external CLIs (`claude`, `codex`, `agy`, `codebuddy-code`, `devin`) keep no local session: every spawn is a fresh one-shot run, codebuddy-code is started with `--no-session-persistence`, and the resume arguments plus the archived CLI session id are gone.
+- Cancelling a tool batch records a result for every pending call. When recovery omits a truncated tool call, it also omits that call's results. Both changes keep resumed transcripts valid for the next provider request.
+- Scoped route-specific headers to the model request that supplied them ([#87](https://github.com/TheAperLab/nanopi/pull/87) by [@dabao1955](https://github.com/dabao1955)).
+- Codex retries after the WebSocket connection limit ([#12229](https://github.com/earendil-works/pi/pull/12229) by [@petrroll](https://github.com/petrroll)) and preserves reasoning when it resends Responses tool history.
+- Anthropic accepts resumed conversations that contain a system update followed by an empty or reasoning-only assistant reply.
+- Kiro OAuth uses the account's region for assistant requests.
+- OAuth refreshes already in progress are saved before shutdown ([#11812](https://github.com/earendil-works/pi/pull/11812) by [@petrroll](https://github.com/petrroll)).
+- Symbolic links to the same `auth.json` share a single lock ([#11787](https://github.com/earendil-works/pi/pull/11787) by [@robopipi](https://github.com/robopipi)).
+- Session forks write through one file handle, avoiding repeated opens on slower filesystems.
+- Terminal dialogs correctly cover inline images ([#12109](https://github.com/earendil-works/pi/pull/12109) by [@petrroll](https://github.com/petrroll)).
+- The composer caps undo history at 1,000 steps, and model search ranks combined names and versions such as `opus55` correctly.
+- Large tool diffs render without crashing ([#12145](https://github.com/earendil-works/pi/pull/12145) by [@robopipi](https://github.com/robopipi)). Deeply nested Markdown quotes render without exponential growth, and replies without Mermaid blocks skip the Mermaid parser.
+- Editor file approvals preserve line endings and the BOM, keep corrected drafts on rejection, and refuse approvals when the underlying file changed. Preview work is bounded for large diffs ([#81](https://github.com/TheAperLab/nanopi/pull/81) by [@NikoSnowCat](https://github.com/NikoSnowCat)).
+- Inline completion accepts a full DeepSeek endpoint in `completion.baseUrl` and allows `completion.maxTokens` above the 256-token default.
+- WebUI and Visual Studio saves keep drafts on version conflicts. Atomic saves preserve permissions and SELinux labels, and hard-linked files can be saved in place with explicit approval ([#87](https://github.com/TheAperLab/nanopi/pull/87) by [@dabao1955](https://github.com/dabao1955), [#89](https://github.com/TheAperLab/nanopi/pull/89) by [@NikoSnowCat](https://github.com/NikoSnowCat)).
+- WebUI and Visual Studio terminals verify the workspace before running queued commands. XLSX attachments preserve columns in sparse rows ([#87](https://github.com/TheAperLab/nanopi/pull/87) by [@dabao1955](https://github.com/dabao1955)).
+- Updated `undici` to 8.14.1 for CVE-2026-138000.
 
 ### Removed
 
@@ -65,9 +94,10 @@
 - Removed GitHub Copilot models and sign-in from local sessions and WebUI. Open GitHub Copilot with `nanopi cloud --provider github-copilot`.
 - Removed `/token-usage`; its current-session totals by period and per-model breakdown are sections of `/status`, and all-session totals were already the `Usage totals` row there (issue [#1108](https://cnb.cool/shinytale/agent/nanopi/-/issues/1108))
 - Removed the unused `truncateMiddle` helper from `core/tools/truncate.ts`; it lost its only caller when codemode/MCP was removed.
-- Removed all Antigravity support: `/login antigravity`, its `/usage` quota check, its default model, and `agy` as a `subagents.preferredCli` target. Existing configurations must switch to another provider and CLI ([#1146](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1146))
-- Removed all OpenCode support: the `pi-fake-opencode` module, the `opencode` / `opencode-go` default models, the OpenCode Go `/usage` quota check, and `OPENCODE_API_KEY` discovery. Existing configurations must switch to another provider ([#1157](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1157))
+- Removed the built-in Antigravity provider, `/login antigravity`, its `/usage` quota check, and its default model. Select another provider for local chat ([#1146](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1146)).
+- Removed the built-in OpenCode providers, the `pi-fake-opencode` module, the `opencode` / `opencode-go` default models, the OpenCode Go `/usage` quota check, and `OPENCODE_API_KEY` discovery. Select another provider for local chat ([#1157](https://cnb.cool/SekaiMoeAOSPDev/nanopi/-/issues/1157)).
 - Removed the `git` tool and the `pi-git-tools` module, including the subagent-compiled `action=diff mode=reading` diff. `git status`, `git diff`, `git log`, and `git branch --show-current` through `bash` cover the inspection the tool offered; `--modules pi-git-tools` is no longer a valid selector.
+- Removed the inactive delegation nudge and its `PI_SMART_FLOW_NUDGE` setting.
 
 ## [20261212]
 

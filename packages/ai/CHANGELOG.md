@@ -1,11 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [20261226]
 
 ### Added
 
 - Added DeepSeek account login: the `deepseek` provider now carries a browser OAuth flow (`nanopi auth login --provider deepseek`) that authorizes against `platform.deepseek.com` and sends the account token as `x-dsh-auth-token`. The token is the account's app-managed Platform key and has no expiry or refresh ([#1102](https://cnb.cool/shinytale/agent/nanopi/-/issues/1102))
-- Added the `claudeCodeToolNames` option (`anthropicProvider({ claudeCodeToolNames: false })`, `anthropicMessagesApi(settings)`, or per request on `AnthropicOptions`) to send tools under their own names with an Anthropic OAuth token instead of Claude Code's (`read` instead of `Read`). Default: renamed, as before. ([#1086](https://cnb.cool/shinytale/agent/nanopi/-/issues/1086), upstream `4377bdf8`, `Earendil-Works/pi#13015`)
+- Added `claudeCodeToolNames: false` to keep original tool names on Anthropic OAuth requests. Set it on `anthropicProvider()`, `anthropicMessagesApi()`, or `AnthropicOptions` for an individual request ([#1086](https://cnb.cool/shinytale/agent/nanopi/-/issues/1086)) ([#13015](https://github.com/earendil-works/pi/pull/13015) by [@davidbrai](https://github.com/davidbrai)).
 
 ### Fixed
 
@@ -18,6 +18,11 @@
 - Sign in with ChatGPT now uses the shared OAuth callback server, so its callback page carries the same CSP header and the same wording as the other subscription logins ("State mismatch." instead of "OAuth state mismatch") ([#1104](https://cnb.cool/shinytale/agent/nanopi/-/issues/1104))
 - Retargeted the OpenRouter vision fixtures to Gemini 3.5 Flash after GLM 4.5V became unavailable.
 - Used the context window from Devin's OAuth model catalog when budgeting and sending chat requests.
+- Recovered from Codex's 60-minute WebSocket limit by retrying on a new connection. New requests rotate cached sockets after 45 minutes ([#12229](https://github.com/earendil-works/pi/pull/12229) by [@petrroll](https://github.com/petrroll)).
+- Preserved reasoning when resending Responses history by marking replayed tool calls `completed`.
+- Deferred Anthropic system updates until an assistant message with content can carry them, avoiding rejected requests after an empty reply or a reasoning-only reply from another provider.
+- Used the region in Kiro OAuth credentials for assistant requests, so credentials issued outside the default region reach the correct host.
+- Regenerated all required model catalogs when a trimmed build leaves provider shards missing from a source checkout.
 
 ### Removed
 

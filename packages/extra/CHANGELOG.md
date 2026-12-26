@@ -1,10 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [20261226]
 
 ### Added
 
 - The editor's open files are pulled once per run from the shell that started the session (`NANOPI_IDE_ENDPOINT`) and rendered as the `<ide_context>` prompt section ([#1125](https://cnb.cool/shinytale/agent/nanopi/-/issues/1125))
+- Exported extension API and permission types, including `SandboxConfig`, `EnvProviderConfig`, and `PlanCommandAnalysis`, from the package root ([#1116](https://cnb.cool/shinytale/agent/nanopi/-/issues/1116)).
+- Added the optional `remoteHost` field to `ExtraExtensionContext` for SSH workspaces.
+
+### Fixed
+
+- Editor context includes the caret and selection. The bridge keeps incomplete event-stream frames until the rest arrives and drops the channel when its workspace process exits.
+- File approvals keep corrections associated with their tool call, preserve rejected drafts, and refuse edited approvals when the file changed since the diff was opened ([#81](https://github.com/TheAperLab/nanopi/pull/81) by [@NikoSnowCat](https://github.com/NikoSnowCat)).
+- `/sandbox` reports that the local shell sandbox is unavailable in SSH workspaces and leaves the saved configuration intact.
 
 ### Removed
 

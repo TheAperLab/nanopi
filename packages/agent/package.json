@@ -1,6 +1,6 @@
 {
 	"name": "@nanopi/pi-agent-core",
-	"version": "20261212.0.0",
+	"version": "20261226.0.0",
 	"description": "General-purpose agent with transport abstraction, state management, and attachment support",
 	"type": "module",
 	"main": "./dist/index.js",
@@ -23,7 +23,7 @@
 		"prepublishOnly": "pnpm run build"
 	},
 	"dependencies": {
-		"@nanopi/pi-ai": "^20261212.0.0",
+		"@nanopi/pi-ai": "^20261226.0.0",
 		"typebox": "1.4.7"
 	},
 	"keywords": [

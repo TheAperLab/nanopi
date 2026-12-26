@@ -35,7 +35,7 @@ nanopi 已经把主要运行时约束跟在 Debian testing 的 `nodejs` 上，�
 - **nightly 版本用 `~nightly.<date>`（排在 `<base>` 之前）**：与 npm 的 semver prerelease 约定一致。否决：`package.json` 在正式发布后已经处在 `<base>`（如 `20261128.0.0`），装过正式版的用户再装隔天的 nightly 时，`~nightly` 会被 `dpkg` 判为降级；`+nightly.<date>` 既符合时间先后又严格小于 `<base>` 的下一个同日修订或下一日期版本。
 - **每次发布在 git 里提交更新 `debian/changelog`**：历史最完整。否决：会在发布流程里引入第三处必须手工同步的版本文件，且 `nightly` 仍需要动态写临时 changelog；在打包脚本的临时工作目录里生成顶层条目可以统一处理正式版与 nightly。
 
-正式 tag 的源码 changelog 维护规则已由[发布前同步 Debian 元数据](./2026-12-16-debian-metadata-before-tag.md)更新。
+正式 tag 的源码 changelog 维护规则已由[发布前同步 Debian 元数据](./2026-12-16-debian-metadata-before-tag.md)更新。构建版本匹配源码首条记录时，打包脚本使用该记录。
 
 ## Consequences
 

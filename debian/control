@@ -1,9 +1,8 @@
 Source: nanopi
 Section: devel
-Priority: optional
 Maintainer: SekaiMoe <sekaimoe@proton.me>
 Build-Depends: debhelper-compat (= 13), nodejs (>= 24)
-Standards-Version: 4.7.0
+Standards-Version: 4.7.4
 Homepage: https://github.com/NekoSekaiMoe/nanopi
 Vcs-Git: https://github.com/NekoSekaiMoe/nanopi.git
 Vcs-Browser: https://github.com/NekoSekaiMoe/nanopi

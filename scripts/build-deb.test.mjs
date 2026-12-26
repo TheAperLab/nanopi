@@ -44,6 +44,12 @@ test("formatRfc2822Utc and prependChangelogEntry produce Debian-valid changelog 
 	assert.match(updated, /nanopi \(20261128\.0\.0\) unstable; urgency=medium/);
 });
 
+test("prependChangelogEntry preserves the prepared release entry for the same version", () => {
+	const version = "20261226.0.0";
+	const existing = "nanopi (20261226.0.0) unstable; urgency=medium\n\n  * Add SSH workspaces.\n\n -- SekaiMoe <sekaimoe@proton.me>  Sat, 26 Dec 2026 12:44:13 +0800\n";
+	assert.equal(prependChangelogEntry({ existing, version }), existing);
+});
+
 test("build-deb CLI --help exits zero and missing bundle fails fast", () => {
 	const help = spawnSync(process.execPath, [buildDebScript, "--help"], { encoding: "utf8" });
 	assert.equal(help.status, 0, help.stderr);
@@ -69,13 +75,20 @@ test("buildDebianPackage builds an Architecture: all .deb that installs and runs
 	const outDir = join(work, "out");
 	mkdirSync(outDir);
 
-	const version = "20261128.0.0+nightly.20261129";
+	const currentVersion = spawnSync("dpkg-parsechangelog", ["--show-field", "Version"], {
+		cwd: repoRoot,
+		encoding: "utf8",
+	});
+	assert.equal(currentVersion.status, 0, currentVersion.stderr);
+	const buildDate = new Date();
+	const nightlyDate = buildDate.toISOString().slice(0, 10).replaceAll("-", "");
+	const version = `${currentVersion.stdout.trim()}+nightly.${nightlyDate}`;
 	const debPath = buildDebianPackage({
 		repoRoot,
 		bundlePath: bundle,
 		version,
 		outDir,
-		buildDate: new Date("2026-11-29T00:00:00Z"),
+		buildDate,
 	});
 
 	assert.equal(debPath, join(outDir, `nanopi_${version}_all.deb`));
