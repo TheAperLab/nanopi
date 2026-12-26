@@ -27,12 +27,13 @@ inside the VSIX:
   (`workflow_call`) and upload stable artifact files `nanopi-vscode.vsix` and
   `nanopi-visual-studio.vsix`.
 
-The Visual Studio workflow installs its pinned pnpm with lifecycle scripts
-disabled. The pnpm package ships a launcher for this installation mode.
-Once workspace dependencies are installed, `resolvePnpmCommand` on Windows
-uses the repository's `pnpm.mjs` entry through Node. This lets the bundler pass
-arguments directly and avoids the shell-based invocation flagged by Node's
-DEP0190 warning.
+The Visual Studio workflow permits lifecycle scripts only for the pinned
+global pnpm installer. Its postinstall regenerates the Windows launcher for
+the native executable. With scripts disabled at that step, the launcher
+exits without installing dependencies and the asset export fails to find
+`esbuild`. Workspace dependencies still install with scripts disabled.
+After installation, `resolvePnpmCommand` on Windows uses the workspace's
+`pnpm.mjs` entry through Node so the bundler can pass arguments directly.
 
 At runtime both extensions prefer the bundle over `PATH`: VS Code's
 `launchCommand()` uses the bundled file when `nanopi.executable` is unset and
