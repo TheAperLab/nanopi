@@ -12,6 +12,8 @@ A user reported that cloud `/context` displays an input+output total instead of 
 
 A host model advertising window size through the SDK-style `maxContextWindowTokens` is read as `maxContextWindow`, so model catalogs that use either spelling supply the fallback denominator.
 
+When the host gives an occupancy total and the reported categories add up to less, the dialog adds their difference as unattributed usage. The free segment reflects the window capacity minus the total.
+
 ### Research: what the SDKs actually expose
 
 - `@github/copilot-sdk` defines `session.metadata.contextInfo()` returning `SessionContextInfo` (`systemTokens`, `conversationTokens`, `toolDefinitionsTokens`, `totalTokens`, `limit`, `promptTokenLimit`), a `session.usage_info` event (`currentTokens`, `tokenLimit`, system/conversation/tool token fields), and `getContextAttribution()` for per-source breakdown. These are local runtime session RPCs. The AHP cloud relay only projects them when the host includes them in usage; nanopi accepts them when present and otherwise falls back.
@@ -22,6 +24,7 @@ A host model advertising window size through the SDK-style `maxContextWindowToke
 - Show input + output + cache read as "context used", matching the API's total-token field. Rejected: output is produced by the current turn, not held in the window; counting it inflates occupancy and is the defect the user reported.
 - Adopt `@github/copilot-sdk` directly to call `contextInfo()` / `getContextAttribution()`. Rejected: it needs the native Copilot runtime and targets local sessions, while nanopi's cloud chat talks to the hosted sandbox over the AHP relay. The wire fields are parsed defensively instead, so the UI upgrades automatically if the host starts projecting them.
 - Derive window occupancy from OpenAI's `total_tokens`. Rejected: that is turn accounting, not the model's window, and the OpenAI SDK exposes no window-size field.
+- Draw only the categories the host names. This keeps the list short, but the progress bar's free segment absorbs the unreported usage and disagrees with the total in the heading.
 
 ## Consequences
 

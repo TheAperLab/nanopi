@@ -5,7 +5,7 @@
  * that token asks the Copilot proxy's engine.
  */
 
-import { firstGitHubToken } from "../cloud/github-auth.ts";
+import { githubTokenReaders } from "../cloud/github-auth.ts";
 import { stripTrailingRun } from "../utils/text.ts";
 import { openAiFimSource } from "./source.ts";
 import type { CompletionSource } from "./types.ts";
@@ -24,6 +24,7 @@ const COPILOT_HEADERS = {
 /** Reuse a Copilot token until a minute before it expires. */
 const COPILOT_TOKEN_SKEW_MS = 60_000;
 const GITHUB_TOKEN_TTL_MS = 60_000;
+const GITHUB_TOKEN_MISS_TTL_MS = 10_000;
 
 interface CopilotTokenResponse {
 	token?: unknown;
@@ -31,14 +32,14 @@ interface CopilotTokenResponse {
 	endpoints?: { proxy?: unknown };
 }
 
+class CopilotCredentialRejection extends Error {}
+
 /** Copilot token cache, keyed by the GitHub user token it was exchanged for. */
 const copilotTokens = new Map<string, { token: string; expiresAt: number; proxyUrl: string }>();
 
 /**
- * The GitHub user token lookup runs `gh auth token` (a subprocess) and reads
- * `.netrc`, so it is cached too: an editor asks on every pause in typing, and a
- * spawn per keystroke would dominate the latency. Misses are cached briefly as
- * well so a machine without a GitHub login does not re-spawn `gh` for each one.
+ * Cache the GitHub credential accepted by Copilot. This avoids starting `gh`
+ * or repeating a rejected exchange for each pause in typing.
  */
 const githubTokenCache: { token: string | undefined; expiresAt: number } = { token: undefined, expiresAt: 0 };
 
@@ -47,14 +48,6 @@ export function resetCompletionCaches(): void {
 	githubTokenCache.token = undefined;
 	githubTokenCache.expiresAt = 0;
 	copilotTokens.clear();
-}
-
-async function cachedGitHubToken(signal: AbortSignal, missTtlMs = 10_000): Promise<string | undefined> {
-	if (githubTokenCache.expiresAt > Date.now()) return githubTokenCache.token;
-	const token = await firstGitHubToken(signal);
-	githubTokenCache.token = token;
-	githubTokenCache.expiresAt = Date.now() + (token === undefined ? missTtlMs : GITHUB_TOKEN_TTL_MS);
-	return token;
 }
 
 async function copilotToken(
@@ -68,7 +61,17 @@ async function copilotToken(
 		headers: { Accept: "application/json", Authorization: `Bearer ${githubToken}`, ...COPILOT_HEADERS },
 		signal,
 	});
-	if (!response.ok) throw new Error(`GitHub Copilot token exchange failed (${response.status})`);
+	if (!response.ok) {
+		const message = `GitHub Copilot token exchange failed (${response.status})`;
+		const rateLimited =
+			response.headers.has("retry-after") ||
+			response.headers.get("x-ratelimit-remaining") === "0" ||
+			(response.status === 403 && /\brate limit\b/i.test(await response.text()));
+		if (!rateLimited && (response.status === 401 || response.status === 403)) {
+			throw new CopilotCredentialRejection(message);
+		}
+		throw new Error(message);
+	}
 	const data = (await response.json()) as CopilotTokenResponse;
 	if (typeof data.token !== "string" || data.token.length === 0) {
 		throw new Error("GitHub Copilot token exchange returned no token");
@@ -90,17 +93,45 @@ export async function copilotSource(
 	requestFetch: typeof globalThis.fetch,
 	signal: AbortSignal,
 ): Promise<CompletionSource | undefined> {
-	const githubToken = await cachedGitHubToken(signal);
-	if (!githubToken) return undefined;
-	const session = await copilotToken(githubToken, requestFetch, signal);
-	return openAiFimSource({
-		source: "github-copilot",
-		url: `${stripTrailingRun(session.proxyUrl, "/")}${COPILOT_ENGINE_PATH}`,
-		headers: {
-			Authorization: `Bearer ${session.token}`,
-			...COPILOT_HEADERS,
-			"Openai-Organization": "github-copilot",
-			"OpenAI-Intent": "copilot-ghost",
-		},
-	});
+	signal.throwIfAborted();
+	const cacheValid = githubTokenCache.expiresAt > Date.now();
+	const cached = cacheValid ? githubTokenCache.token : undefined;
+	if (cacheValid && cached === undefined) return undefined;
+
+	const readers = githubTokenReaders(signal, { deviceSignIn: false });
+	if (cached !== undefined) readers.unshift(() => cached);
+	const tried = new Set<string>();
+	let rejection: CopilotCredentialRejection | undefined;
+	for (const read of readers) {
+		signal.throwIfAborted();
+		const candidate = await read();
+		if (!candidate || tried.has(candidate)) continue;
+		tried.add(candidate);
+		try {
+			const session = await copilotToken(candidate, requestFetch, signal);
+			signal.throwIfAborted();
+			if (candidate !== cached) {
+				githubTokenCache.token = candidate;
+				githubTokenCache.expiresAt = Date.now() + GITHUB_TOKEN_TTL_MS;
+			}
+			return openAiFimSource({
+				source: "github-copilot",
+				url: `${stripTrailingRun(session.proxyUrl, "/")}${COPILOT_ENGINE_PATH}`,
+				headers: {
+					Authorization: `Bearer ${session.token}`,
+					...COPILOT_HEADERS,
+					"Openai-Organization": "github-copilot",
+					"OpenAI-Intent": "copilot-ghost",
+				},
+			});
+		} catch (error) {
+			if (!(error instanceof CopilotCredentialRejection)) throw error;
+			rejection ??= error;
+			if (githubTokenCache.token === candidate) githubTokenCache.expiresAt = 0;
+		}
+	}
+	if (rejection) throw rejection;
+	githubTokenCache.token = undefined;
+	githubTokenCache.expiresAt = Date.now() + GITHUB_TOKEN_MISS_TTL_MS;
+	return undefined;
 }

@@ -106,6 +106,26 @@ describe("cloud /context report", () => {
 		expect(data.parts.map((part) => part.label)).toEqual(["System", "Conversation", "Tools", "Free space"]);
 		expect(data.parts[3]?.tokens).toBe(96_000);
 	});
+
+	it.each([undefined, 12_000])("accounts for unattributed host usage (system tokens: %s)", (systemTokens) => {
+		const counted = countCloudContext(
+			new Map([
+				turn("a", {
+					input: 50_000,
+					output: 0,
+					cacheRead: 0,
+					context: { currentTokens: 50_000, tokenLimit: 100_000, systemTokens },
+				}),
+			]),
+		);
+		const { used, contextWindow, parts } = cloudContextDialogData(counted, undefined);
+		expect(used).toBe(50_000);
+		expect(parts.slice(-2)).toEqual([
+			{ label: "Unattributed", tokens: 50_000 - (systemTokens ?? 0), color: "customMessageLabel" },
+			{ label: "Free space", tokens: 50_000, color: "dim" },
+		]);
+		expect(parts.reduce((sum, part) => sum + part.tokens, 0)).toBe(contextWindow);
+	});
 });
 
 describe("cloud /status token statistics", () => {

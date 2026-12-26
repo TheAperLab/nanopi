@@ -135,13 +135,17 @@ accepts into a silent 256.
 The GitHub user token for the Copilot path comes from the existing cloud
 credential order: `gh auth token`, a stored `github-copilot` OAuth credential,
 then `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, then `.netrc`.
-`cloud/github-auth.ts` now exposes that list as `githubTokenReaders(signal,
-{ deviceSignIn })` and `firstGitHubToken(signal)` (no prompting; the cloud flow
-keeps the interactive device sign-in). A short-lived Copilot token is cached in
-process memory keyed by the GitHub token until a minute before `expires_at`,
-and the GitHub user token lookup (a `gh auth token` spawn plus a `.netrc` read)
-is cached for a minute (ten seconds for a miss) so a keystroke does not pay for
-a subprocess.
+`cloud/github-auth.ts` exposes that list as `githubTokenReaders(signal,
+{ deviceSignIn })`. Inline completion reads the candidates without prompting.
+The cloud flow can prompt for device sign-in. A token exchange returning
+401 or 403 advances to the next distinct candidate when the exchange gives no
+rate-limit signal. Network errors and reported rate limits propagate from the
+current exchange. See [GitHub's rate-limit
+responses](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit).
+The Copilot session token is
+cached by the GitHub token until a minute before `expires_at`. Inline completion
+reuses the last accepted GitHub token for a minute and caches a missing login
+for ten seconds, avoiding a subprocess and rejected exchanges on each keystroke.
 
 The extension (`plugins/vsc`) shares the one `nanopi webui` child per workspace
 between the panel and completion: `src/workspace-servers.ts` is a refcounted

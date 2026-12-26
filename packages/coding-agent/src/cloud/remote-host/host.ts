@@ -9,6 +9,7 @@ import { createUnixSocketDispatcher } from "../../core/http-dispatcher.ts";
 import { type BashOperations, resolveTimeoutMs, ShellTimeoutError } from "../../core/tools/bash.ts";
 import type { ToolsOptions } from "../../core/tools/index.ts";
 import { waitForChildProcess, withoutSessionEnv } from "../../utils/child-process.ts";
+import { copyLinuxFileAttributes } from "../../utils/linux-file-attributes.ts";
 import { createRemoteTools } from "./tools.ts";
 
 const MAX_DOWNLOAD = 4 * 1024 * 1024;
@@ -788,6 +789,8 @@ if [ -e "$target" ]; then
 	attributes=mode,ownership
 	if [ -n "$from" ] && [ "$from" != "$to" ]; then attributes=$attributes,context; fi
 	cp --attributes-only --preserve="$attributes" -- "$target" "$file" || exit 1
+	command -v python3 >/dev/null || fail 'Replacing a remote file requires Python 3 to preserve its extended attributes.'
+	python3 -I -S -c ${quoteRemoteArgument(copyLinuxFileAttributes)} "$target" "$file" || fail 'Could not preserve the remote file extended attributes.'
 	to=$(label "$file") && [ "$from" = "$to" ] || fail 'Could not preserve the remote file security label.'
 else
 	mask=$(umask)

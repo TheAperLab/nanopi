@@ -10,6 +10,8 @@ import type { Diagnostic } from "./lsp-types.ts";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__", ".cache", "out"]);
 const MAX_DIR_FILES = 200;
+// Leave room in the multiplexed SSH connection for the language servers themselves.
+const SSH_SCAN_CONCURRENCY = 4;
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 60_000;
 
@@ -308,54 +310,61 @@ export class LspManager {
     return false;
   }
 
-  /** Opens every file, waits for diagnostics to settle, returns them. */
-  async collectDiagnostics(ctx: Ctx, files: string[], waitMs: number): Promise<Map<string, { serverId: string; diagnostics: Diagnostic[] }[]>> {
-    const opened = new Map<string, { client: LspClient; match: MatchedServer }>();
-    // Opening is a notification, not a request: files go out together so the
-    // scan waits once for the server to settle instead of serialising N opens.
-    const results = await Promise.all(
-      files.map(async (file) => {
+  /** Opens the scan's candidates, then waits once for the servers to publish. */
+  async collectDiagnostics(ctx: Ctx, files: string[], waitMs: number) {
+    const opened = new Set<string>();
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, this.lifetime.signal]) : this.lifetime.signal;
+    const pending = files.values();
+    const openFiles = async () => {
+      for (const file of pending) {
+        signal.throwIfAborted();
         try {
-          return { file, target: await this.openFile(ctx, file) };
+          if (await this.openFile({ cwd: ctx.cwd, signal }, file)) opened.add(file);
         } catch {
-          return { file, target: undefined }; // unmatchable / unopenable files are skipped in batch mode
+          signal.throwIfAborted();
         }
-      }),
-    );
-    for (const { file, target } of results) {
-      if (target) opened.set(path.resolve(ctx.cwd, file), target);
+      }
+    };
+    const workers = this.remoteHost ? Math.min(files.length, SSH_SCAN_CONCURRENCY) : files.length;
+    await Promise.all(Array.from({ length: workers }, openFiles));
+    signal.throwIfAborted();
+    if (opened.size > 0) await delay(waitMs, signal);
+    const result = new Map<string, ReturnType<LspManager["latestDiagnostics"]>>();
+    for (const file of files) {
+      if (!opened.has(file)) continue;
+      const entries = this.latestDiagnostics(path.resolve(ctx.cwd, file));
+      if (entries.length > 0) result.set(file, entries);
     }
-    await delay(waitMs, ctx.signal);
-    const result = new Map<string, { serverId: string; diagnostics: Diagnostic[] }[]>();
-    for (const file of opened.keys()) result.set(file, this.latestDiagnostics(file));
     return result;
   }
 
-  async listFiles(dir: string, server: LspServerConfig, root: string, signal?: AbortSignal): Promise<string[]> {
-    const out: string[] = [];
+  async listFiles(dir: string, server: LspServerConfig, root: string, signal?: AbortSignal) {
+    const files: string[] = [];
+    const unreadable: string[] = [];
     const queue = [dir];
-    while (queue.length > 0 && out.length < MAX_DIR_FILES) {
+    while (queue.length > 0 && files.length < MAX_DIR_FILES) {
       signal?.throwIfAborted();
       const current = queue.shift()!;
       let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
       try {
-        entries = await (this.remoteHost ? this.remoteHost.listDirectory(current, signal) : workspaceDirectory(current));
+        entries = await workspaceDirectory(current, this.remoteHost, signal);
       } catch {
         signal?.throwIfAborted();
+        unreadable.push(current);
         continue;
       }
       for (const entry of entries) {
-        if (out.length >= MAX_DIR_FILES) break;
+        if (files.length >= MAX_DIR_FILES) break;
         if (entry.isSymbolicLink()) continue;
         const full = path.join(current, entry.name);
         if (entry.isDirectory()) {
           if (!IGNORED_DIRS.has(entry.name)) queue.push(full);
         } else if (entry.isFile() && server.include?.includes(path.extname(entry.name).toLowerCase())) {
-          if (!path.relative(root, full).startsWith("..")) out.push(full);
+          if (!path.relative(root, full).startsWith("..")) files.push(full);
         }
       }
     }
-    return out.sort();
+    return { files: files.sort(), unreadable };
   }
 
   async shutdownAll(): Promise<void> {

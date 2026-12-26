@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -126,6 +126,31 @@ describe.skipIf(process.platform !== "linux")("RemoteHost command channels", () 
 			"SSH upload expects an options object",
 		);
 		await expect(readFile(target)).rejects.toMatchObject({ code: "ENOENT" });
+	});
+
+	it.skipIf(!hasPython)("preserves extended attributes when replacing a remote file", async () => {
+		const target = join(workspace, "file.txt");
+		await writeFile(target, "original\n");
+		execFileSync("python3", ["-c", "import os,sys; os.setxattr(sys.argv[1], 'user.nanopi-test', b'keep')", target]);
+		await host!.upload(target, "updated\n");
+		expect(await readFile(target, "utf8")).toBe("updated\n");
+		expect(
+			execFileSync(
+				"python3",
+				["-c", "import os,sys; sys.stdout.buffer.write(os.getxattr(sys.argv[1], 'user.nanopi-test'))", target],
+				{ encoding: "utf8" },
+			),
+		).toBe("keep");
+	});
+
+	it("keeps the remote file when extended attributes cannot be preserved", async () => {
+		const target = join(workspace, "file.txt");
+		await writeFile(target, "original\n");
+		await writeFile(join(directory, "python3"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+		await expect(host!.upload(target, "updated\n")).rejects.toThrow(
+			"Could not preserve the remote file extended attributes.",
+		);
+		expect(await readFile(target, "utf8")).toBe("original\n");
 	});
 
 	it("diffs each SSH write against the file it replaced and the content it published", async () => {

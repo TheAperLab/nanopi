@@ -35,6 +35,8 @@ const edited = Buffer.from("edited\n");
 const canTestLinuxAcl =
 	process.platform === "linux" &&
 	["getfacl", "setfacl"].every((utility) => childProcess.spawnSync(utility, ["--version"]).status === 0);
+const canTestLinuxXattrs =
+	process.platform === "linux" && childProcess.spawnSync("python3", ["--version"]).status === 0;
 
 async function fixture() {
 	const directory = await fs.mkdtemp(join(tmpdir(), "nanopi-webui-save-"));
@@ -97,6 +99,49 @@ describe("versioned Web UI saves", () => {
 		expect(await fs.readFile(filename)).toEqual(edited);
 		expect(acl()).toBe(originalAcl);
 	});
+
+	it.skipIf(!canTestLinuxXattrs)("preserves binary extended attributes when replacing a file", async () => {
+		const { filename, version } = await fixture();
+		const name = "user.Beagle.nanopi-test";
+		const value = Buffer.from([0, 0xff, 0x0a]);
+		childProcess.execFileSync("python3", [
+			"-c",
+			"import os,sys; os.setxattr(sys.argv[1], sys.argv[2], bytes.fromhex(sys.argv[3]))",
+			filename,
+			name,
+			value.toString("hex"),
+		]);
+		await saveVersionedFile(filename, edited, version, 1024);
+		expect(await fs.readFile(filename)).toEqual(edited);
+		expect(
+			childProcess.execFileSync("python3", [
+				"-c",
+				"import os,sys; sys.stdout.buffer.write(os.getxattr(sys.argv[1], sys.argv[2]))",
+				filename,
+				name,
+			]),
+		).toEqual(value);
+	});
+
+	it.skipIf(process.platform !== "linux")(
+		"keeps the original if its extended attributes cannot be copied",
+		async () => {
+			const { directory, filename, version } = await fixture();
+			await exec.withImplementation(
+				async (program, args, options) => {
+					if (program === "python3") throw new Error("copying the extended attribute is not permitted");
+					return runExec(program, args, options);
+				},
+				async () => {
+					await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toThrow(
+						"could not preserve the original extended file attributes",
+					);
+				},
+			);
+			expect(await fs.readFile(filename)).toEqual(original);
+			expect(await fs.readdir(directory)).toEqual(["example.txt"]);
+		},
+	);
 
 	it.skipIf(process.platform === "win32")(
 		"preserves the original if its permission metadata cannot be copied",

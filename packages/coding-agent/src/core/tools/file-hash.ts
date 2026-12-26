@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { FileApproval } from "@nanopi/pi-extra";
 import { withoutSessionEnv } from "../../utils/child-process.ts";
+import { copyLinuxFileAttributes } from "../../utils/linux-file-attributes.ts";
 import { getPowerShellConfig } from "../../utils/shell.ts";
 import { decodeFileForEdit } from "./edit-diff.ts";
 import type { FileMutationIdentity } from "./file-mutation-queue.ts";
@@ -198,6 +199,19 @@ export async function saveVersionedFile(
 					["--attributes-only", `--preserve=${attributes}`, "--", target, replacement],
 					preserveContext,
 				);
+			}
+		}
+		if (process.platform === "linux") {
+			try {
+				await execFileAsync("python3", ["-I", "-S", "-c", copyLinuxFileAttributes, target, replacement], {
+					env: withoutSessionEnv(),
+				});
+			} catch (error) {
+				const message =
+					(error as NodeJS.ErrnoException).code === "ENOENT"
+						? "Atomic save requires Python 3 to preserve Linux extended file attributes."
+						: "Atomic save could not preserve the original extended file attributes.";
+				throw new VersionedSaveConflict(message, { cause: error });
 			}
 		}
 		if (process.platform !== "win32") {

@@ -110,9 +110,8 @@ export type GitHubTokenReader = () => Promise<string | undefined> | string | und
  * Ordered token sources for a GitHub.com user credential: the `gh` login, a
  * previously stored Copilot OAuth credential, the device sign-in (only when the
  * caller allows prompts and stdin is a terminal), the documented environment
- * variables, then `.netrc`. Callers walk the list until one candidate works;
- * `authenticateCloud` verifies each against GitHub, the Copilot completions
- * client takes the first.
+ * variables, then `.netrc`. Each caller verifies candidates against its own
+ * endpoint.
  */
 export function githubTokenReaders(signal: AbortSignal, options: { deviceSignIn?: boolean } = {}): GitHubTokenReader[] {
 	const readers: GitHubTokenReader[] = [
@@ -125,16 +124,6 @@ export function githubTokenReaders(signal: AbortSignal, options: { deviceSignIn?
 	if (options.deviceSignIn !== false) readers.push(() => deviceToken(signal));
 	readers.push(...tokenNames.map((name) => () => token(process.env[name])), () => netrcToken(signal));
 	return readers;
-}
-
-/** The first resolvable GitHub.com user token, without prompting. */
-export async function firstGitHubToken(signal: AbortSignal): Promise<string | undefined> {
-	for (const read of githubTokenReaders(signal, { deviceSignIn: false })) {
-		signal.throwIfAborted();
-		const candidate = await read();
-		if (candidate) return candidate;
-	}
-	return undefined;
 }
 
 export async function authenticateCloud(

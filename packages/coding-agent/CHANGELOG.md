@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve extended file attributes during Linux atomic saves and SSH file replacement. Replacing an existing file on Linux requires Python 3 to verify its attributes.
+- Bound SSH concurrency for LSP directory diagnostics and report files the scan could not check.
+- Try the stored Copilot login for inline completion when Copilot rejects the GitHub CLI account.
+- Show unattributed usage in the cloud `/context` bar when the host reports an incomplete token breakdown.
+
 ## [20261226]
 
 ### New Features

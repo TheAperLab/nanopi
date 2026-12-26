@@ -32,11 +32,11 @@ function modelOf(provider: string, id: string, outputCost: number, inputCost: nu
 	};
 }
 
-const mocks = vi.hoisted(() => ({ gh: vi.fn() }));
+const mocks = vi.hoisted(() => ({ gh: vi.fn(), readStoredCredential: vi.fn() }));
 vi.mock("node:child_process", () => ({
 	execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: mocks.gh }),
 }));
-vi.mock("../src/core/auth-storage.ts", () => ({ readStoredCredential: () => undefined }));
+vi.mock("../src/core/auth-storage.ts", () => ({ readStoredCredential: mocks.readStoredCredential }));
 
 function sse(chunks: string[]): string {
 	return `${chunks.map((text) => `data: ${JSON.stringify({ choices: [{ text }] })}\n\n`).join("")}data: [DONE]\n\n`;
@@ -105,6 +105,7 @@ describe("completeInline", () => {
 
 	afterEach(() => {
 		resetCompletionCaches();
+		mocks.readStoredCredential.mockReset();
 		vi.unstubAllGlobals();
 		if (originalToken === undefined) delete process.env.GH_TOKEN;
 		else process.env.GH_TOKEN = originalToken;
@@ -142,6 +143,49 @@ describe("completeInline", () => {
 		expect(sent).not.toHaveProperty("model");
 		expect(new Headers(init.headers).get("authorization")).toBe("Bearer copilot-session-token");
 	});
+
+	it.each([401, 403])("tries and caches the stored Copilot credential after gh receives %d", async (status) => {
+		mocks.gh.mockClear().mockResolvedValueOnce({ stdout: "gho_test_cli" });
+		mocks.readStoredCredential.mockReturnValue({ type: "oauth", refresh: "gho_test_stored" });
+		const requestFetch = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(Response.json({}, { status }))
+			.mockResolvedValueOnce(Response.json({ token: "copilot-session-token", expires_at: Date.now() / 1_000 + 600 }))
+			.mockImplementation(async () => sseResponse(["return x;"]));
+		const request = { prefix: "a", suffix: "" };
+		const options = { modelRuntime: noModelRuntime, settings: { model: "github-copilot" }, fetch: requestFetch };
+		expect(await completeInline(request, options)).toMatchObject({ source: "github-copilot", text: "return x;" });
+		expect(await completeInline(request, options)).toMatchObject({ source: "github-copilot", text: "return x;" });
+		expect(requestFetch.mock.calls.map(([, init]) => new Headers(init?.headers).get("authorization"))).toEqual([
+			"Bearer gho_test_cli",
+			"Bearer gho_test_stored",
+			"Bearer copilot-session-token",
+			"Bearer copilot-session-token",
+		]);
+		expect(mocks.gh).toHaveBeenCalledTimes(1);
+		expect(mocks.readStoredCredential).toHaveBeenCalledExactlyOnceWith("github-copilot");
+	});
+
+	it.each<{ status: number; headers: HeadersInit; message?: string }>([
+		{ status: 429, headers: {} },
+		{ status: 403, headers: { "retry-after": "60" } },
+		{ status: 403, headers: { "x-ratelimit-remaining": "0" } },
+		{ status: 403, headers: {}, message: "You have exceeded a secondary rate limit." },
+	])(
+		"surfaces Copilot rate limits ($status $headers $message) without switching accounts",
+		async ({ status, headers, message }) => {
+			mocks.gh.mockResolvedValueOnce({ stdout: "gho_test_cli" });
+			const fetch = vi.fn(async () => Response.json({ message }, { status, headers }));
+			await expect(
+				completeInline(
+					{ prefix: "a", suffix: "" },
+					{ modelRuntime: noModelRuntime, settings: { model: "github-copilot" }, fetch },
+				),
+			).rejects.toThrow(`GitHub Copilot token exchange failed (${status})`);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(mocks.readStoredCredential).not.toHaveBeenCalled();
+		},
+	);
 
 	it("calls a configured FIM model through the model runtime with its resolved auth", async () => {
 		const fetch = vi.fn(async () => sseResponse(["  return a * b;"]));

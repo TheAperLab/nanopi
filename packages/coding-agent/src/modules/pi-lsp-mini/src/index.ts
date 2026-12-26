@@ -574,9 +574,7 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
       const cwd = ctx.remoteHost?.cwd ?? ctx.cwd;
       const target = path.resolve(cwd, params.path ?? ".");
       const min = severityRank(params.severity ?? "warning");
-      // `timeoutMs` on this tool is the wait allowance for the whole call, not
-      // per server: a directory scan asks every matching server in parallel and
-      // waits once. Without it, each server's own diagnosticsWaitMs decides.
+      // A directory scan shares one wait after opening its candidate files.
       const waitFor = (server: LspServerConfig, fallback: number): number =>
         params.timeoutMs ?? server.diagnosticsWaitMs ?? fallback;
       const stat = await (ctx.remoteHost ? ctx.remoteHost.stat(target, signal) : fs.stat(target)).catch(() => undefined);
@@ -596,29 +594,43 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
         return textResult(sections.length === 0 ? `✅ no LSP issues (>= ${params.severity ?? "warning"}) in ${path.basename(target)}` : sections.join("\n"));
       }
 
-      // Directory scan: servers are independent, so they run together and the
-      // call waits once rather than once per server.
-      const scans = await Promise.all(
-        (await manager.listServers()).map(async (server) => {
-          const root = await findProjectRoot(target, server.rootMarkers, cwd, ctx.remoteHost);
-          const files = await manager.listFiles(target, server, root, signal);
-          if (files.length === 0) return { files, result: new Map<string, { serverId: string; diagnostics: Diagnostic[] }[]>() };
-          const result = await manager.collectDiagnostics({ cwd, signal }, files, waitFor(server, 3000));
-          return { files, result };
-        }),
-      );
-      const sections: string[] = [];
-      let scanned = 0;
-      for (const { files, result } of scans) {
-        scanned += files.length;
-        for (const [file, entries] of result) {
-          for (const { serverId, diagnostics } of entries) sections.push(...render(file, serverId, diagnostics));
-        }
+      const servers = await manager.listServers(undefined, signal);
+      const listCandidates = async (server: LspServerConfig) => {
+        const root = await findProjectRoot(target, server.rootMarkers, cwd, ctx.remoteHost, signal);
+        return { ...(await manager.listFiles(target, server, root, signal)), waitMs: waitFor(server, 3000) };
+      };
+      const scans: Awaited<ReturnType<typeof listCandidates>>[] = [];
+      if (ctx.remoteHost) {
+        for (const server of servers) scans.push(await listCandidates(server));
+      } else {
+        scans.push(...(await Promise.all(servers.map(listCandidates))));
       }
-      if (scanned === 0) return textResult(`no supported source files under ${path.relative(cwd, target) || target}`);
+      const files = [...new Set(scans.flatMap((scan) => scan.files))];
+      const unreadable = [...new Set(scans.flatMap((scan) => scan.unreadable))];
+      if (files.length === 0 && unreadable.length === 0) {
+        return textResult(`no supported source files under ${path.relative(cwd, target) || target}`);
+      }
+      const waitMs = Math.max(0, ...scans.filter((scan) => scan.files.length > 0).map((scan) => scan.waitMs));
+      const result = await manager.collectDiagnostics({ cwd, signal }, files, waitMs);
+      const sections: string[] = [];
+      for (const [file, entries] of result) {
+        for (const { serverId, diagnostics } of entries) sections.push(...render(file, serverId, diagnostics));
+      }
       const count = sections.filter((line) => /^[EWHI] /.test(line)).length;
-      if (sections.length === 0) return textResult(`✅ no LSP issues (>= ${params.severity ?? "warning"}) in ${scanned} file(s)`);
-      return textResult(`LSP diagnostics (${count} issue(s) in ${scanned} file(s)):\n${sections.join("\n")}`);
+      const summary = result.size === 0 ? "No files could be checked."
+        : sections.length === 0 ? `✅ no LSP issues (>= ${params.severity ?? "warning"}) in ${result.size} file(s)`
+          : `LSP diagnostics (${count} issue(s) in ${result.size} file(s)):`;
+      const unchecked = files.filter((file) => !result.has(file));
+      for (const [label, unit, paths] of [
+        ["Could not check", "file(s)", unchecked],
+        ["Could not list", "directory/directories", unreadable],
+      ] as const) {
+        if (paths.length === 0) continue;
+        const shown = paths.slice(0, 12).map((file) => `  ${path.relative(cwd, file) || "."}`);
+        const more = paths.length > shown.length ? [`  … and ${paths.length - shown.length} more`] : [];
+        sections.push(`\n${label} ${paths.length} ${unit}:`, ...shown, ...more);
+      }
+      return textResult([summary, ...sections].join("\n"));
     },
   });
 

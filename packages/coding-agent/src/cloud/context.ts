@@ -125,6 +125,8 @@ export function cloudContextDialogData(
 			{ label: "Conversation", tokens: info.conversationTokens ?? 0, color: "success" },
 			{ label: "Tools", tokens: info.toolDefinitionsTokens ?? 0, color: "warning" },
 		];
+		const unattributed = info.currentTokens - parts.reduce((total, part) => total + part.tokens, 0);
+		if (unattributed > 0) parts.push({ label: "Unattributed", tokens: unattributed, color: "customMessageLabel" });
 		const free = info.tokenLimit - info.currentTokens;
 		if (free > 0) parts.push({ label: "Free space", tokens: free, color: "dim" });
 		const previews: ContextPreview[] = [
@@ -147,6 +149,14 @@ export function cloudContextDialogData(
 				content: `${detail(info.toolDefinitionsTokens ?? 0)} reported by the cloud host.${modelLine}${statusLine}`,
 			},
 		];
+		if (unattributed > 0) {
+			previews.push({
+				key: "unattributed",
+				label: "Unattributed",
+				title: "Unattributed tokens",
+				content: `${detail(unattributed)} included in the host's total without a category.${modelLine}${statusLine}`,
+			});
+		}
 		return { used: info.currentTokens, contextWindow: info.tokenLimit, parts, previews };
 	}
 
