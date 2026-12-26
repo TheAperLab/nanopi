@@ -91,7 +91,7 @@ it("reports missing current diagnostics and discloses candidates beyond the scan
 		await Promise.all([mkdir(cachedDir), mkdir(limitedDir)]);
 		const cached = join(cachedDir, "cached.txt");
 		const silent = join(agentDir, "silent.txt");
-		await Promise.all([writeFile(cached, "clean\n"), writeFile(silent, "NO DIAGNOSTICS\n")]);
+		await Promise.all([writeFile(cached, "UP TO 1\n"), writeFile(silent, "NO DIAGNOSTICS\n")]);
 		await writeFile(
 			join(agentDir, "lsp.json"),
 			JSON.stringify({
@@ -115,9 +115,11 @@ it("reports missing current diagnostics and discloses candidates beyond the scan
 		});
 		const report = (path: string, timeoutMs: number) =>
 			run(tools, "lsp_diagnostics", agentDir, { path, timeoutMs }, host);
-		expect(await report(cached, 500)).toContain("no LSP issues");
+		expect(await report(cached, 500)).toContain("error from version 1");
+		expect(await report(cached, 0)).toContain("error from version 1");
+		expect(await report(cachedDir, 0)).toContain("1 issue(s) in 1 file(s)");
 		expect(await report(silent, 0)).toBe("Could not check silent.txt: no current diagnostics from test-text.");
-		await writeFile(cached, "UP TO 1\n");
+		await writeFile(cached, "clean\n");
 		const staleReport = await report(cachedDir, 0);
 		expect(staleReport).toContain("No files could be checked.");
 		expect(staleReport).toContain("Could not check 1 file(s):\n  cached/cached.txt");
@@ -126,7 +128,7 @@ it("reports missing current diagnostics and discloses candidates beyond the scan
 		const limited = await report(limitedDir, 500);
 		expect(limited).toContain("no LSP issues (>= warning) in 200 file(s)");
 		expect(limited).toContain("Scan limit reached: additional files omitted after 200 matches for test-text.");
-		expect(host.download).toHaveBeenCalledTimes(203);
+		expect(host.download).toHaveBeenCalledTimes(205);
 	} finally {
 		await shutdown?.();
 		resetServersCache();

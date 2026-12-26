@@ -59,6 +59,7 @@ export async function executeBashWithOperations(
 	const limits = resolveTruncationLimits(options?.limits);
 	const outputChunks: string[] = [];
 	let outputBytes = 0;
+	let discardedOutput = false;
 	const maxOutputBytes = limits.maxBytes * 2;
 
 	let tempFile: OutputFileStream | undefined;
@@ -97,6 +98,7 @@ export async function executeBashWithOperations(
 		while (outputBytes > maxOutputBytes && outputChunks.length > 1) {
 			const removed = outputChunks.shift()!;
 			outputBytes -= removed.length;
+			discardedOutput = true;
 		}
 
 		// Stream to callback
@@ -144,12 +146,13 @@ export async function executeBashWithOperations(
 		acceptingOutput = false;
 		fileResult = await tempFile?.close();
 	}
+	const truncated = discardedOutput || truncationResult.truncated;
 	return {
 		output: truncationResult.content,
 		exitCode: cancelled ? undefined : (exitCode ?? undefined),
 		cancelled,
-		truncated: truncationResult.truncated,
+		truncated,
 		fullOutputPath: fileResult?.kind === "saved" ? fileResult.path : undefined,
-		...(truncationResult.truncated && fileResult?.kind === "failed" ? { fullOutputError: fileResult.error } : {}),
+		...(truncated && fileResult?.kind === "failed" ? { fullOutputError: fileResult.error } : {}),
 	};
 }

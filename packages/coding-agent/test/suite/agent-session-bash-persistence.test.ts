@@ -3,6 +3,7 @@ import type { AgentTool } from "@nanopi/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@nanopi/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
+import { convertToLlm } from "../../src/core/messages.ts";
 import type { BashOperations } from "../../src/core/tools/bash.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
@@ -51,6 +52,26 @@ describe("AgentSession bash and persistence characterization", () => {
 		expect(harness.session.hasPendingBashMessages).toBe(false);
 		expect(harness.session.messages[harness.session.messages.length - 1]?.role).toBe("bashExecution");
 		expect(getEntryTypes(harness)).toContain("message");
+	});
+
+	it("records a log save failure and includes it in the model context", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+
+		harness.session.recordBashResult("sample", {
+			output: "last diagnostic",
+			exitCode: 0,
+			cancelled: false,
+			truncated: true,
+			fullOutputError: "ENOENT",
+		});
+
+		const recorded = harness.session.messages.at(-1);
+		expect(recorded).toMatchObject({ role: "bashExecution", fullOutputError: "ENOENT", exitCode: 0 });
+		expect(convertToLlm(harness.session.messages).at(-1)).toMatchObject({
+			role: "user",
+			content: [{ type: "text", text: expect.stringContaining("Could not save the full output: ENOENT") }],
+		});
 	});
 
 	it("defers bash results while streaming and flushes them before the next prompt", async () => {

@@ -22,6 +22,8 @@ export interface OpenDocument {
 	uri: string;
 	languageId: string;
 	version: number;
+	/** The first document version with this text. */
+	contentVersion: number;
 	text: string;
 }
 
@@ -61,6 +63,7 @@ export class LspClient {
 	private connection: RpcConnection | undefined;
 	private capabilities: ServerCapabilitiesLike | undefined;
 	private readonly documents = new Map<string, OpenDocument>();
+	private readonly documentDiagnostics = new Map<string, { contentVersion: number; diagnostics: Diagnostic[] }>();
 	private startPromise: Promise<void> | undefined;
 	private failureReason: string | undefined;
 	private stderrTail = "";
@@ -192,7 +195,9 @@ export class LspClient {
 			const file = uriToFilePath(p.uri);
 			const document = this.documents.get(file);
 			if (document && typeof p.version === "number" && p.version !== document.version) return;
-			this.onDiagnostics(file, p.diagnostics ?? []);
+			const diagnostics = p.diagnostics ?? [];
+			if (document) this.documentDiagnostics.set(file, { contentVersion: document.contentVersion, diagnostics });
+			this.onDiagnostics(file, diagnostics);
 		});
 		connection.onRequest("workspace/configuration", (params) => {
 			const items = (params as { items?: unknown[] })?.items ?? [];
@@ -251,7 +256,8 @@ export class LspClient {
 		const uri = filePathToUri(file);
 		const existing = this.documents.get(file);
 		const version = (existing?.version ?? 0) + 1;
-		const document: OpenDocument = { file, uri, languageId: existing?.languageId ?? languageId, version, text };
+		const contentVersion = existing?.text === text ? existing.contentVersion : version;
+		const document: OpenDocument = { file, uri, languageId: existing?.languageId ?? languageId, version, contentVersion, text };
 		this.documents.set(file, document);
 		if (!existing) {
 			await this.connection.sendNotification(Methods.didOpen, {
@@ -272,6 +278,13 @@ export class LspClient {
 
 	isCurrentDocument(document: OpenDocument): boolean {
 		return this.documents.get(document.file) === document;
+	}
+
+	/** Reuse a publish only while this client still has the same document content. */
+	diagnosticsFor(document: OpenDocument): Diagnostic[] | undefined {
+		if (this.dead || this.documents.get(document.file)?.contentVersion !== document.contentVersion) return undefined;
+		const entry = this.documentDiagnostics.get(document.file);
+		return entry?.contentVersion === document.contentVersion ? entry.diagnostics : undefined;
 	}
 
 	async references(

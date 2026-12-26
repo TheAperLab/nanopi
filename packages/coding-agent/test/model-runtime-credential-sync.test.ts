@@ -202,12 +202,20 @@ describe("ModelRuntime credential synchronization", () => {
 		await expect(refresh).resolves.toMatchObject({ aborted: true });
 	});
 
-	it("keeps only previously approved IDs from the new catalog during a cancelled scoped refresh", async () => {
+	it("keeps only approved IDs and account limits while updating the catalog during a scoped refresh", async () => {
 		const registered = provider("filtered");
-		const retained = model(registered.id);
+		const retained = { ...model(registered.id), thinkingLevelMap: { medium: "medium", high: "high" } };
 		let catalog = [retained, { ...retained, id: "hidden" }, { ...retained, id: "removed" }];
 		registered.getModels = () => catalog;
-		registered.filterModels = (models) => models.filter((model) => model.id !== "hidden");
+		let accountLimit = 500;
+		registered.filterModels = (models) =>
+			models
+				.filter((model) => model.id !== "hidden")
+				.map((model) => ({
+					...model,
+					contextWindow: accountLimit,
+					thinkingLevelMap: { ...model.thinkingLevelMap, high: null },
+				}));
 		const checking = Promise.withResolvers<void>();
 		const checked = Promise.withResolvers<void>();
 		let blocked = false;
@@ -226,23 +234,71 @@ describe("ModelRuntime credential synchronization", () => {
 		const snapshot = () => runtime.getAvailableSnapshot().filter((model) => model.provider === registered.id);
 		expect(snapshot().map(({ id }) => id)).toEqual([retained.id, "removed"]);
 
-		const updated = { ...retained, name: "Updated" };
+		const updated = { ...retained, name: "Updated", contextWindow: 2000 };
+		const approved = { ...updated, contextWindow: 500, thinkingLevelMap: { medium: "medium", high: null } };
 		catalog = [updated, { ...retained, id: "hidden" }, { ...retained, id: "new" }];
 		const controller = new AbortController();
 		blocked = true;
 		const refresh = runtime.refresh({ providers: [registered.id], signal: controller.signal });
 		try {
 			await checking.promise;
-			expect(snapshot()).toEqual([updated]);
+			expect(snapshot()).toEqual([approved]);
 			controller.abort();
 			await expect(refresh).resolves.toMatchObject({ aborted: true });
-			expect(snapshot()).toEqual([updated]);
+			expect(snapshot()).toEqual([approved]);
 		} finally {
 			checked.resolve();
 		}
+		const failed = await runtime.refresh({ providers: [registered.id] });
+		expect(failed.errors.get(registered.id)?.message).toContain("Account check failed");
+		expect(snapshot()).toEqual([approved]);
 		blocked = false;
+		accountLimit = 600;
 		await runtime.refresh({ providers: [registered.id] });
 		expect(snapshot().map(({ id }) => id)).toEqual([retained.id, "new"]);
+		expect(snapshot().map(({ contextWindow }) => contextWindow)).toEqual([600, 600]);
+	});
+
+	it("keeps approved models from a reloaded extension catalog when its availability check fails", async () => {
+		const credentials = AuthStorage.inMemory();
+		const runtime = await ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false });
+		const providerId = "extension-dynamic";
+		const live = model(providerId);
+		const refreshing = Promise.withResolvers<void>();
+		const refreshed = Promise.withResolvers<void>();
+		let blockRefresh = false;
+		runtime.registerProvider(providerId, {
+			api: live.api,
+			apiKey: "local",
+			baseUrl: live.baseUrl,
+			async refreshModels() {
+				if (blockRefresh) {
+					refreshing.resolve();
+					await refreshed.promise;
+				}
+				return [live];
+			},
+		});
+		await runtime.refresh({ allowNetwork: false });
+		const approvedIds = () =>
+			runtime
+				.getAvailableSnapshot()
+				.filter((entry) => entry.provider === providerId)
+				.map(({ id }) => id);
+		expect(approvedIds()).toEqual([live.id]);
+
+		vi.spyOn(credentials, "list").mockRejectedValue(new Error("Account check failed"));
+		blockRefresh = true;
+		const refresh = runtime.refresh({ providers: [providerId], allowNetwork: false });
+		try {
+			await refreshing.promise;
+			expect(approvedIds()).toEqual([live.id]);
+		} finally {
+			refreshed.resolve();
+		}
+		expect((await refresh).errors.get(providerId)?.message).toBe("Account check failed");
+		expect(runtime.getModels(providerId).map(({ id }) => id)).toEqual([live.id]);
+		expect(approvedIds()).toEqual([live.id]);
 	});
 
 	it("does not run network refresh inside the credential operation chain", async () => {

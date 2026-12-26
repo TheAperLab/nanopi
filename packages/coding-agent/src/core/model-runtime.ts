@@ -1,4 +1,5 @@
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { PreparedRequestObserver } from "@nanopi/pi-agent-core";
 import {
 	type AnyModel,
@@ -214,6 +215,8 @@ export class ModelRuntime implements Models {
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private config: ModelConfig;
+	/** Fields changed by a provider's account filter, keyed by the model in the available snapshot. */
+	private readonly accountModelFields = new WeakMap<Model<Api>, Partial<Model<Api>>>();
 	private snapshot: ModelRuntimeSnapshot = {
 		available: [],
 		auth: new Map(),
@@ -351,23 +354,28 @@ export class ModelRuntime implements Models {
 		this.models.clearProviders();
 		this.compositionErrors.clear();
 		for (const providerId of this.providerIds()) this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
 	}
 
 	private updateModelSnapshot(providerIds?: readonly string[], preserveAvailability = false): void {
 		const selected = providerIds && new Set(providerIds);
-		const previous = selected && Map.groupBy(this.snapshot.available, (model) => model.provider);
+		const previous = Map.groupBy(this.snapshot.available, (model) => model.provider);
 		this.snapshot = {
 			...this.snapshot,
 			available: this.models.getProviders().flatMap(({ id }) => {
 				if (!this.snapshot.auth.has(id)) return [];
-				if (selected && !selected.has(id)) return previous?.get(id) ?? [];
+				if (selected && !selected.has(id)) return previous.get(id) ?? [];
 				const catalog = this.models.getModels(id);
 				if (!preserveAvailability) return catalog;
-				// Recomposition can remove models or change their definitions. Only a completed
-				// availability check can approve IDs that were previously hidden.
-				const approved = new Set(previous?.get(id)?.map((model) => model.id));
-				return catalog.filter((model) => approved.has(model.id));
+				const approved = new Map(previous.get(id)?.map((model) => [model.id, model]));
+				return catalog.flatMap((model) => {
+					const previousModel = approved.get(model.id);
+					if (!previousModel) return [];
+					const fields = previousModel.api === model.api ? this.accountModelFields.get(previousModel) : undefined;
+					if (!fields) return [model];
+					const merged = { ...model, ...fields };
+					this.accountModelFields.set(merged, fields);
+					return [merged];
+				});
 			}),
 		};
 	}
@@ -425,6 +433,7 @@ export class ModelRuntime implements Models {
 								Promise.all([this.models.checkAuth(id, { signal }), this.models.getAvailable(id, { signal })]),
 								signal,
 							);
+							if (this.models.getProvider(id)?.filterModels) this.rememberAccountModelFields(id, available);
 							return { id, check, available };
 						} catch (error) {
 							return { id, error: error instanceof Error ? error : new Error(String(error)) };
@@ -478,6 +487,19 @@ export class ModelRuntime implements Models {
 			throw error;
 		} finally {
 			clearTimeout(timeout);
+		}
+	}
+
+	private rememberAccountModelFields(providerId: string, available: readonly Model<Api>[]): void {
+		const catalog = new Map(this.models.getModels(providerId).map((model) => [model.id, model]));
+		for (const model of available) {
+			const raw = catalog.get(model.id);
+			if (!raw || raw === model) continue;
+			const keys = new Set([...Object.keys(raw), ...Object.keys(model)] as (keyof Model<Api>)[]);
+			const fields = [...keys].filter((key) => !isDeepStrictEqual(raw[key], model[key]));
+			if (fields.length > 0) {
+				this.accountModelFields.set(model, Object.fromEntries(fields.map((key) => [key, model[key]])));
+			}
 		}
 	}
 
@@ -996,7 +1018,6 @@ export class ModelRuntime implements Models {
 		this.config = config;
 		if (options.providers) {
 			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
-			this.updateModelSnapshot(options.providers, true);
 		} else {
 			this.rebuildProviders();
 		}
@@ -1013,7 +1034,8 @@ export class ModelRuntime implements Models {
 		};
 		const errors = new Map(result.errors);
 		if (this.lifetime.signal.aborted) return { aborted: true, errors };
-		this.updateModelSnapshot(options.providers, options.providers !== undefined);
+		// A recomposed provider can have an empty catalog until refreshModels publishes it.
+		this.updateModelSnapshot(options.providers, true);
 		try {
 			const availabilityErrors = await this.requestAvailabilityPass(options.providers, signal);
 			for (const providerId of options.providers ?? []) {

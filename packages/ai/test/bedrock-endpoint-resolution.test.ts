@@ -1,7 +1,10 @@
+import type { ConverseStreamCommandInput } from "@aws-sdk/client-bedrock-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const bedrockMock = vi.hoisted(() => ({
 	constructorCalls: [] as Array<Record<string, unknown>>,
+	streamInputs: [] as ConverseStreamCommandInput[],
+	streamStopReasons: [] as string[],
 }));
 
 vi.mock("@aws-sdk/client-bedrock-runtime", () => {
@@ -12,15 +15,23 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 			bedrockMock.constructorCalls.push(config);
 		}
 
-		send(): Promise<never> {
-			return Promise.reject(new Error("mock send"));
+		async send(command: ConverseStreamCommand) {
+			const stopReason = bedrockMock.streamStopReasons.shift();
+			if (!stopReason) throw new Error("mock send");
+			bedrockMock.streamInputs.push(command.input);
+			return {
+				$metadata: {},
+				stream: (async function* () {
+					yield { messageStop: { stopReason } };
+				})(),
+			};
 		}
 	}
 
 	class ConverseStreamCommand {
-		readonly input: unknown;
+		readonly input: ConverseStreamCommandInput;
 
-		constructor(input: unknown) {
+		constructor(input: ConverseStreamCommandInput) {
 			this.input = input;
 		}
 	}
@@ -46,6 +57,7 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 
 import type { BedrockOptions } from "../src/api/bedrock-converse-stream.ts";
 import { getModel, stream as streamBedrock } from "../src/compat.ts";
+import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Context, Model } from "../src/types.ts";
 
 const context: Context = {
@@ -58,6 +70,8 @@ const originalAwsProfile = process.env.AWS_PROFILE;
 
 beforeEach(() => {
 	bedrockMock.constructorCalls.length = 0;
+	bedrockMock.streamInputs.length = 0;
+	bedrockMock.streamStopReasons.length = 0;
 	delete process.env.AWS_REGION;
 	delete process.env.AWS_DEFAULT_REGION;
 	delete process.env.AWS_PROFILE;
@@ -108,6 +122,48 @@ describe("bedrock endpoint resolution", () => {
 
 		expect(config.region).toBe("us-east-2");
 		expect(config.endpoint).toBeUndefined();
+	});
+
+	it("keeps a streamed strict schema failure scoped to the resolved region", async () => {
+		const baseModel = getModel("amazon-bedrock", "us.anthropic.claude-opus-4-8");
+		const model: Model<"bedrock-converse-stream"> = {
+			...baseModel,
+			compat: { ...baseModel.compat, supportsStrictMode: true },
+		};
+		const request: Context = {
+			...context,
+			tools: [
+				{
+					name: "lookup",
+					description: "Look up a value",
+					parameters: { type: "object", properties: { value: { type: "string" } } },
+					constrainedSampling: { type: "json_schema", strict: "prefer" },
+				},
+			],
+		};
+		const sessionId = "bedrock-strict-schema-regions";
+		bedrockMock.streamStopReasons.push("schema_enforcement_failed", "end_turn", "end_turn");
+		try {
+			const options = { sessionId, cacheRetention: "none" } satisfies BedrockOptions;
+			const failed = await streamBedrock(model, request, { ...options, region: "us-east-1" }).result();
+			expect(failed.rawStopReason).toBe("schema_enforcement_failed");
+			process.env.AWS_REGION = "us-east-1";
+			await streamBedrock(model, request, options).result();
+			process.env.AWS_REGION = "us-west-2";
+			await streamBedrock(model, request, options).result();
+			expect(bedrockMock.constructorCalls.map(({ region }) => region)).toEqual([
+				"us-east-1",
+				"us-east-1",
+				"us-west-2",
+			]);
+			expect(bedrockMock.streamInputs.map(({ toolConfig }) => toolConfig?.tools?.[0]?.toolSpec?.strict)).toEqual([
+				true,
+				undefined,
+				true,
+			]);
+		} finally {
+			cleanupSessionResources(sessionId);
+		}
 	});
 
 	it("derives region from a built-in EU endpoint when no region or profile is configured", async () => {

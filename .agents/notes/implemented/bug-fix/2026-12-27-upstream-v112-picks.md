@@ -12,10 +12,10 @@ Status: implemented
 
 ## Decision
 
-- Bash 在子进程结束后接收日志文件状态。流等到 `close` 才能报告保存成功，失败时清理自己创建的文件。工具结果沿用命令退出码和内存日志尾部，并报告写入错误。
+- Bash 在子进程结束后接收日志文件状态。流等到 `close` 才能报告保存成功，失败时清理自己创建的文件。滚动缓冲区丢过分片时，即使尾部符合预览限额，RPC 仍收到截断标记和日志保存状态。`!` 的结果保留日志写入错误供会话记录、恢复后的界面和模型读取，退出码由命令决定。按字节截下的半行仍报告字节限制。
 - MCP 在完整 SSE 事件内合并 `data:` 行，按请求 ID 选择响应。客户端发整数 ID，收到整数或其规范十进制表示都可关联。进程清理仍由 [v1.9 的修复](2026-12-10-upstream-v190-picks.md) 定义。
-- 替换模型运行时时停止启动新的 OAuth 刷新，保存已开始的凭据写入等待对象。退出时连同当前运行时一起等待。按提供方刷新时在新目录中重用已获准的 ID，新增 ID 由账号可用性检查决定。
-- Anthropic 和 Bedrock 遇到已知严格工具请求拒绝时，仅重发一次并把 `prefer` 工具设为非严格。流里的 `schema_enforcement_failed` 交给现有重试机制，记忆范围是会话、模型和端点。
+- 替换模型运行时时停止启动新的 OAuth 刷新，保存已开始的凭据写入等待对象。退出时连同当前运行时一起等待。扩展目录发布后才用新目录筛选已获准的 ID。目录更新可以改变模型名称等属性，账号过滤器修改的字段沿用上次成功检查的值，新增 ID 也由账号可用性检查决定。
+- Anthropic 和 Bedrock 遇到已知严格工具请求拒绝时，仅重发一次并把 `prefer` 工具设为非严格。流里的 `schema_enforcement_failed` 交给现有重试机制，记忆范围是会话、模型和端点。Bedrock 的键同时包含请求解析出的 AWS 区域，同一个目录 URL 可在不同区域使用。
 - 编辑器复用一个按文本、宽度、有效粘贴 ID 索引的折行结果。内容变化时保留未变化的行的折行，重绘只准备可见行。
 
 ## Alternatives considered
@@ -32,8 +32,8 @@ Status: implemented
 
 ## Testing
 
-- `packages/coding-agent/test/bash-success-log-preview.test.ts` 覆盖日志无法打开、有无非零退出码和长行后跟空行。
+- `packages/coding-agent/test/bash-success-log-preview.test.ts` 覆盖日志无法打开、尾部分片低于预览限额和长行后跟空行。`packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts` 与 `packages/coding-agent/test/bash-execution-width.test.ts` 覆盖保存错误进入模型上下文与交互界面。
 - `packages/coding-agent/test/mcp-lite-transport.test.ts` 覆盖 SSE 分片、UTF-8、三种换行和 stdio 字符串 ID。
-- `packages/coding-agent/test/model-runtime-credential-sync.test.ts` 和 `packages/coding-agent/test/suite/regressions/11692-dispose-waits-for-oauth-refresh.test.ts` 覆盖刷新取消、替换运行时和共用运行时。
-- `packages/ai/test/anthropic-strict-tool-fallback.test.ts` 和 `packages/ai/test/bedrock-convert-messages.test.ts` 用模拟服务检查请求，覆盖重试、清理和严格工具保留。
+- `packages/coding-agent/test/model-runtime-credential-sync.test.ts` 覆盖刷新取消、账号字段和扩展动态目录。`packages/coding-agent/test/suite/regressions/11692-dispose-waits-for-oauth-refresh.test.ts` 覆盖替换运行时和共用运行时。
+- `packages/ai/test/anthropic-strict-tool-fallback.test.ts`、`packages/ai/test/bedrock-convert-messages.test.ts` 和 `packages/ai/test/bedrock-endpoint-resolution.test.ts` 用模拟服务检查请求，覆盖重试、清理、严格工具保留和区域隔离。
 - `packages/tui/test/editor-layout.test.ts` 覆盖千行导航，以及宽度、文本和粘贴 ID 变化后的重排。

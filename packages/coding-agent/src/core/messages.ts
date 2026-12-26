@@ -48,6 +48,7 @@ export interface BashExecutionMessage {
 	cancelled: boolean;
 	truncated: boolean;
 	fullOutputPath?: string;
+	fullOutputError?: string;
 	timestamp: number;
 	/** If true, this message is excluded from LLM context (!! prefix) */
 	excludeFromContext?: boolean;
@@ -125,6 +126,8 @@ export function bashExecutionToText(msg: BashExecutionMessage): string {
 	}
 	if (msg.truncated && msg.fullOutputPath) {
 		text += `\n\n[Output truncated. Full output: ${msg.fullOutputPath}]`;
+	} else if (msg.truncated && msg.fullOutputError) {
+		text += `\n\n[Output truncated. Could not save the full output: ${msg.fullOutputError}]`;
 	}
 	return text;
 }

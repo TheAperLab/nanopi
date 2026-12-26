@@ -4988,6 +4988,7 @@ export class AgentSession {
 			cancelled: result.cancelled,
 			truncated: result.truncated,
 			fullOutputPath: result.fullOutputPath,
+			fullOutputError: result.fullOutputError,
 			timestamp: Date.now(),
 			excludeFromContext: options?.excludeFromContext,
 		};

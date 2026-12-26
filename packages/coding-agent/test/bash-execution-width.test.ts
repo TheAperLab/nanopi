@@ -5,6 +5,7 @@
 import { setKeybindings, visibleWidth } from "@nanopi/pi-tui";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
+import { truncateTail } from "../src/core/tools/truncate.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -77,6 +78,19 @@ describe("BashExecutionComponent width handling (#2569)", () => {
 			const w = visibleWidth(lines60[i]);
 			expect(w, `Line ${i} visibleWidth=${w} > 60`).toBeLessThanOrEqual(60);
 		}
+	});
+
+	it("shows a log save warning on a successful truncated command", () => {
+		const { stub } = createTuiStub(120);
+		const component = new BashExecutionComponent("sample", stub);
+		const output = truncateTail("discarded\nlast diagnostic", { maxLines: 1 });
+		component.setOutput(output.content);
+		component.setComplete(0, false, output, undefined, "ENOENT");
+
+		const rendered = component.render(120).join("\n");
+		expect(rendered).toContain("last diagnostic");
+		expect(rendered).toContain("Could not save the full output: ENOENT");
+		expect(component.getShellState().status).toBe("complete");
 	});
 });
 

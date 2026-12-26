@@ -271,7 +271,12 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			const initialSystemPrompt = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : undefined;
 			const isClaude = isAnthropicClaudeModel(model);
 			const tools = getCurrentTools(normalizedContext.messages);
-			let disablePreferredStrictTools = hasStrictToolSchemaFailure(options.sessionId, model);
+			// Standard catalog URLs can route to another region, including one resolved by the SDK from a profile.
+			let strictToolRegion: string | undefined;
+			if (options.sessionId !== undefined && isClaude && supportsStrictMode && tools.length > 0) {
+				strictToolRegion = typeof config.region === "string" ? config.region : await client.config.region();
+			}
+			let disablePreferredStrictTools = hasStrictToolSchemaFailure(options.sessionId, model, strictToolRegion);
 			let hasPreferredStrictTools = false;
 			let response: ConverseStreamCommandOutput;
 			for (;;) {
@@ -375,7 +380,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				throw new Error("Bedrock stream ended without a stop reason");
 			}
 			if (isClaude && output.rawStopReason === SCHEMA_ENFORCEMENT_FAILED && hasPreferredStrictTools) {
-				recordStrictToolSchemaFailure(options.sessionId, model);
+				recordStrictToolSchemaFailure(options.sessionId, model, strictToolRegion);
 				appendAssistantMessageDiagnostic(output, {
 					type: "bedrock_strict_tools_fallback",
 					timestamp: Date.now(),

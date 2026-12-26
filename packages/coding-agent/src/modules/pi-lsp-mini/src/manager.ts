@@ -29,7 +29,6 @@ interface OpenedFile {
   client: LspClient;
   match: MatchedServer;
   document: OpenDocument;
-  diagnosticMark: number;
 }
 
 const BUILD_DIR_PATTERN = /^(build|builddir|out|build-.+|cmake-build-.+)$/;
@@ -231,16 +230,13 @@ export class LspManager {
     const client = await this.getClient(match, signal);
     const languageId = languageIdFor(match.server, absolute);
     signal.throwIfAborted();
-    const diagnosticMark = this.revision;
     const document = await raceWithAbortSignal(client.openOrChange(absolute, languageId, text, signal), signal);
-    return { client, match, document, diagnosticMark };
+    return { client, match, document };
   }
 
   /** An empty diagnostic list is a report. No current publish leaves the file unchecked. */
-  diagnosticsFor({ client, match, document, diagnosticMark }: OpenedFile): Diagnostic[] | undefined {
-    if (!client.isCurrentDocument(document)) return undefined;
-    const entry = this.diagnostics.get(`${match.server.id}\u0000${document.file}`);
-    return entry && entry.revision > diagnosticMark ? entry.diagnostics : undefined;
+  diagnosticsFor({ client, document }: OpenedFile): Diagnostic[] | undefined {
+    return client.diagnosticsFor(document);
   }
 
   latestDiagnostics(file: string): { serverId: string; diagnostics: Diagnostic[]; revision: number }[] {

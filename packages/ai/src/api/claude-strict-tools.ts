@@ -20,18 +20,18 @@ export function strictToolRejectionReason(message: string): string | undefined {
 const MAX_REJECTIONS = 10_000;
 const schemaFailures = new Map<string, string>();
 
-function requestKey(sessionId: string, model: Model<Api>): string {
-	return JSON.stringify([sessionId, model.api, model.provider, model.baseUrl, model.id]);
+function requestKey(sessionId: string, model: Model<Api>, region: string | undefined): string {
+	return JSON.stringify([sessionId, model.api, model.provider, model.baseUrl, model.id, region]);
 }
 
-export function hasStrictToolSchemaFailure(sessionId: string | undefined, model: Model<Api>): boolean {
-	return sessionId !== undefined && schemaFailures.has(requestKey(sessionId, model));
+export function hasStrictToolSchemaFailure(sessionId: string | undefined, model: Model<Api>, region?: string): boolean {
+	return sessionId !== undefined && schemaFailures.has(requestKey(sessionId, model, region));
 }
 
 /** A retry of a failed streamed turn should send its preferred tools non-strict. */
-export function recordStrictToolSchemaFailure(sessionId: string | undefined, model: Model<Api>): void {
+export function recordStrictToolSchemaFailure(sessionId: string | undefined, model: Model<Api>, region?: string): void {
 	if (sessionId === undefined) return;
-	schemaFailures.set(requestKey(sessionId, model), sessionId);
+	schemaFailures.set(requestKey(sessionId, model, region), sessionId);
 	if (schemaFailures.size > MAX_REJECTIONS) {
 		const oldest = schemaFailures.keys().next().value;
 		if (oldest !== undefined) schemaFailures.delete(oldest);
