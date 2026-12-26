@@ -43,7 +43,7 @@ export interface TruncationResult {
 	outputLines: number;
 	/** Number of bytes in the truncated output */
 	outputBytes: number;
-	/** Whether the last line was partially truncated (only for tail truncation edge case) */
+	/** Whether the first output line is partial, possibly followed by blank lines. */
 	lastLinePartial: boolean;
 	/** Whether the first line exceeded the byte limit (for head truncation) */
 	firstLineExceedsLimit: boolean;
@@ -152,11 +152,6 @@ export function truncateHead(content: string, options: TruncationOptions = {}): 
 		outputBytesCount += lineBytes;
 	}
 
-	// If we exited due to line limit
-	if (outputLinesArr.length >= maxLines && outputBytesCount <= maxBytes) {
-		truncatedBy = "lines";
-	}
-
 	const outputContent = outputLinesArr.join("\n");
 	const finalOutputBytes = Buffer.byteLength(outputContent, "utf-8");
 
@@ -218,13 +213,16 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 
 		if (outputBytesCount + lineBytes > maxBytes) {
 			truncatedBy = "bytes";
-			// Edge case: if we haven't added ANY lines yet and this line exceeds maxBytes,
-			// take the end of the line (partial)
-			if (outputLinesArr.length === 0) {
-				const truncatedLine = truncateStringToBytesFromEnd(line, maxBytes);
-				outputLinesArr.unshift(truncatedLine);
-				outputBytesCount = Buffer.byteLength(truncatedLine, "utf-8");
-				lastLinePartial = true;
+			const remainingBytes = maxBytes - outputBytesCount - (outputLinesArr.length > 0 ? 1 : 0);
+			if (
+				outputLinesArr.length === 0 ||
+				(line.trim() && outputLinesArr.every((line) => !line.trim()) && remainingBytes > 0)
+			) {
+				const truncatedLine = truncateStringToBytesFromEnd(line, remainingBytes);
+				if (truncatedLine) {
+					outputLinesArr.unshift(truncatedLine);
+					lastLinePartial = true;
+				}
 			}
 			break;
 		}

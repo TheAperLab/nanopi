@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 const bedrockMock = vi.hoisted(() => ({
 	constructorCalls: [] as Array<Record<string, unknown>>,
 	streamEvents: undefined as unknown[] | undefined,
+	validationMessage: undefined as string | undefined,
 }));
 
 vi.mock("@aws-sdk/client-bedrock-runtime", () => {
@@ -15,6 +16,12 @@ vi.mock("@aws-sdk/client-bedrock-runtime", () => {
 		}
 
 		send(): Promise<unknown> {
+			if (bedrockMock.validationMessage) {
+				const error = new BedrockRuntimeServiceException(bedrockMock.validationMessage);
+				error.name = "ValidationException";
+				bedrockMock.validationMessage = undefined;
+				return Promise.reject(error);
+			}
 			if (bedrockMock.streamEvents) {
 				const events = bedrockMock.streamEvents;
 				return Promise.resolve({
@@ -98,6 +105,48 @@ async function capturePayload(context: Context, model = baseModel): Promise<unkn
 }
 
 describe("Bedrock constrained sampling", () => {
+	it("retries a Claude strict schema validation rejection and keeps required tools strict", async () => {
+		bedrockMock.validationMessage = "property 'x-order' is not supported, because it is not a JSON Schema keyword";
+		bedrockMock.streamEvents = [{ messageStart: { role: "assistant" } }, { messageStop: { stopReason: "end_turn" } }];
+		const preferred = {
+			name: "lookup",
+			description: "Look up a value",
+			parameters: Type.Object({ value: Type.String() }),
+			constrainedSampling: { type: "json_schema", strict: "prefer" } as const,
+		};
+		const payloads: unknown[] = [];
+		try {
+			const result = await streamBedrock(
+				baseModel,
+				normalizeContext({
+					messages: [{ role: "user", content: "Use the tool", timestamp: 1 }],
+					tools: [
+						preferred,
+						{ ...preferred, name: "required", constrainedSampling: { type: "json_schema", strict: "require" } },
+					],
+				}),
+				{
+					onPayload: (payload) => {
+						payloads.push(payload);
+					},
+				},
+			).result();
+			expect(result.stopReason).toBe("stop");
+			const strictModes = payloads.map((payload) =>
+				(payload as { toolConfig: { tools: Array<{ toolSpec: { strict?: boolean } }> } }).toolConfig.tools.map(
+					(tool) => tool.toolSpec.strict,
+				),
+			);
+			expect(strictModes).toEqual([
+				[true, true],
+				[undefined, true],
+			]);
+			expect(result.diagnostics?.[0].details).toEqual({ reason: "strict_tool_schema_unsupported" });
+		} finally {
+			bedrockMock.validationMessage = undefined;
+			bedrockMock.streamEvents = undefined;
+		}
+	});
 	it("gates native strict tool use by model capability", async () => {
 		const context: Context = {
 			messages: [{ role: "user", content: "Use the tool", timestamp: Date.now() }],

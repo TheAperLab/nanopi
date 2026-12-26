@@ -90,6 +90,68 @@ export type McpServerConfig = (StdioServerConfig | HttpServerConfig) & {
 
 let nextRequestId = 1;
 
+function normalizeRequestId(id: unknown): number | undefined {
+	if (typeof id === "number") return id;
+	if (typeof id !== "string") return undefined;
+	const number = Number(id);
+	return Number.isSafeInteger(number) && String(number) === id ? number : undefined;
+}
+
+interface McpReply {
+	id?: unknown;
+	result?: unknown;
+	error?: { message?: string };
+}
+
+function parseHttpReply(body: string): McpReply {
+	let message: unknown;
+	try {
+		message = JSON.parse(body);
+	} catch {
+		throw new Error("MCP HTTP response was not JSON");
+	}
+	if (!message || typeof message !== "object" || Array.isArray(message)) {
+		throw new Error("MCP HTTP response was not a JSON-RPC message");
+	}
+	return message as McpReply;
+}
+
+async function readSseReply(response: Response, id: number): Promise<McpReply> {
+	const reader = response.body?.getReader();
+	if (!reader) throw new Error("MCP SSE body unavailable");
+	const decoder = new TextDecoder();
+	let pendingLine = "";
+	let endsWithCr = false;
+	const data: string[] = [];
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			let text = done ? `${decoder.decode()}\n\n` : decoder.decode(value, { stream: true });
+			if (!text) continue;
+			if (endsWithCr && text.startsWith("\n")) text = text.slice(1);
+			endsWithCr = text.endsWith("\r");
+			// Scan only the new chunk. A blank line, rather than the end of a network chunk, ends an event.
+			const lines = text.split(/\r\n|\r|\n/);
+			lines[0] = pendingLine + lines[0];
+			pendingLine = lines.pop() ?? "";
+			for (const line of lines) {
+				if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+				if (line !== "" || data.length === 0) continue;
+				const body = data.join("\n");
+				data.length = 0;
+				if (!body.trim()) continue;
+				const message = parseHttpReply(body);
+				if (normalizeRequestId(message.id) === id && ("result" in message || "error" in message)) return message;
+			}
+			if (done) break;
+		}
+		throw new Error("MCP SSE stream ended without a response");
+	} finally {
+		void reader.cancel().catch(() => {});
+		reader.releaseLock();
+	}
+}
+
 abstract class McpTransport {
 	protected pending = new Map<number, PendingRequest>();
 
@@ -101,9 +163,10 @@ abstract class McpTransport {
 			return; // stray stdout noise
 		}
 		if (!message || typeof message !== "object" || !("id" in message)) return;
-		const id = (message as { id: unknown }).id;
-		if (typeof id !== "number") return;
-		const record = message as { result?: unknown; error?: { message?: string } };
+		if (!("result" in message || "error" in message)) return;
+		const id = normalizeRequestId(message.id);
+		if (id === undefined) return;
+		const record = message as McpReply;
 		const pending = this.pending.get(id);
 		if (!pending) return;
 		this.pending.delete(id);
@@ -283,7 +346,7 @@ class HttpTransport extends McpTransport {
 		this.tunnel = tunnel;
 	}
 
-	private async exchange(payload: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+	private async exchange(payload: Record<string, unknown>, signal?: AbortSignal): Promise<McpReply | undefined> {
 		const requestSignal = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal;
 		requestSignal.throwIfAborted();
 		const headers: Record<string, string> = {
@@ -304,26 +367,14 @@ class HttpTransport extends McpTransport {
 		const sessionHeader = response.headers.get("mcp-session-id");
 		if (sessionHeader) this.sessionId = sessionHeader;
 		if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
-		const contentType = response.headers.get("content-type") ?? "";
-		if (contentType.includes("text/event-stream")) {
-			// Single-response SSE: return the first data frame.
-			const reader = response.body?.getReader();
-			if (!reader) throw new Error("MCP SSE body unavailable");
-			const decoder = new TextDecoder();
-			let text = "";
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				text += decoder.decode(value, { stream: true });
-				const frame = /^data: (.+)$/m.exec(text);
-				if (frame) {
-					await reader.cancel().catch(() => {});
-					return frame[1];
-				}
-			}
-			throw new Error("MCP SSE stream ended without a response");
+		const id = normalizeRequestId(payload.id);
+		if (id === undefined) {
+			void response.body?.cancel().catch(() => {});
+			return undefined;
 		}
-		return response.text();
+		const contentType = response.headers.get("content-type") ?? "";
+		if (contentType.includes("text/event-stream")) return readSseReply(response, id);
+		return parseHttpReply(await response.text());
 	}
 
 	async rpc(
@@ -333,16 +384,9 @@ class HttpTransport extends McpTransport {
 	): Promise<unknown> {
 		const id = nextRequestId++;
 		const frame = { jsonrpc: "2.0", id, method, params };
-		const body = await this.exchange(frame, options?.signal);
-		let message: unknown;
-		try {
-			message = JSON.parse(body);
-		} catch {
-			throw new Error("MCP HTTP response was not JSON");
-		}
-		const record = message as { result?: unknown; error?: { message?: string } };
-		if (record.error) throw new Error(record.error.message ?? "MCP request failed");
-		return record.result;
+		const reply = await this.exchange(frame, options?.signal);
+		if (reply?.error) throw new Error(reply.error.message ?? "MCP request failed");
+		return reply?.result;
 	}
 
 	notify(method: string, params?: Record<string, unknown>): void {

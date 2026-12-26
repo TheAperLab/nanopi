@@ -1,6 +1,9 @@
-import { readFile, rm } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
-import { createBashToolDefinition } from "../src/core/tools/bash.ts";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { executeBashWithOperations } from "../src/core/bash-executor.ts";
+import { createBashToolDefinition, createShellToolDefinition } from "../src/core/tools/bash.ts";
 
 const log = `First diagnostic line for the user\n${"  compiled module fixture in 20 ms\n".repeat(500)}Runner finished\n`;
 
@@ -57,4 +60,92 @@ describe("preview for successful build and test commands", () => {
 		expect(resultText(result)).toBe("Up to date\n");
 		expect(result.details).toBeUndefined();
 	});
+});
+
+describe("truncated Bash output", () => {
+	// Regression for upstream #10585: an unavailable log file must not replace the command's result.
+	it.each([0, 7])("keeps the exit code %i and the log tail when the full log cannot be saved", async (exitCode) => {
+		const dir = await mkdtemp(join(tmpdir(), "nanopi-bash-output-"));
+		try {
+			const tool = createShellToolDefinition(
+				process.cwd(),
+				{
+					name: "bash",
+					label: "bash",
+					shellName: "bash",
+					prompt: "$",
+					embeddedCode: true,
+					promptSnippet: "",
+					tempFilePrefix: join(basename(dir), "missing", "bash"),
+				},
+				{
+					operations: {
+						async exec(_command, _cwd, { onData }) {
+							onData(Buffer.from(`${"sample output\n".repeat(17000)}last diagnostic\n`));
+							return { exitCode };
+						},
+					},
+				},
+			);
+			const result = await tool.execute("call", { command: "sample" }, undefined, undefined, undefined as never);
+			expect(Boolean(result.isError)).toBe(exitCode !== 0);
+			expect(resultText(result)).toContain("last diagnostic");
+			expect(resultText(result)).toContain("Could not save the full output");
+			expect(result.details?.fullOutputError).toContain("ENOENT");
+			expect(result.details?.fullOutputPath).toBeUndefined();
+			expect(result.structuredContent).toMatchObject({
+				output: expect.stringContaining("last diagnostic"),
+				truncated: true,
+				exit_code: exitCode,
+			});
+		} finally {
+			await rm(dir, { recursive: true });
+		}
+	});
+
+	// Regression for upstream #10585 on the separate `!` and RPC Bash path.
+	it("returns an unsaved log tail and the actual exit code from the Bash executor", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "nanopi-bash-executor-"));
+		try {
+			for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, join(dir, "missing"));
+			const result = await executeBashWithOperations(
+				"sample",
+				dir,
+				{
+					async exec(_command, _cwd, { onData }) {
+						onData(Buffer.from(`${"sample output\n".repeat(100)}last diagnostic\n`));
+						return { exitCode: 7 };
+					},
+				},
+				{ limits: { maxBytes: 100 } },
+			);
+			expect(result).toMatchObject({
+				exitCode: 7,
+				cancelled: false,
+				truncated: true,
+				fullOutputError: expect.stringContaining("ENOENT"),
+			});
+			expect(result.output).toContain("last diagnostic");
+			expect(result.fullOutputPath).toBeUndefined();
+		} finally {
+			vi.unstubAllEnvs();
+			await rm(dir, { recursive: true });
+		}
+	});
+
+	// Regression for upstream #12355.
+	it.each(["\n", "\n\n", "\r\n\r\n"])(
+		"shows the end of a very long line before trailing blank lines %j",
+		async (ending) => {
+			const result = await run("sample", 0, `${"x".repeat(240_000)}last diagnostic${ending}`);
+			const path = result.details?.fullOutputPath;
+			try {
+				expect(resultText(result)).toContain("last diagnostic");
+				expect(result.details?.truncation).toMatchObject({ lastLinePartial: true, truncatedBy: "bytes" });
+				if (ending === "\n") expect(resultText(result)).toContain("(line is 234.4KB)");
+			} finally {
+				if (path) await rm(path);
+			}
+		},
+	);
 });

@@ -202,6 +202,49 @@ describe("ModelRuntime credential synchronization", () => {
 		await expect(refresh).resolves.toMatchObject({ aborted: true });
 	});
 
+	it("keeps only previously approved IDs from the new catalog during a cancelled scoped refresh", async () => {
+		const registered = provider("filtered");
+		const retained = model(registered.id);
+		let catalog = [retained, { ...retained, id: "hidden" }, { ...retained, id: "removed" }];
+		registered.getModels = () => catalog;
+		registered.filterModels = (models) => models.filter((model) => model.id !== "hidden");
+		const checking = Promise.withResolvers<void>();
+		const checked = Promise.withResolvers<void>();
+		let blocked = false;
+		if (registered.auth.apiKey) {
+			registered.auth.apiKey.check = async ({ credential }) => {
+				if (blocked) {
+					checking.resolve();
+					await checked.promise;
+					throw new Error("Account check failed");
+				}
+				return credential ? { type: "api_key", source: "stored" } : undefined;
+			};
+		}
+		const runtime = await runtimeWithProvider(registered);
+		await runtime.setRuntimeApiKey(registered.id, "limited-key");
+		const snapshot = () => runtime.getAvailableSnapshot().filter((model) => model.provider === registered.id);
+		expect(snapshot().map(({ id }) => id)).toEqual([retained.id, "removed"]);
+
+		const updated = { ...retained, name: "Updated" };
+		catalog = [updated, { ...retained, id: "hidden" }, { ...retained, id: "new" }];
+		const controller = new AbortController();
+		blocked = true;
+		const refresh = runtime.refresh({ providers: [registered.id], signal: controller.signal });
+		try {
+			await checking.promise;
+			expect(snapshot()).toEqual([updated]);
+			controller.abort();
+			await expect(refresh).resolves.toMatchObject({ aborted: true });
+			expect(snapshot()).toEqual([updated]);
+		} finally {
+			checked.resolve();
+		}
+		blocked = false;
+		await runtime.refresh({ providers: [registered.id] });
+		expect(snapshot().map(({ id }) => id)).toEqual([retained.id, "new"]);
+	});
+
 	it("does not run network refresh inside the credential operation chain", async () => {
 		const networkRefresh = vi.fn(async () => new Promise<void>(() => {}));
 		const runtime = await runtimeWithProvider(

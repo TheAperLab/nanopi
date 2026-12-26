@@ -5,6 +5,7 @@
 ### Fixed
 
 - Preserve tool argument parse errors when encoding and replaying assistant message frames.
+- Retry Claude strict schema rejections in Anthropic and Bedrock with preferred tools set to non-strict. Treat `schema_enforcement_failed` as retryable while preserving required strict tool schemas.
 
 ## [20261226]
 

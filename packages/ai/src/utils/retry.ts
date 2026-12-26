@@ -133,6 +133,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"timed? out",
 	"timeout",
 	"terminated",
+	"schema_enforcement_failed",
 
 	// WebSocket transports can report close/error text instead of HTTP/fetch text.
 	"websocket.?closed",

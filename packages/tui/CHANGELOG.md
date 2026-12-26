@@ -5,6 +5,7 @@
 ### Fixed
 
 - Make the global debug shortcut configurable through `tui.debug`.
+- Reuse the editor's wrapped layout for rendering, cursor movement and mouse clicks in long prompts.
 
 ## [20261226]
 

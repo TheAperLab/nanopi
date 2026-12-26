@@ -101,6 +101,7 @@ export class AgentSessionRuntime {
 	private readonly createRuntimeFromFactory: CreateAgentSessionRuntimeFactory;
 	private _diagnostics: AgentSessionRuntimeDiagnostic[];
 	private _modelFallbackMessage?: string;
+	private readonly retiredCredentialWrites = new Set<Promise<void>>();
 
 	constructor(
 		_session: AgentSession,
@@ -210,6 +211,12 @@ export class AgentSessionRuntime {
 	}
 
 	private apply(result: CreateAgentSessionRuntimeResult): void {
+		const previousModelRuntime = this._services.modelRuntime;
+		if (previousModelRuntime !== result.services.modelRuntime) {
+			const writes = previousModelRuntime.retire();
+			this.retiredCredentialWrites.add(writes);
+			void writes.then(() => this.retiredCredentialWrites.delete(writes));
+		}
 		this._session = result.session;
 		this._services = result.services;
 		this._diagnostics = result.diagnostics;
@@ -460,7 +467,7 @@ export class AgentSessionRuntime {
 		});
 		this.beforeSessionInvalidate?.();
 		this.session.dispose();
-		await this.services.modelRuntime.settleCredentialWrites();
+		await Promise.all([this.services.modelRuntime.settleCredentialWrites(), ...this.retiredCredentialWrites]);
 	}
 }
 

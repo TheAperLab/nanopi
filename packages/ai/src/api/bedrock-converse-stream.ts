@@ -13,6 +13,7 @@ import {
 	type ContentBlockStopEvent,
 	ConversationRole,
 	ConverseStreamCommand,
+	type ConverseStreamCommandOutput,
 	type ConverseStreamMetadataEvent,
 	ImageFormat,
 	type Message,
@@ -65,6 +66,12 @@ import {
 	type TranscriptContext,
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
+import {
+	hasStrictToolSchemaFailure,
+	recordStrictToolSchemaFailure,
+	SCHEMA_ENFORCEMENT_FAILED,
+	strictToolRejectionReason,
+} from "./claude-strict-tools.ts";
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.ts";
 import { splitErrorToolResultImages, transformMessages } from "./transform-messages.ts";
@@ -262,29 +269,60 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			const inferenceMaxTokens = options.maxTokens ?? (isAnthropicClaudeModel(model) ? model.maxTokens : undefined);
 			const initialSystemMessage = getInitialSystemMessage(normalizedContext.messages);
 			const initialSystemPrompt = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : undefined;
-			let commandInput = {
-				modelId: model.id,
-				messages: convertMessages(normalizedContext, model, cacheRetention, options.env),
-				system: buildSystemPrompt(initialSystemPrompt, model, cacheRetention, options.env),
-				inferenceConfig: {
-					...(inferenceMaxTokens !== undefined && { maxTokens: inferenceMaxTokens }),
-					...(options.temperature !== undefined && { temperature: options.temperature }),
-				},
-				toolConfig: convertToolConfig(
-					getCurrentTools(normalizedContext.messages),
+			const isClaude = isAnthropicClaudeModel(model);
+			const tools = getCurrentTools(normalizedContext.messages);
+			let disablePreferredStrictTools = hasStrictToolSchemaFailure(options.sessionId, model);
+			let hasPreferredStrictTools = false;
+			let response: ConverseStreamCommandOutput;
+			for (;;) {
+				const { toolConfig, hasPreferred } = convertToolConfig(
+					tools,
 					options.toolChoice,
 					supportsStrictMode,
-				),
-				additionalModelRequestFields: buildAdditionalModelRequestFields(model, options),
-				...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
-			};
-			const nextCommandInput = await options?.onPayload?.(commandInput, model);
-			if (nextCommandInput !== undefined) {
-				commandInput = nextCommandInput as typeof commandInput;
+					disablePreferredStrictTools,
+				);
+				hasPreferredStrictTools = hasPreferred;
+				const commandInput = {
+					modelId: model.id,
+					messages: convertMessages(normalizedContext, model, cacheRetention, options.env),
+					system: buildSystemPrompt(initialSystemPrompt, model, cacheRetention, options.env),
+					inferenceConfig: {
+						...(inferenceMaxTokens !== undefined && { maxTokens: inferenceMaxTokens }),
+						...(options.temperature !== undefined && { temperature: options.temperature }),
+					},
+					toolConfig,
+					additionalModelRequestFields: buildAdditionalModelRequestFields(model, options),
+					...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
+				};
+				const nextCommandInput = await options.onPayload?.(commandInput, model);
+				const command = new ConverseStreamCommand(
+					nextCommandInput === undefined ? commandInput : (nextCommandInput as typeof commandInput),
+				);
+				try {
+					response = await client.send(command, { abortSignal: options.signal });
+					break;
+				} catch (error) {
+					if (
+						options.signal?.aborted ||
+						!isClaude ||
+						!hasPreferredStrictTools ||
+						!(error instanceof BedrockRuntimeServiceException) ||
+						error.name !== "ValidationException"
+					) {
+						throw error;
+					}
+					const reason = strictToolRejectionReason(error.message);
+					if (!reason) throw error;
+					disablePreferredStrictTools = true;
+					appendAssistantMessageDiagnostic(output, {
+						type: "bedrock_strict_tools_fallback",
+						timestamp: Date.now(),
+						error: { message: error.message },
+						details: { reason },
+					});
+				}
 			}
-			const command = new ConverseStreamCommand(commandInput);
 
-			const response = await client.send(command, { abortSignal: options.signal });
 			responseRequestId = normalizeDiagnosticValue(response.$metadata.requestId);
 			if (!observedRawResponse && response.$metadata.httpStatusCode !== undefined) {
 				const responseHeaders: Record<string, string> = {};
@@ -335,6 +373,14 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 
 			if (output.stopReason === "pending") {
 				throw new Error("Bedrock stream ended without a stop reason");
+			}
+			if (isClaude && output.rawStopReason === SCHEMA_ENFORCEMENT_FAILED && hasPreferredStrictTools) {
+				recordStrictToolSchemaFailure(options.sessionId, model);
+				appendAssistantMessageDiagnostic(output, {
+					type: "bedrock_strict_tools_fallback",
+					timestamp: Date.now(),
+					details: { reason: SCHEMA_ENFORCEMENT_FAILED },
+				});
 			}
 			if (output.stopReason === "error" || output.stopReason === "aborted") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
@@ -1151,15 +1197,22 @@ function convertMessages(
 }
 
 function convertToolConfig(
-	tools: Tool[] | undefined,
+	tools: Tool[],
 	toolChoice: BedrockOptions["toolChoice"],
 	supportsStrictMode: boolean,
-): ToolConfiguration | undefined {
-	if (!tools?.length) return undefined;
-	if (toolChoice === "none") return undefined;
+	disablePreferredStrictTools: boolean,
+): { toolConfig?: ToolConfiguration; hasPreferred: boolean } {
+	if (!tools.length || toolChoice === "none") return { hasPreferred: false };
 
+	let hasPreferred = false;
 	const bedrockTools: BedrockTool[] = tools.map((tool) => {
-		const strict = resolveJsonSchemaStrictSampling(tool, supportsStrictMode);
+		const config = tool.constrainedSampling;
+		const preferred = !!config && config.type === "json_schema" && config.strict === "prefer";
+		const strict =
+			preferred && disablePreferredStrictTools
+				? undefined
+				: resolveJsonSchemaStrictSampling(tool, supportsStrictMode);
+		hasPreferred ||= preferred && strict === true;
 		return {
 			toolSpec: {
 				name: tool.name,
@@ -1184,7 +1237,7 @@ function convertToolConfig(
 			}
 	}
 
-	return { tools: bedrockTools, toolChoice: bedrockToolChoice };
+	return { toolConfig: { tools: bedrockTools, toolChoice: bedrockToolChoice }, hasPreferred };
 }
 
 function mapStopReason(reason: string | undefined): { stopReason: StopReason; errorMessage?: string } {

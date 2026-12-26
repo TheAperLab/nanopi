@@ -63,6 +63,12 @@ import {
 } from "../utils/transcript.ts";
 
 import {
+	hasStrictToolSchemaFailure,
+	recordStrictToolSchemaFailure,
+	SCHEMA_ENFORCEMENT_FAILED,
+	strictToolRejectionReason,
+} from "./claude-strict-tools.ts";
+import {
 	getJsonSchemaToolParameters,
 	inlineRootDefs,
 	resolveJsonSchemaStrictSampling,
@@ -671,11 +677,13 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				isOAuth = created.isOAuthToken;
 			}
 			const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
-			let disablePreferredStrictTools = false;
+			let disablePreferredStrictTools = hasStrictToolSchemaFailure(options?.sessionId, model);
+			let hasPreferredStrictTools = false;
 			let response: Response;
 			for (;;) {
 				options?.signal?.throwIfAborted();
 				const built = buildParams(model, normalizedContext, isOAuth, options, disablePreferredStrictTools);
+				hasPreferredStrictTools = built.hasPreferredStrictTools;
 				let params = built.params;
 				const nextParams = await options?.onPayload?.(params, model);
 				if (nextParams !== undefined) {
@@ -706,21 +714,18 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						!built.hasPreferredStrictTools ||
 						!(error instanceof Anthropic.APIError) ||
 						error.status !== 400 ||
-						error.type !== "invalid_request_error" ||
-						![
-							"The compiled grammar is too large",
-							"Too many strict tools (",
-							"Schemas contains too many parameters with union types (",
-						].some((message) => error.message.includes(message))
+						error.type !== "invalid_request_error"
 					) {
 						throw error;
 					}
+					const reason = strictToolRejectionReason(error.message);
+					if (!reason) throw error;
 					disablePreferredStrictTools = true;
 					appendAssistantMessageDiagnostic(output, {
 						type: "anthropic_strict_tools_fallback",
 						timestamp: Date.now(),
 						error: { message: error.message },
-						details: { reason: "strict_tool_limits_exceeded" },
+						details: { reason },
 					});
 				}
 			}
@@ -958,6 +963,14 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 
 			if (output.stopReason === "pending") {
 				throw new Error("Anthropic stream ended without a stop reason");
+			}
+			if (output.rawStopReason === SCHEMA_ENFORCEMENT_FAILED && hasPreferredStrictTools) {
+				recordStrictToolSchemaFailure(options?.sessionId, model);
+				appendAssistantMessageDiagnostic(output, {
+					type: "anthropic_strict_tools_fallback",
+					timestamp: Date.now(),
+					details: { reason: SCHEMA_ENFORCEMENT_FAILED },
+				});
 			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
@@ -1779,6 +1792,11 @@ function mapStopReason(
 			return { stopReason: "stop" }; // We don't supply stop sequences, so this should never happen
 		case "sensitive": // Content flagged by safety filters (not yet in SDK types)
 			return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };
+		case SCHEMA_ENFORCEMENT_FAILED:
+			return {
+				stopReason: "error",
+				errorMessage: `Claude's output did not match a strict schema (${SCHEMA_ENFORCEMENT_FAILED})`,
+			};
 		default:
 			// Handle unknown stop reasons gracefully (API may add new values)
 			throw new Error(`Unhandled stop reason: ${reason}`);

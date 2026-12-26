@@ -12,6 +12,10 @@
 - Offer an explicit in-place WebUI save on Linux when Python 3 is unavailable.
 - Report missing current LSP diagnostics and files omitted by the directory scan limit.
 - Honor the configured cancel shortcut and show it in `/todos`.
+- Keep the command status and Bash output tail when the full log cannot be saved, and preserve the end of a long line before trailing blank lines.
+- Read complete MCP HTTP event frames across chunks and accept canonical numeric string response IDs over HTTP and stdio.
+- Wait for OAuth credential writes from replaced sessions at shutdown.
+- Keep model availability filtered by account during scoped catalog refreshes, including cancelled refreshes.
 
 ## [20261226]
 

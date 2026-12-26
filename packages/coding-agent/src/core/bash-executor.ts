@@ -6,10 +6,8 @@
  * - Direct calls from modes that need bash execution
  */
 
-import type { WriteStream } from "node:fs";
-import { finished } from "node:stream/promises";
 import { splitIncompleteAnsiSuffix, stripAnsi } from "../utils/ansi.ts";
-import { createOutputFileStream } from "../utils/output-files.ts";
+import { createOutputFileStream, type OutputFileResult, type OutputFileStream } from "../utils/output-files.ts";
 import { sanitizeBinaryOutput } from "../utils/shell.ts";
 import type { BashOperations } from "./tools/bash.ts";
 import { resolveTruncationLimits, type TruncationLimits, truncateTail } from "./tools/truncate.ts";
@@ -38,6 +36,8 @@ export interface BashResult {
 	truncated: boolean;
 	/** Path to temp file containing full output (if output exceeded truncation threshold) */
 	fullOutputPath?: string;
+	/** Why full output could not be saved, when the temporary file failed. */
+	fullOutputError?: string;
 }
 
 // ============================================================================
@@ -61,22 +61,15 @@ export async function executeBashWithOperations(
 	let outputBytes = 0;
 	const maxOutputBytes = limits.maxBytes * 2;
 
-	let tempFilePath: string | undefined;
-	let tempFileStream: WriteStream | undefined;
-	let tempFileCompletion: Promise<void> | undefined;
+	let tempFile: OutputFileStream | undefined;
 	let totalBytes = 0;
+	let acceptingOutput = true;
 
 	const ensureTempFile = () => {
-		if (tempFilePath) {
-			return;
-		}
-		({ path: tempFilePath, stream: tempFileStream } = createOutputFileStream("nanopi-bash", ".log"));
-		// Watching from the start keeps a mid-write failure from becoming an unhandled error event;
-		// the completion is awaited at the end so the caller sees it.
-		tempFileCompletion = finished(tempFileStream);
-		void tempFileCompletion.catch(() => undefined);
+		if (tempFile) return;
+		tempFile = createOutputFileStream("nanopi-bash", ".log");
 		for (const chunk of outputChunks) {
-			tempFileStream.write(chunk);
+			tempFile.write(chunk);
 		}
 	};
 
@@ -96,9 +89,7 @@ export async function executeBashWithOperations(
 			ensureTempFile();
 		}
 
-		if (tempFileStream) {
-			tempFileStream.write(text);
-		}
+		tempFile?.write(text);
 
 		// Keep rolling buffer
 		outputChunks.push(text);
@@ -115,6 +106,7 @@ export async function executeBashWithOperations(
 	};
 
 	const onData = (data: Buffer) => {
+		if (!acceptingOutput) return;
 		totalBytes += data.length;
 		const { complete, pending } = splitIncompleteAnsiSuffix(pendingAnsi + decoder.decode(data, { stream: true }));
 		pendingAnsi = pending;
@@ -128,6 +120,9 @@ export async function executeBashWithOperations(
 	};
 
 	let exitCode: number | null = null;
+	let cancelled: boolean;
+	let truncationResult: ReturnType<typeof truncateTail>;
+	let fileResult: OutputFileResult | undefined;
 	try {
 		try {
 			({ exitCode } = await operations.exec(command, cwd, { onData, signal: options?.signal }));
@@ -138,27 +133,23 @@ export async function executeBashWithOperations(
 			}
 		}
 
+		acceptingOutput = false;
+		cancelled = options?.signal?.aborted ?? false;
 		flushOutput();
-		const fullOutput = outputChunks.join("");
-		const truncationResult = truncateTail(fullOutput, limits);
+		truncationResult = truncateTail(outputChunks.join(""), limits);
 		if (truncationResult.truncated) {
 			ensureTempFile();
 		}
-		const cancelled = options?.signal?.aborted ?? false;
-
-		return {
-			output: truncationResult.truncated ? truncationResult.content : fullOutput,
-			exitCode: cancelled ? undefined : (exitCode ?? undefined),
-			cancelled,
-			truncated: truncationResult.truncated,
-			fullOutputPath: tempFilePath,
-		};
 	} finally {
-		// Close the temp file after the last flushed write, and on every exit path: a failure
-		// surfaces here instead of landing on a stream nobody awaits.
-		if (tempFileStream) {
-			tempFileStream.end();
-			await tempFileCompletion;
-		}
+		acceptingOutput = false;
+		fileResult = await tempFile?.close();
 	}
+	return {
+		output: truncationResult.content,
+		exitCode: cancelled ? undefined : (exitCode ?? undefined),
+		cancelled,
+		truncated: truncationResult.truncated,
+		fullOutputPath: fileResult?.kind === "saved" ? fileResult.path : undefined,
+		...(truncationResult.truncated && fileResult?.kind === "failed" ? { fullOutputError: fileResult.error } : {}),
+	};
 }

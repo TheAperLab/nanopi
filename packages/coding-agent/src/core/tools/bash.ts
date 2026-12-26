@@ -15,7 +15,7 @@ import {
 } from "../../utils/shell.ts";
 import type { ModuleContext, ToolDefinition } from "../modules/types.ts";
 import { digestFailures, digestFailuresFromFile, type FailureLine, formatFailureDigest } from "./failure-digest.ts";
-import { OutputAccumulator } from "./output-accumulator.ts";
+import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { formatSize, resolveTruncationLimits, type TruncationLimits, type TruncationResult } from "./truncate.ts";
@@ -119,6 +119,7 @@ export type BashToolOutput = Static<typeof bashOutputSchema>;
 export interface BashToolDetails {
 	truncation?: TruncationResult;
 	fullOutputPath?: string;
+	fullOutputError?: string;
 }
 
 /**
@@ -422,6 +423,7 @@ export function createShellToolDefinition(
 					details: {
 						truncation: snapshot.truncation.truncated ? snapshot.truncation : undefined,
 						fullOutputPath: snapshot.fullOutputPath,
+						fullOutputError: snapshot.fullOutputError,
 					},
 				});
 			};
@@ -466,29 +468,38 @@ export function createShellToolDefinition(
 				const shortPreview =
 					exitCode === 0 && config.name === "bash" && BUILD_OR_TEST_COMMAND.test(spawnContext.command.trim());
 				const maxBytes = shortPreview ? SUCCESSFUL_BUILD_PREVIEW_BYTES : undefined;
-				const snapshot = output.snapshot({ persistIfTruncated: true, maxBytes });
+				output.snapshot({ persistIfTruncated: true, maxBytes });
 				// The failure scan and structured output read from disk only after all writes finish.
 				await output.closeTempFile();
-				return snapshot;
+				return maxBytes;
 			};
 
-			const formatOutput = (snapshot: Awaited<ReturnType<typeof finishOutput>>) => {
+			const formatOutput = (snapshot: OutputSnapshot) => {
 				const truncation = snapshot.truncation;
 				const text = snapshot.content || "(no output)";
 				let details: BashToolDetails | undefined;
 				let notice = "";
 				if (truncation.truncated) {
-					details = { truncation, fullOutputPath: snapshot.fullOutputPath };
+					details = {
+						truncation,
+						fullOutputPath: snapshot.fullOutputPath,
+						fullOutputError: snapshot.fullOutputError,
+					};
 					const startLine = truncation.totalLines - truncation.outputLines + 1;
 					const endLine = truncation.totalLines;
-					if (truncation.lastLinePartial) {
+					if (truncation.lastLinePartial && truncation.outputLines === 1) {
 						const lastLineSize = formatSize(output.getLastLineBytes());
-						notice = `[Showing last ${formatSize(truncation.outputBytes)} of line ${endLine} (line is ${lastLineSize}). Full output: ${snapshot.fullOutputPath}]`;
+						notice = `Showing last ${formatSize(truncation.outputBytes)} of line ${endLine} (line is ${lastLineSize}).`;
+					} else if (truncation.lastLinePartial) {
+						notice = `Showing the end of line ${startLine} through line ${endLine} (${formatSize(truncation.maxBytes)} limit).`;
 					} else if (truncation.truncatedBy === "lines") {
-						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines}. Full output: ${snapshot.fullOutputPath}]`;
+						notice = `Showing lines ${startLine}-${endLine} of ${truncation.totalLines}.`;
 					} else {
-						notice = `[Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(truncation.maxBytes)} limit). Full output: ${snapshot.fullOutputPath}]`;
+						notice = `Showing lines ${startLine}-${endLine} of ${truncation.totalLines} (${formatSize(truncation.maxBytes)} limit).`;
 					}
+					if (snapshot.fullOutputPath) notice += ` Full output: ${snapshot.fullOutputPath}`;
+					if (snapshot.fullOutputError) notice += ` Could not save the full output: ${snapshot.fullOutputError}`;
+					notice = `[${notice}]`;
 				}
 				return { text, notice, details };
 			};
@@ -506,7 +517,7 @@ export function createShellToolDefinition(
 			 * it. A command that matched no rule keeps its log tail instead: there the log is all the
 			 * model has.
 			 */
-			const formatFailure = async (snapshot: Awaited<ReturnType<typeof finishOutput>>, status: string) => {
+			const formatFailure = async (snapshot: OutputSnapshot, status: string) => {
 				const { notice, details } = formatOutput(snapshot);
 				// A scan failure must not hide the preview or the command's original status.
 				const digest = snapshot.fullOutputPath
@@ -534,7 +545,8 @@ export function createShellToolDefinition(
 					});
 					exitCode = result.exitCode;
 				} catch (err) {
-					const snapshot = await finishOutput();
+					await finishOutput();
+					const snapshot = output.snapshot();
 					if (err instanceof Error && err.message === "aborted") {
 						const { text } = await formatFailure(snapshot, describeAbort(signal, "Command"));
 						throw new Error(text);
@@ -556,10 +568,11 @@ export function createShellToolDefinition(
 					throw err;
 				}
 
-				const snapshot = await finishOutput(exitCode);
+				const maxBytes = await finishOutput(exitCode);
 				const wallTimeSeconds = Math.round((performance.now() - startedAt) / 100) / 10;
 				const executedOn = (ops as { backend?: string }).backend;
 				const fullOutput = await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);
+				const snapshot = output.snapshot({ maxBytes });
 				if (exitCode === null) {
 					const { text } = await formatFailure(snapshot, "Command terminated without an exit code");
 					throw new Error(text);

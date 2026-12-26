@@ -61,7 +61,7 @@ describe("regression #11692: OAuth refresh in flight at shutdown", () => {
 		}
 	});
 
-	it("dispose waits until the rotated token from a background catalog refresh is saved", async () => {
+	it.each(["current", "replaced", "shared"])("dispose waits for a catalog refresh on the %s runtime", async (mode) => {
 		const credentials = AuthStorage.inMemory({
 			[providerId]: { type: "oauth", access: "old-access", refresh: "old-refresh", expires: Date.now() - 1000 },
 		});
@@ -93,25 +93,46 @@ describe("regression #11692: OAuth refresh in flight at shutdown", () => {
 			resourceLoader: harness.session.resourceLoader,
 			diagnostics: [],
 		};
-		const unusedFactory: CreateAgentSessionRuntimeFactory = async () => {
-			throw new Error("runtime replacement is not used in this test");
+		const factory: CreateAgentSessionRuntimeFactory = async ({ sessionManager }) => {
+			const next = await createHarness({ sessionManager });
+			harnesses.push(next);
+			const nextRuntime =
+				mode === "replaced"
+					? await ModelRuntime.create({ credentials: next.authStorage, modelsPath: null, refreshOnCreate: false })
+					: modelRuntime;
+			return {
+				session: next.session,
+				extensionsResult: next.session.resourceLoader.getModules(),
+				services: { ...services, modelRuntime: nextRuntime, resourceLoader: next.session.resourceLoader },
+				diagnostics: [],
+			};
 		};
-		const runtime = new AgentSessionRuntime(harness.session, services, unusedFactory);
+		const runtime = new AgentSessionRuntime(harness.session, services, factory);
 
 		// The RPC startup catalog refresh runs in the background and is not awaited by shutdown.
 		const catalogRefresh = modelRuntime.refresh({ allowNetwork: true, providers: [providerId] });
 		await refreshStarted;
 
-		let disposed = false;
-		const disposing = runtime.dispose().then(() => {
-			disposed = true;
-		});
-		await new Promise((resolve) => setTimeout(resolve, 20));
-		expect(disposed).toBe(false);
-
-		respond();
+		let disposing: Promise<void>;
+		try {
+			if (mode !== "current") await expect(runtime.newSession()).resolves.toEqual({ cancelled: false });
+			let disposed = false;
+			disposing = runtime.dispose().then(() => {
+				disposed = true;
+			});
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(disposed).toBe(false);
+		} finally {
+			respond();
+		}
 		await disposing;
 		expect(await credentials.read(providerId)).toMatchObject({ access: "new-access", refresh: "new-refresh" });
 		await catalogRefresh;
+		if (mode === "replaced") {
+			await expect(modelRuntime.refresh({ providers: [providerId] })).resolves.toMatchObject({ aborted: true });
+			await expect(modelRuntime.getAuth(providerId)).rejects.toMatchObject({ name: "AbortError" });
+		} else {
+			await expect(modelRuntime.getAuth(providerId)).resolves.toMatchObject({ auth: { apiKey: "new-access" } });
+		}
 	});
 });

@@ -174,10 +174,18 @@ function rebuildBashResultRenderComponent(
 	let output = getTextOutput(result as any, showImages).trim();
 	const truncation = result.details?.truncation;
 	const fullOutputPath = result.details?.fullOutputPath;
-	if (!options.isPartial && truncation?.truncated && fullOutputPath && output.endsWith("]")) {
-		const footerStart = output.lastIndexOf("\n\n[");
-		if (footerStart !== -1 && output.slice(footerStart).includes(fullOutputPath)) {
-			output = output.slice(0, footerStart).trimEnd();
+	const fullOutputError = result.details?.fullOutputError;
+	if (!options.isPartial && truncation?.truncated && (fullOutputPath || fullOutputError)) {
+		const paragraphs = output.split("\n\n");
+		const fileNotice = fullOutputPath
+			? `Full output: ${fullOutputPath}`
+			: `Could not save the full output: ${fullOutputError}`;
+		const footer = paragraphs.findLastIndex(
+			(paragraph) => paragraph.startsWith("[Showing ") && paragraph.endsWith(`${fileNotice}]`),
+		);
+		if (footer >= 0) {
+			paragraphs.splice(footer, 1);
+			output = paragraphs.join("\n\n");
 		}
 	}
 
@@ -209,6 +217,7 @@ function rebuildBashResultRenderComponent(
 		if (fullOutputPath) {
 			warnings.push(`Full output: ${fullOutputPath}`);
 		}
+		if (fullOutputError) warnings.push(`Could not save the full output: ${fullOutputError}`);
 		if (truncation?.truncated) {
 			if (truncation.truncatedBy === "lines") {
 				warnings.push(`Truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines`);

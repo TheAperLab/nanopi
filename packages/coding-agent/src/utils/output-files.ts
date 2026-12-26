@@ -5,8 +5,8 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { createWriteStream, type WriteStream } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,8 +26,44 @@ export async function writeOutputFile(prefix: string, extension: string, data: s
 	return path;
 }
 
-/** Open a new output file for streamed output. */
-export function createOutputFileStream(prefix: string, extension: string): { path: string; stream: WriteStream } {
+export type OutputFileResult = { kind: "saved"; path: string } | { kind: "failed"; error: string };
+
+export interface OutputFileStream {
+	/** A saved file is complete once close() resolves. */
+	readonly result: OutputFileResult;
+	write(data: string | Uint8Array): void;
+	close(): Promise<OutputFileResult>;
+}
+
+/** Keep file errors separate from the command that produced the output. */
+export function createOutputFileStream(prefix: string, extension: string): OutputFileStream {
 	const path = createOutputFilePath(prefix, extension);
-	return { path, stream: createWriteStream(path, { mode: OUTPUT_FILE_MODE, flags: "wx" }) };
+	const stream = createWriteStream(path, { mode: OUTPUT_FILE_MODE, flags: "wx" });
+	let result: OutputFileResult = { kind: "saved", path };
+	let opened = false;
+	let removed: Promise<void> | undefined;
+	stream.once("open", () => {
+		opened = true;
+	});
+	stream.on("error", (error) => {
+		if (result.kind === "saved") result = { kind: "failed", error: error.message };
+		// A failed exclusive open may point at someone else's file.
+		if (opened) removed ??= rm(path, { force: true }).catch(() => {});
+	});
+	// Closing the descriptor can report a delayed write failure after `finish`.
+	const closed = new Promise<void>((resolve) => stream.once("close", resolve));
+	return {
+		get result() {
+			return result;
+		},
+		write(data) {
+			if (result.kind === "saved" && stream.writable) stream.write(data);
+		},
+		async close() {
+			if (stream.writable) stream.end();
+			await closed;
+			await removed;
+			return result;
+		},
+	};
 }

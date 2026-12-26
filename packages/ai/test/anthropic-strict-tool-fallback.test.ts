@@ -4,7 +4,9 @@ import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { type AnthropicOptions, stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { stream as streamNanoPiMessages } from "../src/api/nanopi-messages.ts";
+import { cleanupSessionResources } from "../src/session-resources.ts";
 import type { Model, Tool, TranscriptContext } from "../src/types.ts";
+import { isRetryableAssistantError } from "../src/utils/retry.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
 const grammarError =
@@ -40,13 +42,13 @@ function errorResponse(message = grammarError, status = 400, type = "invalid_req
 	return Response.json({ type: "error", error: { type, message } }, { status });
 }
 
-function successResponse(): Response {
+function successResponse(stopReason = "end_turn"): Response {
 	const events = [
 		{
 			type: "message_start",
 			message: { id: "msg_test", model: model.id, usage: { input_tokens: 10, output_tokens: 0 } },
 		},
-		{ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+		{ type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 1 } },
 		{ type: "message_stop" },
 	];
 	return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
@@ -256,6 +258,57 @@ describe("Anthropic preferred strict tool fallback", () => {
 		await streamAnthropic(model, transcript, options).result();
 		await streamAnthropic(model, transcript, options).result();
 		expect(payloads.map((payload) => (payload.tools as BetaTool[])[0].strict)).toEqual([true, undefined, true]);
+	});
+
+	it("retries a Claude 5.6 unsupported keyword with the original preferred tool schema", async () => {
+		const preferred = {
+			...tool("lookup", "prefer"),
+			parameters: Type.Object({ value: Type.String({ "x-order": 1 }) }),
+		};
+		const message =
+			"tools.lookup.input_schema: property 'x-order' is not supported, because it is not a JSON Schema keyword";
+		const { payloads, options } = harness((_payload, attempt) =>
+			attempt === 1 ? errorResponse(message) : successResponse(),
+		);
+		const result = await streamAnthropic(model, context([preferred, tool("required", "require")]), options).result();
+		expect(result.stopReason).toBe("stop");
+		expect(payloads.map((payload) => (payload.tools as BetaTool[]).map((tool) => tool.strict))).toEqual([
+			[true, true],
+			[undefined, true],
+		]);
+		expect((payloads[1].tools as BetaTool[])[0].input_schema.properties).toEqual({
+			value: { type: "string", "x-order": 1 },
+		});
+		expect(result.diagnostics?.[0].details).toEqual({ reason: "strict_tool_schema_unsupported" });
+	});
+
+	it("marks a streamed schema failure retryable and only downgrades prefer for that session and model", async () => {
+		const { payloads, options } = harness((_payload, attempt) =>
+			successResponse(attempt === 1 ? "schema_enforcement_failed" : "end_turn"),
+		);
+		const sessionId = "strict-schema-retry";
+		const transcript = context([tool("preferred", "prefer"), tool("required", "require")]);
+		try {
+			const result = await streamAnthropic(model, transcript, { ...options, sessionId }).result();
+			expect(result).toMatchObject({ stopReason: "error", rawStopReason: "schema_enforcement_failed" });
+			expect(isRetryableAssistantError(result)).toBe(true);
+			await expect(streamAnthropic(model, transcript, { ...options, sessionId }).result()).resolves.toMatchObject({
+				stopReason: "stop",
+			});
+			await streamAnthropic({ ...model, id: "another-model" }, transcript, { ...options, sessionId }).result();
+			await streamAnthropic(model, transcript, { ...options, sessionId: "different-session" }).result();
+			cleanupSessionResources(sessionId);
+			await streamAnthropic(model, transcript, { ...options, sessionId }).result();
+			expect(payloads.map((payload) => (payload.tools as BetaTool[]).map((tool) => tool.strict))).toEqual([
+				[true, true],
+				[undefined, true],
+				[true, true],
+				[true, true],
+				[true, true],
+			]);
+		} finally {
+			cleanupSessionResources(sessionId);
+		}
 	});
 
 	it("preserves prefer through nanopi-messages so a gateway's Anthropic adapter can fall back", async () => {
