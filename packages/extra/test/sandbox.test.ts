@@ -34,6 +34,7 @@ describe("sandbox config", () => {
 
 	test("settings carry an optional sandbox block", () => {
 		expect(normalizeExtraSettings({}).sandbox).toBeUndefined();
+		expect(normalizeExtraSettings({ sandbox: null }).sandbox).toBeUndefined();
 		expect(normalizeExtraSettings({ sandbox: { allowNetwork: true } }).sandbox).toEqual({
 			engine: undefined,
 			home: undefined,
@@ -154,20 +155,46 @@ describe("createSandboxedBashOperations", () => {
 	test("wraps the command and keeps the caller's exec", async () => {
 		const cwd = mkdtempSync(join(tmpdir(), "nanopi-sandbox-cwd-"));
 		const seen: string[] = [];
+		let seenEnv: NodeJS.ProcessEnv | undefined;
 		try {
 			const backend = createSandboxedBashOperations({
 				config: DEFAULT_SANDBOX_CONFIG,
 				availability: bwrapAvailable,
 				home: cwd,
-				exec: async (command) => {
+				exec: async (command, _cwd, options) => {
 					seen.push(command);
+					seenEnv = options.env;
 					return { exitCode: 0 };
 				},
 			});
-			const result = await backend.exec("echo hi", cwd, { onData: () => {} });
+			const result = await backend.exec("echo hi", cwd, {
+				onData: () => {},
+				env: { PATH: "/bin", HOME: "/real/home" },
+			});
 			expect(result).toEqual({ exitCode: 0 });
 			expect(seen[0]).toContain(`/bin/sh -c 'echo hi'`);
 			expect(seen[0]?.startsWith("'/usr/bin/bwrap'")).toBe(true);
+			expect(seenEnv).toEqual({ PATH: "/bin", HOME: cwd });
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+
+	test("sets HOME in env for sandbox-exec, whose profile cannot set env vars", async () => {
+		const cwd = mkdtempSync(join(tmpdir(), "nanopi-sandbox-exec-home-"));
+		let seenEnv: NodeJS.ProcessEnv | undefined;
+		try {
+			const backend = createSandboxedBashOperations({
+				config: DEFAULT_SANDBOX_CONFIG,
+				availability: { available: true, kind: "sandbox-exec", launcher: "/usr/bin/sandbox-exec" },
+				home: cwd,
+				exec: async (_command, _cwd, options) => {
+					seenEnv = options.env;
+					return { exitCode: 0 };
+				},
+			});
+			await backend.exec("echo hi", cwd, { onData: () => {}, env: { HOME: "/real/home" } });
+			expect(seenEnv?.HOME).toBe(cwd);
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}
@@ -190,8 +217,9 @@ describe("createSandboxedBashOperations", () => {
 });
 
 describe("describeSandboxCall", () => {
-	test("mentions the cut network only for shell tools", () => {
+	test("mentions the cut network only for bash, which is the sandboxed tool", () => {
 		expect(describeSandboxCall(DEFAULT_SANDBOX_CONFIG, "bash")).toBe("network blocked by sandbox");
+		expect(describeSandboxCall(DEFAULT_SANDBOX_CONFIG, "powershell")).toBeUndefined();
 		expect(describeSandboxCall(DEFAULT_SANDBOX_CONFIG, "read")).toBeUndefined();
 		expect(describeSandboxCall({ ...DEFAULT_SANDBOX_CONFIG, allowNetwork: true }, "bash")).toBeUndefined();
 	});

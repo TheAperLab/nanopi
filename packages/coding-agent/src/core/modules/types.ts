@@ -1913,21 +1913,22 @@ export interface ModuleToolsSurface extends ModuleEvents {
 	): void;
 
 	/**
-	 * Register a backend that the built-in shell tools can route command
-	 * execution through, for example a sandbox. The backend only wraps
-	 * `exec()`; the caller keeps the tool description, output truncation,
-	 * renderers, and permission gating.
+	 * Register a backend that the built-in `bash` tool can route command
+	 * execution through, for example a sandbox (`powershell` and `!` commands
+	 * do not consult this registry). The backend only wraps `exec()`; the
+	 * caller keeps the tool description, output truncation, renderers, and
+	 * permission gating.
 	 *
 	 * Registering the same id again replaces it. Undefined removes it. The
-	 * built-in tools keep running locally until a backend is activated with
-	 * `setActiveBashOperations()`. A registered backend only takes effect when
-	 * it delegates to the local shell for the commands it lets through;
-	 * returning an exit code without running anything breaks the tool.
+	 * `bash` tool keeps running locally until a backend is activated with
+	 * `setActiveBashOperations()`. A backend may return a non-zero exit code
+	 * without running the command (for example a fail-closed sandbox); reporting
+	 * exit code 0 without running it makes the model believe work was done.
 	 */
 	registerBashOperations(id: string, operations: BashOperations | undefined): void;
 
 	/**
-	 * Select the registered backend that runs shell commands, or undefined to
+	 * Select the registered backend that runs `bash` commands, or undefined to
 	 * run locally. Takes effect on the next command, so a session can switch at
 	 * runtime; the id is reported back by `getActiveBashOperations()`.
 	 */

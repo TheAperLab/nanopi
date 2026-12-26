@@ -24,24 +24,38 @@ coding agent trivially and this cannot be protected against.
 ## Shell sandbox boundary
 
 The optional `/sandbox` backend (`packages/extra/src/sandbox.ts`) constrains only
-the built-in `bash`/`powershell` tools: bubblewrap on Linux and `sandbox-exec`
-(Seatbelt) on macOS. It is filesystem/network containment for those shell
-commands, not a sandbox for the nanopi process or its plugins.
+commands run by the built-in `bash` tool: bubblewrap on Linux and `sandbox-exec`
+(Seatbelt) on macOS. It is filesystem/network containment for those commands,
+not a sandbox for the nanopi process or its plugins.
 
 Outside that boundary:
 
+- **Other tools and shell entry points are not sandboxed.** `edit` and `write`
+  write with the nanopi process's OS permissions, and `read` reads with them.
+  User-typed `!`/`!!` commands run through the local (or SSH remote) shell
+  backend directly, and `powershell` is not routed to the sandbox backend.
 - **MCP servers are not sandboxed.** stdio MCP servers are spawned under the
   user's OS account by `mcp-lite`, outside the session filesystem sandbox;
   HTTP MCP servers control their own remote side effects. Shell sandbox rules
   do not apply to either.
-- **Extensions and skills run in-process.** They are trusted code and are not
-  isolated by `/sandbox`.
+- **Extensions, skills, and LSP servers are not sandboxed.** Extensions and
+  skills run in-process as trusted code, and language servers are spawned as
+  ordinary child processes outside `/sandbox`.
 - **Windows has no sandbox backend.** `detectSandbox` reports unsupported there;
-  configuring `/sandbox on` fails rather than falling back to an unsandboxed
-  shell.
-- When a configured sandbox launcher is missing, interactive sessions warn and
-  run shell commands locally, while unattended sessions (`print`, `json`, `rpc`)
-  fail closed so commands cannot silently run without containment.
+  `/sandbox on` fails rather than enabling. Pointing `shellPath` at Git Bash or
+  a WSL `bash.exe` on Windows does not change this because detection checks the
+  nanopi host's platform. Run nanopi itself inside WSL or a Linux container/VM
+  to get containment on a Windows machine.
+- **Environment credentials are inherited.** Apart from overriding `HOME`,
+  sandboxed commands receive the caller's environment variables, so API keys
+  and tokens in environment variables remain readable inside the sandbox.
+
+`/sandbox on` refuses to enable when no launcher is found. If a configured
+launcher is missing at session start, interactive sessions warn and run `bash`
+locally without containment, while unattended sessions (`print`, `json`, `rpc`)
+fail closed so commands cannot silently run without containment. An SSH
+workspace disables the local sandbox backend for that session and leaves saved
+settings untouched.
 
 ## Reporting a Vulnerability
 
@@ -66,7 +80,7 @@ repository code are in scope.
 
 ## Out Of Scope
 
-- Local code execution or sandboxing behavior (the nanopi coding agent intentionally does not have a sandbox)
+- Local code execution by the agent itself, or treating `/sandbox` as a sandbox for the whole nanopi process (the nanopi process is not sandboxed by `/sandbox`)
 - Behavior of nanopi extensions or skills installed by the user
 - Risks from working in untrusted repositories
 - Risks from installing untrusted extensions, skills, packages, or tools

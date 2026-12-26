@@ -43,10 +43,13 @@ export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.en
 }
 
 /**
- * Run `command` through `/bin/sh`. A fallback local shell for callers without a
- * coding-agent session (tests, standalone use); inside a session the
- * coding-agent's own backend is used, so `shellPath`, timeout and process-tree
- * kills stay consistent with the built-in tool.
+ * Run `command` through `/bin/sh -c` with `env` (default `process.env`). This is
+ * the runner the session's sandbox backend passes to `createSandboxedBashOperations`.
+ * Unlike the coding-agent's local shell backend, it has no `timeout` timer and no
+ * process-tree kill: on `signal` abort it SIGKILLs only the direct `/bin/sh` child,
+ * and on close resolves `{ exitCode: code }` (`null` when killed by a signal) rather
+ * than throwing `"aborted"`. Sandboxed descendants outliving that child are only
+ * cleaned up where the launcher enforces it (bwrap `--die-with-parent` on Linux).
  */
 export function execInLocalShell(
 	command: string,

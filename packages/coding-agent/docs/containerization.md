@@ -21,6 +21,8 @@ The method changes where module tools run. When the complete nanopi process runs
 
 The local shell sandbox is unavailable in SSH workspaces. In an SSH session, `/sandbox` reports that limitation and leaves your local settings intact.
 
+On Windows `/sandbox` has no backend (`bwrap` is Linux-only and `sandbox-exec` is macOS-only). Pointing `shellPath` at Git Bash or a WSL `bash.exe` does not help: platform detection runs on the nanopi host process, not on the shell. To isolate work on a Windows machine, run nanopi itself inside WSL2 (install `bubblewrap` in the distro, then use `/sandbox on` there) or inside a Linux container or VM with one of the whole-process methods below. For Windows-native isolation without WSL, run nanopi in the Windows Sandbox feature (the disposable VM, not `/sandbox`) or under a separate low-privilege Windows user account.
+
 ```text
 /sandbox on
 /sandbox on --network
@@ -31,17 +33,20 @@ The local shell sandbox is unavailable in SSH workspaces. In an SSH session, `/s
 
 What the sandbox does:
 
-- The working directory is writable. Everything else is read-only, except the extra roots passed with `--writable`.
-- `$HOME` inside sandboxed commands is `<agentDir>/sandbox`, so a command cannot rewrite your real dotfiles or `~/.ssh`.
-- Network is blocked unless the sandbox was enabled with `--network`.
-- Sandboxed commands see the system's read-only roots (`/usr`, `/lib`, `/etc`, and so on), so ordinary toolchains still run.
+- `cwd` is writable. Also writable: the sandbox home and any existing directories passed with `--writable` (non-existent paths are skipped).
+- On Linux, bwrap starts from an empty root and read-only bind-mounts system roots (`/usr`, `/bin`, `/lib`, `/etc`, `/opt`, `/nix/store`, and so on) so ordinary toolchains run. Host paths that are not mounted — including your real home directory — are not visible inside the sandbox at all, rather than read-only. bwrap does not bind the host's `/tmp` by default: `/tmp` only exists inside the sandbox if another mount path (such as a `cwd` under `/tmp`) forces it to be created as a parent directory, and files written there then land on the sandbox's private root tmpfs and vanish on exit rather than reaching the host `/tmp`. Pass `--writable /tmp` (or a dedicated directory under it) when a command needs a real shared temp dir.
+- On macOS, Seatbelt uses `(allow default)` plus `(deny file-write*)` and re-allows writes under `/tmp`, `/private/tmp`, `/private/var/tmp`, and the writable directories. Reads are **not** restricted: real dotfiles and `~/.ssh` remain readable, and their writes are blocked by the write deny (subject to the relative-path caveat below).
+- `$HOME` inside sandboxed commands is `<agentDir>/sandbox` by default (or the `home` setting), on both Linux and macOS. This directory is **not created automatically**: create it beforehand (for example `mkdir -p ~/.nanopi/agent/sandbox`) or point `home` at an existing directory. When it does not exist, it is not writable inside the sandbox, so tools that write to `$HOME` can fail.
+- Network is blocked unless the sandbox was enabled with `--network` (`--unshare-net` on Linux, explicit `(deny network*)` on macOS). When network is off, interactive calls to `bash` show a UI-only `network blocked by sandbox` notice that is not sent to the model.
 
 What it does not do:
 
-- It is not a permission prompt. Approving a call still decides whether a command runs; the sandbox only limits what it can touch afterwards. `--yolo` skips the prompt and the sandbox still applies.
-- It only covers the `bash` tool. The `edit` and `write` tools write as the nanopi process, and `!` commands run outside the sandbox because they are your own input.
+- It is not a permission prompt. Approving a call still decides whether a command runs; the sandbox only limits what it can touch afterwards. `--yolo` and unattended runs skip the prompt (when not in plan mode or blocked by shell guard) and the sandbox still applies to `bash`.
+- It only covers the model's `bash` tool calls. The `edit` and `write` tools write as the nanopi process, `read` can read host files outside the sandbox mounts, `powershell` is not routed through the sandbox backend, and `!` commands run outside the sandbox because they are your own input.
+- It does not scrub environment variables other than `HOME`, or restrict network destinations when `allowNetwork` is on (there is no domain/IP allowlist). Do not treat `--network` as safe for untrusted commands just because dotfiles are protected.
+- It does not enforce `shellPath` or per-call `timeout` inside the wrapper: sandboxed commands currently run through `/bin/sh -c` via `execInLocalShell`, which ignores `timeout` and only SIGKILLs its direct child on abort (Linux bwrap's `--die-with-parent` cleans up bwrap's children when bwrap dies; macOS `sandbox-exec` children are not reaped by a parent-death mechanism).
 - macOS `sandbox-exec` filters on resolved absolute paths only, so writes through relative paths outside the working directory are not stopped. Do not treat it as equivalent to `bubblewrap`.
-- It does not protect credentials that sit inside a writable root.
+- It does not protect credentials that sit inside a writable root or arrive in environment variables.
 
 Settings live in `<agentDir>/extra/settings.json`, with an optional `.nanopi/extra/settings.json` project override:
 
@@ -55,7 +60,9 @@ Settings live in `<agentDir>/extra/settings.json`, with an optional `.nanopi/ext
 }
 ```
 
-If the launcher is missing, `/sandbox on` refuses to enable it and shell commands keep running unsandboxed; nothing silently falls back once it is on. For a boundary that also covers `edit`, `write`, `!` commands, and modules, use a container or one of the methods above instead.
+A project `sandbox` value replaces the whole global `sandbox` object (it is not deep-merged), and project files are read without a project-trust check — only put a `sandbox` block in repositories you trust. Setting `"sandbox": null` in either file disables the sandbox, including overriding a global `sandbox` block. `/sandbox off` deletes only the global block, so a non-null project block keeps the sandbox enabled (the command reports the effective state). Relative `writable` entries resolve against the command's `cwd`; relative `home` resolves against nanopi process's cwd when the session applies settings. Optional fields are `engine` (`"bwrap"` or `"sandbox-exec"`), `home`, `writable`, and `allowNetwork`.
+
+If the launcher is missing, `/sandbox on` refuses to enable it and shell commands keep running unsandboxed. If a configured launcher goes missing at session start, interactive sessions warn and run `bash` unsandboxed, while unattended sessions (`print`, `json`, `rpc`) fail closed with `sandbox unavailable` and exit code 1 on every `bash` call. `detectSandbox` only checks that the launcher binary exists, not whether user namespaces are allowed: where a kernel or outer container blocks user namespaces, `/sandbox on` still enables, and bwrap then fails per command with its own non-zero exit instead of running unsandboxed. For a boundary that also covers `edit`, `write`, `!` commands, and modules, use a container or one of the methods above instead.
 
 ## Decide what nanopi can access
 

@@ -49,7 +49,7 @@ export interface ExtraSettings {
 	defaultMode: RunMode;
 	/** Subsystem switches; missing entries default to enabled. */
 	subsystems: Partial<Record<SubsystemKey, boolean>>;
-	/** Shell sandbox. Absent means shell commands run unsandboxed. */
+	/** Shell sandbox. Absent (or `null` in a settings file) means shell commands run unsandboxed. */
 	sandbox?: SandboxConfig;
 	/**
 	 * Destructive git guard (`/gitguard`). Undefined means enabled: the commands
@@ -84,7 +84,7 @@ export function normalizeExtraSettings(value: unknown): ExtraSettings {
 			if (typeof entry === "boolean") subsystems[key] = entry;
 		}
 	}
-	const sandbox = record?.sandbox === undefined ? undefined : normalizeSandboxConfig(record.sandbox);
+	const sandbox = record?.sandbox == null ? undefined : normalizeSandboxConfig(record.sandbox);
 	const gitGuard = typeof record?.gitGuard === "boolean" ? record.gitGuard : undefined;
 	const shellGuard = typeof record?.shellGuard === "boolean" ? record.shellGuard : undefined;
 	return {

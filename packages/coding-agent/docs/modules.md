@@ -99,7 +99,7 @@ The narrow doors exist because the root barrel is a promise: every name in it is
 - `registerShortcut(keyId, options)` - a keybinding.
 - `registerProvider(name, config)` / `unregisterProvider(name)` - a provider, its models, or a streaming override.
 - `registerVirtualModel(...)` / `unregisterVirtualModel(...)` - a virtual model that routes to a physical one per request.
-- `registerBashOperations(id, operations)` + `setActiveBashOperations(id)` - route shell commands through a sandbox.
+- `registerBashOperations(id, operations)` + `setActiveBashOperations(id)` - route `bash` tool commands through a sandbox (`powershell` and `!` commands do not consult this registry).
 - Renderers: `registerMessageRenderer`, `registerEntryRenderer`, `registerToolRenderer`, and `registerMarkdownTransformer` (see below).
 - Transcript rows the module does not own: `registerToolRowRenderer` (restyle, flatten, or hide the row of a tool another module registered), `registerShellRenderer` (`!` command rows), `registerAssistantMessageRenderer` (the body of an assistant message, e.g. its thinking rows).
 - Chrome: `registerWorkingIndicator` (the streaming working line), `registerSettingsItem` / `unregisterSettingsItem` (rows in the settings list, and retiring a core row a module supersedes).

@@ -14,7 +14,7 @@ Status: rejected — 用户判断：先记下现状，不做。采集和注入�
 
 不引入 computer use：既不做注入型原生工具，也不做只读截屏工具。GUI 驱动以流程形态存在——抓图走平台 CLI（`screencapture -x` / `import -window root` / `grim` / PowerShell 抓屏），看图用 `read`，点击键盘用 `bash` 起 `xdotool` / `ydotool` / `wtype` / `cliclick`。
 
-这条路的两个好处不是「便宜」，而是**它复用了已经存在的两个契约**：`bash` 已经在 `GATED_TOOL_NAMES`（`packages/extra/src/extension.ts:51`）和 `SHELL_TOOL_NAMES`（`packages/extra/src/sandbox.ts:28`）里，`read` 已经在发 `ImageContent`。新增工具等于给这两处各开一个新口子，流程形态一个口子都不开。
+这条路的两个好处不是「便宜」，而是**它复用了已经存在的两个契约**：`bash` 已经在 `GATED_TOOL_NAMES`（`packages/extra/src/extension.ts:51`）和 `SHELL_TOOL_NAMES`（`packages/extra/src/extension.ts`）里，`read` 已经在发 `ImageContent`。新增工具等于给这两处各开一个新口子，流程形态一个口子都不开。
 
 ## 为什么 native 采集换不到东西
 

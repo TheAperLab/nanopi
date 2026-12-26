@@ -179,7 +179,8 @@ export interface ExtraExtensionAPI {
 	getActiveTools(): string[];
 	setActiveTools(toolNames: string[]): void;
 	/**
-	 * Register a backend the built-in shell tools can route `exec()` through.
+	 * Register a backend the built-in `bash` tool can route `exec()` through
+	 * (the session-level registry is not consulted by `powershell` or `!` commands).
 	 * Undefined removes the registration.
 	 */
 	registerBashOperations?(
@@ -199,7 +200,7 @@ export interface ExtraExtensionAPI {
 			  }
 			| undefined,
 	): void;
-	/** Select the backend that runs shell commands, or undefined for local execution. */
+	/** Select the backend that runs `bash` tool commands, or undefined for local execution. */
 	setActiveBashOperations?(id: string | undefined): void;
 	/** Id of the backend selected with `setActiveBashOperations()`. */
 	getActiveBashOperations?(): string | undefined;

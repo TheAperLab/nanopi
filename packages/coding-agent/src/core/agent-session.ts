@@ -632,7 +632,7 @@ export class AgentSession {
 	private _baseToolDefinitions: Map<string, ToolDefinition> = new Map();
 	/** Module-registered shell execution backends (sandboxes), keyed by id. */
 	private readonly _bashOperationsBackends = new Map<string, BashOperations>();
-	/** Backend the shell tools route commands through; undefined runs locally. */
+	/** Backend the `bash` tool routes commands through; undefined runs locally. */
 	private _activeBashOperations: string | undefined;
 	private _cwd: string;
 	private _moduleRegistryRef?: { current?: ModuleRegistry };

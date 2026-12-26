@@ -61,7 +61,11 @@ export interface ResolvedExtraSettings {
 	sources: string[];
 }
 
-/** Merged settings: project file deep-merges over the global one. */
+/**
+ * Merged settings: most project fields replace their global counterpart,
+ * `subsystems` merges per key, and a project `sandbox` key (including `null`,
+ * which normalizes to absent) replaces the whole global `sandbox` object.
+ */
 export function loadExtraSettings(cwd: string): ResolvedExtraSettings {
 	const sources: string[] = [];
 	const globalRaw = readJson(globalExtraSettingsPath());

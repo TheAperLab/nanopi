@@ -10,6 +10,7 @@ import {
 	globalGuardValue,
 	projectExtraSettingsPath,
 	projectGuardValue,
+	saveExtraSettings,
 } from "../src/settings-store.ts";
 
 // Guard switches are read from two files and shown to the user in three places
@@ -141,6 +142,35 @@ describe("/sandbox in SSH workspaces", () => {
 		}
 		expect(readIfPresent(projectExtraSettingsPath(projectDir))).toEqual(settings);
 		expect(readIfPresent(globalExtraSettingsPath())).toBeUndefined();
+	});
+});
+
+describe("/sandbox settings layering", () => {
+	test("a project sandbox: null overrides a global sandbox block", async () => {
+		saveExtraSettings({ sandbox: { writable: [], allowNetwork: false } });
+		writeProject({ sandbox: null });
+		const h = harness();
+		await h.start([]);
+		expect(await h.run("sandbox")).toBe("Sandbox: off (shell commands run unsandboxed)");
+	});
+
+	test("/sandbox off removes only global config and reports a surviving project sandbox", async () => {
+		saveExtraSettings({ sandbox: { writable: [], allowNetwork: false } });
+		writeProject({ sandbox: { writable: [], allowNetwork: true } });
+		const h = harness();
+		const notice = await h.run("sandbox", "off");
+		expect(notice).toMatch(/^Sandbox: /);
+		expect(notice).not.toContain("shell commands run unsandboxed");
+		expect(readIfPresent(globalExtraSettingsPath())).not.toHaveProperty("sandbox");
+		expect(readIfPresent(projectExtraSettingsPath(projectDir))).toEqual({
+			sandbox: { writable: [], allowNetwork: true },
+		});
+	});
+
+	test("/sandbox off without a project override reports off", async () => {
+		saveExtraSettings({ sandbox: { writable: [], allowNetwork: false } });
+		const h = harness();
+		expect(await h.run("sandbox", "off")).toBe("Sandbox: off (shell commands run unsandboxed)");
 	});
 });
 

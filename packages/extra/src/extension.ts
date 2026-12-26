@@ -733,7 +733,9 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			if (first === "off") {
 				saveExtraSettings({ sandbox: null });
 				applySandbox(ctx);
-				ctx.ui.notify("Sandbox off; shell commands run unsandboxed", "info");
+				// A project settings file with its own `sandbox` block still applies
+				// after the global key is deleted, so report the state applySandbox chose.
+				ctx.ui.notify(`Sandbox: ${sandboxStatusLine()}`, "info");
 				return;
 			}
 			if (first !== "on") {

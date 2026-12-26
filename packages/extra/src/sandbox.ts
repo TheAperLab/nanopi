@@ -1,20 +1,21 @@
 /**
- * Filesystem/network containment for the built-in shell tools, delegated to
+ * Filesystem/network containment for the built-in `bash` tool, delegated to
  * an external sandbox launcher:
  *
- * - Linux: `bubblewrap` (bwrap), which bind-mounts a minimal root and only the
- *   writable directories the caller allows.
+ * - Linux: `bubblewrap` (bwrap), which starts from an empty root and mounts
+ *   read-only system directories plus only the writable directories allowed.
  * - macOS: `sandbox-exec`, which applies a Seatbelt profile.
  *
- * The extra owns the policy and the launcher; the coding-agent only routes
- * `BashOperations.exec()` through it (see `registerBashOperations`). Commands
- * stay single-quoted shell words so the model sees the command it asked for,
- * and a launcher that cannot start is reported as a normal non-zero exit
- * instead of silently falling back to an unsandboxed shell.
+ * The extra owns the policy and the launcher; `AgentSession` routes only the
+ * `bash` tool's `BashOperations.exec()` through `registerBashOperations` (not
+ * `powershell`, `edit`/`write`, or user `!` commands). Commands stay single-quoted
+ * shell words so the model sees the command it asked for, and an active backend
+ * whose launcher cannot build a command reports a non-zero exit instead of
+ * running it bare.
  *
  * This is containment, not a permission prompt: it does not decide whether a
- * command may run, and it does not protect credentials outside the writable
- * roots that are already visible inside them.
+ * command may run, and it does not protect credentials inside writable roots or
+ * passed in environment variables.
  */
 
 import { existsSync } from "node:fs";
@@ -23,9 +24,6 @@ import { isAbsolute, join } from "node:path";
 import { findExecutable } from "./executables.ts";
 
 export type SandboxKind = "bwrap" | "sandbox-exec";
-
-/** Tools whose commands the sandbox wraps. */
-const SHELL_TOOL_NAMES = new Set(["bash", "powershell"]);
 
 /** Loose (file-sourced) sandbox configuration; invalid entries are dropped. */
 export interface SandboxConfig {
@@ -69,7 +67,11 @@ function detectKind(): SandboxKind {
 	return process.platform === "darwin" ? "sandbox-exec" : "bwrap";
 }
 
-/** Whether a launcher is usable here: present, and supported by the platform. */
+/**
+ * Whether a launcher binary is present and matches the platform. Only checks the
+ * filesystem: it does not probe namespace creation, so a kernel or container that
+ * blocks user namespaces passes here and fails at command time with bwrap's exit.
+ */
 export function detectSandbox(config: SandboxConfig, env: NodeJS.ProcessEnv = process.env): SandboxAvailability {
 	const kind = config.engine ?? detectKind();
 	if (kind === "bwrap" && process.platform !== "linux") {
@@ -136,6 +138,8 @@ function bwrapCommand(config: SandboxConfig, options: SandboxCommandOptions, lau
 		if (existsSync(device)) argv.push("--dev-bind", device, device);
 	}
 	argv.push("--ro-bind", options.cwd, options.cwd);
+	// Only existing directories can be bound; an uncreated default home is skipped.
+	// Host /tmp is not bound unless `writable` (or cwd/home) puts it in this list.
 	const writable = [options.cwd, options.home, ...config.writable.map((dir) => absolutize(dir, options.cwd))];
 	for (const dir of new Set(writable)) {
 		if (existsSync(dir)) argv.push("--bind", dir, dir);
@@ -150,7 +154,8 @@ function profileString(value: string): string {
 }
 
 function seatbeltProfile(config: SandboxConfig, options: SandboxCommandOptions): string {
-	// No deny of relative writes: Seatbelt filters on resolved absolute paths only.
+	// Seatbelt subpath filters only constrain absolute paths; relative-path
+	// writes outside cwd are a documented limit (docs/containerization.md).
 	const writable = [
 		...new Set([options.cwd, options.home, ...config.writable.map((dir) => absolutize(dir, options.cwd))]),
 	]
@@ -189,13 +194,13 @@ export function buildSandboxCommand(
 }
 
 /**
- * The one limit a sandboxed shell call hits by surprise, or undefined when the
- * call needs no warning. Writes are covered by the permission prompt (the path
- * it shows), so only a cut network is reported.
+ * UI notice for a `bash` call whose network is cut, or undefined when none is
+ * needed. Only `bash` uses the sandbox backend, so reporting a cut network for
+ * `powershell` would be false. The notice goes to the UI, not to the model.
  */
 export function describeSandboxCall(config: SandboxConfig, toolName: string): string | undefined {
-	if (config.allowNetwork) return undefined;
-	return SHELL_TOOL_NAMES.has(toolName) ? "network blocked by sandbox" : undefined;
+	if (config.allowNetwork || toolName !== "bash") return undefined;
+	return "network blocked by sandbox";
 }
 
 /**
@@ -210,7 +215,7 @@ export function sandboxIsUnattended(mode: string | undefined, hasUI: boolean | u
 export interface SandboxRunnerOptions {
 	config: SandboxConfig;
 	availability: SandboxAvailability;
-	/** Runs the launcher call; the coding-agent passes its own local shell backend. */
+	/** Runs the quoted launcher call on the host; `timeout` is only enforced if this callback implements it. */
 	exec: (
 		command: string,
 		cwd: string,
@@ -229,10 +234,13 @@ export interface SandboxRunnerOptions {
  * launcher. Structurally identical to the coding-agent's interface, which is
  * all the registry needs; pi-extra keeps no type-level dependency on it.
  *
- * The caller's shell runs the quoted launcher call, so the caller keeps timeout
- * and abort handling. The launcher path is absolute and the `HOME` override is
- * applied by the launcher itself (`--setenv` / the profile), because the caller
- * rebuilds the environment of every command it runs.
+ * The host shell spawned by `exec` runs the quoted launcher call, so a launcher
+ * that fails to start exits non-zero instead of falling back. `exec` also gets
+ * `env` with `HOME` set to `home`: bwrap additionally applies `--setenv HOME`,
+ * whereas `sandbox-exec` has no such flag and Seatbelt profiles cannot set
+ * environment variables, so macOS relies on this inherited `HOME`. Timeout
+ * enforcement depends on `exec`; the extension's `execInLocalShell` does not
+ * implement `timeout` (see `executables.ts`).
  */
 export function createSandboxedBashOperations(options: SandboxRunnerOptions): {
 	exec: (
@@ -256,7 +264,7 @@ export function createSandboxedBashOperations(options: SandboxRunnerOptions): {
 			// Each launcher argument is one quoted shell word; the command itself is
 			// passed as a single shell-quoted string to `/bin/sh -c`.
 			const wrapped = [...built.argv.map(shellQuote), "/bin/sh", "-c", shellQuote(command)].join(" ");
-			return exec(wrapped, cwd, call);
+			return exec(wrapped, cwd, { ...call, env: { ...call.env, HOME: home } });
 		},
 	};
 }

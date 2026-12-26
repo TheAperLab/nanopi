@@ -33,8 +33,8 @@ UsagePricing = { provider, model, revision, rates }
 沙箱侧：`sandboxIsUnattended(mode, hasUI)` 判定无 UI 的 `print` / `json` / `rpc` 会话。
 配置沙箱但 launcher 不可用时，交互会话保持本地执行并警告；无人值守会话注册一个必失败的
 `BashOperations`，每条 shell 调用报 `sandbox unavailable` 并以非 0 退出。
-`SECURITY.md` 新增 `Shell sandbox boundary`，写明只约束 `bash` / `powershell`、
-MCP server 与扩展/skill 在边界外、Windows 无后端。
+`SECURITY.md` 新增 `Shell sandbox boundary`，写明只约束 `bash`（`powershell` 不经 `BashOperations` 路由）、
+MCP server、文件工具、`!` 命令与扩展/skill 在边界外、Windows 无后端。
 
 ## Alternatives considered
 
@@ -59,5 +59,5 @@ Maka 明确拒绝的静默降级。失败要落在命令结果里。
   审计目的——关心的是价格，不是抓取时间。
 - `/status` 的「cost 是历史价」现在可下钻，但这版没有在 UI 上展示 revision；字段先落盘，
   展示留给后续按 `(model, revision)` 分组的需求。
-- 无人值守 fail-closed 只覆盖通过 `BashOperations` 的 shell 工具；直接调用扩展自己的
+- 无人值守 fail-closed 只覆盖通过 `BashOperations` 的 `bash` 工具；直接调用扩展自己的
   subprocess 不在范围内，边界写进 `SECURITY.md`。
