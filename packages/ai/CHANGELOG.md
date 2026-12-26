@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve tool argument parse errors when encoding and replaying assistant message frames.
+
 ## [20261226]
 
 ### Added

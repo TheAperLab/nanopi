@@ -9,6 +9,9 @@
 - Bound SSH concurrency for LSP directory diagnostics and report files the scan could not check.
 - Try the stored Copilot login for inline completion when Copilot rejects the GitHub CLI account.
 - Show unattributed usage in the cloud `/context` bar when the host reports an incomplete token breakdown.
+- Offer an explicit in-place WebUI save on Linux when Python 3 is unavailable.
+- Report missing current LSP diagnostics and files omitted by the directory scan limit.
+- Honor the configured cancel shortcut and show it in `/todos`.
 
 ## [20261226]
 

@@ -85,7 +85,11 @@ export function verifyFileApproval(path: string, approval: FileApproval): void {
 export class VersionedSaveConflict extends Error {}
 
 export class VersionedSaveNeedsInPlace extends Error {
-	readonly code: "save_parent_directory_permission" | "save_selinux_context" | "save_hard_links";
+	readonly code:
+		| "save_parent_directory_permission"
+		| "save_selinux_context"
+		| "save_hard_links"
+		| "save_python_unavailable";
 
 	constructor(code: VersionedSaveNeedsInPlace["code"], message: string, options?: ErrorOptions) {
 		super(message, options);
@@ -207,11 +211,16 @@ export async function saveVersionedFile(
 					env: withoutSessionEnv(),
 				});
 			} catch (error) {
-				const message =
-					(error as NodeJS.ErrnoException).code === "ENOENT"
-						? "Atomic save requires Python 3 to preserve Linux extended file attributes."
-						: "Atomic save could not preserve the original extended file attributes.";
-				throw new VersionedSaveConflict(message, { cause: error });
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+					throw new VersionedSaveNeedsInPlace(
+						"save_python_unavailable",
+						"Atomic save requires Python 3 to preserve Linux extended file attributes.",
+						{ cause: error },
+					);
+				}
+				throw new VersionedSaveConflict("Atomic save could not preserve the original extended file attributes.", {
+					cause: error,
+				});
 			}
 		}
 		if (process.platform !== "win32") {

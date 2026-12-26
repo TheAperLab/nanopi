@@ -173,7 +173,7 @@ export class LspClient {
 				workspace: { configuration: true, workspaceFolders: true },
 				textDocument: {
 					synchronization: { didOpen: true, didChange: true, didSave: true },
-					publishDiagnostics: { relatedInformation: true },
+					publishDiagnostics: { relatedInformation: true, versionSupport: true },
 					references: {},
 					rename: {},
 					documentSymbol: {},
@@ -188,8 +188,11 @@ export class LspClient {
 
 	private registerHandlers(connection: RpcConnection): void {
 		connection.onNotification(Methods.publishDiagnostics, (params) => {
-			const p = params as { uri: string; diagnostics: Diagnostic[] };
-			this.onDiagnostics(uriToFilePath(p.uri), p.diagnostics ?? []);
+			const p = params as { uri: string; diagnostics: Diagnostic[]; version?: number };
+			const file = uriToFilePath(p.uri);
+			const document = this.documents.get(file);
+			if (document && typeof p.version === "number" && p.version !== document.version) return;
+			this.onDiagnostics(file, p.diagnostics ?? []);
 		});
 		connection.onRequest("workspace/configuration", (params) => {
 			const items = (params as { items?: unknown[] })?.items ?? [];
@@ -242,25 +245,25 @@ export class LspClient {
 	}
 
 	/** Opens (or updates) the file on the server so it matches disk content. */
-	async openOrChange(file: string, languageId: string, text: string, signal?: AbortSignal): Promise<void> {
+	async openOrChange(file: string, languageId: string, text: string, signal?: AbortSignal): Promise<OpenDocument> {
 		await this.ensureStarted(signal);
 		if (!this.connection) throw new Error(`${this.server.id}: connection unavailable`);
 		const uri = filePathToUri(file);
 		const existing = this.documents.get(file);
+		const version = (existing?.version ?? 0) + 1;
+		const document: OpenDocument = { file, uri, languageId: existing?.languageId ?? languageId, version, text };
+		this.documents.set(file, document);
 		if (!existing) {
-			const doc: OpenDocument = { file, uri, languageId, version: 1, text };
-			this.documents.set(file, doc);
 			await this.connection.sendNotification(Methods.didOpen, {
-				textDocument: { uri, languageId, version: doc.version, text },
+				textDocument: { uri, languageId, version, text },
 			});
-			return;
+		} else {
+			await this.connection.sendNotification(Methods.didChange, {
+				textDocument: { uri, version },
+				contentChanges: [{ text }],
+			});
 		}
-		const version = existing.version + 1;
-		this.documents.set(file, { ...existing, version, text });
-		await this.connection.sendNotification(Methods.didChange, {
-			textDocument: { uri, version },
-			contentChanges: [{ text }],
-		});
+		return document;
 	}
 
 	documentSnapshots(): ReadonlyMap<string, OpenDocument> {

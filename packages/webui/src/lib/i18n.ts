@@ -57,6 +57,8 @@ export const EN: Record<string, string> = {
 		"Atomic save could not verify the SELinux label would be preserved. Your draft is still open.",
 	"这个文件有多个硬链接，无法原子保存。草稿已保留。":
 		"This file has multiple hard links, so it cannot be saved atomically. Your draft is still open.",
+	"缺少 Python 3，无法在原子保存时保留文件的扩展属性。草稿已保留。":
+		"Atomic save needs Python 3 to preserve extended file attributes. Your draft is still open.",
 	"原地保存会更新同一文件的所有硬链接名。写入中断可能留下不完整的文件。":
 		"Saving in place updates the file through all its hard-link names. An interrupted write may leave it incomplete.",
 	"原地保存失败，磁盘上的文件可能只写入了一部分。草稿已保留。":

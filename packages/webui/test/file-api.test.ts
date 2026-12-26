@@ -33,6 +33,7 @@ it.each([
 	{ status: 403, code: "save_parent_directory_permission" },
 	{ status: 409, code: "save_selinux_context" },
 	{ status: 409, code: "save_hard_links" },
+	{ status: 409, code: "save_python_unavailable" },
 ])("reports $code and sends the version again on explicit in-place save", async ({ status, code }) => {
 	const path = "/workspace/test.txt";
 	const fetch = vi

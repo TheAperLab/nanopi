@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve steering messages for continuation when a sequential tool batch ends the run.
+- Emit one tool start event per call when steering interrupts a sequential batch.
+- Release proxy streams at their first terminal event so trailing data and late aborts cannot alter the result.
+
 ## [20261226]
 
 ### Fixed

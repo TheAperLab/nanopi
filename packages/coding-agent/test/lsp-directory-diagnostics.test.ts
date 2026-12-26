@@ -81,3 +81,56 @@ it("keeps an SSH directory scan within the session limit and reports files it co
 		await rm(agentDir, { recursive: true, force: true });
 	}
 });
+
+it("reports missing current diagnostics and discloses candidates beyond the scan limit", async () => {
+	const agentDir = await mkdtemp(join(tmpdir(), "nanopi-lsp-current-"));
+	const cachedDir = join(agentDir, "cached");
+	const limitedDir = join(agentDir, "limited");
+	let shutdown: (() => Promise<void>) | undefined;
+	try {
+		await Promise.all([mkdir(cachedDir), mkdir(limitedDir)]);
+		const cached = join(cachedDir, "cached.txt");
+		const silent = join(agentDir, "silent.txt");
+		await Promise.all([writeFile(cached, "clean\n"), writeFile(silent, "NO DIAGNOSTICS\n")]);
+		await writeFile(
+			join(agentDir, "lsp.json"),
+			JSON.stringify({
+				servers: [
+					...DEFAULT_SERVERS.map(({ id }) => ({ id, enabled: false })),
+					{ id: "test-text", command: `${process.execPath} ${FAKE_SERVER}`, include: [".txt"] },
+				],
+			}),
+		);
+		vi.stubEnv("NANOPI_CODING_AGENT_DIR", agentDir);
+		vi.stubEnv("FAKE_LSP_STALE", "1");
+		resetServersCache();
+
+		const host = mockRemoteHost(agentDir);
+		host.listDirectory = (dir) => readdir(dir, { withFileTypes: true });
+		const tools = lspTools({
+			host,
+			onShutdown: (handler) => {
+				shutdown = handler;
+			},
+		});
+		const report = (path: string, timeoutMs: number) =>
+			run(tools, "lsp_diagnostics", agentDir, { path, timeoutMs }, host);
+		expect(await report(cached, 500)).toContain("no LSP issues");
+		expect(await report(silent, 0)).toBe("Could not check silent.txt: no current diagnostics from test-text.");
+		await writeFile(cached, "UP TO 1\n");
+		const staleReport = await report(cachedDir, 0);
+		expect(staleReport).toContain("No files could be checked.");
+		expect(staleReport).toContain("Could not check 1 file(s):\n  cached/cached.txt");
+
+		await Promise.all(Array.from({ length: 201 }, (_, i) => writeFile(join(limitedDir, `file-${i}.txt`), "clean\n")));
+		const limited = await report(limitedDir, 500);
+		expect(limited).toContain("no LSP issues (>= warning) in 200 file(s)");
+		expect(limited).toContain("Scan limit reached: additional files omitted after 200 matches for test-text.");
+		expect(host.download).toHaveBeenCalledTimes(203);
+	} finally {
+		await shutdown?.();
+		resetServersCache();
+		vi.unstubAllEnvs();
+		await rm(agentDir, { recursive: true, force: true });
+	}
+});

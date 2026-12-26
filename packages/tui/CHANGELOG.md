@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Make the global debug shortcut configurable through `tui.debug`.
+
 ## [20261226]
 
 ### Added

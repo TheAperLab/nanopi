@@ -7,7 +7,9 @@ import {
 	type AssistantMessageFrame,
 	AssistantMessageFrameEncoder,
 	type Model,
+	parseToolCallArguments,
 	reduceAssistantMessageFrames,
+	validateToolCall,
 } from "../src/index.ts";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.ts";
 
@@ -382,7 +384,7 @@ describe("assistant message frames", () => {
 		).toThrow("text_delta event appears before start");
 	});
 
-	it("treats end signature metadata, including absence, as authoritative", () => {
+	it("treats end metadata, including absence, as authoritative", () => {
 		const frames: AssistantMessageFrame[] = [
 			{ type: "start", partial: seed() },
 			{
@@ -410,6 +412,7 @@ describe("assistant message frames", () => {
 					id: "call",
 					name: "read",
 					arguments: {},
+					argumentsError: "stale-parse-error",
 					thoughtSignature: "stale-tool",
 					namespace: "stale-namespace",
 				},
@@ -422,6 +425,32 @@ describe("assistant message frames", () => {
 			{ type: "thinking", thinking: "", thinkingSignature: "", redacted: false },
 			{ type: "toolCall", id: "call", name: "read", arguments: {} },
 		]);
+	});
+
+	it("keeps finalized malformed arguments invalid after tool call replay", () => {
+		const partial = seed();
+		const encoder = new AssistantMessageFrameEncoder();
+		const start = frame(encoder, { type: "start", partial });
+		partial.content.push({ type: "toolCall", id: "call", name: "lookup", arguments: {} });
+		const toolStart = frame(encoder, { type: "toolcall_start", contentIndex: 0, partial });
+		const toolCall = {
+			type: "toolCall" as const,
+			id: "call",
+			name: "lookup",
+			...parseToolCallArguments('{"query":'),
+		};
+		partial.content[0] = toolCall;
+		const end = frame(encoder, { type: "toolcall_end", contentIndex: 0, partial, toolCall });
+
+		const replayed = reduceAssistantMessageFrames([start, toolStart, end])?.content[0];
+		expect(replayed).toEqual(toolCall);
+		if (replayed?.type !== "toolCall") throw new Error("Expected replayed tool call");
+		expect(() =>
+			validateToolCall(
+				[{ name: "lookup", description: "Look up a value", parameters: { type: "object" } }],
+				replayed,
+			),
+		).toThrow(/Invalid arguments.*lookup/);
 	});
 
 	it("stores authoritative final arguments in toolcall_end frames", () => {

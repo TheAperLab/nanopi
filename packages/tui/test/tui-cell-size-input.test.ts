@@ -1,5 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
+import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "../src/keybindings.ts";
 import { getCellDimensions, resetCapabilitiesCache, setCellDimensions } from "../src/terminal-image.ts";
 import type { Component, TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
@@ -79,4 +80,39 @@ describe("TUI cell size responses", () => {
 			tui.stop();
 		});
 	});
+});
+
+it("allows the global debug shortcut to be reassigned and disabled", () => {
+	const terminal = new VirtualTerminal(80, 24);
+	const tui = new TuiMainScreen(terminal);
+	const recorder = new InputRecorder();
+	const originalKeybindings = getKeybindings();
+	const bindings = new KeybindingsManager(TUI_KEYBINDINGS);
+	const defaultKey = "\x1b[27;6;68~";
+	let debug = 0;
+	setKeybindings(bindings);
+	tui.onDebug = () => {
+		debug++;
+	};
+	tui.setFocus(recorder);
+	tui.start();
+	try {
+		terminal.sendInput(defaultKey);
+		assert.equal(debug, 1);
+		assert.deepEqual(recorder.inputs, []);
+
+		bindings.setUserBindings({ "tui.debug": "ctrl+x", "tui.editor.deleteCharForward": "ctrl+shift+d" });
+		terminal.sendInput(defaultKey);
+		terminal.sendInput("\x18");
+		assert.equal(debug, 2);
+		assert.deepEqual(recorder.inputs, [defaultKey]);
+
+		bindings.setUserBindings({ "tui.debug": [] });
+		terminal.sendInput("\x18");
+		assert.equal(debug, 2);
+		assert.deepEqual(recorder.inputs, [defaultKey, "\x18"]);
+	} finally {
+		tui.stop();
+		setKeybindings(originalKeybindings);
+	}
 });

@@ -4,12 +4,12 @@ import path from "node:path";
 import { quoteRemoteArgument, type RemoteHost } from "../../../cloud/remote-host/host.ts";
 import { raceWithAbortSignal } from "../../../utils/abort.ts";
 import { loadServers, type LspServerConfig } from "./config.ts";
-import { LspClient } from "./client.ts";
+import { LspClient, type OpenDocument } from "./client.ts";
 import { firstWord, isExecutableAvailable, resolveExecutable } from "./executables.ts";
 import type { Diagnostic } from "./lsp-types.ts";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__", ".cache", "out"]);
-const MAX_DIR_FILES = 200;
+export const MAX_DIR_FILES = 200;
 // Leave room in the multiplexed SSH connection for the language servers themselves.
 const SSH_SCAN_CONCURRENCY = 4;
 const BACKOFF_BASE_MS = 1_000;
@@ -23,6 +23,13 @@ export interface Ctx {
 export interface MatchedServer {
   server: LspServerConfig;
   root: string;
+}
+
+interface OpenedFile {
+  client: LspClient;
+  match: MatchedServer;
+  document: OpenDocument;
+  diagnosticMark: number;
 }
 
 const BUILD_DIR_PATTERN = /^(build|builddir|out|build-.+|cmake-build-.+)$/;
@@ -213,7 +220,7 @@ export class LspManager {
   }
 
   /** Opens the file on its matching server (starting one if needed). Returns undefined when no server matches. */
-  async openFile(ctx: Ctx, file: string): Promise<{ client: LspClient; match: MatchedServer } | undefined> {
+  async openFile(ctx: Ctx, file: string): Promise<OpenedFile | undefined> {
     const lifetime = this.lifetime.signal;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, lifetime]) : lifetime;
     const absolute = path.resolve(ctx.cwd, file);
@@ -224,8 +231,16 @@ export class LspManager {
     const client = await this.getClient(match, signal);
     const languageId = languageIdFor(match.server, absolute);
     signal.throwIfAborted();
-    await raceWithAbortSignal(client.openOrChange(absolute, languageId, text, signal), signal);
-    return { client, match };
+    const diagnosticMark = this.revision;
+    const document = await raceWithAbortSignal(client.openOrChange(absolute, languageId, text, signal), signal);
+    return { client, match, document, diagnosticMark };
+  }
+
+  /** An empty diagnostic list is a report. No current publish leaves the file unchecked. */
+  diagnosticsFor({ client, match, document, diagnosticMark }: OpenedFile): Diagnostic[] | undefined {
+    if (!client.isCurrentDocument(document)) return undefined;
+    const entry = this.diagnostics.get(`${match.server.id}\u0000${document.file}`);
+    return entry && entry.revision > diagnosticMark ? entry.diagnostics : undefined;
   }
 
   latestDiagnostics(file: string): { serverId: string; diagnostics: Diagnostic[]; revision: number }[] {
@@ -312,14 +327,15 @@ export class LspManager {
 
   /** Opens the scan's candidates, then waits once for the servers to publish. */
   async collectDiagnostics(ctx: Ctx, files: string[], waitMs: number) {
-    const opened = new Set<string>();
+    const opened = new Map<string, OpenedFile>();
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, this.lifetime.signal]) : this.lifetime.signal;
     const pending = files.values();
     const openFiles = async () => {
       for (const file of pending) {
         signal.throwIfAborted();
         try {
-          if (await this.openFile({ cwd: ctx.cwd, signal }, file)) opened.add(file);
+          const target = await this.openFile({ cwd: ctx.cwd, signal }, file);
+          if (target) opened.set(file, target);
         } catch {
           signal.throwIfAborted();
         }
@@ -329,11 +345,12 @@ export class LspManager {
     await Promise.all(Array.from({ length: workers }, openFiles));
     signal.throwIfAborted();
     if (opened.size > 0) await delay(waitMs, signal);
-    const result = new Map<string, ReturnType<LspManager["latestDiagnostics"]>>();
+    const result = new Map<string, { serverId: string; diagnostics: Diagnostic[] }>();
     for (const file of files) {
-      if (!opened.has(file)) continue;
-      const entries = this.latestDiagnostics(path.resolve(ctx.cwd, file));
-      if (entries.length > 0) result.set(file, entries);
+      const target = opened.get(file);
+      if (!target) continue;
+      const diagnostics = this.diagnosticsFor(target);
+      if (diagnostics !== undefined) result.set(file, { serverId: target.match.server.id, diagnostics });
     }
     return result;
   }
@@ -342,7 +359,8 @@ export class LspManager {
     const files: string[] = [];
     const unreadable: string[] = [];
     const queue = [dir];
-    while (queue.length > 0 && files.length < MAX_DIR_FILES) {
+    let truncated = false;
+    scan: while (queue.length > 0) {
       signal?.throwIfAborted();
       const current = queue.shift()!;
       let entries: Awaited<ReturnType<typeof workspaceDirectory>>;
@@ -354,17 +372,24 @@ export class LspManager {
         continue;
       }
       for (const entry of entries) {
-        if (files.length >= MAX_DIR_FILES) break;
         if (entry.isSymbolicLink()) continue;
         const full = path.join(current, entry.name);
         if (entry.isDirectory()) {
           if (!IGNORED_DIRS.has(entry.name)) queue.push(full);
-        } else if (entry.isFile() && server.include?.includes(path.extname(entry.name).toLowerCase())) {
-          if (!path.relative(root, full).startsWith("..")) files.push(full);
+        } else if (
+          entry.isFile() &&
+          server.include?.includes(path.extname(entry.name).toLowerCase()) &&
+          !path.relative(root, full).startsWith("..")
+        ) {
+          if (files.length === MAX_DIR_FILES) {
+            truncated = true;
+            break scan;
+          }
+          files.push(full);
         }
       }
     }
-    return { files: files.sort(), unreadable };
+    return { files: files.sort(), unreadable, truncated };
   }
 
   async shutdownAll(): Promise<void> {

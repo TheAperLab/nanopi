@@ -4,7 +4,8 @@
 
 import { performance } from "node:perf_hooks";
 import type { Component, TuiMouseEvent, TuiMouseEventResult } from "./component.ts";
-import { isKeyRelease, matchesKey } from "./keys.ts";
+import { getKeybindings } from "./keybindings.ts";
+import { isKeyRelease } from "./keys.ts";
 import type { Terminal } from "./terminal.ts";
 import {
 	parseOscColorResponse,
@@ -548,7 +549,7 @@ export abstract class TuiBase extends Container implements TUI {
 	private focusedComponent: Component | null = null;
 	private inputListeners = new Set<TuiInputListener>();
 
-	/** Global callback for debug key (Shift+Ctrl+D). Called before input is forwarded to focused component. */
+	/** Global callback for the debug action. Called before input is forwarded to the focused component. */
 	public onDebug?: () => void;
 	private suspendSignalHandler: (() => void) | undefined;
 	private readonly suspendSignalListener = (): void => this.suspendSignalHandler?.();
@@ -1160,8 +1161,7 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 
-		// Global debug key handler (Shift+Ctrl+D)
-		if (matchesKey(data, "shift+ctrl+d") && this.onDebug) {
+		if (this.onDebug && getKeybindings().matches(data, "tui.debug")) {
 			this.onDebug();
 			return;
 		}

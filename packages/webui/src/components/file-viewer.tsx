@@ -40,6 +40,8 @@ function inPlaceSaveReason(cause: unknown): string | undefined {
 			return t("无法确认原子保存能保留 SELinux 标签。草稿已保留。");
 		case "save_hard_links":
 			return t("这个文件有多个硬链接，无法原子保存。草稿已保留。");
+		case "save_python_unavailable":
+			return t("缺少 Python 3，无法在原子保存时保留文件的扩展属性。草稿已保留。");
 		default:
 			return undefined;
 	}
@@ -82,15 +84,19 @@ export function FileViewer({
 
 	const name = path.split("/").filter(Boolean).pop() ?? path;
 	const language = languageOf(path);
-	const dirty = draft !== null && draft !== file?.content;
+	const originalDraft = file?.content.replace(/\r\n?/g, "\n");
+	const dirty = draft !== null && draft !== originalDraft;
 
 	async function save(mode?: "in_place") {
 		if (draft === null || !file?.version || saving) return;
 		setSaving(true);
 		setError(null);
 		try {
-			const saved = await writeFile(file.path, draft, file.version, mode);
-			setFile({ ...file, ...saved, content: draft });
+			// The textarea exposes LF in its value even for a CRLF file.
+			const usesCrlf = file.content.includes("\r\n") && !/(?<!\r)\n|\r(?!\n)/.test(file.content);
+			const content = usesCrlf ? draft.replaceAll("\n", "\r\n") : draft;
+			const saved = await writeFile(file.path, content, file.version, mode);
+			setFile({ ...file, ...saved, content });
 			setDraft((current) => (current === draft ? null : current));
 		} catch (cause) {
 			const problem = cause instanceof Error ? cause.message : String(cause);
@@ -186,7 +192,7 @@ export function FileViewer({
 							<Markdown content={file.content} />
 						) : (
 							<textarea
-								value={draft ?? file.content}
+								value={draft ?? originalDraft ?? ""}
 								spellCheck={false}
 								onChange={(event) => setDraft(event.target.value)}
 								className={cn(
@@ -198,7 +204,7 @@ export function FileViewer({
 						{language === "markdown" && draft === null ? (
 							<button
 								type="button"
-								onClick={() => setDraft(file.content)}
+								onClick={() => setDraft(originalDraft ?? "")}
 								className="mt-3 h-8 rounded-lg border border-border px-2.5 text-label text-muted-foreground transition-colors hover:bg-overlay-hover hover:text-foreground"
 							>
 								{t("编辑")}

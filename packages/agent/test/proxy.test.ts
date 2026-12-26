@@ -115,4 +115,32 @@ describe("streamProxy", () => {
 		expect(result.stopReason).toBe("error");
 		expect(result.errorMessage).toContain("Connection closed by proxy server");
 	});
+
+	it.each(["done", "error"] as const)("releases an open response after its first %s event", async (type) => {
+		const signal = new AbortController();
+		const terminal = type === "done" ? { type, reason: "stop", usage } : { type, reason: "error", usage };
+		const cancel = vi.fn();
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(terminal)}\n\ndata: invalid\n\n`));
+			},
+			cancel,
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(body)),
+		);
+
+		const stream = streamProxy(model, normalizeContext({ messages: [] }), {
+			authToken: "test-token",
+			proxyUrl: "https://proxy.example.com",
+			signal: signal.signal,
+		});
+		const result = await stream.result();
+		expect(cancel).toHaveBeenCalledOnce();
+		expect(body.locked).toBe(false);
+		signal.abort();
+		expect(result.stopReason).toBe(terminal.reason);
+		expect(result.errorMessage).toBeUndefined();
+	});
 });

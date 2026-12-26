@@ -3,7 +3,7 @@
  */
 
 import type { Theme } from "@nanopi/pi-coding-agent";
-import { matchesKey, truncateToWidth } from "@nanopi/pi-tui";
+import { getKeybindings, truncateToWidth } from "@nanopi/pi-tui";
 
 import type { Todo } from "./model.ts";
 import { FALLBACK_TERM_WIDTH, renderDualColumn } from "./render.ts";
@@ -16,6 +16,7 @@ export class TodoListComponent {
 	private theme: Theme;
 	private onClose: () => void;
 	private cachedWidth?: number;
+	private cachedCancelKey?: string;
 	private cachedLines?: string[];
 
 	constructor(todos: Todo[], theme: Theme, onClose: () => void) {
@@ -25,13 +26,14 @@ export class TodoListComponent {
 	}
 
 	handleInput(data: string): void {
-		if (matchesKey(data, "escape") || matchesKey(data, "ctrl+c")) {
+		if (getKeybindings().matches(data, "tui.select.cancel")) {
 			this.onClose();
 		}
 	}
 
 	render(width: number): string[] {
-		if (this.cachedLines && this.cachedWidth === width) {
+		const cancelKey = getKeybindings().getKeys("tui.select.cancel").join("/");
+		if (this.cachedLines && this.cachedWidth === width && this.cachedCancelKey === cancelKey) {
 			return this.cachedLines;
 		}
 
@@ -61,10 +63,11 @@ export class TodoListComponent {
 		}
 
 		lines.push("");
-		lines.push(truncateToWidth(`${indent}${th.fg("dim", "Press Escape to close")}`, termWidth));
+		if (cancelKey) lines.push(truncateToWidth(`${indent}${th.fg("dim", `Press ${cancelKey} to close`)}`, termWidth));
 		lines.push("");
 
 		this.cachedWidth = width;
+		this.cachedCancelKey = cancelKey;
 		this.cachedLines = lines;
 		return lines;
 	}

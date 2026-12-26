@@ -170,6 +170,10 @@ class PendingMessageQueue {
 		this.messages.push(message);
 	}
 
+	protected prepend(messages: AgentMessage[]): void {
+		this.messages = [...messages, ...this.messages];
+	}
+
 	hasItems(): boolean {
 		return this.messages.length > 0;
 	}
@@ -201,6 +205,7 @@ class PendingMessageQueue {
  */
 class InterruptingMessageQueue extends PendingMessageQueue {
 	private readonly interrupting = new Set<AgentMessage>();
+	private drainedSinceClear = 0;
 
 	/** Queue a message that may preempt the current tool batch. */
 	enqueueInterrupting(message: AgentMessage): void {
@@ -210,12 +215,23 @@ class InterruptingMessageQueue extends PendingMessageQueue {
 
 	drainForPoll(): SteeringPollResult {
 		const messages = this.drain();
+		this.drainedSinceClear += messages.length;
 		if (!messages.some((message) => this.interrupting.has(message))) return messages;
 		return { messages, interrupt: true };
 	}
 
+	requeueDrained(messages: AgentMessage[]): void {
+		// The batch passes its drains in order. An explicit clear invalidates
+		// the prefix taken before it, including messages restored to a TUI draft.
+		const count = Math.min(this.drainedSinceClear, messages.length);
+		if (count === 0) return;
+		this.prepend(messages.slice(messages.length - count));
+		this.drainedSinceClear -= count;
+	}
+
 	override clear(): void {
 		this.interrupting.clear();
+		this.drainedSinceClear = 0;
 		super.clear();
 	}
 }
@@ -518,6 +534,7 @@ export class Agent {
 				apiKey,
 				// The queue callbacks belong to a live loop; a captured replay has no messages to drain.
 				getSteeringMessages: undefined,
+				requeueSteeringMessages: undefined,
 				getFollowUpMessages: undefined,
 			},
 		};
@@ -599,6 +616,7 @@ export class Agent {
 				}
 				return this.steeringQueue.drainForPoll();
 			},
+			requeueSteeringMessages: (messages) => this.steeringQueue.requeueDrained(messages),
 			getFollowUpMessages: async () => this.followUpQueue.drain(),
 		};
 	}

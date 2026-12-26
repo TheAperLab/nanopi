@@ -5,6 +5,10 @@
 ### Fixed
 
 - The model picker stays within the browser window, with a full-window backdrop and a scrollable model list.
+- Keep keyboard focus in the model picker and return it to its trigger on close.
+- Keep the terminal input intact when pressing Arrow Down at a fresh prompt.
+- Preserve CRLF line endings when editing a CRLF file in the browser.
+- Offer in-place save when a Linux host without Python 3 cannot save atomically.
 
 ## [20261226]
 

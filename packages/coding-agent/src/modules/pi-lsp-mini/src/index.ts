@@ -7,6 +7,7 @@ import { fileVersion } from "../../../core/tools/file-hash.ts";
 import { withFileMutationQueue } from "../../../core/tools/file-mutation-queue.ts";
 import {
   LspManager,
+  MAX_DIR_FILES,
   type Ctx,
   formatDiagnostic,
   languageIdFor,
@@ -585,19 +586,21 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
         return kept.length === 0 ? [] : [`\n${path.relative(cwd, file)} [${serverId}]`, ...kept.slice(0, 12).map(formatDiagnostic)];
       };
       if (stat.isFile()) {
-        const match = await manager.matchServer(target, cwd);
-        if (!match) return noServer(target);
-        await manager.openFile({ cwd, signal }, target);
-        await delay(waitFor(match.server, 1500), signal);
-        const sections: string[] = [];
-        for (const { serverId, diagnostics } of manager.latestDiagnostics(target)) sections.push(...render(target, serverId, diagnostics));
+        const opened = await manager.openFile({ cwd, signal }, target);
+        if (!opened) return noServer(target);
+        await delay(waitFor(opened.match.server, 1500), signal);
+        const diagnostics = manager.diagnosticsFor(opened);
+        if (diagnostics === undefined) {
+          return textResult(`Could not check ${path.basename(target)}: no current diagnostics from ${opened.match.server.id}.`);
+        }
+        const sections = render(target, opened.match.server.id, diagnostics);
         return textResult(sections.length === 0 ? `✅ no LSP issues (>= ${params.severity ?? "warning"}) in ${path.basename(target)}` : sections.join("\n"));
       }
 
       const servers = await manager.listServers(undefined, signal);
       const listCandidates = async (server: LspServerConfig) => {
         const root = await findProjectRoot(target, server.rootMarkers, cwd, ctx.remoteHost, signal);
-        return { ...(await manager.listFiles(target, server, root, signal)), waitMs: waitFor(server, 3000) };
+        return { ...(await manager.listFiles(target, server, root, signal)), serverId: server.id, waitMs: waitFor(server, 3000) };
       };
       const scans: Awaited<ReturnType<typeof listCandidates>>[] = [];
       if (ctx.remoteHost) {
@@ -613,8 +616,8 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
       const waitMs = Math.max(0, ...scans.filter((scan) => scan.files.length > 0).map((scan) => scan.waitMs));
       const result = await manager.collectDiagnostics({ cwd, signal }, files, waitMs);
       const sections: string[] = [];
-      for (const [file, entries] of result) {
-        for (const { serverId, diagnostics } of entries) sections.push(...render(file, serverId, diagnostics));
+      for (const [file, { serverId, diagnostics }] of result) {
+        sections.push(...render(file, serverId, diagnostics));
       }
       const count = sections.filter((line) => /^[EWHI] /.test(line)).length;
       const summary = result.size === 0 ? "No files could be checked."
@@ -629,6 +632,10 @@ export default function lspMiniExtension(pi: ModuleEventsSurface &
         const shown = paths.slice(0, 12).map((file) => `  ${path.relative(cwd, file) || "."}`);
         const more = paths.length > shown.length ? [`  … and ${paths.length - shown.length} more`] : [];
         sections.push(`\n${label} ${paths.length} ${unit}:`, ...shown, ...more);
+      }
+      const limited = scans.filter((scan) => scan.truncated).map((scan) => scan.serverId);
+      if (limited.length > 0) {
+        sections.push(`\nScan limit reached: additional files omitted after ${MAX_DIR_FILES} matches for ${limited.join(", ")}.`);
       }
       return textResult([summary, ...sections].join("\n"));
     },

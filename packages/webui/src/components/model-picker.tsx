@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, ChevronDown, X } from "lucide-react";
-import { Children, useEffect, useState, type ReactNode } from "react";
+import { Children, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ApprovalMode, ModelInfo } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -114,6 +114,7 @@ export function ModelSheet({
 	const [subscriptionOpen, setSubscriptionOpen] = useState(!current?.is_custom);
 	const [customOpen, setCustomOpen] = useState(true);
 	const [mounted, setMounted] = useState(false);
+	const dialogRef = useRef<HTMLDialogElement>(null);
 
 	// Two frames: the sheet has to exist with its closed transform before the
 	// class flip, or the browser skips the transition entirely.
@@ -126,24 +127,43 @@ export function ModelSheet({
 		return () => cancelAnimationFrame(id);
 	}, [open]);
 
-	useEffect(() => {
-		if (!open) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				event.stopPropagation();
-				onClose();
-			}
+	useLayoutEffect(() => {
+		const dialog = dialogRef.current;
+		if (!open || !dialog) return;
+		const previousFocus = document.activeElement;
+		dialog.showModal();
+		return () => {
+			dialog.close();
+			if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
 		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [open, onClose]);
+	}, [open]);
 
 	if (!open) return null;
 
 	return (
-		<div className="overlay-fullscreen fixed inset-0 z-50 flex items-end justify-center md:items-center">
+		<dialog
+			ref={dialogRef}
+			aria-label={t("模型")}
+			onCancel={(event) => {
+				event.preventDefault();
+				onClose();
+			}}
+			onKeyDown={(event) => {
+				if (event.key !== "Tab") return;
+				const controls = event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled:not([tabindex='-1'])");
+				const first = controls[0];
+				const last = controls[controls.length - 1];
+				if (!first || !last) return;
+				if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+					event.preventDefault();
+					(event.shiftKey ? last : first).focus();
+				}
+			}}
+			className="overlay-fullscreen fixed inset-0 m-0 flex h-full max-h-none w-full max-w-none items-end justify-center overflow-hidden border-0 bg-transparent backdrop:bg-transparent md:items-center"
+		>
 			<button
 				type="button"
+				tabIndex={-1}
 				aria-label={t("关闭")}
 				onClick={onClose}
 				className={cn(
@@ -152,9 +172,6 @@ export function ModelSheet({
 				)}
 			/>
 			<div
-				role="dialog"
-				aria-modal="true"
-				aria-label={t("模型")}
 				className={cn(
 					"relative flex w-full flex-col",
 					// One max-height cap for both sizes: two utilities (`max-h-…` and
@@ -304,7 +321,7 @@ export function ModelSheet({
 					</div>
 				</div>
 			</div>
-		</div>
+		</dialog>
 	);
 }
 

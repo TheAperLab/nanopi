@@ -382,48 +382,47 @@ async function runLoop(
 			const toolCalls = message.content.filter((c) => c.type === "toolCall");
 
 			const toolResults: ToolResultMessage[] = [];
-			let steeringConsumed: AgentMessage[] | undefined;
+			const steeringConsumed: AgentMessage[] = [];
 			hasMoreToolCalls = false;
-			if (toolCalls.length > 0) {
-				// A "length" stop means the output was cut off by the token limit, so
-				// every tool call in the message may carry truncated arguments. Fail
-				// them all instead of executing potentially borked calls.
-				const executedToolBatch =
-					message.stopReason === "length"
-						? await failToolCallsFromTruncatedMessage(toolCalls, emit)
-						: await executeToolCalls(currentContext, message, config, signal, emit);
-				toolResults.push(...executedToolBatch.messages);
-				hasMoreToolCalls = !executedToolBatch.terminate;
-				steeringConsumed = executedToolBatch.steeringConsumed;
+			let continueRun = false;
+			try {
+				if (toolCalls.length > 0) {
+					// Fail all calls if the token limit cut the response short. Even
+					// arguments that parse may be incomplete.
+					const executedToolBatch =
+						message.stopReason === "length"
+							? await failToolCallsFromTruncatedMessage(toolCalls, emit)
+							: await executeToolCalls(currentContext, message, config, signal, emit, steeringConsumed);
+					toolResults.push(...executedToolBatch.messages);
+					hasMoreToolCalls = !executedToolBatch.terminate;
 
-				for (const result of toolResults) {
-					currentContext.messages.push(result);
-					newMessages.push(result);
+					for (const result of toolResults) {
+						currentContext.messages.push(result);
+						newMessages.push(result);
+					}
+				}
+
+				lastCompletedTurn = { message, toolResults, context: currentContext, newMessages };
+				const decision = await config.finishTurn?.(lastCompletedTurn, signal);
+				await emit({ type: "turn_end", message, toolResults });
+				continueRun = !signal?.aborted && decision?.action !== "end";
+				explicitContinuation = decision?.action === "continue";
+			} finally {
+				if (!continueRun && steeringConsumed.length > 0) {
+					config.requeueSteeringMessages?.(steeringConsumed);
 				}
 			}
-
-			lastCompletedTurn = {
-				message,
-				toolResults,
-				context: currentContext,
-				newMessages,
-			};
-			const decision = await config.finishTurn?.(lastCompletedTurn, signal);
-			await emit({ type: "turn_end", message, toolResults });
-
-			// An aborted run stops here even when finishTurn asks to continue: the tool batch
-			// stopped early, so continuing would send a transcript with unanswered calls.
-			if (signal?.aborted || decision?.action === "end") {
+			if (!continueRun) {
 				await emit({ type: "agent_end", messages: newMessages });
 				return;
 			}
 
-			explicitContinuation = decision?.action === "continue";
 			// A batch that drained messages already supplied results for skipped calls. Deliver
 			// those messages at the next boundary without draining the queue a second time.
-			poll = steeringConsumed
-				? { messages: steeringConsumed }
-				: readSteeringPoll(await config.getSteeringMessages?.());
+			poll =
+				steeringConsumed.length > 0
+					? { messages: steeringConsumed }
+					: readSteeringPoll(await config.getSteeringMessages?.());
 			pendingMessages = poll.messages;
 			resumeToolBatch = poll.interrupted;
 			if (hasMoreToolCalls || pendingMessages.length > 0) {
@@ -665,13 +664,22 @@ async function executeToolCalls(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
+	steeringConsumed: AgentMessage[],
 ): Promise<ExecutedToolCallBatch> {
 	const toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall");
 	const hasSequentialToolCall = toolCalls.some(
 		(tc) => currentContext.tools?.find((t) => t.name === tc.name)?.executionMode === "sequential",
 	);
 	if (config.toolExecution === "sequential" || hasSequentialToolCall) {
-		return executeToolCallsSequential(currentContext, assistantMessage, toolCalls, config, signal, emit);
+		return executeToolCallsSequential(
+			currentContext,
+			assistantMessage,
+			toolCalls,
+			config,
+			signal,
+			emit,
+			steeringConsumed,
+		);
 	}
 	return executeToolCallsParallel(currentContext, assistantMessage, toolCalls, config, signal, emit);
 }
@@ -749,8 +757,6 @@ function interruptingSteerQueue(result: SteeringPollResult | undefined): Interru
 type ExecutedToolCallBatch = {
 	messages: ToolResultMessage[];
 	terminate: boolean;
-	/** Steering drained at call boundaries, ready to follow the batch's tool results. */
-	steeringConsumed?: AgentMessage[];
 };
 
 async function executeToolCallsSequential(
@@ -760,37 +766,34 @@ async function executeToolCallsSequential(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
+	steeringConsumed: AgentMessage[],
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	const messages: ToolResultMessage[] = [];
-	const consumed: AgentMessage[] = [];
 
 	for (const [index, toolCall] of toolCalls.entries()) {
+		// Between calls the transcript holds results for the calls that already ran, so steering can
+		// be delivered here instead of waiting for the batch to finish.
+		const lastFinalized = finalizedCalls[finalizedCalls.length - 1];
+		if (index > 0 && lastFinalized && !signal?.aborted) {
+			const polled = await config.getSteeringMessages?.();
+			// Record the drain before emitting anything that can fail. The loop
+			// owns redelivery or restoration, including on an early exit.
+			steeringConsumed.push(...readSteeringPoll(polled).messages);
+			const queue = interruptingSteerQueue(polled);
+			if (queue) {
+				const skipped = await interruptToolBatch(toolCalls, index, queue, emit);
+				messages.push(...skipped);
+				return { messages, terminate: true };
+			}
+		}
+
 		await emit({
 			type: "tool_execution_start",
 			toolCallId: toolCall.id,
 			toolName: toolCall.name,
 			args: toolCall.arguments,
 		});
-
-		// Between calls the transcript holds results for the calls that already ran, so steering can
-		// be delivered here instead of waiting for the batch to finish.
-		const lastFinalized = finalizedCalls[finalizedCalls.length - 1];
-		if (index > 0 && lastFinalized && !signal?.aborted) {
-			const polled = await config.getSteeringMessages?.();
-			const queue = interruptingSteerQueue(polled);
-			if (queue) {
-				const skipped = await interruptToolBatch(toolCalls, index, queue, emit);
-				messages.push(...skipped);
-				consumed.push(...queue.messages);
-				return { messages, terminate: true, steeringConsumed: consumed };
-			}
-			// The poll consumed what it returned. Hand non-interrupting messages to the loop so they
-			// are delivered at the next turn boundary instead of being dropped. A batch has several
-			// call boundaries, so append here: assigning would keep only the last gap's messages.
-			if (polled) consumed.push(...(!Array.isArray(polled) ? polled.messages : polled));
-		}
-
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
 		let finalized: FinalizedToolCallOutcome;
 		if (preparation.kind === "immediate") {
@@ -821,7 +824,6 @@ async function executeToolCallsSequential(
 	return {
 		messages,
 		terminate: shouldTerminateToolBatch(finalizedCalls),
-		...(consumed.length === 0 ? {} : { steeringConsumed: consumed }),
 	};
 }
 

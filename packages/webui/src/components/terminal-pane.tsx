@@ -137,9 +137,9 @@ export function TerminalPane({
 								setCursor(next);
 								setCommand(history[next]);
 							}
-							if (event.key === "ArrowDown" && history.length > 0) {
+							if (event.key === "ArrowDown" && cursor >= 0) {
 								event.preventDefault();
-								const next = cursor < 0 ? -1 : cursor + 1;
+								const next = cursor + 1;
 								if (next >= history.length) {
 									setCursor(-1);
 									setCommand("");

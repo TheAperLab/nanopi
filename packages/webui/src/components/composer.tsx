@@ -234,6 +234,7 @@ export function Composer({
 						type="button"
 						onClick={(event) => {
 							event.stopPropagation();
+							event.currentTarget.focus({ preventScroll: true });
 							onSheetOpen();
 						}}
 						aria-haspopup="dialog"

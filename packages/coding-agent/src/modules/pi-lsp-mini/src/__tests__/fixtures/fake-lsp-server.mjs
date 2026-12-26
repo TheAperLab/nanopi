@@ -47,7 +47,6 @@ import { appendFileSync } from "node:fs";
 
 let buffer = Buffer.alloc(0);
 let version = 0;
-let publishSeq = 0;
 const documents = new Map();
 
 const stale = process.env.FAKE_LSP_STALE === "1";
@@ -65,9 +64,8 @@ function send(payload) {
 	process.stdout.write(body);
 }
 
-function publish(uri, diagnostics) {
-	publishSeq += 1;
-	send({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri, diagnostics, version: publishSeq } });
+function publish(uri, diagnostics, documentVersion) {
+	send({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri, diagnostics, version: documentVersion } });
 }
 
 function toDiagnostics(text) {
@@ -227,22 +225,23 @@ function dispatch(message) {
 	if (method === "textDocument/didOpen") {
 		version += 1;
 		documents.set(params.textDocument.uri, params.textDocument.text);
-		void schedulePublish(params.textDocument.uri, params.textDocument.text);
+		void schedulePublish(params.textDocument, params.textDocument.text);
 		return;
 	}
 	if (method === "textDocument/didChange") {
 		version += 1;
 		const text = params.contentChanges.at(-1)?.text ?? "";
 		documents.set(params.textDocument.uri, text);
-		if (!stale) void schedulePublish(params.textDocument.uri, text);
+		if (!stale) void schedulePublish(params.textDocument, text);
 		return;
 	}
 	if (id !== undefined) send({ jsonrpc: "2.0", id, result: null });
 }
 
-function schedulePublish(uri, text) {
+function schedulePublish(document, text) {
+	if (text.startsWith("NO DIAGNOSTICS")) return;
 	const run = () => {
-		publish(uri, toDiagnostics(text));
+		publish(document.uri, toDiagnostics(text), document.version);
 	};
 	if (delayMs > 0) setTimeout(run, delayMs);
 	else run();

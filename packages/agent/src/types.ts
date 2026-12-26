@@ -362,7 +362,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	/**
 	 * Returns steering messages to inject into the conversation mid-run.
 	 *
-	 * Called after the current assistant turn finishes executing its tool calls, unless `finishTurn` ends the run.
+	 * Called at turn boundaries and between calls in a sequential batch.
 	 * If messages are returned, they are added to the context before the next LLM call.
 	 * Tool calls from the current assistant message are not skipped.
 	 *
@@ -376,6 +376,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 * Contract: must not throw or reject. Return [] when no steering messages are available.
 	 */
 	getSteeringMessages?: () => Promise<SteeringPollResult>;
+
+	/** Restores drained batch steering ahead of newer messages if the turn ends the run before delivery. */
+	requeueSteeringMessages?: (messages: AgentMessage[]) => void;
 
 	/**
 	 * Returns follow-up messages to process after the agent would otherwise stop.

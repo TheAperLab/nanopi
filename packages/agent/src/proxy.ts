@@ -174,18 +174,16 @@ export function streamProxy(
 			reader = response.body!.getReader();
 			const decoder = new TextDecoder();
 			let buffer = "";
-			let sawTerminalEvent = false;
 
-			const processLine = (line: string): void => {
-				if (!line.startsWith("data: ")) return;
+			const processLine = (line: string): boolean => {
+				if (!line.startsWith("data: ")) return false;
 				const data = line.slice(6).trim();
-				if (!data) return;
+				if (!data) return false;
 				const proxyEvent = JSON.parse(data) as ProxyAssistantMessageEvent;
 				const event = processProxyEvent(proxyEvent, partial);
-				if (event) {
-					if (event.type === "done" || event.type === "error") sawTerminalEvent = true;
-					stream.push(event);
-				}
+				if (!event) return false;
+				stream.push(event);
+				return event.type === "done" || event.type === "error";
 			};
 
 			while (true) {
@@ -202,7 +200,7 @@ export function streamProxy(
 				buffer = lines.pop() ?? "";
 
 				for (const line of lines) {
-					processLine(line);
+					if (processLine(line)) return;
 				}
 			}
 
@@ -213,24 +211,10 @@ export function streamProxy(
 			// The final event may not be newline-terminated; flush the decoder and
 			// process whatever is left in the buffer.
 			buffer += decoder.decode();
-			if (buffer) {
-				processLine(buffer);
-			}
+			if (processLine(buffer)) return;
 
-			if (!sawTerminalEvent) {
-				// A clean EOF without a done/error event means the server dropped the
-				// response mid-stream. Surface it as an error instead of leaving
-				// consumers waiting on a result that never arrives.
-				partial.stopReason = "error";
-				partial.errorMessage = "Connection closed by proxy server before the response completed";
-				stream.push({
-					type: "error",
-					reason: "error",
-					error: partial,
-				});
-			}
-
-			stream.end();
+			// A clean EOF without a terminal event means the response was incomplete.
+			throw new Error("Connection closed by proxy server before the response completed");
 		} catch (error) {
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			const reason = options.signal?.aborted ? "aborted" : "error";
@@ -241,11 +225,13 @@ export function streamProxy(
 				reason,
 				error: partial,
 			});
-			stream.end();
 		} finally {
-			if (options.signal) {
-				options.signal.removeEventListener("abort", abortHandler);
+			options.signal?.removeEventListener("abort", abortHandler);
+			if (reader) {
+				void reader.cancel().catch(() => {});
+				reader.releaseLock();
 			}
+			stream.end();
 		}
 	})();
 

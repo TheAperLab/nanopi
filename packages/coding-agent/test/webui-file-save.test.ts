@@ -143,6 +143,24 @@ describe("versioned Web UI saves", () => {
 		},
 	);
 
+	it.skipIf(process.platform !== "linux")("offers explicit in-place save if Python 3 is missing", async () => {
+		const { directory, filename, version } = await fixture();
+		const before = await fs.stat(filename);
+		exec.mockImplementation(async (program, args, options) => {
+			if (program === "python3") throw Object.assign(new Error("missing Python"), { code: "ENOENT" });
+			return runExec(program, args, options);
+		});
+
+		await expect(saveVersionedFile(filename, edited, version, 1024)).rejects.toMatchObject({
+			code: "save_python_unavailable",
+		});
+		expect(await fs.readFile(filename)).toEqual(original);
+		expect(await fs.readdir(directory)).toEqual(["example.txt"]);
+		await saveVersionedFileInPlace(filename, edited, version, 1024);
+		expect(await fs.readFile(filename)).toEqual(edited);
+		expect(await fs.stat(filename)).toMatchObject({ ino: before.ino });
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"preserves the original if its permission metadata cannot be copied",
 		async () => {
