@@ -7,6 +7,10 @@
     "$schema": {
       "type": "string"
     },
+    "tui.debug": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Show TUI debug information"
+    },
     "tui.editor.cursorUp": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Move cursor up"
