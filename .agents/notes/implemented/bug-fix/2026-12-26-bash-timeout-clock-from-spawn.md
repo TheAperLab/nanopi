@@ -10,7 +10,7 @@ nanopi 的 `packages/coding-agent/src/core/tools/bash.ts` 已经通过 `55c8acd6
 
 ## Decision
 
-`createLocalShellOperations()` 在 `spawn()` 返回后立刻取 `startedAt = performance.now()`，再执行 stdin 写入和 `trackDetachedChildPid`；`child.once("exit")` 记录 `performance.now() - startedAt`。deadline 用 `timeoutMs - (performance.now() - startedAt)` 抵消 setup 耗时，触发时快照当时的 `shellExitedAfterMs`。
+`createLocalShellOperations()` 在 `spawn()` 返回后立刻取 `startedAt = performance.now()`，再执行 stdin 写入和 `trackDetachedChildPid`；`child.once("exit")` 记录 `performance.now() - startedAt`。deadline 用 `Math.max(0, timeoutMs - (performance.now() - startedAt))` 抵消 setup 耗时，触发时快照当时的 `shellExitedAfterMs`：即使 `waitForChildProcess` 还在 100ms 的 stdio idle grace 中未 settle，exit 事件已记录的运行时长也会随 `ShellTimeoutError` 一起报出。
 
 `ShellTimeoutError` 增加可选的 `exitedAfterSeconds`（0.1s 精度），仅在 shell 于 deadline 前已退出时设置；`createShellToolDefinition()` 在本地错误文案后追加 ` after ${exitedAfterSeconds} seconds, but background processes it started kept writing output until the timeout`。外部 `BashOperations` 抛裸 `timeout:N` 的行为不变，仍走原来的纯超时文案。
 

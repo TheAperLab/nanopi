@@ -194,12 +194,14 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 					timeoutHandle = setTimeout(
 						() => {
 							timedOut = true;
+							// `waitForChildProcess` can still be in its 100 ms post-exit idle grace when the
+							// deadline fires; that does not erase the shell's own exit time.
 							exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
 							// Also when the shell already exited: on Unix the group kill still reaches background
 							// processes holding the pipes. Windows cannot find them once the shell pid is gone.
 							if (child.pid) killProcessTree(child.pid);
 						},
-						timeoutMs - (performance.now() - startedAt),
+						Math.max(0, timeoutMs - (performance.now() - startedAt)),
 					);
 				}
 				// Stream stdout and stderr.

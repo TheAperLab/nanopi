@@ -1,3 +1,4 @@
+import type * as ChildProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { performance as realPerformance } from "node:perf_hooks";
 import { PassThrough } from "node:stream";
@@ -6,11 +7,11 @@ import { createLocalBashOperations, ShellTimeoutError } from "../../../src/core/
 
 const { spawnMock, realSpawn } = vi.hoisted(() => ({
 	spawnMock: vi.fn(),
-	realSpawn: { fn: undefined as unknown as typeof import("node:child_process").spawn },
+	realSpawn: { fn: undefined as unknown as typeof ChildProcess.spawn },
 }));
 
-vi.mock("node:child_process", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:child_process")>();
+vi.mock("child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof ChildProcess>();
 	realSpawn.fn = actual.spawn;
 	return { ...actual, spawn: spawnMock };
 });
@@ -58,7 +59,7 @@ describe("issue #11613 shell run time with slow setup after spawn", () => {
 			stdout,
 			stderr,
 			signalCode: null,
-		}) as unknown as ReturnType<typeof realSpawn.fn>;
+		}) as unknown as ChildProcess.ChildProcessByStdio<null, PassThrough, PassThrough>;
 		const spawned = Promise.withResolvers<void>();
 		spawnMock.mockImplementation((() => {
 			spawned.resolve();
