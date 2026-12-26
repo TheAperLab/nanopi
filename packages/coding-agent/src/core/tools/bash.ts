@@ -40,11 +40,14 @@ const MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000;
  */
 export class ShellTimeoutError extends Error {
 	readonly exitCode: number | null;
+	/** How long the shell ran before exiting, when it exited before the deadline (upstream #11613). */
+	readonly exitedAfterSeconds: number | undefined;
 
-	constructor(timeoutSeconds: number, exitCode: number | null) {
+	constructor(timeoutSeconds: number, exitCode: number | null, exitedAfterSeconds?: number) {
 		super(`timeout:${timeoutSeconds}`);
 		this.name = "ShellTimeoutError";
 		this.exitCode = exitCode;
+		this.exitedAfterSeconds = exitedAfterSeconds;
 	}
 }
 
@@ -171,7 +174,15 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				child.stdin?.end(command);
 			}
 			if (child.pid) trackDetachedChildPid(child.pid);
+			// The shell runs once spawn() returns: its run time and the deadline count from here, not from after the
+			// setup above, and not the work of spawn() itself.
+			const startedAt = performance.now();
+			let shellExitedAfterMs: number | undefined;
+			child.once("exit", () => {
+				shellExitedAfterMs = performance.now() - startedAt;
+			});
 			let timedOut = false;
+			let exitedBeforeDeadlineAfterMs: number | undefined;
 			let timeoutHandle: NodeJS.Timeout | undefined;
 			const onAbort = () => {
 				if (child.pid) killProcessTree(child.pid);
@@ -180,10 +191,18 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 			try {
 				// Set timeout if provided.
 				if (timeoutMs !== undefined) {
-					timeoutHandle = setTimeout(() => {
-						timedOut = true;
-						if (child.pid) killProcessTree(child.pid);
-					}, timeoutMs);
+					timeoutHandle = setTimeout(
+						() => {
+							timedOut = true;
+							// `waitForChildProcess` can still be in its 100 ms post-exit idle grace when the
+							// deadline fires; that does not erase the shell's own exit time.
+							exitedBeforeDeadlineAfterMs = shellExitedAfterMs;
+							// Also when the shell already exited: on Unix the group kill still reaches background
+							// processes holding the pipes. Windows cannot find them once the shell pid is gone.
+							if (child.pid) killProcessTree(child.pid);
+						},
+						Math.max(0, timeoutMs - (performance.now() - startedAt)),
+					);
 				}
 				// Stream stdout and stderr.
 				child.stdout?.on("data", onData);
@@ -205,9 +224,16 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				const resolvedExitCode = exitCode ?? (signalCode ? 128 + (osConstants.signals[signalCode] ?? 0) : 1);
 				if (timedOut) {
 					// The exit code matters here: the deadline can fire after the shell already finished,
-					// because a descendant of the command keeps the pipe open. Reporting the code keeps
-					// "it failed" from reading as "it was slow".
-					throw new ShellTimeoutError(timeout ?? (timeoutMs ?? 0) / 1000, resolvedExitCode);
+					// because a descendant of the command keeps the pipe open. The shell's run time is
+					// reported alongside it so slow setup after spawn() cannot make `sleep 0.2` read as
+					// "after 0 seconds" (upstream #11613).
+					throw new ShellTimeoutError(
+						timeout ?? (timeoutMs ?? 0) / 1000,
+						resolvedExitCode,
+						exitedBeforeDeadlineAfterMs === undefined
+							? undefined
+							: Math.round(exitedBeforeDeadlineAfterMs / 100) / 10,
+					);
 				}
 				return { exitCode: resolvedExitCode };
 			} finally {
@@ -516,10 +542,14 @@ export function createShellToolDefinition(
 					if (err instanceof Error && err.message.startsWith("timeout:")) {
 						const timeoutSecs = err.message.split(":")[1];
 						const exitCode = timedOutExitCode(err);
-						const status =
+						let status =
 							exitCode === null
 								? `Command timed out after ${timeoutSecs} seconds`
 								: `Command timed out after ${timeoutSecs} seconds and exited with code ${exitCode}`;
+						const exitedAfterSeconds = err instanceof ShellTimeoutError ? err.exitedAfterSeconds : undefined;
+						if (exitedAfterSeconds !== undefined) {
+							status += ` after ${exitedAfterSeconds} seconds, but background processes it started kept writing output until the timeout`;
+						}
 						const { text } = await formatFailure(snapshot, status);
 						throw new Error(text);
 					}
