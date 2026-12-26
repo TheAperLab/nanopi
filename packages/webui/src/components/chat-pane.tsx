@@ -209,9 +209,10 @@ export function ChatPane({
 			    follow-up questions) then the composer itself. Welcome mode uses
 			    a narrower measure under the greeting; once a conversation
 			    exists the composer widens to the message column. Both share the
-			    same responsive gutters, so their inner edges never diverge. */}
+			    same responsive gutters, so their inner edges never diverge.
+			    Relative positioning keeps the fixed model sheet anchored to the viewport. */}
 			<div className={cn("shrink-0", welcome && "pb-[max(16px,env(safe-area-inset-bottom))]")}>
-				<div className="mx-auto w-full px-4 sm:px-6 lg:px-10 md:-translate-x-0.5" data-composer-dock>
+				<div className="mx-auto w-full px-4 sm:px-6 lg:px-10 md:relative md:-left-0.5" data-composer-dock>
 					<div className={cn("mx-auto w-full", welcome ? "max-w-[44rem]" : "max-w-[840px]")}>
 						{error ? (
 							<Banner tone="error" onDismiss={onDismissError}>

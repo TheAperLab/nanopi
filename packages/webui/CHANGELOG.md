@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- The model picker stays within the browser window, with a full-window backdrop and a scrollable model list.
+
 ## [20261226]
 
 ### Added
