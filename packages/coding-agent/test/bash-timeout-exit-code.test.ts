@@ -124,6 +124,17 @@ describe("bash timeout reporting", () => {
 		expect(text).not.toContain("exited with code");
 	});
 
+	it("reports the shell's run time when it exited before the deadline", async () => {
+		const operations: BashOperations = {
+			exec: async () => {
+				throw new ShellTimeoutError(1, 3, 0.2);
+			},
+		};
+		expect(await executeFailureText("anything", 1, operations)).toContain(
+			"Command timed out after 1 seconds and exited with code 3 after 0.2 seconds, but background processes it started kept writing output until the timeout",
+		);
+	});
+
 	it("still accepts a backend that throws the bare timeout message", async () => {
 		// Extensions implement `exec` themselves; `timeout:N` is the contract they already meet.
 		const operations: BashOperations = {

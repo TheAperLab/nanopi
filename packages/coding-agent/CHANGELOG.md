@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Count the `bash` tool's timeout and the shell's reported run time from `spawn()` returning, so slow setup after `spawn()` cannot make a shell that ran `sleep 0.2` report "after 0 seconds" (upstream `12bc72fe5`, [#11613](https://github.com/earendil-works/pi/issues/11613))
 - Preserve extended file attributes during Linux atomic saves and SSH file replacement. Replacing an existing file on Linux requires Python 3 to verify its attributes.
 - Bound SSH concurrency for LSP directory diagnostics and report files the scan could not check.
 - Try the stored Copilot login for inline completion when Copilot rejects the GitHub CLI account.
