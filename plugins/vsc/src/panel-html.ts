@@ -35,7 +35,46 @@ function documentShell(nonce: string, csp: string, body: string): string {
 	html, body { margin: 0; padding: 0; height: 100%; background: var(--vscode-editor-background, #111); }
 	body { font-family: var(--vscode-font-family, sans-serif); color: var(--vscode-foreground, #ccc); font-size: 13px; }
 	#frame { border: 0; width: 100%; height: 100%; display: block; }
-	.message { padding: 16px; }
+	.status {
+		box-sizing: border-box;
+		display: grid;
+		align-content: center;
+		justify-items: center;
+		gap: 12px;
+		min-height: 100%;
+		padding: 16px;
+		text-align: center;
+	}
+	.status p { margin: 0; max-width: min(100%, 32rem); overflow-wrap: anywhere; }
+	.progress {
+		width: 80px;
+		height: 3px;
+		overflow: hidden;
+		border-radius: 2px;
+		background: var(--vscode-widget-border, #555);
+	}
+	.progress::before {
+		content: "";
+		display: block;
+		width: 50%;
+		height: 100%;
+		border-radius: inherit;
+		background: var(--vscode-progressBar-background, currentColor);
+		animation: progress 1.25s ease-in-out infinite alternate;
+	}
+	@keyframes progress { to { transform: translateX(100%); } }
+	@media (prefers-reduced-motion: reduce) { .progress::before { animation: none; } }
+	#retry {
+		font: inherit;
+		padding: 6px 14px;
+		border: 1px solid var(--vscode-contrastBorder, transparent);
+		border-radius: 8px;
+		background: var(--vscode-button-background);
+		color: var(--vscode-button-foreground);
+		cursor: pointer;
+	}
+	#retry:hover { background: var(--vscode-button-hoverBackground); }
+	#retry:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -113,25 +152,26 @@ export function buildPanelDocument(url: string, options?: { nonce?: string; fold
 		`style-src 'nonce-${nonce}'`,
 		`script-src 'nonce-${nonce}'`,
 	].join("; ");
-	const body = `<iframe id="frame" src="${escapeAttribute(url)}" allow="clipboard-read; clipboard-write"></iframe>
+	const body = `<iframe id="frame" title="NanoPi Web UI" src="${escapeAttribute(url)}" allow="clipboard-read; clipboard-write"></iframe>
 ${bridgeScript(origin, nonce, options?.folderUri)}`;
 	return { html: documentShell(nonce, csp, body), nonce };
 }
 
 /** Shown while the child process is starting, before a URL exists. */
 export function loadingDocument(options?: { nonce?: string; folderUri?: string }): PanelDocument {
-	return statusDocument("Starting the NanoPi web UI…", options);
+	return statusDocument("Starting the NanoPi web UI…", { ...options, loading: true });
 }
 
 export function statusDocument(
 	message: string,
-	options?: { nonce?: string; folderUri?: string; retry?: boolean },
+	options?: { nonce?: string; folderUri?: string; retry?: boolean; loading?: boolean },
 ): PanelDocument {
 	const nonce = options?.nonce ?? randomBytes(16).toString("base64url");
-	const { folderUri, retry } = options ?? {};
+	const { folderUri, retry, loading } = options ?? {};
 	const needsScript = folderUri !== undefined || retry;
 	const csp = `default-src 'none'; style-src 'nonce-${nonce}'${needsScript ? `; script-src 'nonce-${nonce}'` : ""}`;
 	const button = retry ? '<button id="retry" type="button">Retry</button>' : "";
+	const progress = loading ? '<div class="progress" aria-hidden="true"></div>' : "";
 	const script = needsScript
 		? `<script nonce="${nonce}">
 		const api = acquireVsCodeApi();
@@ -143,7 +183,7 @@ export function statusDocument(
 		html: documentShell(
 			nonce,
 			csp,
-			`<div class="message"><p>${escapeAttribute(message)}</p>${button}</div>${script}`,
+			`<main class="status"><p role="status">${escapeAttribute(message)}</p>${progress}${button}</main>${script}`,
 		),
 		nonce,
 	};

@@ -47,7 +47,7 @@ export function UserInputCard({
 	});
 
 	return (
-		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
+		<div className="pb-2">
 			<div className="rounded-2xl border border-brand-border bg-brand-soft p-3.5">
 				<div className="space-y-3">
 					{questions.map((question, index) => (

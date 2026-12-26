@@ -145,7 +145,7 @@
           <StackPanel x:Name="Transcript" MaxWidth="840" Margin="24,24,24,32" />
         </ScrollViewer>
         <ScrollViewer x:Name="Welcome" VerticalScrollBarVisibility="Auto">
-          <StackPanel MaxWidth="704" Margin="40,40,40,24">
+          <StackPanel x:Name="WelcomeContent" MaxWidth="672" Margin="16,40,16,32">
             <TextBlock x:Name="Greeting" FontSize="24" LineHeight="32" TextWrapping="Wrap" />
             <TextBlock x:Name="WelcomeDetail" Foreground="{DynamicResource Secondary}" Margin="0,6,0,0" TextWrapping="Wrap" />
             <StackPanel x:Name="Suggestions" Margin="0,28,0,0" />
@@ -216,23 +216,27 @@
         </Grid>
       </Grid>
       <StackPanel x:Name="ComposerDock" Grid.Row="2" MaxWidth="840" Margin="24,0,24,8">
-        <Border x:Name="Alert" CornerRadius="10" Padding="10,4" Margin="0,0,0,8" BorderThickness="1"
-                BorderBrush="{DynamicResource Hairline}" Background="{DynamicResource Card}" Visibility="Collapsed">
-          <DockPanel>
-            <Button x:Name="AlertAction" DockPanel.Dock="Right" Click="AlertActionClick" />
-            <TextBlock x:Name="AlertText" TextWrapping="Wrap" VerticalAlignment="Center" />
-          </DockPanel>
-        </Border>
         <ScrollViewer x:Name="CardScroll" VerticalScrollBarVisibility="Auto" MaxHeight="280">
-          <StackPanel x:Name="Cards" />
+          <StackPanel>
+            <Border x:Name="Alert" CornerRadius="10" Padding="10,4" Margin="0,0,0,8" BorderThickness="1"
+                    BorderBrush="{DynamicResource Hairline}" Background="{DynamicResource Card}" Visibility="Collapsed">
+              <DockPanel>
+                <Button x:Name="AlertAction" DockPanel.Dock="Right" Click="AlertActionClick" />
+                <TextBlock x:Name="AlertText" TextWrapping="Wrap" VerticalAlignment="Center" />
+              </DockPanel>
+            </Border>
+            <StackPanel x:Name="Cards" />
+          </StackPanel>
         </ScrollViewer>
         <Border x:Name="ComposerFrame" CornerRadius="16" BorderThickness="1" BorderBrush="{DynamicResource FieldEdge}"
                 Background="{DynamicResource ComposerBackground}" Padding="12" IsKeyboardFocusWithinChanged="ComposerFocusChanged">
           <StackPanel>
-            <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto">
-              <StackPanel x:Name="ContextCards" />
+            <ScrollViewer x:Name="AttachmentScroll" MaxHeight="140" VerticalScrollBarVisibility="Auto">
+              <StackPanel>
+                <StackPanel x:Name="ContextCards" />
+                <WrapPanel x:Name="Attachments" />
+              </StackPanel>
             </ScrollViewer>
-            <WrapPanel x:Name="Attachments" />
             <Grid>
               <TextBox x:Name="Prompt" Padding="8,8,4,6" MinHeight="48" MaxHeight="208" FontSize="16"
                        AcceptsReturn="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0"
@@ -270,12 +274,15 @@
             </DockPanel>
           </StackPanel>
         </Border>
-        <Button x:Name="UsageButton" Click="ToggleUsage" HorizontalAlignment="Center" Margin="0,3,0,0" Padding="3,2">
-          <TextBlock x:Name="Usage" TextAlignment="Center" Foreground="{DynamicResource Secondary}" FontSize="11" TextTrimming="CharacterEllipsis" />
+        <Button x:Name="UsageButton" Click="ToggleUsage" HorizontalAlignment="Left" Margin="0,3,0,0" Padding="3,2">
+          <TextBlock x:Name="Usage" Foreground="{DynamicResource Secondary}" FontSize="11" TextTrimming="CharacterEllipsis" />
         </Button>
         <Popup x:Name="UsagePopup" PlacementTarget="{Binding ElementName=UsageButton}" Placement="Top" StaysOpen="False" AllowsTransparency="True">
-          <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Hairline}" BorderThickness="1" CornerRadius="12" Padding="12" MinWidth="320">
-            <StackPanel x:Name="UsageDetail" />
+          <Border x:Name="UsageFrame" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Hairline}"
+                  BorderThickness="1" CornerRadius="12" Padding="12" Width="320">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="UsageDetail" />
+            </ScrollViewer>
           </Border>
         </Popup>
         <TextBlock x:Name="Footer" TextAlignment="Center" Foreground="{DynamicResource Secondary}" FontSize="11" Margin="0,5,0,0" Visibility="Collapsed" />

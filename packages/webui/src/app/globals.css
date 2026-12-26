@@ -670,6 +670,36 @@ body {
 	height: var(--app-height, 100dvh);
 }
 
+/* Leave room for the header, controls and transcript when the chat is short.
+ * Cards get half of the extra height. Attachments and draft text share the rest. */
+[data-composer-dock] {
+	--dock-extra-height: max(0px, calc(var(--app-height, 100dvh) - 20rem));
+}
+
+.chat-cards {
+	max-height: clamp(2.5rem, calc(var(--dock-extra-height) / 2), 17.5rem);
+}
+
+.composer-attachments {
+	max-height: clamp(1.5rem, calc(var(--dock-extra-height) / 4), 8.75rem);
+}
+
+.composer-input {
+	max-height: min(13rem, calc(3rem + var(--dock-extra-height) / 4));
+}
+
+@media (max-height: 420px) {
+	.chat-transcript {
+		padding-top: 0.5rem;
+	}
+}
+
+@media (max-height: 420px) and (not (pointer: coarse)) {
+	.chat-usage summary {
+		min-height: 1.75rem;
+	}
+}
+
 /* Fixed, full-bleed overlays (nav drawer, model sheet, settings) must also
  * stop at the shrunken viewport, or their bottom-anchored content is hidden
  * by the keyboard while it is open. */

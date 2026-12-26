@@ -17,7 +17,7 @@ export function PlanCard({ items, streaming }: { items: PlanItem[]; streaming: b
 	const done = items.filter((item) => item.status === "completed").length;
 
 	return (
-		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
+		<div className="pb-2">
 			<div className="rounded-2xl border border-border bg-card p-3.5">
 				<div className="flex items-center gap-2">
 					<span className="grid size-4 shrink-0 place-items-center">

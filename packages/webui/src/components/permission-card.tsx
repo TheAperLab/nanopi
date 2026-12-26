@@ -94,7 +94,7 @@ export function PermissionCard({
 	const change = pending.change;
 
 	return (
-		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
+		<div className="pb-2">
 			<div className="rounded-2xl border border-border bg-card p-3.5">
 				<div className="flex items-start gap-2.5">
 					<span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">

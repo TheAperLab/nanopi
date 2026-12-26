@@ -8,6 +8,9 @@ A Visual Studio user needs to review and edit a proposed change without
 leaving the IDE. The VS Code artifact targets a different extension host, and
 the run, permission, and completion state already lives in the daemon.
 
+In a short editor pane, a long plan or several draft attachments can consume
+the available height and push the composer controls below the viewport.
+
 ## Decision
 
 `plugins/vs` uses a WPF tool window and Visual Studio's native differencing
@@ -34,6 +37,14 @@ for the file version check and the actual write.
 [Visual Studio draft and daemon contracts](../bug-fix/2026-12-17-visual-studio-review.md)
 describes how the editor keeps drafts and synchronizes state across requests.
 
+The native tool window and the Web UI inside VS Code give the transcript and
+composer the same column width and gutters. Above the composer, alerts and
+approval cards share a scroll area. Attachments and the draft input also have
+height limits, so each region can scroll while Send and the model picker remain
+within reach. The Web UI uses the existing keyboard-aware `--app-height`
+value, with the iframe viewport as its fallback. WPF measures the tool window
+itself.
+
 The Windows PR and manual workflow exports the Web UI palette, locale strings,
 greeting data, and Shiki grammars and themes, builds the plugin-SKU single-file
 bundle, and packages both before compiling the WPF VSIX. The native renderer
@@ -58,6 +69,9 @@ along with the native Onigwrap library for each architecture.
 - A wrapper for the standard Visual Studio terminal could inherit the
   channel. A shell launched by the extension can carry the endpoint on its
   own environment block and can run the full interactive CLI.
+- One scroll area could hold the entire composer and provide room for taller
+  cards. Keeping the controls below the scroll areas lets users stop a turn
+  or open the model picker while viewing another part of a long card.
 
 ## Consequences
 

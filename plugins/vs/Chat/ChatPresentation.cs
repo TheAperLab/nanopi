@@ -186,16 +186,31 @@ public partial class ChatView
         Scrim.Visibility = narrow && drawer ? Visibility.Visible : Visibility.Collapsed;
         CompactHeader.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
         Footer.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        var gutter = ActualWidth >= 1024 ? 40 : ActualWidth >= 640 ? 24 : 16;
-        Transcript.Margin = new Thickness(gutter, 24, gutter, 32);
-        Transcript.MaxWidth = 840 - 2 * gutter;
-        ComposerDock.Margin = new Thickness(gutter, 0, gutter, 8);
+        ApplyChatColumns(Welcome.Visibility == Visibility.Visible);
+        // Match the Web UI dock: keep the controls visible while cards, attachments and long drafts scroll.
+        var extraHeight = Math.Max(0, ActualHeight - 320);
+        CardScroll.MaxHeight = Math.Min(280, Math.Max(40, extraHeight / 2));
+        AttachmentScroll.MaxHeight = Math.Min(140, Math.Max(24, extraHeight / 4));
+        Prompt.MaxHeight = Math.Min(208, 48 + extraHeight / 4);
+        UsageFrame.Width = Math.Min(320, Math.Max(0, ActualWidth - 32));
+        UsageFrame.MaxHeight = ActualHeight / 2;
         AttachButton.Width = AttachButton.Height = SendButton.Width = SendButton.Height = ModelButton.Height = narrow ? 44 : 32;
         SendIcon.Width = SendIcon.Height = narrow ? 20 : 18;
         TerminalDirectory.Visibility = CloseTerminalButton.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
         UpdateFileToolbar();
         SetSettingsLayout();
         SetModelPickerSize();
+    }
+
+    private void ApplyChatColumns(bool welcome)
+    {
+        var gutter = ActualWidth >= 1024 ? 40 : ActualWidth >= 640 ? 24 : 16;
+        Transcript.Margin = new Thickness(gutter, ActualHeight <= 420 ? 8 : 24, gutter, 32);
+        Transcript.MaxWidth = 840 - 2 * gutter;
+        WelcomeContent.Margin = new Thickness(gutter + 16, 40, gutter + 16, 32);
+        WelcomeContent.MaxWidth = 704 - 2 * (gutter + 16);
+        ComposerDock.Margin = new Thickness(gutter, 0, gutter, welcome ? 16 : 8);
+        ComposerDock.MaxWidth = welcome ? 704 - 2 * gutter : Transcript.MaxWidth;
     }
 
     private bool rebuildTranscript;
@@ -207,9 +222,9 @@ public partial class ChatView
         var chat = selected;
         BootOverlay.Visibility = booting ? Visibility.Visible : Visibility.Collapsed;
         var welcome = chat == null || chat.Loaded && chat.Messages.Count == 0;
+        if (welcome != (Welcome.Visibility == Visibility.Visible)) ApplyChatColumns(welcome);
         Welcome.Visibility = welcome ? Visibility.Visible : Visibility.Collapsed;
         TranscriptScroll.Visibility = welcome ? Visibility.Collapsed : Visibility.Visible;
-        ComposerDock.MaxWidth = welcome ? 704 : 840;
         UpdateHeader();
         Prompt.MinHeight = welcome ? 48 : 40;
         UpdateComposerBorder();
@@ -229,6 +244,7 @@ public partial class ChatView
         var restoreOffset = rebuildTranscript && !stick;
         if (changeSession || rebuildTranscript || chat == null)
         {
+            if (changeSession) CardScroll.ScrollToHome();
             Transcript.Children.Clear();
             rendered.Clear();
             shown = chat;

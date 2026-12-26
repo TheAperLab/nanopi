@@ -183,7 +183,7 @@ export function ChatPane({
 		<div className="flex min-h-0 flex-1 flex-col">
 			<div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
 				{loading ? (
-					<div className="mx-auto w-full max-w-[840px] space-y-6 px-4 pt-6 sm:px-6 lg:px-10">
+					<div className="chat-transcript mx-auto w-full max-w-[840px] space-y-6 px-4 pt-6 sm:px-6 lg:px-10">
 						<div className="flex justify-end">
 							<div className="h-12 w-48 animate-pulse rounded-2xl bg-muted" />
 						</div>
@@ -196,7 +196,7 @@ export function ChatPane({
 				) : welcome ? (
 					<Welcome onPick={onComposer} models={models} onConfigure={onConfigure} />
 				) : (
-					<div className="mx-auto w-full max-w-[840px] space-y-6 px-4 pb-8 pt-6 sm:px-6 lg:px-10">
+					<div className="chat-transcript mx-auto w-full max-w-[840px] space-y-6 px-4 pb-8 pt-6 sm:px-6 lg:px-10">
 						{messages.map((message) => (
 							<MessageItem key={message.id} message={message} />
 						))}
@@ -205,15 +205,14 @@ export function ChatPane({
 				)}
 			</div>
 
-			{/* The dock: capsules stacked on the composer (errors, approvals,
-			    follow-up questions) then the composer itself. Welcome mode uses
-			    a narrower measure under the greeting; once a conversation
-			    exists the composer widens to the message column. Both share the
-			    same responsive gutters, so their inner edges never diverge.
-			    Relative positioning keeps the fixed model sheet anchored to the viewport. */}
+			{/* The dock uses the same width and gutters as the transcript.
+			    On the welcome screen it follows the narrower greeting column. */}
 			<div className={cn("shrink-0", welcome && "pb-[max(16px,env(safe-area-inset-bottom))]")}>
-				<div className="mx-auto w-full px-4 sm:px-6 lg:px-10 md:relative md:-left-0.5" data-composer-dock>
-					<div className={cn("mx-auto w-full", welcome ? "max-w-[44rem]" : "max-w-[840px]")}>
+				<div
+					className={cn("mx-auto w-full px-4 sm:px-6 lg:px-10", welcome ? "max-w-[44rem]" : "max-w-[840px]")}
+					data-composer-dock
+				>
+					<div className="chat-cards overflow-y-auto overscroll-y-contain">
 						{error ? (
 							<Banner tone="error" onDismiss={onDismissError}>
 								{error.code ? (
@@ -251,51 +250,51 @@ export function ChatPane({
 								onAnswer={onAnswerUserInput}
 							/>
 						) : null}
-
-						<Composer
-							key={draftId}
-							draftId={draftId}
-							value={composer}
-							onChange={onComposer}
-							onSend={onSend}
-							onStop={onStop}
-							streaming={streaming}
-							models={models}
-							provider={provider}
-							onProvider={onProvider}
-							effort={effort}
-							onEffort={onEffort}
-							approvalMode={approvalMode}
-							onApprovalMode={onApprovalMode}
-							onConfigure={onConfigure}
-							images={images}
-							onImages={onImages}
-							files={files}
-							onFiles={onFiles}
-							onPickAttachments={onPickAttachments}
-							contextItems={contextItems}
-							onContextItems={onContextItems}
-							hostReady={hostReady}
-							focusSignal={focusSignal}
-							disabled={preparingSend || loading || models.length === 0}
-							modelLabel={modelLabel}
-							sheetOpen={modelSheetOpen}
-							onSheetOpen={() => onModelSheet(!modelSheetOpen)}
-							docked={!welcome}
-						/>
-
-						<ContextMeter
-							stats={stats}
-							unavailable={statsUnavailable}
-							cost={lastCost}
-							streaming={streaming}
-							model={currentModel}
-						/>
-
-						<p className="pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] text-center text-caption text-muted-foreground max-md:hidden">
-							{t("NanoPi 可能会出错，请核对重要信息。")}
-						</p>
 					</div>
+
+					<Composer
+						key={draftId}
+						draftId={draftId}
+						value={composer}
+						onChange={onComposer}
+						onSend={onSend}
+						onStop={onStop}
+						streaming={streaming}
+						models={models}
+						provider={provider}
+						onProvider={onProvider}
+						effort={effort}
+						onEffort={onEffort}
+						approvalMode={approvalMode}
+						onApprovalMode={onApprovalMode}
+						onConfigure={onConfigure}
+						images={images}
+						onImages={onImages}
+						files={files}
+						onFiles={onFiles}
+						onPickAttachments={onPickAttachments}
+						contextItems={contextItems}
+						onContextItems={onContextItems}
+						hostReady={hostReady}
+						focusSignal={focusSignal}
+						disabled={preparingSend || loading || models.length === 0}
+						modelLabel={modelLabel}
+						sheetOpen={modelSheetOpen}
+						onSheetOpen={() => onModelSheet(!modelSheetOpen)}
+						docked={!welcome}
+					/>
+
+					<ContextMeter
+						stats={stats}
+						unavailable={statsUnavailable}
+						cost={lastCost}
+						streaming={streaming}
+						model={currentModel}
+					/>
+
+					<p className="pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] text-center text-caption text-muted-foreground max-md:hidden">
+						{t("NanoPi 可能会出错，请核对重要信息。")}
+					</p>
 				</div>
 				<span className="sr-only">{sessionName}</span>
 			</div>
@@ -343,7 +342,7 @@ function ContextMeter({
 	if (!stats && !unavailable && !turn && !usage) return null;
 
 	return (
-		<div className="mx-auto w-full max-w-[840px] px-4 pt-2 sm:px-6 lg:px-10">
+		<div className="chat-usage pt-2">
 			<div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1 text-caption text-muted-foreground/70">
 				<details className="group relative shrink-0">
 					<summary
@@ -541,7 +540,7 @@ export function SubagentCard({ jobs }: { jobs: SubagentJob[] }) {
 	const completed = jobs.filter((job) => job.status === "completed").length;
 
 	return (
-		<div className="mx-auto w-full max-w-[840px] px-4 pb-2 sm:px-6 lg:px-10">
+		<div className="pb-2">
 			<details open={active.length > 0} className="group rounded-2xl border border-border bg-card px-3.5">
 				<summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-control text-cop-title [&::-webkit-details-marker]:hidden">
 					{active.length > 0 ? (

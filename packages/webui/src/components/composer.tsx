@@ -95,7 +95,7 @@ export function Composer({
 		const element = ref.current;
 		if (!element) return;
 		element.style.height = "0px";
-		element.style.height = `${Math.min(element.scrollHeight, 208)}px`;
+		element.style.height = `${element.scrollHeight}px`;
 	}, [value]);
 
 	const plugin = useComposerPlugin({
@@ -128,7 +128,7 @@ export function Composer({
 				onClick={() => ref.current?.focus()}
 			>
 				{images.length > 0 || files.length > 0 || items.length > 0 ? (
-					<div className="flex w-full flex-wrap items-start gap-2 pb-1.5">
+					<div className="composer-attachments -mx-1.5 flex flex-wrap items-start gap-2 overflow-y-auto overscroll-y-contain p-1.5">
 						{plugin.contextCards}
 						{images.map((image, index) => (
 							<div key={`image-${index}`} className="relative">
@@ -195,7 +195,7 @@ export function Composer({
 							}
 						}}
 						className={cn(
-							"w-full resize-none break-words bg-transparent pl-2 pr-1 pt-2 pb-1.5 text-base leading-[var(--chat-leading)]",
+							"composer-input w-full resize-none break-words bg-transparent pl-2 pr-1 pt-2 pb-1.5 text-base leading-[var(--chat-leading)]",
 							"text-foreground outline-none placeholder:text-[color:var(--field-placeholder)]",
 							docked ? "min-h-10" : "min-h-12",
 						)}
