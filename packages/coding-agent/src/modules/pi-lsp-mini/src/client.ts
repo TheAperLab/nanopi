@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { RemoteHost } from "../../../cloud/remote-host/host.ts";
 import { RpcConnection } from "./jsonrpc.ts";
 import { Methods, type CallHierarchyItem, type Diagnostic, type DocumentSymbol, type Hover, type Location, type SymbolInformation, type TextEdit, type WorkspaceEdit } from "./lsp-types.ts";
@@ -10,11 +11,11 @@ import type { Budget } from "./budget.ts";
 const STARTUP_TIMEOUT_MS = 30_000;
 
 export function filePathToUri(file: string): string {
-	return `file://${encodeURI(file.split(path.sep).join("/")).replace(/[?#]/g, encodeURIComponent)}`;
+	return pathToFileURL(file).href;
 }
 
 export function uriToFilePath(uri: string): string {
-	return decodeURIComponent(uri.replace(/^file:\/\//, ""));
+	return /^file:/i.test(uri) ? path.normalize(fileURLToPath(uri)) : decodeURIComponent(uri);
 }
 
 export interface OpenDocument {
@@ -63,7 +64,10 @@ export class LspClient {
 	private connection: RpcConnection | undefined;
 	private capabilities: ServerCapabilitiesLike | undefined;
 	private readonly documents = new Map<string, OpenDocument>();
-	private readonly documentDiagnostics = new Map<string, { contentVersion: number; diagnostics: Diagnostic[] }>();
+	private readonly documentDiagnostics = new Map<
+		string,
+		{ contentVersion: number; version?: number; diagnostics: Diagnostic[] }
+	>();
 	private startPromise: Promise<void> | undefined;
 	private failureReason: string | undefined;
 	private stderrTail = "";
@@ -194,9 +198,21 @@ export class LspClient {
 			const p = params as { uri: string; diagnostics: Diagnostic[]; version?: number };
 			const file = uriToFilePath(p.uri);
 			const document = this.documents.get(file);
-			if (document && typeof p.version === "number" && p.version !== document.version) return;
 			const diagnostics = p.diagnostics ?? [];
-			if (document) this.documentDiagnostics.set(file, { contentVersion: document.contentVersion, diagnostics });
+			if (document) {
+				const previous = this.documentDiagnostics.get(file);
+				const version = typeof p.version === "number" ? p.version : undefined;
+				// Re-sending identical text advances the protocol version within this range.
+				if (
+					version !== undefined &&
+					(version < document.contentVersion ||
+						version > document.version ||
+						(previous?.version !== undefined && version < previous.version))
+				) {
+					return;
+				}
+				this.documentDiagnostics.set(file, { contentVersion: document.contentVersion, version, diagnostics });
+			}
 			this.onDiagnostics(file, diagnostics);
 		});
 		connection.onRequest("workspace/configuration", (params) => {
@@ -254,6 +270,7 @@ export class LspClient {
 		await this.ensureStarted(signal);
 		if (!this.connection) throw new Error(`${this.server.id}: connection unavailable`);
 		const uri = filePathToUri(file);
+		file = uriToFilePath(uri);
 		const existing = this.documents.get(file);
 		const version = (existing?.version ?? 0) + 1;
 		const contentVersion = existing?.text === text ? existing.contentVersion : version;

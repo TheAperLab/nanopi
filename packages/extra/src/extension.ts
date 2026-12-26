@@ -553,6 +553,7 @@ export function createExtraExtension(
 	let webuiSessionId: string | undefined;
 	let unsubscribeModeChange: (() => void) | undefined;
 	let unbindBridge: (() => void) | undefined;
+	let preMinimalTools: string[] | undefined;
 	/**
 	 * The editor's snapshot stream for this process. Opened on the first run and
 	 * left open: the editor pushes a new snapshot on every tab and caret change,
@@ -896,8 +897,7 @@ export function createExtraExtension(
 					ctx.ui.notify(ALREADY_IN_PLAN, "info");
 					return;
 				}
-				// Leaving minimal restores the loadout captured on entry.
-				leaveMinimalMode("/minimal");
+				engine.setMode("standard", "/minimal");
 				ctx.ui.notify("Left minimal mode", "info");
 				return;
 			}
@@ -1024,35 +1024,20 @@ export function createExtraExtension(
 
 	// --- Mode application ---
 	function applyModeToolSet(): void {
-		const all = nanopi.getAllTools().map((tool) => tool.name);
 		if (engine.mode === "minimal") {
-			// Capture only when entering: the narrowed set below must never become
-			// the restore point.
-			if (!engine.preMinimalTools) engine.setPreMinimalTools(nanopi.getActiveTools());
-			nanopi.setActiveTools(
-				nanopi.getActiveTools().filter((name) => all.includes(name) && SHELL_TOOL_NAMES.has(name)),
-			);
+			const active = nanopi.getActiveTools();
+			const all = nanopi.getAllTools().map((tool) => tool.name);
+			// A temporary MXC fallback follows the current sandbox, not this snapshot.
+			preMinimalTools ??= active.filter((name) => !addedPowerShellFallback || name !== "powershell");
+			nanopi.setActiveTools(active.filter((name) => all.includes(name) && SHELL_TOOL_NAMES.has(name)));
+		} else if (preMinimalTools) {
+			const all = nanopi.getAllTools().map((tool) => tool.name);
+			const restore = preMinimalTools.filter((name) => all.includes(name));
+			preMinimalTools = undefined;
+			addedPowerShellFallback = false;
+			nanopi.setActiveTools(restore);
+			applyPowerShellFallback();
 		}
-		// Restoring is not done here: `setMode` drops the snapshot before it emits,
-		// so by the time this listener runs the restore point is gone. Leaving
-		// minimal goes through `leaveMinimalMode()` instead.
-	}
-
-	/**
-	 * Leave minimal mode, restoring the loadout captured on entry.
-	 *
-	 * The restore point cannot be read from `setMode`'s listener: that call drops
-	 * the snapshot before it emits, so the listener sees `undefined` for every
-	 * frontend switch. Restoring here also covers the case the snapshot was never
-	 * taken (a mode switched through the webui bridge before any session start):
-	 * the full tool set is what minimal narrowed away from.
-	 */
-	function leaveMinimalMode(reason: string): void {
-		const all = nanopi.getAllTools().map((tool) => tool.name);
-		const restore = (engine.preMinimalTools ?? all).filter((name) => all.includes(name));
-		engine.setMode("standard", reason);
-		engine.setPreMinimalTools(undefined);
-		nanopi.setActiveTools(restore);
 	}
 
 	function minimalModeNarrowsNothing(): boolean {
@@ -1305,8 +1290,6 @@ export function createExtraExtension(
 			{
 				subsystemStatus: () => subsystemStatus(),
 				applySubsystem: (key, enabled) => applySubsystem(key, enabled),
-				applyModeToolSet: () => applyModeToolSet(),
-				leaveMinimalMode: (reason) => leaveMinimalMode(reason),
 				continueSuggestion,
 			},
 			ctx.cwd,
@@ -1323,6 +1306,7 @@ export function createExtraExtension(
 		ideWatch = undefined;
 		unsubscribeModeChange?.();
 		unsubscribeModeChange = undefined;
+		preMinimalTools = undefined;
 		unbindBridge?.();
 		unbindBridge = undefined;
 		if (webuiSessionId) extraBridge.clearSessionPrompts(webuiSessionId);

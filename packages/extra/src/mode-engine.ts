@@ -1,7 +1,5 @@
 /**
- * Process-wide run-mode state. One engine per process: the interactive CLI and
- * the webui server each host a single agent session at a time, and the webui
- * bridge reads this singleton directly.
+ * Process-wide run-mode state shared by the WebUI bridge and live sessions.
  *
  * Mode changes notify subscribers (footer badges, webui SSE mirrors); applying
  * tool-set side effects is the extension's job (see extension.ts).
@@ -25,8 +23,6 @@ export class ModeEngine {
 	private revision = 0;
 	private currentReason: string | undefined;
 	private readonly listeners = new Set<ModeListener>();
-	/** Snapshot of active tools before minimal mode restricted them. */
-	private minimalSnapshot: string[] | undefined;
 
 	get mode(): RunMode {
 		return this.current;
@@ -55,17 +51,7 @@ export class ModeEngine {
 		if (this.current === mode) return;
 		this.current = mode;
 		this.currentReason = reason;
-		this.minimalSnapshot = undefined;
 		this.emit();
-	}
-
-	/** Active tools captured when minimal mode was entered; undefined otherwise. */
-	get preMinimalTools(): string[] | undefined {
-		return this.minimalSnapshot;
-	}
-
-	setPreMinimalTools(tools: string[] | undefined): void {
-		this.minimalSnapshot = tools;
 	}
 
 	subscribe(listener: ModeListener): () => void {

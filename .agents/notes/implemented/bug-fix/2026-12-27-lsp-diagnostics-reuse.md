@@ -10,6 +10,8 @@ Status: implemented
 
 每个 LSP 客户端把诊断关联到收到它时的文档内容版本。相同文本的同步沿用该版本，实际文本变化创建新版本。单文件检查和目录扫描可读取同一客户端上当前内容版本的报告，包括没有问题的空报告。读写工具的自动诊断仍可按发布顺序等待新报告。
 
+带版本的发布可匹配同一份内容从首次同步到当前同步的任一协议版本。较晚到达的旧版本不能覆盖已收到的较新报告。打开文档和发布通知使用相同的本机路径规范化规则。文件 URI 经 Node 的 URL 转换处理 Windows 盘符、共享路径和转义字符。
+
 ## Alternatives considered
 
 - 按路径直接回退到最后一份报告可以覆盖重复检查，但文件改动或服务端重启后仍可能显示旧问题。
@@ -22,3 +24,5 @@ Status: implemented
 ## Testing
 
 `packages/coding-agent/test/lsp-directory-diagnostics.test.ts` 用只在首次打开时发布的模拟服务覆盖重复单文件检查、目录扫描和真实编辑后拒用旧报告。
+
+`packages/coding-agent/test/lsp-client-diagnostics.test.ts` 覆盖重复打开之后才收到首次诊断、真实编辑后的过期发布，以及 Windows 文件 URI 到文档缓存的查找。

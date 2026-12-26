@@ -16,6 +16,7 @@
 - Read complete MCP HTTP event frames across chunks and accept canonical numeric string response IDs over HTTP and stdio.
 - Wait for OAuth credential writes from replaced sessions at shutdown.
 - Keep model availability filtered by account during scoped catalog refreshes, including cancelled refreshes.
+- Accept delayed LSP diagnostics for unchanged text and match Windows file URIs to open documents.
 
 ## [20261226]
 

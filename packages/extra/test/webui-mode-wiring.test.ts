@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AskBrokerEvent, AskBrokerQuestion } from "../src/ask-broker.ts";
-import { ExtraBridge, extraBridge } from "../src/bridge.ts";
+import { extraBridge } from "../src/bridge.ts";
 import { createExtraExtension } from "../src/extension.ts";
 import type { ExtraExtensionAPI, ExtraExtensionContext } from "../src/extension-api.ts";
 import { modeEngine } from "../src/mode-engine.ts";
+import * as mxc from "../src/mxc.ts";
 import { globalExtraSettingsPath } from "../src/settings-store.ts";
 
 // The webui switches the process-wide mode engine, so the session's tool set has
@@ -41,11 +42,10 @@ afterEach(() => {
 	resetEngine();
 });
 
-/** The engine is a process singleton: leave no mode or minimal snapshot behind. */
+/** Reset the process-wide mode between tests. */
 function resetEngine(): void {
 	modeEngine.setMode("standard");
 	modeEngine.setYolo(false);
-	modeEngine.setPreMinimalTools(undefined);
 	modeStatus = undefined;
 }
 
@@ -214,39 +214,53 @@ describe("webui mode switching", () => {
 
 		// Leaving minimal restores the tool set captured on entry.
 		modeEngine.setMode("standard", "webui");
-		fake.api.setActiveTools(TOOLS);
+		expect(fake.active()).toEqual(TOOLS);
 	});
 
-	test("the bridge switch applies the tool set and rejects unknown modes", () => {
+	test("the bridge restores each live session's own tools", () => {
+		const first = fakeApi();
+		createExtraExtension(first.api);
+		first.api.setActiveTools(["bash", "read"]);
+		first.start("webui");
+		const second = fakeApi();
+		createExtraExtension(second.api);
+		second.api.setActiveTools(["bash", "edit"]);
+		second.start("webui");
+
+		expect(extraBridge.setMode("minimal")).toEqual({ ok: true, mode: "minimal" });
+		expect(first.active()).toEqual(["bash"]);
+		expect(second.active()).toEqual(["bash"]);
+		expect(extraBridge.setMode("bogus")).toMatchObject({ ok: false });
+		expect(modeEngine.mode).toBe("minimal");
+
+		expect(extraBridge.setMode("plan")).toEqual({ ok: true, mode: "plan" });
+		expect(first.active()).toEqual(["bash", "read"]);
+		expect(second.active()).toEqual(["bash", "edit"]);
+	});
+
+	test("restoring tools reconciles the PowerShell fallback with the current MXC backend", async () => {
+		vi.spyOn(mxc, "detectMxc").mockReturnValue({
+			available: true,
+			kind: "mxc",
+			launcher: "C:\\MXC\\wxc-exec.exe",
+			shells: { powershell: { exe: "C:\\Tools\\pwsh.exe", root: "C:\\Tools" } },
+		});
 		const fake = fakeApi();
+		vi.spyOn(fake.api, "getAllTools").mockReturnValue([...TOOLS, "powershell"].map((name) => ({ name })));
 		createExtraExtension(fake.api);
-		fake.start("webui");
-		let applied = 0;
-		const bridge = new ExtraBridge();
-		bridge.bindSession(
-			{
-				subsystemStatus: () => [],
-				applySubsystem: () => undefined,
-				applyModeToolSet: () => {
-					applied++;
-					// The extension's own listener is what really re-derives the tools.
-					const active = fake.active();
-					fake.api.setActiveTools(modeEngine.mode === "minimal" ? active.filter((n) => n === "bash") : TOOLS);
-				},
-			},
-			home,
-			{ model: undefined, registry: undefined, cwd: home },
-		);
+		fake.start("tui");
 
-		expect(bridge.setMode("minimal")).toEqual({ ok: true, mode: "minimal" });
-		expect(modeEngine.mode).toBe("minimal");
+		await fake.run("minimal");
+		expect(await fake.run("sandbox", "on --engine mxc")).toContain("mxc (network off; powershell)");
+		expect(fake.active()).toEqual(["bash", "powershell"]);
+		await fake.run("minimal");
+		expect(fake.active()).toEqual([...TOOLS, "powershell"]);
+
+		await fake.run("minimal");
+		await fake.run("sandbox", "off");
 		expect(fake.active()).toEqual(["bash"]);
-		// Once for the notify, once for the bridge's own explicit call.
-		expect(applied).toBe(1);
-
-		expect(bridge.setMode("bogus")).toMatchObject({ ok: false });
-		expect(modeEngine.mode).toBe("minimal");
-		expect(applied).toBe(1);
+		await fake.run("minimal");
+		expect(fake.active()).toEqual(TOOLS);
 	});
 
 	test("a webui session start keeps the mode the user picked", () => {
@@ -467,9 +481,6 @@ describe("slash commands for the mode switches", () => {
 		fake.start("tui", "new");
 		expect(await fake.run("minimal")).toBe("Switched to minimal mode");
 		expect(fake.active()).toEqual(["bash"]);
-		// The session's restore point is read back by the exit: the engine is a
-		// process singleton reset by `beforeEach`, the session ctx is not.
-		modeEngine.setPreMinimalTools([...TOOLS]);
 		expect(await fake.run("minimal")).toBe("Left minimal mode");
 		expect(modeEngine.mode).toBe("standard");
 		expect(fake.active()).toEqual(TOOLS);

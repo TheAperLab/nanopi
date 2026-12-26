@@ -31,10 +31,6 @@ export interface BridgeExtensionHooks {
 	subsystemStatus(): SubsystemStatus[];
 	/** Immediate in-session effect of a subsystem toggle (tool filtering). */
 	applySubsystem(key: SubsystemKey, enabled: boolean): void;
-	/** Re-derive the active tool set from the current mode (minimal narrows it). */
-	applyModeToolSet(): void;
-	/** Leave minimal mode and restore the loadout captured on entry. */
-	leaveMinimalMode?(reason: string): void;
 	/** The prompt the input box should offer while the gate holds a call, if any. */
 	continueSuggestion?(): string | undefined;
 }
@@ -88,18 +84,11 @@ export class ExtraBridge {
 	 * Validate and switch the run mode (webui /approval_mode, /extra/mode, and the
 	 * `approval_mode` field of /chat).
 	 *
-	 * The engine notifies live extensions when there is a mode change. Leaving
-	 * minimal goes through the bound session's exit first: `setMode` drops the
-	 * restore point before it emits.
+	 * The engine notifies every live session so each can update its own tools.
 	 */
 	setMode(value: unknown): { ok: true; mode: RunMode } | { ok: false; error: string } {
 		if (!isRunMode(value)) return { ok: false, error: `invalid run mode: ${String(value)}` };
-		if (this.engine.mode === "minimal" && value !== "minimal") {
-			this.binding?.hooks.leaveMinimalMode?.("webui");
-		}
-		const changed = this.engine.mode !== value;
 		this.engine.setMode(value, "webui");
-		if (changed) this.binding?.hooks.applyModeToolSet();
 		return { ok: true, mode: value };
 	}
 

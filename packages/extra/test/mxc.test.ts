@@ -4,11 +4,13 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createMxcShellOperations, detectMxc, windowsSupportsMxc } from "../src/mxc.ts";
 import { DEFAULT_SANDBOX_CONFIG } from "../src/sandbox.ts";
 
-const { osRelease, spawn, spawnSync, findExecutable } = vi.hoisted(() => ({
+const { osRelease, spawn, spawnSync, findExecutable, rmSync, writeFileSync } = vi.hoisted(() => ({
 	osRelease: vi.fn(() => "10.0.26200"),
 	spawn: vi.fn(),
 	spawnSync: vi.fn(),
 	findExecutable: vi.fn(() => "C:\\MXC\\wxc-exec.exe"),
+	rmSync: vi.fn(),
+	writeFileSync: vi.fn(),
 }));
 
 vi.mock("node:os", () => ({ release: osRelease, tmpdir: () => "C:\\Temp" }));
@@ -18,8 +20,9 @@ vi.mock("node:fs", async (load) => ({
 	...(await load<typeof Fs>()),
 	mkdtempSync: () => "C:\\Temp\\test-mxc",
 	realpathSync: { native: (path: string) => path },
-	rmSync: () => {},
+	rmSync,
 	statSync: () => ({ isDirectory: () => true }),
+	writeFileSync,
 }));
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -32,6 +35,8 @@ beforeEach(() => {
 	spawnSync.mockReset();
 	spawn.mockReset();
 	findExecutable.mockClear();
+	rmSync.mockReset();
+	writeFileSync.mockReset();
 });
 
 test("streams MXC output and terminates the executor on cancellation", async () => {
@@ -64,6 +69,7 @@ test("streams MXC output and terminates the executor on cancellation", async () 
 	await expect(command).rejects.toThrow("aborted");
 	expect(onData.mock.calls).toEqual([[stdout], [stderr]]);
 	expect(spawn).toHaveBeenCalledExactlyOnceWith("C:\\MXC\\wxc-exec.exe", ["--config-env"], expect.anything());
+	expect(writeFileSync).not.toHaveBeenCalled();
 	expect(child.kill).toHaveBeenCalledOnce();
 });
 
@@ -96,6 +102,75 @@ test("does not accept a successful MXC probe unless the native tier is available
 	expect(detectMxc(DEFAULT_SANDBOX_CONFIG, options, env)).toMatchObject({ available: false, kind: "mxc" });
 	expect(spawnSync).toHaveBeenCalledExactlyOnceWith("C:\\MXC\\wxc-exec.exe", ["--probe"], expect.anything());
 });
+
+test("returns unavailable when probe cleanup fails", () => {
+	spawnSync
+		.mockReturnValueOnce({ status: 0, stdout: '{"tier":"base-container"}' })
+		.mockReturnValueOnce({ status: 0, stdout: "nanopi-mxc-ready" });
+	rmSync.mockImplementationOnce(() => {
+		throw new Error("probe cleanup failed");
+	});
+	expect(
+		detectMxc(DEFAULT_SANDBOX_CONFIG, options, env, () => ({
+			bash: [],
+			powershell: [{ exe: "C:\\PowerShell\\pwsh.exe", root: "C:\\PowerShell" }],
+		})),
+	).toMatchObject({
+		available: false,
+		kind: "mxc",
+		reason: expect.stringContaining("probe cleanup failed"),
+	});
+});
+
+test.each([10_000, 13_000])(
+	"passes a %i-character PowerShell script through the MXC scratch directory",
+	async (length) => {
+		const child = Object.assign(new EventEmitter(), {
+			stdout: new EventEmitter(),
+			stderr: new EventEmitter(),
+		});
+		spawn.mockReturnValue(child);
+		const operations = createMxcShellOperations(
+			DEFAULT_SANDBOX_CONFIG,
+			{
+				available: true,
+				kind: "mxc",
+				launcher: "C:\\MXC\\wxc-exec.exe",
+				shells: { powershell: { exe: "C:\\PowerShell\\pwsh.exe", root: "C:\\PowerShell" } },
+			},
+			options.home,
+			"powershell",
+		);
+		const script = `Write-Output '${"例".repeat(length)}'`;
+		const call = operations.exec(script, options.cwd, { env, onData: vi.fn() });
+		const encodedPolicy = spawn.mock.calls[0]?.[2].env.MXC_CONFIG_BASE64 as string;
+		expect(encodedPolicy.length).toBeLessThan(32_767);
+		const policy = JSON.parse(Buffer.from(encodedPolicy, "base64").toString("utf8")) as {
+			process: { commandLine: string; env: string[] };
+		};
+		const scriptPath = "C:\\Temp\\test-mxc\\command.ps1";
+		expect(writeFileSync).toHaveBeenCalledExactlyOnceWith(
+			scriptPath,
+			`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${script}`,
+			"utf8",
+		);
+		expect(policy.process.commandLine.length).toBeLessThan(32_767);
+		const loader = Buffer.from(policy.process.commandLine.split(" -EncodedCommand ")[1]!, "base64").toString(
+			"utf16le",
+		);
+		expect(loader).toContain("$env:TEMP, 'command.ps1'");
+		expect(policy.process.env).toContain("TEMP=C:\\Temp\\test-mxc");
+		expect(rmSync).not.toHaveBeenCalled();
+
+		child.emit("close", 0);
+		await expect(call).resolves.toEqual({ exitCode: 0 });
+		expect(rmSync).toHaveBeenCalledExactlyOnceWith("C:\\Temp\\test-mxc", {
+			recursive: true,
+			force: true,
+			maxRetries: 2,
+		});
+	},
+);
 
 test("probes candidates in order with the real policy and never passes host credentials to the shell", () => {
 	spawnSync

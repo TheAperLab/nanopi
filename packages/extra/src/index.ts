@@ -35,6 +35,7 @@ export * from "./git-guard.ts";
 export * from "./ide-context.ts";
 export * from "./mcp-policy.ts";
 export * from "./mode-engine.ts";
+export * from "./mxc.ts";
 export * from "./permission-types.ts";
 export * from "./permissions.ts";
 export * from "./plan-shell.ts";

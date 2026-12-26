@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { release, tmpdir } from "node:os";
 import { win32 } from "node:path";
 import { findExecutable } from "./executables.ts";
@@ -25,6 +25,8 @@ export interface MxcAvailability {
 type MxcTool = keyof MxcShells;
 const PROBE_TIMEOUT_MS = 5_000;
 const PROBE_MARKER = "nanopi-mxc-ready";
+const WINDOWS_PROCESS_STRING_LIMIT = 32_767;
+const POWERSHELL_SCRIPT_NAME = "command.ps1";
 const SESSION_VARIABLES = [
 	"NANOPI_SESSION_ID",
 	"NANOPI_SESSION_FILE",
@@ -59,6 +61,11 @@ function quoteWindowsArgument(value: string): string {
 	return `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, "$&$&")}"`;
 }
 
+function powerShellCommandLine(exe: string, script: string): string {
+	const encoded = Buffer.from(script, "utf16le").toString("base64");
+	return `${quoteWindowsArgument(exe)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encoded}`;
+}
+
 function getEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
 	return Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
 }
@@ -78,7 +85,7 @@ function inside(path: string, parent: string): boolean {
 	return relative !== ".." && !relative.startsWith("..\\") && !win32.isAbsolute(relative);
 }
 
-function createMxcPolicy(
+function createMxcExecutorEnv(
 	config: SandboxConfig,
 	options: SandboxCommandOptions,
 	launcher: string,
@@ -111,16 +118,15 @@ function createMxcPolicy(
 	const readonlyPaths = [shell.root, ...path].filter(
 		(entry) => !readwritePaths.some((writable) => inside(entry, writable)),
 	);
+	const script =
+		tool === "powershell" ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${command}` : undefined;
 	const commandLine =
-		tool === "bash"
+		script === undefined
 			? `${quoteWindowsArgument(shell.exe)} --noprofile --norc -c ${quoteWindowsArgument(command)}`
-			: `${quoteWindowsArgument(shell.exe)} -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(
-					`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${command}`,
-					"utf16le",
-				).toString("base64")}`;
+			: powerShellCommandLine(shell.exe, script);
 	const network = config.allowNetwork ? "allow" : "deny";
 	const shellHome = existingDirectory(home) ?? scratch;
-	return {
+	const policy = {
 		version: "1.0.0",
 		containment: "processcontainer",
 		process: {
@@ -148,10 +154,15 @@ function createMxcPolicy(
 		// Tools such as PowerShell load Win32k during startup even when no window is shown.
 		ui: { disable: false, clipboard: "none", injection: false },
 	};
-}
-
-function executorEnv(policy: ReturnType<typeof createMxcPolicy>): NodeJS.ProcessEnv {
-	return { ...process.env, MXC_CONFIG_BASE64: Buffer.from(JSON.stringify(policy)).toString("base64") };
+	let encodedPolicy = Buffer.from(JSON.stringify(policy)).toString("base64");
+	// The encoded command uses space in both the child command line and the executor's config variable.
+	if (script !== undefined && Math.max(commandLine.length, encodedPolicy.length) >= WINDOWS_PROCESS_STRING_LIMIT) {
+		writeFileSync(win32.join(scratch, POWERSHELL_SCRIPT_NAME), script, "utf8");
+		const loader = `. ([scriptblock]::Create([IO.File]::ReadAllText([IO.Path]::Combine($env:TEMP, '${POWERSHELL_SCRIPT_NAME}'))))`;
+		policy.process.commandLine = powerShellCommandLine(shell.exe, loader);
+		encodedPolicy = Buffer.from(JSON.stringify(policy)).toString("base64");
+	}
+	return { ...process.env, MXC_CONFIG_BASE64: encodedPolicy };
 }
 
 export function detectMxc(
@@ -169,7 +180,6 @@ export function detectMxc(
 	const launcher = findExecutable("wxc-exec.exe", env);
 	if (!launcher || !win32.isAbsolute(launcher))
 		return unavailable("wxc-exec.exe not found; install Microsoft MXC and add it to PATH");
-	let scratch: string | undefined;
 	try {
 		const resolvedLauncher = realpathSync.native(launcher);
 		const launcherRoot = win32.dirname(resolvedLauncher);
@@ -190,42 +200,45 @@ export function detectMxc(
 		const candidates = resolveShells?.();
 		if (!candidates) return unavailable("The host did not provide Windows shell discovery");
 		const directory = mkdtempSync(win32.join(tmpdir(), "nanopi-mxc-"));
-		scratch = directory;
-		const shells: MxcAvailability["shells"] = {};
-		for (const tool of ["bash", "powershell"] as const) {
-			const command =
-				tool === "bash" ? `printf '%s' "$( (printf '${PROBE_MARKER}') | cat )"` : `Write-Output '${PROBE_MARKER}'`;
-			for (const shell of candidates[tool]) {
-				const policy = createMxcPolicy(
-					config,
-					options,
-					resolvedLauncher,
-					tool,
-					shell,
-					command,
-					directory,
-					env,
-					PROBE_TIMEOUT_MS,
-				);
-				const check = spawnSync(resolvedLauncher, ["--config-env"], {
-					cwd: launcherRoot,
-					encoding: "utf8",
-					windowsHide: true,
-					env: executorEnv(policy),
-					timeout: PROBE_TIMEOUT_MS,
-				});
-				if (check.status === 0 && check.stdout.trim() === PROBE_MARKER) {
-					shells[tool] = shell;
-					break;
+		try {
+			const shells: MxcAvailability["shells"] = {};
+			for (const tool of ["bash", "powershell"] as const) {
+				const command =
+					tool === "bash"
+						? `printf '%s' "$( (printf '${PROBE_MARKER}') | cat )"`
+						: `Write-Output '${PROBE_MARKER}'`;
+				for (const shell of candidates[tool]) {
+					const executorEnv = createMxcExecutorEnv(
+						config,
+						options,
+						resolvedLauncher,
+						tool,
+						shell,
+						command,
+						directory,
+						env,
+						PROBE_TIMEOUT_MS,
+					);
+					const check = spawnSync(resolvedLauncher, ["--config-env"], {
+						cwd: launcherRoot,
+						encoding: "utf8",
+						windowsHide: true,
+						env: executorEnv,
+						timeout: PROBE_TIMEOUT_MS,
+					});
+					if (check.status === 0 && check.stdout.trim() === PROBE_MARKER) {
+						shells[tool] = shell;
+						break;
+					}
 				}
 			}
+			if (!shells.bash && !shells.powershell) return unavailable("No Windows shell passed the MXC launch check");
+			return { available: true, kind: "mxc", launcher: resolvedLauncher, shells };
+		} finally {
+			rmSync(directory, { recursive: true, force: true, maxRetries: 2 });
 		}
-		if (!shells.bash && !shells.powershell) return unavailable("No Windows shell passed the MXC launch check");
-		return { available: true, kind: "mxc", launcher: resolvedLauncher, shells };
 	} catch (error) {
 		return unavailable(`MXC preflight failed: ${error instanceof Error ? error.message : String(error)}`);
-	} finally {
-		if (scratch) rmSync(scratch, { recursive: true, force: true, maxRetries: 2 });
 	}
 }
 
@@ -258,7 +271,7 @@ export function createMxcShellOperations(
 			}
 			const scratch = mkdtempSync(win32.join(tmpdir(), "nanopi-mxc-"));
 			try {
-				const policy = createMxcPolicy(
+				const executorEnv = createMxcExecutorEnv(
 					config,
 					{ cwd, home },
 					availability.launcher,
@@ -271,7 +284,7 @@ export function createMxcShellOperations(
 				);
 				const child = spawn(availability.launcher, ["--config-env"], {
 					cwd: win32.dirname(availability.launcher),
-					env: executorEnv(policy),
+					env: executorEnv,
 					stdio: ["ignore", "pipe", "pipe"],
 					windowsHide: true,
 				});

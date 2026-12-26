@@ -11,6 +11,8 @@
 - `describeSandboxCall` only reports `network blocked by sandbox` for `bash`; `powershell` is not routed through the sandbox backend and no longer shows that notice.
 - Sandboxed commands now receive the sandbox `HOME` in their environment on macOS too, instead of inheriting the real home directory.
 - `"sandbox": null` in a settings file disables the sandbox consistently with `saveExtraSettings({ sandbox: null })`, and `/sandbox off` reports the effective state after reloading settings instead of claiming the sandbox is off when a project `sandbox` block still applies.
+- Restore each session's active tools when leaving minimal mode and apply the current MXC PowerShell fallback.
+- Block model shell calls when MXC preflight cleanup fails, and run long MXC PowerShell commands from a temporary script.
 
 ## [20261226]
 
