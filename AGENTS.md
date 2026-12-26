@@ -38,8 +38,8 @@
 
 - After code changes (not docs): `pnpm run check` (full output, no tail). Fix all errors, warnings, and infos before committing. Does not run tests.
 - The model catalogs (`packages/ai/src/models.generated.ts`, the `*.models.ts` shards, and `packages/ai/src/providers/data/`) are generated and gitignored, so a fresh checkout must run `pnpm run generate:models` once before type checking. `pnpm run check` detects the missing data and prints the command.
-- Never run `pnpm run build` or `pnpm test` unless requested by the user.
-- Never run the full vitest suite directly: it includes e2e tests that activate when endpoint/auth env vars are present. For all non-e2e tests, run `node ./test.mjs` from the repo root. Otherwise run specific tests from the package root:
+- Run `pnpm run build` or `pnpm test` only when requested by the user and allowed by the testing restriction below.
+- Never run a full Vitest suite for this repository or any of its packages. This applies to direct invocations and wrappers such as `pnpm test`, `pnpm -r run test`, and `node ./test.mjs`. Run only the specific test files needed for the task from the package root.
   - Vitest: `pnpm exec vitest --run test/specific.test.ts` from the package root
   - `packages/tui` (`node:test`): `node --test test/specific.test.ts`
 - If you create or modify a test file, run it and iterate on test or implementation until it passes.
