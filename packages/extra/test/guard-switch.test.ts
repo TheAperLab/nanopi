@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createExtraExtension } from "../src/extension.ts";
 import type { ExtraExtensionAPI, ExtraExtensionContext } from "../src/extension-api.ts";
 import { modeEngine } from "../src/mode-engine.ts";
+import * as sandbox from "../src/sandbox.ts";
 import {
 	globalExtraSettingsPath,
 	globalGuardValue,
@@ -50,6 +51,7 @@ interface Harness {
 	questions: string[];
 	registered: string[];
 	registerBashOperations: NonNullable<ExtraExtensionAPI["registerBashOperations"]>;
+	getActiveTools: () => string[];
 }
 
 function harness(options: { hasUI?: boolean; remoteHost?: ExtraExtensionContext["remoteHost"] } = {}): Harness {
@@ -58,6 +60,7 @@ function harness(options: { hasUI?: boolean; remoteHost?: ExtraExtensionContext[
 	const cwd = projectDir;
 	const handlers = new Map<string, (payload: unknown, ctx: ExtraExtensionContext) => unknown>();
 	const commands = new Map<string, (args: string, ctx: ExtraExtensionContext) => unknown>();
+	let activeTools = [...TOOLS];
 	const notes: string[] = [];
 	const questions: string[] = [];
 	const registerBashOperations = vi.fn<NonNullable<ExtraExtensionAPI["registerBashOperations"]>>();
@@ -73,8 +76,10 @@ function harness(options: { hasUI?: boolean; remoteHost?: ExtraExtensionContext[
 		registerBashOperations,
 		sendUserMessage: () => undefined,
 		getAllTools: () => TOOLS.map((name) => ({ name })),
-		getActiveTools: () => [...TOOLS],
-		setActiveTools: () => undefined,
+		getActiveTools: () => [...activeTools],
+		setActiveTools: (names: string[]) => {
+			activeTools = [...names];
+		},
 		getFlag: () => undefined,
 	} as unknown as ExtraExtensionAPI;
 	createExtraExtension(api);
@@ -106,6 +111,7 @@ function harness(options: { hasUI?: boolean; remoteHost?: ExtraExtensionContext[
 		questions,
 		registered: [...commands.keys()],
 		registerBashOperations,
+		getActiveTools: api.getActiveTools,
 		run: async (name, args = "") => {
 			await commands.get(name)?.(args, makeCtx([]));
 			return notes.at(-1);
@@ -146,6 +152,42 @@ describe("/sandbox in SSH workspaces", () => {
 });
 
 describe("/sandbox settings layering", () => {
+	test("does not save or activate MXC when preflight fails", async () => {
+		const h = harness();
+		expect(await h.run("sandbox", "on --engine mxc")).toMatch(/^Cannot enable the sandbox:/);
+		expect(readIfPresent(globalExtraSettingsPath())).toBeUndefined();
+		expect(h.registerBashOperations).not.toHaveBeenCalled();
+	});
+
+	test("enables the PowerShell fallback only while MXC needs it", async () => {
+		const detect = vi.spyOn(sandbox, "detectSandbox").mockReturnValue({
+			available: true,
+			kind: "mxc",
+			launcher: "C:\\MXC\\wxc-exec.exe",
+			shells: { powershell: { exe: "C:\\PowerShell\\pwsh.exe", root: "C:\\PowerShell" } },
+		});
+		try {
+			const h = harness();
+			expect(await h.run("sandbox", 'on --engine mxc --writable "C:\\Build Output"')).toBe(
+				"Sandbox: mxc (network off; powershell)",
+			);
+			expect(readIfPresent(globalExtraSettingsPath())).toMatchObject({
+				sandbox: { writable: ["C:\\Build Output"] },
+			});
+			expect(h.getActiveTools()).toContain("powershell");
+			expect(h.registerBashOperations).toHaveBeenCalledExactlyOnceWith(
+				"sandbox",
+				{ exec: expect.any(Function) },
+				{ exec: expect.any(Function) },
+			);
+			expect(detect).toHaveBeenCalledOnce();
+			await h.run("sandbox", "off");
+			expect(h.getActiveTools()).not.toContain("powershell");
+		} finally {
+			detect.mockRestore();
+		}
+	});
+
 	test("a project sandbox: null overrides a global sandbox block", async () => {
 		saveExtraSettings({ sandbox: { writable: [], allowNetwork: false } });
 		writeProject({ sandbox: null });

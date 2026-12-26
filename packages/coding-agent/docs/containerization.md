@@ -11,22 +11,26 @@ You can isolate the complete nanopi process or keep nanopi on the host and route
 | Plain Docker | Container | nanopi, built-in tools, `!` commands, and modules | Credentials passed into the container | A straightforward local container boundary |
 | Docker Sandboxes | Managed sandbox | nanopi, built-in tools, `!` commands, and modules | Provider credentials remain on the host and are substituted by the proxy | Managed local isolation without exposing the real provider key |
 | OpenShell | Local or remote sandbox | nanopi, built-in tools, `!` commands, and modules | Policy-controlled credentials and inference routing | Filesystem, process, network, and credential policies |
-| Shell sandbox (`/sandbox`) | On the host, inside `bubblewrap` or `sandbox-exec` | Commands started by the `bash` tool | The host process keeps every credential; the sandbox narrows what a command can write or reach | Blocking writes and network for shell commands without a container |
+| Shell sandbox (`/sandbox`) | On the host with `bubblewrap`, `sandbox-exec`, or MXC ProcessContainer | Model `bash` calls and, with MXC, model `powershell` calls | The sandbox limits which host files and network destinations a command can reach | Isolating individual shell commands |
 
 The method changes where module tools run. When the complete nanopi process runs inside an isolated environment, its module tools run there too.
 
 ## Confine shell commands without a container
 
-`/sandbox on` wraps the `bash` tool in `bubblewrap` (Linux) or `sandbox-exec` (macOS). Only the command execution is wrapped: the model keeps the same tool description and output handling, and the host nanopi process stays outside the boundary.
+`/sandbox on` uses `bubblewrap` on Linux, `sandbox-exec` on macOS, and MXC ProcessContainer on Windows. The shell tool keeps its usual syntax and output handling. The host nanopi process stays outside the boundary.
 
 The local shell sandbox is unavailable in SSH workspaces. In an SSH session, `/sandbox` reports that limitation and leaves your local settings intact.
 
-On Windows `/sandbox` has no backend (`bwrap` is Linux-only and `sandbox-exec` is macOS-only). Pointing `shellPath` at Git Bash or a WSL `bash.exe` does not help: platform detection runs on the nanopi host process, not on the shell. To isolate work on a Windows machine, run nanopi itself inside WSL2 (install `bubblewrap` in the distro, then use `/sandbox on` there) or inside a Linux container or VM with one of the whole-process methods below. For Windows-native isolation without WSL, run nanopi in the Windows Sandbox feature (the disposable VM, not `/sandbox`) or under a separate low-privilege Windows user account.
+On Windows, put the signed `wxc-exec.exe` from [Microsoft's MXC release](https://github.com/microsoft/mxc/releases) on `PATH` outside the directories writable by the sandbox. `/sandbox on` checks the Windows build and native ProcessContainer support before saving settings. Windows 11 24H2 requires build 26100.9278 or later on that release line. Other releases have their own minimum updates. [Microsoft's supported Windows builds](https://github.com/microsoft/mxc/blob/v1.3.0/docs/backends/process-container/os-version-support.md)
+
+Nanopi tries MSYS2, Cygwin, MinGW with an MSYS Bash, and Git Bash in that order. An explicit `shellPath` takes priority for `bash`. The Bash probe starts a pipeline and a subshell inside MXC. If no Bash passes, use the `powershell` tool or run nanopi inside WSL2 with `bubblewrap`. MXC checks PowerShell separately so the tool keeps PowerShell syntax.
 
 ```text
 /sandbox on
 /sandbox on --network
 /sandbox on --engine bwrap --writable /tmp/build
+/sandbox on --engine mxc
+/sandbox on --engine mxc --writable "C:\Build Output"
 /sandbox
 /sandbox off
 ```
@@ -36,15 +40,15 @@ What the sandbox does:
 - `cwd` is writable. Also writable: the sandbox home and any existing directories passed with `--writable` (non-existent paths are skipped).
 - On Linux, bwrap starts from an empty root and read-only bind-mounts system roots (`/usr`, `/bin`, `/lib`, `/etc`, `/opt`, `/nix/store`, and so on) so ordinary toolchains run. Host paths that are not mounted — including your real home directory — are not visible inside the sandbox at all, rather than read-only. bwrap does not bind the host's `/tmp` by default: `/tmp` only exists inside the sandbox if another mount path (such as a `cwd` under `/tmp`) forces it to be created as a parent directory, and files written there then land on the sandbox's private root tmpfs and vanish on exit rather than reaching the host `/tmp`. Pass `--writable /tmp` (or a dedicated directory under it) when a command needs a real shared temp dir.
 - On macOS, Seatbelt uses `(allow default)` plus `(deny file-write*)` and re-allows writes under `/tmp`, `/private/tmp`, `/private/var/tmp`, and the writable directories. Reads are **not** restricted: real dotfiles and `~/.ssh` remain readable, and their writes are blocked by the write deny (subject to the relative-path caveat below).
-- `$HOME` inside sandboxed commands is `<agentDir>/sandbox` by default (or the `home` setting), on both Linux and macOS. This directory is **not created automatically**: create it beforehand (for example `mkdir -p ~/.nanopi/agent/sandbox`) or point `home` at an existing directory. When it does not exist, it is not writable inside the sandbox, so tools that write to `$HOME` can fail.
-- Network is blocked unless the sandbox was enabled with `--network` (`--unshare-net` on Linux, explicit `(deny network*)` on macOS). When network is off, interactive calls to `bash` show a UI-only `network blocked by sandbox` notice that is not sent to the model.
+- `$HOME` defaults to `<agentDir>/sandbox`, or an existing `home` directory from settings. Create it beforehand for a persistent sandbox home. MXC uses a per-command temporary directory when that home is missing and limits the process environment to shell variables and the tool's session metadata.
+- Direct networking is blocked unless the sandbox was enabled with `--network`. MXC also denies host loopback by default. Windows services may still carry traffic outside the process-level rules. [Reported WebDAV limitation](https://github.com/microsoft/mxc/issues/1930)
+- MXC grants the workspace, existing configured writable roots, and per-command temporary storage. Tool directories are granted read access. The sandbox applies the policy at process launch. [MXC filesystem rules](https://github.com/microsoft/mxc/blob/v1.3.0/docs/backends/process-container/filesystem.md)
 
 What it does not do:
 
 - It is not a permission prompt. Approving a call still decides whether a command runs; the sandbox only limits what it can touch afterwards. `--yolo` and unattended runs skip the prompt (when not in plan mode or blocked by shell guard) and the sandbox still applies to `bash`.
-- It only covers the model's `bash` tool calls. The `edit` and `write` tools write as the nanopi process, `read` can read host files outside the sandbox mounts, `powershell` is not routed through the sandbox backend, and `!` commands run outside the sandbox because they are your own input.
-- It does not scrub environment variables other than `HOME`, or restrict network destinations when `allowNetwork` is on (there is no domain/IP allowlist). Do not treat `--network` as safe for untrusted commands just because dotfiles are protected.
-- It does not enforce `shellPath` or per-call `timeout` inside the wrapper: sandboxed commands currently run through `/bin/sh -c` via `execInLocalShell`, which ignores `timeout` and only SIGKILLs its direct child on abort (Linux bwrap's `--die-with-parent` cleans up bwrap's children when bwrap dies; macOS `sandbox-exec` children are not reaped by a parent-death mechanism).
+- Its scope is model shell execution. `edit`, `write`, `read`, and user `!` commands run as the nanopi process or its own shell.
+- On Linux and macOS, the wrapper runs `/bin/sh -c`, inherits the tool environment with `HOME` overridden, and does not enforce the per-call `timeout`. Linux bwrap cleans up its children when bwrap dies. On Windows, timeouts and cancellation terminate the MXC executor, whose Job Object closes with it. [MXC process termination](https://github.com/microsoft/mxc/blob/v1.3.0/docs/backends/process-container/process-termination.md)
 - macOS `sandbox-exec` filters on resolved absolute paths only, so writes through relative paths outside the working directory are not stopped. Do not treat it as equivalent to `bubblewrap`.
 - It does not protect credentials that sit inside a writable root or arrive in environment variables.
 
@@ -60,9 +64,9 @@ Settings live in `<agentDir>/extra/settings.json`, with an optional `.nanopi/ext
 }
 ```
 
-A project `sandbox` value replaces the whole global `sandbox` object (it is not deep-merged), and project files are read without a project-trust check — only put a `sandbox` block in repositories you trust. Setting `"sandbox": null` in either file disables the sandbox, including overriding a global `sandbox` block. `/sandbox off` deletes only the global block, so a non-null project block keeps the sandbox enabled (the command reports the effective state). Relative `writable` entries resolve against the command's `cwd`; relative `home` resolves against nanopi process's cwd when the session applies settings. Optional fields are `engine` (`"bwrap"` or `"sandbox-exec"`), `home`, `writable`, and `allowNetwork`.
+A project `sandbox` value replaces the whole global `sandbox` object (it is not deep-merged), and project files are read without a project-trust check — only put a `sandbox` block in repositories you trust. Setting `"sandbox": null` in either file disables the sandbox, including overriding a global `sandbox` block. `/sandbox off` deletes only the global block, so a non-null project block keeps the sandbox enabled (the command reports the effective state). Relative `writable` entries resolve against the command's `cwd`; relative `home` resolves against nanopi process's cwd when the session applies settings. Optional fields are `engine` (`"bwrap"`, `"sandbox-exec"`, or `"mxc"`), `home`, `writable`, and `allowNetwork`.
 
-If the launcher is missing, `/sandbox on` refuses to enable it and shell commands keep running unsandboxed. If a configured launcher goes missing at session start, interactive sessions warn and run `bash` unsandboxed, while unattended sessions (`print`, `json`, `rpc`) fail closed with `sandbox unavailable` and exit code 1 on every `bash` call. `detectSandbox` only checks that the launcher binary exists, not whether user namespaces are allowed: where a kernel or outer container blocks user namespaces, `/sandbox on` still enables, and bwrap then fails per command with its own non-zero exit instead of running unsandboxed. For a boundary that also covers `edit`, `write`, `!` commands, and modules, use a container or one of the methods above instead.
+If the launcher is missing, `/sandbox on` refuses to save the configuration. If configured MXC fails to start, both model shell tools report an error. On Linux and macOS, a missing configured launcher blocks `bash` in unattended sessions and produces a warning in interactive sessions, where `bash` still runs locally. Linux checks kernel namespace support when bwrap starts each command. For a boundary that also covers file tools, user commands, and modules, run the whole nanopi process in one of the isolated environments above.
 
 ## Decide what nanopi can access
 

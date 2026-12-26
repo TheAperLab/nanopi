@@ -8,6 +8,7 @@
  * module, this factory never registers.
  */
 
+import { isDeepStrictEqual } from "node:util";
 import { judgeWithModel } from "./ai-judge.ts";
 import { modeBadgeText, shellLabel } from "./badges.ts";
 import { extraBridge } from "./bridge.ts";
@@ -25,6 +26,7 @@ import { analyzeShellCommand, gitGuardNotice, listWorktrees } from "./git-guard.
 import { formatIdeContext, IDE_CONTEXT_SECTION, pullIdeContext, watchIdeContext } from "./ide-context.ts";
 import { isMcpToolName, MCP_MAIN_AGENT_BLOCK_REASON, MCP_SUBAGENT_ONLY_GUIDELINE } from "./mcp-policy.ts";
 import { modeEngine } from "./mode-engine.ts";
+import { createMxcShellOperations, type MxcShells } from "./mxc.ts";
 import type {
 	PermissionCallInfo,
 	PermissionDecision,
@@ -34,11 +36,14 @@ import type {
 import { PermissionGate } from "./permissions.ts";
 import { analyzeCommandForPlan, firstShellWord } from "./plan-shell.ts";
 import {
+	asSandboxKind,
 	createSandboxedBashOperations,
 	DEFAULT_SANDBOX_CONFIG,
 	describeSandboxCall,
 	detectSandbox,
+	normalizeSandboxConfig,
 	resolveSandboxHome,
+	SANDBOX_KINDS,
 	type SandboxAvailability,
 	type SandboxConfig,
 	sandboxIsUnattended,
@@ -167,7 +172,7 @@ export function planModeVerdict(toolName: string, input: unknown): string | unde
 	return `plan mode is read-only (blocked ${toolName}). Explore with read, the read-only lsp tools, and the reading shell commands; ask with ask_user_question; keep the draft in todo. Then answer with the plan: the user approves it before anything is modified.`;
 }
 const MINIMAL_GUIDELINE =
-	"You are in MINIMAL MODE: only the shell (bash) tool is available. Accomplish the task through shell commands.";
+	"You are in MINIMAL MODE: only shell tools are available. Accomplish the task through shell commands.";
 
 /**
  * Labels the prompt offers, in order. The last one does not answer: it pauses the
@@ -539,7 +544,10 @@ function assistantMessageAskedUser(content: unknown): boolean {
 	);
 }
 
-export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
+export function createExtraExtension(
+	nanopi: ExtraExtensionAPI,
+	resolveMxcShells?: (shellPath?: string) => MxcShells,
+): void {
 	const engine = modeEngine;
 	let sessionCtx: ExtraExtensionContext | undefined;
 	let webuiSessionId: string | undefined;
@@ -641,15 +649,39 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 	const SSH_SANDBOX_UNAVAILABLE = "The local shell sandbox is unavailable in SSH workspaces.";
 	let sandboxConfig: SandboxConfig | undefined;
 	let sandboxAvailability: SandboxAvailability | undefined;
-	/** Set when an unattended session must refuse shell calls because the configured sandbox cannot start. */
+	/** Set when the configured sandbox cannot safely run shell commands. */
 	let sandboxUnavailable = false;
+	let addedPowerShellFallback = false;
+	const engineChoices = SANDBOX_KINDS.join("|");
+	function detectSandboxForSession(config: SandboxConfig, cwd: string): SandboxAvailability {
+		return detectSandbox(config, process.env, cwd, () => {
+			if (!resolveMxcShells) throw new Error("The host did not provide Windows shell discovery");
+			return resolveMxcShells(nanopi.getSettings?.().shellPath);
+		});
+	}
+
+	function applyPowerShellFallback(): void {
+		const active = nanopi.getActiveTools();
+		const fallback =
+			sandboxAvailability?.available && sandboxAvailability.kind === "mxc" && !sandboxAvailability.shells.bash;
+		if (fallback && active.includes("bash") && !active.includes("powershell")) {
+			nanopi.setActiveTools([...active, "powershell"]);
+			addedPowerShellFallback = nanopi.getActiveTools().includes("powershell");
+		} else if (!fallback && addedPowerShellFallback) {
+			nanopi.setActiveTools(active.filter((tool) => tool !== "powershell"));
+			addedPowerShellFallback = false;
+		}
+	}
 
 	/**
 	 * Build the sandbox backend from the current settings and hand it to the
 	 * shell tools. Runs on every session start, after settings were reloaded, so
 	 * `/sandbox` needs no separate plumbing beyond a reload.
 	 */
-	function applySandbox(ctx: ExtraExtensionContext): void {
+	function applySandbox(
+		ctx: ExtraExtensionContext,
+		checked?: { config: SandboxConfig; availability: SandboxAvailability },
+	): void {
 		const configured = loadExtraSettings(ctx.cwd).settings.sandbox;
 		if (!configured || ctx.remoteHost) {
 			sandboxConfig = undefined;
@@ -657,26 +689,37 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			sandboxUnavailable = false;
 			nanopi.registerBashOperations?.(SANDBOX_BACKEND_ID, undefined);
 			nanopi.setActiveBashOperations?.(undefined);
+			applyPowerShellFallback();
 			if (configured) ctx.ui.notify(SSH_SANDBOX_UNAVAILABLE, "warning");
 			return;
 		}
 		sandboxConfig = { ...DEFAULT_SANDBOX_CONFIG, ...configured };
-		sandboxAvailability = detectSandbox(sandboxConfig);
+		sandboxAvailability =
+			checked && isDeepStrictEqual(checked.config, sandboxConfig)
+				? checked.availability
+				: detectSandboxForSession(sandboxConfig, ctx.cwd);
+		applyPowerShellFallback();
 		if (!sandboxAvailability.available) {
 			const unattended = sandboxIsUnattended(sessionCtx?.mode, sessionCtx?.hasUI);
-			if (unattended) {
+			if (unattended || sandboxAvailability.kind === "mxc") {
 				// Print/rpc/json sessions have nobody to read a warning: fail closed
 				// with a backend that reports the error on every shell call instead
 				// of silently running commands without the configured containment.
 				sandboxUnavailable = true;
 				const reason = sandboxAvailability.reason;
-				nanopi.registerBashOperations?.(SANDBOX_BACKEND_ID, {
+				const blocked: ReturnType<typeof createSandboxedBashOperations> = {
 					exec: async (_command, _cwd, call) => {
 						call.onData(Buffer.from(`sandbox unavailable: ${reason}\n`));
 						return { exitCode: 1 };
 					},
-				});
+				};
+				nanopi.registerBashOperations?.(
+					SANDBOX_BACKEND_ID,
+					blocked,
+					sandboxAvailability.kind === "mxc" ? blocked : undefined,
+				);
 				nanopi.setActiveBashOperations?.(SANDBOX_BACKEND_ID);
+				if (!unattended) ctx.ui.notify(`Sandbox unavailable: ${reason}. Shell commands are blocked.`, "warning");
 				return;
 			}
 			// Interactive sessions keep local execution with a visible warning:
@@ -693,16 +736,25 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			return;
 		}
 		sandboxUnavailable = false;
-		nanopi.registerBashOperations?.(
-			SANDBOX_BACKEND_ID,
-			createSandboxedBashOperations({
-				config: sandboxConfig,
-				availability: sandboxAvailability,
-				exec: (command, execCwd, options) =>
-					execInLocalShell(command, execCwd, options.onData, options.signal, options.env),
-				home: resolveSandboxHome(sandboxConfig),
-			}),
-		);
+		const home = resolveSandboxHome(sandboxConfig);
+		if (sandboxAvailability.kind === "mxc") {
+			nanopi.registerBashOperations?.(
+				SANDBOX_BACKEND_ID,
+				createMxcShellOperations(sandboxConfig, sandboxAvailability, home, "bash"),
+				createMxcShellOperations(sandboxConfig, sandboxAvailability, home, "powershell"),
+			);
+		} else {
+			nanopi.registerBashOperations?.(
+				SANDBOX_BACKEND_ID,
+				createSandboxedBashOperations({
+					config: sandboxConfig,
+					availability: sandboxAvailability,
+					exec: (command, execCwd, options) =>
+						execInLocalShell(command, execCwd, options.onData, options.signal, options.env),
+					home,
+				}),
+			);
+		}
 		nanopi.setActiveBashOperations?.(SANDBOX_BACKEND_ID);
 	}
 
@@ -713,14 +765,20 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			return `${sandboxUnavailable ? "blocked" : "off"}: ${sandboxAvailability?.reason ?? "launcher unavailable"}`;
 		}
 		const network = sandboxConfig.allowNetwork ? "network on" : "network off";
+		if (sandboxAvailability.kind === "mxc") {
+			return `mxc (${network}; ${Object.keys(sandboxAvailability.shells).join(", ")})`;
+		}
 		return `${sandboxAvailability.kind} (${network})`;
 	}
 
-	// --- CLI command: /sandbox [on|off] [--engine bwrap|sandbox-exec] [--network] [--writable <dir>] ---
+	// --- CLI command: /sandbox ---
 	nanopi.registerCommand("sandbox", {
 		description: "Show or configure the shell sandbox (on | off | --engine, --network, --writable)",
 		handler: async (args, ctx) => {
-			const argv = args.trim().split(/\s+/).filter(Boolean);
+			const argv = Array.from(
+				args.matchAll(/(?:^|\s)(?:"([^"]*)"|'([^']*)'|(\S+))(?=\s|$)/g),
+				([, doubleQuoted, singleQuoted, bare]) => doubleQuoted ?? singleQuoted ?? bare,
+			);
 			const first = argv[0];
 			if (ctx.remoteHost) {
 				ctx.ui.notify(SSH_SANDBOX_UNAVAILABLE, first === undefined ? "info" : "error");
@@ -740,7 +798,7 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			}
 			if (first !== "on") {
 				ctx.ui.notify(
-					"Usage: /sandbox [on|off] [--engine bwrap|sandbox-exec] [--network] [--writable <dir>]",
+					`Usage: /sandbox [on|off] [--engine ${engineChoices}] [--network] [--writable <dir>]`,
 					"error",
 				);
 				return;
@@ -754,9 +812,9 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 				const arg = argv[index];
 				if (arg === "--network") next.allowNetwork = true;
 				else if (arg === "--engine") {
-					const engine = argv[++index];
-					if (engine !== "bwrap" && engine !== "sandbox-exec") {
-						ctx.ui.notify("--engine expects bwrap or sandbox-exec", "error");
+					const engine = asSandboxKind(argv[++index]);
+					if (!engine) {
+						ctx.ui.notify(`--engine expects ${engineChoices}`, "error");
 						return;
 					}
 					next.engine = engine;
@@ -772,14 +830,15 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 					return;
 				}
 			}
-			const availability = detectSandbox(next);
+			const config = normalizeSandboxConfig(next);
+			const availability = detectSandboxForSession(config, ctx.cwd);
 			if (!availability.available) {
 				ctx.ui.notify(`Cannot enable the sandbox: ${availability.reason}`, "error");
 				return;
 			}
-			saveExtraSettings({ sandbox: next });
-			applySandbox(ctx);
-			ctx.ui.notify(`Sandbox enabled: ${sandboxStatusLine()}`, "info");
+			saveExtraSettings({ sandbox: config });
+			applySandbox(ctx, { config, availability });
+			ctx.ui.notify(`Sandbox: ${sandboxStatusLine()}`, "info");
 		},
 	});
 
@@ -1365,6 +1424,16 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 		const sections = event.systemPromptOptions.guidelineSections ?? [];
 		if (engine.mode === "plan") sections.push(PLAN_GUIDELINE);
 		else if (engine.mode === "minimal") guidelines.push(MINIMAL_GUIDELINE);
+		if (
+			sandboxAvailability?.available &&
+			sandboxAvailability.kind === "mxc" &&
+			!sandboxAvailability.shells.bash &&
+			nanopi.getActiveTools().includes("powershell")
+		) {
+			guidelines.push(
+				"Use the powershell tool for shell commands. No Bash runtime passed the MXC sandbox launch check.",
+			);
+		}
 		event.systemPromptOptions.guidelineSections = sections;
 		// What the user has open in the embedded editor shell that started this
 		// session: pulled once per run, because the shell computes it on demand and
@@ -1420,7 +1489,10 @@ export function createExtraExtension(nanopi: ExtraExtensionAPI): void {
 			if (refusal !== undefined) return { block: true, reason: refusal };
 		}
 
-		const sandboxNote = sandboxConfig ? describeSandboxCall(sandboxConfig, event.toolName) : undefined;
+		const sandboxNote =
+			sandboxConfig && sandboxAvailability?.available
+				? describeSandboxCall(sandboxConfig, event.toolName, sandboxAvailability.kind)
+				: undefined;
 		if (engine.yolo || gate === undefined || !gated || !needsPermission(event)) {
 			if (sandboxNote) sessionCtx?.ui.notify(sandboxNote, "info");
 			return undefined;

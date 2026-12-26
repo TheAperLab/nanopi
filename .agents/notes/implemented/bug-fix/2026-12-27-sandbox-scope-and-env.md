@@ -34,3 +34,5 @@ Status: implemented
 - macOS 沙箱内 `$HOME` 指向沙箱 home（目录存在时可写），Linux 行为不变；默认 `<agentDir>/sandbox` 仍需用户自行创建，`packages/coding-agent/docs/containerization.md` 已说明。
 - 回归测试位于 `packages/extra/test/sandbox.test.ts`（`sandbox: null`、两种 launcher 的 `HOME` env、bash-only `describeSandboxCall`）与 `packages/extra/test/guard-switch.test.ts`（项目/全局 `sandbox` 覆盖与 `/sandbox off` 提示）。
 - 沙箱内 `bash` 的 `timeout` 不生效、项目 `sandbox` 不经 project trust 检查这两项运行时行为本次未改，只在注释与 `packages/coding-agent/docs/containerization.md` 中明确记录。
+
+后续 [Windows MXC 沙箱](../feature/2026-12-27-windows-mxc-sandbox.md) 增加了独立的 PowerShell 路由和进程终止机制。这里的 Bash 范围和执行器限制仍适用于 Unix 后端。

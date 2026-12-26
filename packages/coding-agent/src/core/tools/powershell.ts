@@ -25,7 +25,10 @@ export type PowerShellToolDetails = BashToolDetails;
 export type PowerShellToolInput = BashToolInput;
 
 export interface PowerShellToolOptions
-	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook" | "limits"> {}
+	extends Pick<
+		BashToolOptions,
+		"operations" | "operationsProviders" | "operationsProvider" | "exposeSessionEnvironment" | "spawnHook" | "limits"
+	> {}
 
 export function createLocalPowerShellOperations(): PowerShellOperations {
 	const operations = createLocalShellOperations("PowerShell", getPowerShellConfig);

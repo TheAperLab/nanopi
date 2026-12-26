@@ -1914,8 +1914,8 @@ export interface ModuleToolsSurface extends ModuleEvents {
 
 	/**
 	 * Register a backend that the built-in `bash` tool can route command
-	 * execution through, for example a sandbox (`powershell` and `!` commands
-	 * do not consult this registry). The backend only wraps `exec()`; the
+	 * execution through, for example a sandbox. Optional `powershell` operations
+	 * share the same backend id. User `!` commands use a separate runner. The backend wraps `exec()` and the
 	 * caller keeps the tool description, output truncation, renderers, and
 	 * permission gating.
 	 *
@@ -1925,7 +1925,7 @@ export interface ModuleToolsSurface extends ModuleEvents {
 	 * without running the command (for example a fail-closed sandbox); reporting
 	 * exit code 0 without running it makes the model believe work was done.
 	 */
-	registerBashOperations(id: string, operations: BashOperations | undefined): void;
+	registerBashOperations(id: string, operations: BashOperations | undefined, powershell?: BashOperations): void;
 
 	/**
 	 * Select the registered backend that runs `bash` commands, or undefined to
@@ -2502,7 +2502,7 @@ export type GetSessionNameHandler = () => string | undefined;
 
 export type GetActiveToolsHandler = () => string[];
 
-export type RegisterBashOperationsHandler = (id: string, operations: BashOperations | undefined) => void;
+export type RegisterBashOperationsHandler = ModuleToolsSurface["registerBashOperations"];
 
 export type SetActiveBashOperationsHandler = (id: string | undefined) => void;
 

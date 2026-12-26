@@ -632,7 +632,8 @@ export class AgentSession {
 	private _baseToolDefinitions: Map<string, ToolDefinition> = new Map();
 	/** Module-registered shell execution backends (sandboxes), keyed by id. */
 	private readonly _bashOperationsBackends = new Map<string, BashOperations>();
-	/** Backend the `bash` tool routes commands through; undefined runs locally. */
+	private readonly _powerShellOperationsBackends = new Map<string, BashOperations>();
+	/** Backend the model shell tools route through when it supplies operations for that shell. */
 	private _activeBashOperations: string | undefined;
 	private _cwd: string;
 	private _moduleRegistryRef?: { current?: ModuleRegistry };
@@ -4483,9 +4484,11 @@ export class AgentSession {
 				},
 				getThinkingLevel: () => this.thinkingLevel,
 				setThinkingLevel: (level) => this.setThinkingLevel(level),
-				registerBashOperations: (id, operations) => {
+				registerBashOperations: (id, operations, powershell) => {
 					if (operations) this._bashOperationsBackends.set(id, operations);
 					else this._bashOperationsBackends.delete(id);
+					if (powershell) this._powerShellOperationsBackends.set(id, powershell);
+					else this._powerShellOperationsBackends.delete(id);
 				},
 				setActiveBashOperations: (id) => {
 					this._activeBashOperations = id;
@@ -4690,7 +4693,11 @@ export class AgentSession {
 				operationsProviders: () => Object.fromEntries(this._bashOperationsBackends),
 				operationsProvider: () => this._activeBashOperations,
 			},
-			powershell: { limits: outputLimits },
+			powershell: {
+				limits: outputLimits,
+				operationsProviders: () => Object.fromEntries(this._powerShellOperationsBackends),
+				operationsProvider: () => this._activeBashOperations,
+			},
 			grep: { limits: outputLimits },
 			find: { limits: outputLimits },
 			ls: { limits: outputLimits },

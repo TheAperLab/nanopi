@@ -1910,8 +1910,8 @@ function createModuleApi(
 			return runtime.getAllTools();
 		},
 
-		registerBashOperations(id: string, operations: BashOperations | undefined): void {
-			runtime.registerBashOperations(id, operations);
+		registerBashOperations(id: string, operations: BashOperations | undefined, powershell?: BashOperations): void {
+			runtime.registerBashOperations(id, operations, powershell);
 		},
 
 		setActiveBashOperations(id: string | undefined): void {

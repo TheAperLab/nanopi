@@ -14,6 +14,24 @@ describe("powershell tool", () => {
 		expect(POWERSHELL_ARGS).toEqual(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
 	});
 
+	it("routes PowerShell source through the active shell backend", async () => {
+		const tool = createPowerShellTool(process.cwd(), {
+			operationsProvider: () => "sandbox",
+			operationsProviders: () => ({
+				sandbox: {
+					exec: async (command, _cwd, { onData }) => {
+						onData(Buffer.from(command));
+						return { exitCode: 0 };
+					},
+				},
+			}),
+		});
+		const command = "Write-Output 'test'";
+		const result = await tool.execute("powershell-test", { command });
+		expect(getTextOutput(result)).toBe(command);
+		expect(result.structuredContent).toMatchObject({ executed_on: "sandbox" });
+	});
+
 	it.skipIf(process.platform !== "win32")("executes PowerShell commands with UTF-8 output", async () => {
 		const config = getPowerShellConfig();
 		expect(config.args).toEqual(POWERSHELL_ARGS);

@@ -12,6 +12,10 @@
 import type { TSchema } from "typebox";
 import type { JudgeModel, JudgeModelRegistry } from "./ai-judge.ts";
 import type { BadgeThemeSlice } from "./badges.ts";
+import type { MxcShells } from "./mxc.ts";
+import type { createSandboxedBashOperations } from "./sandbox.ts";
+
+type ShellOperations = ReturnType<typeof createSandboxedBashOperations>;
 
 /** One slash-argument suggestion, in the shape the host autocomplete wants. */
 export interface ExtraArgumentCompletion {
@@ -177,29 +181,13 @@ export interface ExtraExtensionAPI {
 	getCommands?(): Array<{ name: string }>;
 	getAllTools(): Array<{ name: string }>;
 	getActiveTools(): string[];
+	getSettings?(): { shellPath?: string };
 	setActiveTools(toolNames: string[]): void;
 	/**
-	 * Register a backend the built-in `bash` tool can route `exec()` through
-	 * (the session-level registry is not consulted by `powershell` or `!` commands).
-	 * Undefined removes the registration.
+	 * Register the built-in model shell backends. The optional PowerShell operations
+	 * share the same backend id. User-entered shell commands use their own runner.
 	 */
-	registerBashOperations?(
-		id: string,
-		operations:
-			| {
-					exec: (
-						command: string,
-						cwd: string,
-						options: {
-							onData: (data: Buffer) => void;
-							signal?: AbortSignal;
-							timeout?: number;
-							env?: NodeJS.ProcessEnv;
-						},
-					) => Promise<{ exitCode: number | null }>;
-			  }
-			| undefined,
-	): void;
+	registerBashOperations?(id: string, operations: ShellOperations | undefined, powershell?: ShellOperations): void;
 	/** Select the backend that runs `bash` tool commands, or undefined for local execution. */
 	setActiveBashOperations?(id: string | undefined): void;
 	/** Id of the backend selected with `setActiveBashOperations()`. */
@@ -211,5 +199,5 @@ export interface ExtraExtensionAPI {
 export interface ExtraInlineExtension {
 	name: string;
 	hidden: boolean;
-	factory: (nanopi: ExtraExtensionAPI) => void | Promise<void>;
+	factory: (nanopi: ExtraExtensionAPI, resolveMxcShells?: (shellPath?: string) => MxcShells) => void | Promise<void>;
 }

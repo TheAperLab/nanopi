@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added MXC ProcessContainer support to `/sandbox` on Windows. Enabling it checks the Windows build, native isolation support, and available Bash and PowerShell runtimes.
+
 ### Fixed
 
 - `describeSandboxCall` only reports `network blocked by sandbox` for `bash`; `powershell` is not routed through the sandbox backend and no longer shows that notice.

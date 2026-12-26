@@ -200,6 +200,55 @@ export function getPowerShellConfig(): ShellConfig {
 	return { shell, args: [...POWERSHELL_ARGS] };
 }
 
+/** Candidates for a native Windows sandbox, in probe order. WSL launchers do not run inside MXC. */
+export function getWindowsSandboxShells(customShellPath?: string) {
+	const drive = process.env.SystemDrive ?? "C:";
+	const systemRoot = process.env.SystemRoot ?? `${drive}\\Windows`;
+	const path = (process.env.PATH ?? "").split(";").filter((dir) => win32.isAbsolute(dir));
+	const programFiles = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]].filter((dir) => dir !== undefined);
+	const seen = new Set<string>();
+	function installed(exe: string, root = win32.dirname(exe)) {
+		const key = win32.normalize(exe).toLowerCase();
+		if (!win32.isAbsolute(exe) || seen.has(key) || !shellPathExists(exe)) return [];
+		seen.add(key);
+		return [{ exe, root }];
+	}
+	const pathRoots = path.flatMap((dir) => [dir, win32.dirname(dir), win32.dirname(win32.dirname(dir))]);
+	const gitRoots = [...programFiles.map((dir) => win32.join(dir, "Git")), ...pathRoots].filter((root) =>
+		shellPathExists(win32.join(root, "cmd", "git.exe")),
+	);
+	const gitRootSet = new Set(gitRoots.map((root) => win32.normalize(root).toLowerCase()));
+	const msys2 = [`${drive}\\msys64`, `${drive}\\msys32`, ...pathRoots].filter(
+		(root) =>
+			!gitRootSet.has(win32.normalize(root).toLowerCase()) &&
+			shellPathExists(win32.join(root, "usr", "bin", "msys-2.0.dll")),
+	);
+	const cygwin = [`${drive}\\cygwin64`, `${drive}\\cygwin`, ...pathRoots].filter((root) =>
+		shellPathExists(win32.join(root, "bin", "cygwin1.dll")),
+	);
+	const mingw = [`${drive}\\MinGW\\msys\\1.0\\bin`, ...path].filter((dir) =>
+		shellPathExists(win32.join(dir, "msys-1.0.dll")),
+	);
+	const bashCandidates = [
+		...msys2.flatMap((root) => installed(win32.join(root, "usr", "bin", "bash.exe"), root)),
+		...cygwin.flatMap((root) => installed(win32.join(root, "bin", "bash.exe"), root)),
+		...mingw.flatMap((dir) => installed(win32.join(dir, "bash.exe"), win32.dirname(dir))),
+		...gitRoots.flatMap((root) => installed(win32.join(root, "bin", "bash.exe"), root)),
+	];
+	let bash = bashCandidates;
+	if (customShellPath) {
+		const candidate = bashCandidates.find(({ exe }) => !win32.relative(exe, customShellPath));
+		bash = isLegacyWslBashPath(customShellPath) ? [] : candidate ? [candidate] : installed(customShellPath);
+	}
+	const powershell = [
+		...path.flatMap((dir) => installed(win32.join(dir, "pwsh.exe"))),
+		...programFiles.flatMap((dir) => installed(win32.join(dir, "PowerShell", "7", "pwsh.exe"))),
+		...path.flatMap((dir) => installed(win32.join(dir, "powershell.exe"))),
+		...installed(win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")),
+	];
+	return { bash, powershell };
+}
+
 export function getShellEnv(): NodeJS.ProcessEnv {
 	const binDir = getBinDir();
 	const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";

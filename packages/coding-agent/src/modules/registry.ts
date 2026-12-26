@@ -15,6 +15,7 @@ import { extraInlineExtension } from "@nanopi/pi-extra";
 import { isBuildComponentEnabled } from "../build-components.ts";
 import compactionExtension from "../core/compaction/index.ts";
 import type { SessionModule } from "../core/modules/types.ts";
+import { getWindowsSandboxShells } from "../utils/shell.ts";
 import askLite from "./ask-lite/index.ts";
 import batchExtension from "./batch/index.ts";
 import builtinCommandsExtension from "./builtin-commands/index.ts";
@@ -42,7 +43,7 @@ const BUILTIN_MODULES: SessionModule[] = [
 	// Modes/permissions module (packages/extra). Build flavors excluding the
 	// "module/extra" component alias @nanopi/pi-extra to an inert stub whose
 	// factory registers nothing.
-	{ name: "extra", factory: extraInlineExtension.factory, hidden: true },
+	{ name: "extra", factory: (api) => extraInlineExtension.factory(api, getWindowsSandboxShells), hidden: true },
 	{ name: "batch", factory: batchExtension, hidden: true },
 	{ name: "builtin-commands", factory: builtinCommandsExtension, hidden: true },
 	{ name: "compaction", factory: compactionExtension, hidden: true },

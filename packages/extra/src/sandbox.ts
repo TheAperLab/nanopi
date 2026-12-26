@@ -5,13 +5,11 @@
  * - Linux: `bubblewrap` (bwrap), which starts from an empty root and mounts
  *   read-only system directories plus only the writable directories allowed.
  * - macOS: `sandbox-exec`, which applies a Seatbelt profile.
+ * - Windows: MXC ProcessContainer, which applies a policy for each command.
  *
- * The extra owns the policy and the launcher; `AgentSession` routes only the
- * `bash` tool's `BashOperations.exec()` through `registerBashOperations` (not
- * `powershell`, `edit`/`write`, or user `!` commands). Commands stay single-quoted
- * shell words so the model sees the command it asked for, and an active backend
- * whose launcher cannot build a command reports a non-zero exit instead of
- * running it bare.
+ * The extra owns the policy and launcher. `AgentSession` routes model shell
+ * calls through `registerBashOperations`, including PowerShell under MXC.
+ * File tools and user `!` commands use their own runners.
  *
  * This is containment, not a permission prompt: it does not decide whether a
  * command may run, and it does not protect credentials inside writable roots or
@@ -22,8 +20,10 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { findExecutable } from "./executables.ts";
+import { detectMxc, type MxcAvailability, type MxcShells } from "./mxc.ts";
 
-export type SandboxKind = "bwrap" | "sandbox-exec";
+export const SANDBOX_KINDS = ["bwrap", "sandbox-exec", "mxc"] as const;
+export type SandboxKind = (typeof SANDBOX_KINDS)[number];
 
 /** Loose (file-sourced) sandbox configuration; invalid entries are dropped. */
 export interface SandboxConfig {
@@ -43,11 +43,12 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
 };
 
 export type SandboxAvailability =
-	| { available: true; kind: SandboxKind; launcher: string }
+	| { available: true; kind: "bwrap" | "sandbox-exec"; launcher: string }
+	| MxcAvailability
 	| { available: false; kind?: SandboxKind; reason: string };
 
-function asSandboxKind(value: unknown): SandboxKind | undefined {
-	return value === "bwrap" || value === "sandbox-exec" ? value : undefined;
+export function asSandboxKind(value: unknown): SandboxKind | undefined {
+	return SANDBOX_KINDS.find((kind) => kind === value);
 }
 
 export function normalizeSandboxConfig(value: unknown): SandboxConfig {
@@ -64,16 +65,24 @@ export function normalizeSandboxConfig(value: unknown): SandboxConfig {
 }
 
 function detectKind(): SandboxKind {
+	if (process.platform === "win32") return "mxc";
 	return process.platform === "darwin" ? "sandbox-exec" : "bwrap";
 }
 
 /**
- * Whether a launcher binary is present and matches the platform. Only checks the
- * filesystem: it does not probe namespace creation, so a kernel or container that
- * blocks user namespaces passes here and fails at command time with bwrap's exit.
+ * Check the launcher and platform. MXC also verifies the Windows build, policy
+ * support, and shell startup. Bubblewrap checks its namespaces at runtime.
  */
-export function detectSandbox(config: SandboxConfig, env: NodeJS.ProcessEnv = process.env): SandboxAvailability {
+export function detectSandbox(
+	config: SandboxConfig,
+	env: NodeJS.ProcessEnv = process.env,
+	cwd = process.cwd(),
+	resolveMxcShells?: () => MxcShells,
+): SandboxAvailability {
 	const kind = config.engine ?? detectKind();
+	if (kind === "mxc") {
+		return detectMxc(config, { cwd, home: resolveSandboxHome(config, env) }, env, resolveMxcShells);
+	}
 	if (kind === "bwrap" && process.platform !== "linux") {
 		return { available: false, kind, reason: "bubblewrap is Linux-only" };
 	}
@@ -188,19 +197,19 @@ export function buildSandboxCommand(
 	availability: SandboxAvailability,
 ): SandboxCommand {
 	if (!availability.available) throw new Error(availability.reason);
+	if (availability.kind === "mxc") throw new Error("MXC commands require a ProcessContainer policy");
 	return availability.kind === "bwrap"
 		? bwrapCommand(config, options, availability.launcher)
 		: sandboxExecCommand(config, options, availability.launcher);
 }
 
 /**
- * UI notice for a `bash` call whose network is cut, or undefined when none is
- * needed. Only `bash` uses the sandbox backend, so reporting a cut network for
- * `powershell` would be false. The notice goes to the UI, not to the model.
+ * UI notice for a model shell call whose backend restricts network access.
  */
-export function describeSandboxCall(config: SandboxConfig, toolName: string): string | undefined {
-	if (config.allowNetwork || toolName !== "bash") return undefined;
-	return "network blocked by sandbox";
+export function describeSandboxCall(config: SandboxConfig, toolName: string, kind?: SandboxKind): string | undefined {
+	if (config.allowNetwork) return undefined;
+	if (kind === "mxc" && (toolName === "bash" || toolName === "powershell")) return "direct network blocked by MXC";
+	return toolName === "bash" ? "network blocked by sandbox" : undefined;
 }
 
 /**

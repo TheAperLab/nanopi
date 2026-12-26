@@ -1,7 +1,7 @@
 import type * as ChildProcess from "node:child_process";
 import type * as Fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getShellConfig } from "../src/utils/shell.ts";
+import { getShellConfig, getWindowsSandboxShells } from "../src/utils/shell.ts";
 
 const { accessSyncMock, spawnSyncMock } = vi.hoisted(() => ({
 	accessSyncMock: vi.fn(),
@@ -24,6 +24,43 @@ beforeEach(() => {
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 	accessSyncMock.mockReset();
 	spawnSyncMock.mockReset().mockReturnValue({ status: 1, stdout: "" });
+});
+
+it("orders native sandbox Bash candidates by runtime and leaves PowerShell on its own tool", () => {
+	const msys = "C:\\msys64\\usr\\bin";
+	const cygwin = "C:\\cygwin64\\bin";
+	const mingw = "C:\\MinGW\\msys\\1.0\\bin";
+	const git = "C:\\Program Files\\Git";
+	const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+	const installed = new Set([
+		`${msys}\\msys-2.0.dll`,
+		`${msys}\\bash.exe`,
+		`${cygwin}\\cygwin1.dll`,
+		`${cygwin}\\bash.exe`,
+		`${mingw}\\msys-1.0.dll`,
+		`${mingw}\\bash.exe`,
+		`${git}\\cmd\\git.exe`,
+		`${git}\\bin\\bash.exe`,
+		powershell,
+	]);
+	vi.stubEnv("SystemDrive", "C:");
+	vi.stubEnv("ProgramFiles", "C:\\Program Files");
+	vi.stubEnv("SystemRoot", "C:\\Windows");
+	vi.stubEnv("PATH", `${git}\\cmd;${cygwin};${msys}`);
+	accessSyncMock.mockImplementation((path: string) => {
+		if (!installed.has(path)) throw new Error("not installed");
+	});
+	const shells = getWindowsSandboxShells();
+	expect(shells.bash.map(({ exe }) => exe)).toEqual([
+		`${msys}\\bash.exe`,
+		`${cygwin}\\bash.exe`,
+		`${mingw}\\bash.exe`,
+		`${git}\\bin\\bash.exe`,
+	]);
+	expect(shells.powershell.map(({ exe }) => exe)).toEqual([powershell]);
+	expect(getWindowsSandboxShells(`${git}\\bin\\bash.exe`).bash).toEqual([{ exe: `${git}\\bin\\bash.exe`, root: git }]);
+	expect(getWindowsSandboxShells("C:\\Windows\\System32\\bash.exe").bash).toEqual([]);
+	expect(spawnSyncMock).not.toHaveBeenCalled();
 });
 
 afterEach(() => {
