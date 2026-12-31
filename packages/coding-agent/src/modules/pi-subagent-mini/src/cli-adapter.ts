@@ -132,7 +132,7 @@ export interface CliOutcome {
 export function collectCliOutput(
 	proc: ChildProcess,
 	cli: PreferredCli,
-	timeoutMs: number,
+	timeoutMs?: number,
 ): Promise<CliOutcome> {
 	return new Promise((resolve) => {
 		let stdout = "";
@@ -143,11 +143,11 @@ export function collectCliOutput(
 		let usage: { input: number; output: number } | undefined;
 		let timedOut = false;
 
-		const timer = setTimeout(() => {
+		const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
 			timedOut = true;
-			killProcessTree(proc.pid ?? -1, "SIGTERM");
+			if (proc.pid !== undefined) killProcessTree(proc.pid, "SIGTERM");
 		}, timeoutMs);
-		timer.unref?.();
+		timer?.unref?.();
 
 		const finish = (signal: NodeJS.Signals | null, code: number | null): void => {
 			if (settled) return;
@@ -157,7 +157,7 @@ export function collectCliOutput(
 				resolve({ text: "", usage, killed: true, error: `terminated by ${signal}` });
 				return;
 			}
-			if (timedOut) {
+			if (timedOut && timeoutMs !== undefined) {
 				resolve({ text: "", usage, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
 				return;
 			}

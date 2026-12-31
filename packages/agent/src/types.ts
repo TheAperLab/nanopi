@@ -393,6 +393,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	getFollowUpMessages?: () => Promise<AgentMessage[]>;
 
+	/** Restore follow-ups if next-turn preparation fails before delivery. */
+	requeueFollowUpMessages?: (messages: AgentMessage[]) => void;
+
 	/**
 	 * Tool execution mode.
 	 * - "sequential": execute tool calls one by one

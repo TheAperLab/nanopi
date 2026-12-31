@@ -31,6 +31,9 @@
 - Drain MCP server diagnostics, release request cancellation listeners and reject mismatched HTTP replies.
 - Preserve UTF-8 characters split across MCP and subagent output chunks.
 - Report the byte limit when truncation removes only a trailing newline.
+- Reject invalid child process IDs before signalling a process tree.
+- Settle external CLI jobs and wait for child closure before retrying a timeout.
+- Apply completed dependency reports and failures to new jobs, archive manual kills and restore the latest job outcome.
 
 ## [20261226]
 

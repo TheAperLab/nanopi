@@ -22,6 +22,7 @@ import type {
 	AgentContext,
 	AgentEvent,
 	AgentLoopConfig,
+	AgentLoopTurnUpdate,
 	AgentMessage,
 	AgentTool,
 	AgentToolCall,
@@ -274,6 +275,7 @@ async function runLoop(
 	// Check for steering messages at start (user may have typed while waiting)
 	let poll = readSteeringPoll(await config.getSteeringMessages?.());
 	let pendingMessages: AgentMessage[] = poll.messages;
+	let pendingFollowUp = false;
 	// An interrupting poll skipped calls of an earlier batch. Those calls are still unanswered, so
 	// the transcript cannot take an input batch until a tool result fills the hole. Loop straight
 	// back to the provider instead.
@@ -287,7 +289,17 @@ async function runLoop(
 		while (hasMoreToolCalls || pendingMessages.length > 0) {
 			let preparedMessages: AgentMessage[] = [];
 			if (lastCompletedTurn) {
-				const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+				let nextTurnSnapshot: AgentLoopTurnUpdate | undefined;
+				try {
+					nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
+				} catch (error) {
+					if (pendingMessages.length) {
+						if (pendingFollowUp) config.requeueFollowUpMessages?.(pendingMessages);
+						else config.requeueSteeringMessages?.(pendingMessages);
+					}
+					throw error;
+				}
+				pendingFollowUp = false;
 				if (nextTurnSnapshot) {
 					currentContext = mergeContext(currentContext, nextTurnSnapshot.context);
 					preparedMessages = nextTurnSnapshot.messages ?? [];
@@ -437,6 +449,7 @@ async function runLoop(
 			rotateAgentRequestIdentity(config.metadata);
 			explicitContinuation = false;
 			pendingMessages = followUpMessages;
+			pendingFollowUp = true;
 			continue;
 		}
 
@@ -796,7 +809,9 @@ async function executeToolCallsSequential(
 		});
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
 		let finalized: FinalizedToolCallOutcome;
-		if (preparation.kind === "immediate") {
+		if (preparation.kind === "prepared" && signal?.aborted) {
+			finalized = { toolCall, result: createAbortedToolResult(signal), isError: true };
+		} else if (preparation.kind === "immediate") {
 			finalized = {
 				toolCall,
 				result: preparation.result,
@@ -1055,6 +1070,7 @@ export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallO
 	if (preparation.kind === "immediate") {
 		return { toolCall, result: preparation.result, isError: preparation.isError };
 	}
+	if (signal?.aborted) return { toolCall, result: createAbortedToolResult(signal), isError: true };
 	const executed = await executePreparedToolCall(preparation, signal, options.onUpdate ?? (() => {}));
 	return finalizeExecutedToolCall(context, assistantMessage, preparation, executed, options, signal);
 }
@@ -1065,36 +1081,36 @@ async function executePreparedToolCall(
 	onUpdate: ToolUpdateSink,
 ): Promise<ExecutedToolCallOutcome> {
 	const updateEvents: Promise<void>[] = [];
+	let failure: { error: unknown } | undefined;
 	let acceptingUpdates = true;
 	const startedAt = performance.now();
-	const elapsed = () => Math.round(performance.now() - startedAt);
 
+	let result: AgentToolResult | undefined;
 	try {
-		const result = await prepared.tool.execute(
-			prepared.toolCall.id,
-			prepared.args as never,
-			signal,
-			(partialResult) => {
-				if (!acceptingUpdates) return;
-				updateEvents.push(Promise.resolve(onUpdate(partialResult)));
-			},
-		);
-		const durationMs = elapsed();
-		acceptingUpdates = false;
-		await Promise.all(updateEvents);
-		return { result, isError: result.isError === true, durationMs };
+		result = await prepared.tool.execute(prepared.toolCall.id, prepared.args as never, signal, (partialResult) => {
+			if (!acceptingUpdates) return;
+			updateEvents.push(
+				Promise.resolve(onUpdate(partialResult)).catch((error) => {
+					failure ??= { error };
+				}),
+			);
+		});
 	} catch (error) {
-		const durationMs = elapsed();
+		failure = { error };
+	} finally {
 		acceptingUpdates = false;
-		await Promise.all(updateEvents);
+	}
+	const durationMs = Math.round(performance.now() - startedAt);
+	await Promise.all(updateEvents);
+	if (failure || !result) {
+		const error = failure?.error ?? "Tool returned no result";
 		return {
 			result: createErrorToolResult(error instanceof Error ? error.message : String(error)),
 			isError: true,
 			durationMs,
 		};
-	} finally {
-		acceptingUpdates = false;
 	}
+	return { result, isError: result.isError === true, durationMs };
 }
 
 async function finalizeExecutedToolCall(

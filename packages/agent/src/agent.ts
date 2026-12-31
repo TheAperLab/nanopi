@@ -160,6 +160,7 @@ export interface AgentOptions {
 
 class PendingMessageQueue {
 	private messages: AgentMessage[] = [];
+	private drainedSinceClear = 0;
 	public mode: QueueMode;
 
 	constructor(mode: QueueMode) {
@@ -170,8 +171,12 @@ class PendingMessageQueue {
 		this.messages.push(message);
 	}
 
-	protected prepend(messages: AgentMessage[]): void {
-		this.messages = [...messages, ...this.messages];
+	requeueDrained(messages: AgentMessage[]): void {
+		// Clearing a queue invalidates the prefix drained before the clear.
+		const count = Math.min(this.drainedSinceClear, messages.length);
+		if (count === 0) return;
+		this.messages = [...messages.slice(-count), ...this.messages];
+		this.drainedSinceClear -= count;
 	}
 
 	hasItems(): boolean {
@@ -186,12 +191,14 @@ class PendingMessageQueue {
 
 	drain(): AgentMessage[] {
 		const drained = this.peek();
+		this.drainedSinceClear += drained.length;
 		this.messages = this.messages.slice(drained.length);
 		return drained;
 	}
 
 	clear(): void {
 		this.messages = [];
+		this.drainedSinceClear = 0;
 	}
 }
 
@@ -204,8 +211,7 @@ class PendingMessageQueue {
  * polling a second time in the same turn, which one-at-a-time mode relies on.
  */
 class InterruptingMessageQueue extends PendingMessageQueue {
-	private readonly interrupting = new Set<AgentMessage>();
-	private drainedSinceClear = 0;
+	private interrupting = new WeakSet<AgentMessage>();
 
 	/** Queue a message that may preempt the current tool batch. */
 	enqueueInterrupting(message: AgentMessage): void {
@@ -215,23 +221,12 @@ class InterruptingMessageQueue extends PendingMessageQueue {
 
 	drainForPoll(): SteeringPollResult {
 		const messages = this.drain();
-		this.drainedSinceClear += messages.length;
 		if (!messages.some((message) => this.interrupting.has(message))) return messages;
 		return { messages, interrupt: true };
 	}
 
-	requeueDrained(messages: AgentMessage[]): void {
-		// The batch passes its drains in order. An explicit clear invalidates
-		// the prefix taken before it, including messages restored to a TUI draft.
-		const count = Math.min(this.drainedSinceClear, messages.length);
-		if (count === 0) return;
-		this.prepend(messages.slice(messages.length - count));
-		this.drainedSinceClear -= count;
-	}
-
 	override clear(): void {
-		this.interrupting.clear();
-		this.drainedSinceClear = 0;
+		this.interrupting = new WeakSet();
 		super.clear();
 	}
 }
@@ -240,6 +235,7 @@ type ActiveRun = {
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
+	terminalFailure?: { error: unknown };
 };
 
 /**
@@ -536,6 +532,7 @@ export class Agent {
 				getSteeringMessages: undefined,
 				requeueSteeringMessages: undefined,
 				getFollowUpMessages: undefined,
+				requeueFollowUpMessages: undefined,
 			},
 		};
 	}
@@ -618,6 +615,7 @@ export class Agent {
 			},
 			requeueSteeringMessages: (messages) => this.steeringQueue.requeueDrained(messages),
 			getFollowUpMessages: async () => this.followUpQueue.drain(),
+			requeueFollowUpMessages: (messages) => this.followUpQueue.requeueDrained(messages),
 		};
 	}
 
@@ -631,7 +629,8 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController };
+		const run: ActiveRun = { promise, resolve: resolvePromise, abortController };
+		this.activeRun = run;
 
 		this._state.isStreaming = true;
 		this._state.streamingMessage = undefined;
@@ -644,6 +643,7 @@ export class Agent {
 		} finally {
 			this.finishRun();
 		}
+		if (run.terminalFailure) throw run.terminalFailure.error;
 	}
 
 	private async handleRunFailure(error: unknown, aborted: boolean): Promise<void> {
@@ -719,12 +719,18 @@ export class Agent {
 				break;
 		}
 
-		const signal = this.activeRun?.abortController.signal;
-		if (!signal) {
+		const run = this.activeRun;
+		if (!run) {
 			throw new Error("Agent listener invoked outside active run");
 		}
 		for (const listener of this.listeners) {
-			await listener(event, signal);
+			try {
+				await listener(event, run.abortController.signal);
+			} catch (error) {
+				if (event.type !== "agent_end") throw error;
+				// Finish notifying subscribers before reporting the failure to the caller.
+				run.terminalFailure ??= { error };
+			}
 		}
 	}
 }

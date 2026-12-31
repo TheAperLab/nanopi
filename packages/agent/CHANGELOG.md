@@ -7,6 +7,8 @@
 - Preserve steering messages for continuation when a sequential tool batch ends the run.
 - Emit one tool start event per call when steering interrupts a sequential batch.
 - Release proxy streams at their first terminal event so trailing data and late aborts cannot alter the result.
+- Restore steering and follow-ups after failed next-turn preparation and release consumed interrupt messages.
+- Skip tools cancelled during preparation, handle rejected progress callbacks and notify terminal listeners once.
 
 ## [20261226]
 

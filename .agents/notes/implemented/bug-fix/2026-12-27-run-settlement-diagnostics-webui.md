@@ -22,6 +22,14 @@ picker both route keyboard input incorrectly. The Todos and debug shortcuts bypa
   next request, `requeueSteeringMessages` puts those messages ahead of later arrivals. An explicit queue clear
   invalidates earlier drains so messages moved back into a TUI draft stay there. The interruption check
   precedes the normal tool start event so the skipped-call path owns that event.
+- Failed next-turn preparation restores undelivered input to its original queue. Follow-ups have
+  their own optional `requeueFollowUpMessages` callback to preserve priority. Interruption markers
+  are weak references so they survive redelivery without retaining discarded transcripts.
+- A cancelled prepared tool skips execution and the after hook. Progress promises get rejection
+  handlers immediately because the tool can keep working across event loop turns. The result
+  waits for all updates. An execution failure takes priority over an update failure.
+- Terminal listener errors reach the prompt caller after the remaining listeners settle.
+  Synthesizing an assistant error at that point would emit a second terminal event.
 - The proxy releases its reader after the first terminal event. End frames carry the finalized
   `argumentsError` so validation makes the same decision after replay as it does on the provider output.
 - Each LSP diagnostics check records a publish revision at document synchronization and checks the same
@@ -54,6 +62,9 @@ cannot be tied to an exact document version. The in-place path retains its exist
 warning. CRLF restoration covers files with consistent CRLF endings.
 
 ## Testing
+
+- `packages/agent/test/run-failures.test.ts` covers preparation failures, cancellation, rejected
+  progress, interruption retention and terminal event ordering.
 
 - `packages/agent/test/steering-settlement.test.ts` checks pending order, request count and tool-start count
   with both ordinary and interrupting steering. `packages/agent/test/proxy.test.ts` keeps the response open

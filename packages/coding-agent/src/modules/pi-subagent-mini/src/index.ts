@@ -44,11 +44,6 @@ type JobStatus = "queued" | "blocked" | "running" | "completed" | "failed" | "ki
 /** Settled statuses that must not satisfy a dependent: its work never arrived. */
 const DEPENDENCY_STATUSES = new Set<string>(["failed", "killed", "timeout", "blocked", "interrupted"]);
 /**
- * Statuses a restore still has to act on: `queued`/`blocked` can run, and `running`
- * lost its process with the parent, so it becomes `interrupted`.
- */
-const RESUMABLE_STATUSES = new Set<string>(["queued", "blocked", "running"]);
-/**
  * Settled statuses a retry must not re-run: a killed child was killed by something
  * outside its own work, so a second attempt mostly buys the same ending again.
  */
@@ -143,10 +138,8 @@ export interface Job {
 	lastReport?: string;
 	/** Distinguishes "never reported" from "reported nothing". */
 	lastReportSet?: boolean;
-	/** Clears the current attempt's timeout when it settles or is retried. */
+	/** Clears the current attempt's deadline and any pending escalation. */
 	cancelTimeout?: () => void;
-	/** True once the archive has recorded a settled job; a restore must not re-queue it. */
-	settledRecorded?: boolean;
 	status: JobStatus;
 	finalOutput: string;
 	errorMessage?: string;
@@ -672,66 +665,11 @@ export default function subagentMini(pi: ModuleEventsSurface &
 
 	/** Persist the settled job so /compact or a restart does not orphan it. */
 	const record = (job: Job, scope: string): void => {
-		job.settledRecorded = true;
 		try {
 			pi.appendEntry(ARCHIVE_TYPE, { version: ARCHIVE_VERSION, ...archive(job, scope) });
 		} catch {
 			// archive is best-effort; the notification already went out
 		}
-	};
-
-	/**
-	 * A settled job that the archive already holds, written again with a status the
-	 * session shutdown changed (`kill` is the single one that does this).
-	 *
-	 * Only a status change is worth an entry: the archive is append-only, and this
-	 * job's report was not delivered again, so re-persisting it would be noise.
-	 */
-	const rerecord = (job: Job, scope: string): void => {
-		if (!job.settledRecorded) return;
-		try {
-			pi.appendEntry(ARCHIVE_TYPE, { version: ARCHIVE_VERSION, ...archive(job, scope) });
-		} catch {
-			// same as record
-		}
-	};
-
-	/**
-	 * Launch an external CLI (`claude`/`codex`) in place of a nanopi child.
-	 * The same `finish` path settles the job, so retries, timeouts, kill, and
-	 * dependency release behave exactly as they do for a nanopi child.
-	 */
-	const launchCli = (
-		job: Job,
-		cli: PreferredCli,
-		prompt: string,
-		baseCwd: string,
-		ctx: ModuleContext,
-		getCallbacks: () => {
-			finish: (status: Job["status"], errorMessage?: string, outputOverride?: string) => void;
-			terminate: (graceful: boolean) => void;
-		},
-	): void => {
-		job.cli = cli;
-		const launchConfig = buildCliArgs(cli, { brief: prompt, model: job.model, cwd: jobCwd(job, baseCwd) });
-		const proc = spawnCli(launchConfig, jobCwd(job, baseCwd), prompt);
-		job.proc = proc;
-		collectCliOutput(proc, cli, job.timeoutSec * 1000).then((outcome) => {
-			const { finish } = getCallbacks();
-			if (job.status !== "running") return;
-			if (outcome.usage) job.usage = outcome.usage;
-			// The relay reads `job.finalOutput` from `finish`, so put the answer in a
-			// synthetic last assistant message before settling.
-			if (outcome.killed) finish("killed", outcome.error, outcome.text);
-			else if (outcome.error) finish("failed", outcome.error, outcome.text);
-			else finish("completed", undefined, outcome.text);
-		});
-		const timer = setTimeout(() => {
-			const { terminate } = getCallbacks();
-			if (job.status === "running") terminate(true);
-		}, job.timeoutSec * 1000);
-		timer.unref?.();
-		job.cancelTimeout = () => clearTimeout(timer);
 	};
 
 	/** Launch one child process for `job` (a first attempt or a retry) and wire its report. */
@@ -744,60 +682,16 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		job.status = "running";
 		if (attempt === 1) job.startedAt = Date.now();
 
-		// AGENTS.md stays on: the child has bash and can commit, so the repository
-		// rules (no `git add -A`, `pnpm run check`, no emoji) are the cheapest thing
-		// to keep. Skills and prompt templates are on-demand, so turning them off
-		// saves startup scanning rather than tokens.
-		// The child must be this same installation: `resolveHostEntry()` answers
-		// "the entry the parent is running", which no path guessed from the
-		// package layout can (the single-file build runs from an asset cache).
-		const cli = job.cli ?? preferredCli(ctx.getAgentDir());
-		if (cli !== "nanopi") {
-			launchCli(job, cli, prompt, baseCwd, ctx, () => ({ finish, terminate }));
-			return;
-		}
-		const progress = job.progress ??= { toolUses: 0, recentActivities: [] };
-		const child = ctx.resolveHostEntry();
-		const cwd = jobCwd(job, baseCwd);
-		const args = [...child.args, "--output", "json", "-p", "--no-skills", "--no-prompt-templates"];
-		if (job.mcpOnlyPrompt) {
-			args.push("--mcp-only-prompt", "--no-context-files");
-			if (isSameWorkspace(cwd, ctx.cwd)) {
-				// Use the parent session's MCP sources even when its decision was never saved.
-				args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
-			}
-		}
-		args.push(...childSessionArgs(job.sessionId));
-		args.push("-t", job.tools);
-		if (job.model) args.push("--model", job.model); // no -m short flag exists
-		// Pin the child's module set explicitly instead of relying on discovery.
-		args.push("--modules", job.modules.join(","));
-		// The task must be the last argument: otherwise a following `--flag value`
-		// pair would swallow it, and `parseArgs` would then take the orphaned
-		// extension path as `parsed.messages[0]` — i.e. as the child's prompt.
-		args.push(prompt);
-
-		const proc = spawn(child.cmd, args, {
-			cwd,
-			// A child is a session of its own: the parent's editor channel and
-			// session metadata are the parent's, not something to inherit.
-			env: withoutSessionEnv(),
-			stdio: ["ignore", "pipe", "pipe"],
-			// Own process group on POSIX so kill/timeout can take the child's
-			// grandchildren (dev servers it started) down with it.
-			detached: process.platform !== "win32",
-		});
-		job.proc = proc;
-
 		let lastAssistant:
 			| { text: string; usage?: { input: number; output: number }; stopReason?: string; errorMessage?: string }
 			| undefined;
-		let stderrTail = "";
+		let timedOut = false;
+		let proc: ChildProcess;
 		let attemptSettled = false;
 
 		/** End this attempt: retry, or settle the job and report. */
 		const finish = (status: Job["status"], errorMessage?: string, outputOverride?: string): void => {
-			if (attemptSettled) return;
+			if (attemptSettled || job.proc !== proc) return;
 			attemptSettled = true;
 			job.cancelTimeout?.();
 			job.cancelTimeout = undefined;
@@ -812,8 +706,13 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			// A killed attempt may still have printed a message, but it was not the
 			// answer: the payload is why it died, or the report would say "completed"
 			// in the notification while the status says `killed`.
+			if (timedOut) {
+				status = "timeout";
+				errorMessage = `timed out after ${job.timeoutSec}s`;
+				outputOverride = "";
+			}
 			job.finalOutput = status === "killed" ? "" : (outputOverride ?? lastAssistant?.text ?? "");
-			job.usage = job.cli ? job.usage : lastAssistant?.usage;
+			job.usage = cli !== "nanopi" ? job.usage : lastAssistant?.usage;
 			job.durationMs = Date.now() - job.startedAt;
 			// Record the attempt before the retry replaces the job's status: a killed or
 			// timed-out attempt is otherwise invisible once attempt 2 starts.
@@ -846,21 +745,83 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			refreshWidget();
 		};
 
-		// SIGTERM first so the child can flush, then SIGKILL the whole group it leads.
-		const terminate = (graceful: boolean): void => {
-			const pid = proc.pid;
-			if (pid === undefined) {
-				proc.kill(graceful ? "SIGTERM" : "SIGKILL");
-				return;
-			}
-			if (graceful) {
-				killProcessTree(pid, "SIGTERM");
-				setTimeout(() => killProcessTree(pid), 3000).unref?.();
-			} else {
-				killProcessTree(pid);
-			}
+		// A deadline requests termination. Only close can release the attempt for retry.
+		const watchDeadline = (child: ChildProcess): void => {
+			job.proc = child;
+			let escalation: NodeJS.Timeout | undefined;
+			const signalChild = (signal: NodeJS.Signals) => {
+				if (child.pid === undefined) child.kill(signal);
+				else killProcessTree(child.pid, signal);
+			};
+			const deadline = setTimeout(() => {
+				timedOut = true;
+				escalation = setTimeout(() => signalChild("SIGKILL"), 3000);
+				escalation.unref?.();
+				signalChild("SIGTERM");
+			}, job.timeoutSec * 1000);
+			deadline.unref?.();
+			job.cancelTimeout = () => {
+				clearTimeout(deadline);
+				clearTimeout(escalation);
+			};
 		};
 
+		const cli = job.cli ?? preferredCli(ctx.getAgentDir());
+		const cwd = jobCwd(job, baseCwd);
+		if (cli !== "nanopi") {
+			job.cli = cli;
+			const launchConfig = buildCliArgs(cli, { brief: prompt, model: job.model, cwd });
+			proc = spawnCli(launchConfig, cwd, prompt);
+			watchDeadline(proc);
+			void collectCliOutput(proc, cli).then((outcome) => {
+				if (job.proc !== proc || job.status !== "running") return;
+				if (outcome.usage) job.usage = outcome.usage;
+				if (outcome.killed) finish("killed", outcome.error, outcome.text);
+				else if (outcome.error) finish("failed", outcome.error, outcome.text);
+				else finish("completed", undefined, outcome.text);
+			});
+			return;
+		}
+
+		// AGENTS.md stays on: the child has bash and can commit, so the repository
+		// rules (no `git add -A`, `pnpm run check`, no emoji) are the cheapest thing
+		// to keep. Skills and prompt templates are on-demand, so turning them off
+		// saves startup scanning rather than tokens.
+		// The child must be this same installation: `resolveHostEntry()` answers
+		// "the entry the parent is running", which no path guessed from the
+		// package layout can (the single-file build runs from an asset cache).
+		let stderrTail = "";
+		const progress = job.progress ??= { toolUses: 0, recentActivities: [] };
+		const child = ctx.resolveHostEntry();
+		const args = [...child.args, "--output", "json", "-p", "--no-skills", "--no-prompt-templates"];
+		if (job.mcpOnlyPrompt) {
+			args.push("--mcp-only-prompt", "--no-context-files");
+			if (isSameWorkspace(cwd, ctx.cwd)) {
+				// Use the parent session's MCP sources even when its decision was never saved.
+				args.push(ctx.isProjectTrusted() ? "--approve" : "--no-approve");
+			}
+		}
+		args.push(...childSessionArgs(job.sessionId));
+		args.push("-t", job.tools);
+		if (job.model) args.push("--model", job.model); // no -m short flag exists
+		// Pin the child's module set explicitly instead of relying on discovery.
+		args.push("--modules", job.modules.join(","));
+		// The task must be the last argument: otherwise a following `--flag value`
+		// pair would swallow it, and `parseArgs` would then take the orphaned
+		// extension path as `parsed.messages[0]` — i.e. as the child's prompt.
+		args.push(prompt);
+
+		proc = spawn(child.cmd, args, {
+			cwd,
+			// A child is a session of its own: the parent's editor channel and
+			// session metadata are the parent's, not something to inherit.
+			env: withoutSessionEnv(),
+			stdio: ["ignore", "pipe", "pipe"],
+			// Own process group on POSIX so kill/timeout can take the child's
+			// grandchildren (dev servers it started) down with it.
+			detached: process.platform !== "win32",
+		});
+		watchDeadline(proc);
 		let buffer = "";
 		proc.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
 			buffer += chunk;
@@ -948,14 +909,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			finish("failed", `exit ${code}, no assistant output (launched: ${launched})${why}`);
 		});
 
-		const timer = setTimeout(() => {
-			if (attemptSettled) return;
-			terminate(true);
-			finish("timeout", `timed out after ${job.timeoutSec}s`);
-		}, job.timeoutSec * 1000);
-		timer.unref?.();
-		// The attempt can also end on `error` or `close`; a retry replaces this timer.
-		job.cancelTimeout = () => clearTimeout(timer);
 	};
 
 	/**
@@ -1102,8 +1055,8 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			const dependency = jobs.get(dependencyId);
 			return dependency !== undefined && isPending(dependency.status);
 		});
-		if (job.pendingDependencies.length === 0) launch(job, job.task, cwd, ctx);
-		else job.waitingSince = Date.now();
+		if (job.pendingDependencies.length > 0) job.waitingSince = Date.now();
+		releaseDependents(cwd, ctx);
 		refreshWidget();
 		ensureWidgetTimer();
 		return { ok: true, job };
@@ -1127,7 +1080,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			// casting and finding out later. The version gate runs first, so a payload from
 			// another build's schema never reaches the field checks below.
 			const data = parseArchivedJob(entry.data);
-			if (!data || jobs.has(data.id)) continue;
+			if (!data) continue;
 			restored++;
 			const match = /^sa-(\d+)$/.exec(data.id);
 			if (match) counter = Math.max(counter, Number(match[1]));
@@ -1159,7 +1112,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				truncated: data.report.length > MAX_REPORT_CHARS,
 				startedAt: data.startedAt,
 				durationMs: data.durationMs,
-				settledRecorded: !RESUMABLE_STATUSES.has(data.status),
 				done: Promise.resolve(),
 				resolveDone: () => undefined,
 			});
@@ -1199,10 +1151,8 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			// `record` here would leave two entries for the same outcome.
 			notify(job, scopeOf(job.task));
 		}
-		// `queued` and `blocked` never started, so they can still run. `releaseDependents`
-		// decides which: it resolves the edges once against the table the restore built,
-		// so a job whose dependency was interrupted is blocked here rather than waiting.
-		const runnable = [...jobs.values()].filter((job) => job.status === "queued" || job.status === "blocked");
+		// Blocked jobs already have a terminal report and a resolved wait.
+		const runnable = [...jobs.values()].filter((job) => job.status === "queued");
 		if (runnable.length === 0) return;
 		for (const job of runnable) resetForRun(job);
 		releaseDependents(baseCwd, ctx);
@@ -1474,6 +1424,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				);
 				if (!spawned.ok) return textResult(spawned.error);
 				const job = spawned.job;
+				if (job.status === "blocked") return textResult(`${jobSummary(job)}\n${job.errorMessage}`);
 				return textResult(
 					`${jobSummary(job)}.\n` +
 						(job.status === "running"
@@ -1594,7 +1545,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			job.errorMessage = "killed by the main agent";
 			job.durationMs = Date.now() - job.startedAt;
 			if (job.worktree) removeWorktree(job, ctx.cwd, false);
-			rerecord(job, scopeOf(job.task));
+			record(job, scopeOf(job.task));
 			const pid = job.proc?.pid;
 			if (pid !== undefined) killProcessTree(pid);
 			else job.proc?.kill("SIGTERM");

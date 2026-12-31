@@ -307,6 +307,8 @@ function killTrackedDetachedChildren(): void {
  * spawns with `detached: true` gets the whole tree, not just the direct child.
  */
 export function killProcessTree(pid: number, signal: NodeJS.Signals = "SIGKILL"): void {
+	// Negating 1 targets every signalable process on POSIX. Only accept child PIDs.
+	if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff) return;
 	if (process.platform === "win32") {
 		// Use the trusted System32 executable so cleanup does not depend on PATH.
 		try {

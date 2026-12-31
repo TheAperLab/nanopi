@@ -1,0 +1,42 @@
+# Agent Note: Child process ownership and restored job outcomes
+
+Status: implemented
+
+## Problem
+
+External CLI completion referenced callbacks that the launch branch never initialized.
+The built-in child could still be writing when its timeout launched the next attempt.
+A missing PID in the CLI timeout path became a negative sentinel. Negating it for group
+signalling could target the system's init process.
+
+When a dependency was already settled, direct launch skipped both the failure check and
+the report. Restore kept stale outcomes, reset blocked jobs to unresolved waits and
+lost manual kills that had no earlier record.
+
+## Decision
+
+Both launch paths share the attempt deadline and completion handler. Timeout requests
+termination and schedules escalation. The close event controls retry. Process tree
+termination accepts integer child IDs above one within the signed PID range. Tests
+replace both process creation and signalling.
+
+All newly scheduled jobs pass through dependency resolution. A manual kill appends
+its outcome even on the first attempt. Replay uses the latest valid entry per job.
+Only queued work gets a new wait promise. A blocked job retains its report.
+
+## Alternatives considered
+
+Retrying after a fixed delay bounds latency but cannot establish that the child closed.
+Reusing the first archive entry avoids duplicate notifications only when the first state
+is final. An interrupted job can otherwise report the same interruption on every restart.
+
+## Consequences
+
+An attempt may exceed its deadline while waiting for closure. Tests use fake timers and
+in-memory processes so a timeout never needs a real signal target.
+
+## Testing
+
+`packages/coding-agent/test/subagent-lifecycle.test.ts` exercises both launch paths,
+dependency order, manual termination and replay. `packages/coding-agent/test/child-pid.test.ts`
+checks invalid IDs with the signal and process creation APIs mocked.
