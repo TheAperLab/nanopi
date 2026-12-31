@@ -34,7 +34,7 @@ const CHECK_OUTPUT_CHARS = 2000;
 const DIRTY_LIST_LINES = 20;
 
 /** Run `git` in `cwd`. Returns trimmed stdout; throws with stderr on a non-zero exit. */
-function git(cwd: string, args: string[]): string {
+export function git(cwd: string, args: string[]): string {
 	const result = spawnSync("git", args, { cwd, encoding: "utf8" });
 	if (result.error) throw result.error;
 	if (result.status !== 0) {

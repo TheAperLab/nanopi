@@ -26,6 +26,7 @@ type DistributiveOmit<T, K extends keyof T> = T extends unknown ? Omit<T, K> : n
 
 /** RpcCommand without the id field (for internal send) */
 type RpcCommandBody = DistributiveOmit<RpcCommand, "id">;
+type RpcSuccess = Extract<RpcResponse, { success: true }>;
 
 export interface RpcClientOptions {
 	/** Path to the CLI entry point (default: searches for dist/cli.js) */
@@ -59,7 +60,7 @@ export class RpcClient {
 	private process: ChildProcess | null = null;
 	private stopReadingStdout: (() => void) | null = null;
 	private eventListeners: RpcEventListener[] = [];
-	private pendingRequests: Map<string, { resolve: (response: RpcResponse) => void; reject: (error: Error) => void }> =
+	private pendingRequests: Map<string, { resolve: (response: RpcSuccess) => void; reject: (error: Error) => void }> =
 		new Map();
 	private requestId = 0;
 	private stderr = "";
@@ -578,8 +579,9 @@ export class RpcClient {
 			if (data.type === "response" && data.id && this.pendingRequests.has(data.id)) {
 				const pending = this.pendingRequests.get(data.id)!;
 				this.pendingRequests.delete(data.id);
-				if (data.success === false) pending.reject(new Error(data.error));
-				else pending.resolve(data as RpcResponse);
+				const response = data as RpcResponse;
+				if (response.success === false) pending.reject(new Error(response.error));
+				else pending.resolve(response);
 				return;
 			}
 
@@ -608,7 +610,7 @@ export class RpcClient {
 		this.pendingRequests.clear();
 	}
 
-	private async send(command: RpcCommandBody): Promise<RpcResponse> {
+	private async send(command: RpcCommandBody): Promise<RpcSuccess> {
 		const childProcess = this.process;
 		const stdin = childProcess?.stdin;
 		if (!childProcess || !stdin) {
@@ -659,14 +661,7 @@ export class RpcClient {
 		});
 	}
 
-	private getData<T>(response: RpcResponse): T {
-		if (!response.success) {
-			const errorResponse = response as Extract<RpcResponse, { success: false }>;
-			throw new Error(errorResponse.error);
-		}
-		// Type assertion: we trust response.data matches T based on the command sent.
-		// This is safe because each public method specifies the correct T for its command.
-		const successResponse = response as Extract<RpcResponse, { success: true; data: unknown }>;
-		return successResponse.data as T;
+	private getData<T>(response: RpcSuccess): T {
+		return ("data" in response ? response.data : undefined) as T;
 	}
 }

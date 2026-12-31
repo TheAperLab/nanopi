@@ -1,9 +1,9 @@
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { RpcClient } from "../src/modes/rpc/rpc-client.ts";
 import { McpClient } from "../src/modules/mcp-lite/src/client.ts";
 import mcpLiteExtension from "../src/modules/mcp-lite/src/index.ts";
+import { FakeChildProcess } from "./fake-child-process.ts";
 
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ spawn }));
@@ -21,14 +21,7 @@ afterEach(() => {
 });
 
 function fakeChild() {
-	const child = Object.assign(new EventEmitter(), {
-		stdin: new PassThrough(),
-		stdout: new PassThrough(),
-		stderr: new PassThrough(),
-		kill: vi.fn(),
-		exitCode: null,
-		signalCode: null,
-	});
+	const child = new FakeChildProcess();
 	spawn.mockReturnValue(child);
 	const requests: Array<{ id: string | number }> = [];
 	child.stdin.on("data", (data) => {
@@ -130,7 +123,7 @@ it("rejects cyclic MCP pagination", async () => {
 	const pending = expect(client.listTools()).rejects.toThrow("cursor");
 	for (const nextCursor of ["a", "b", "a"]) {
 		reply({ result: { tools: [], nextCursor } });
-		await new Promise<void>((resolve) => setImmediate(resolve));
+		await setImmediate();
 	}
 	await pending;
 	await client.close();
@@ -152,10 +145,10 @@ it("reports MCP readiness only after discovery and clears it on exit", async () 
 	hooks.session_start({}, { getAgentDir: () => ".", isProjectTrusted: () => false });
 	expect((await list()).content[0].text).toContain("demo: connecting");
 	reply({ result: {} });
-	await new Promise<void>((resolve) => setImmediate(resolve));
+	await setImmediate();
 	expect((await list()).content[0].text).toContain("demo: connecting");
 	reply({ result: { tools: [] } });
-	await new Promise<void>((resolve) => setImmediate(resolve));
+	await setImmediate();
 	expect((await list()).content[0].text).toContain("demo: connected");
 	child.emit("exit", 1, null);
 	expect((await list()).content[0].text).toContain("demo: failed");

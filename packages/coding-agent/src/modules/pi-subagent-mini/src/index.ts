@@ -1,9 +1,9 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
 import type { ModuleApi, ModuleContext, ModuleUIContext, SessionStartEvent, ToolLoadout, ModuleEventsSurface, ModuleToolsSurface, ModuleActionsSurface, ModuleSessionSurface } from "../../../core/modules/types.ts";
-import { mergeWorktree, type Worktree } from "./worktree.ts";
+import { git, mergeWorktree, type Worktree } from "./worktree.ts";
 import { SUBAGENT_CHANNEL, SUBAGENT_VIEW_CHANNEL, type SubagentViewEntry } from "../../shared-channels.ts";
 import { buildCliArgs, collectCliOutput, parsePreferredCli, spawnCli, type PreferredCli } from "./cli-adapter.ts";
 import { withoutSessionEnv } from "../../../utils/child-process.ts";
@@ -116,8 +116,6 @@ export interface Job {
 	dependsOnTimeoutSec?: number;
 	/** When the dependencies started being waited on, for `dependsOnTimeoutSec`. */
 	waitingSince?: number;
-	/** `sa-3/attempt-2` for a retry; equal to `id` for a first attempt. */
-	currentJobId: string;
 	attempts: number;
 	/**
 	 * How each attempt ended. `status` only describes the latest attempt, so without
@@ -136,15 +134,12 @@ export interface Job {
 	isContinue: boolean;
 	/** Tail of the previous round's report, so a continue brief has the thread. */
 	lastReport?: string;
-	/** Distinguishes "never reported" from "reported nothing". */
-	lastReportSet?: boolean;
 	/** Clears the current attempt's deadline and any pending escalation. */
 	cancelTimeout?: () => void;
 	status: JobStatus;
 	finalOutput: string;
 	errorMessage?: string;
 	usage?: { input: number; output: number };
-	truncated: boolean;
 	startedAt: number;
 	durationMs?: number;
 	/** Absent for jobs recovered from the session archive. */
@@ -437,6 +432,11 @@ function rootOf(id: string): string {
 	return /^(sa-\d+)(?:\/attempt-\d+)?$/.exec(id)?.[1] ?? id;
 }
 
+function dependencyWaitExpired(job: Job): boolean {
+	return job.status === "queued" && job.waitingSince !== undefined && job.dependsOnTimeoutSec !== undefined &&
+		Date.now() - job.waitingSince >= job.dependsOnTimeoutSec * 1000;
+}
+
 function isPending(status: Job["status"]): boolean {
 	return status === "queued" || status === "running";
 }
@@ -448,15 +448,14 @@ function isPending(status: Job["status"]): boolean {
  */
 function resetForRun(job: Job): void {
 	job.attempts = 0;
-	job.currentJobId = job.id;
 	job.startedAt = Date.now();
 	job.errorMessage = undefined;
 	job.finalOutput = "";
 	job.durationMs = undefined;
 	job.progress = undefined;
-	job.done = new Promise<void>((resolve) => {
-		job.resolveDone = resolve;
-	});
+	const { promise, resolve } = Promise.withResolvers<void>();
+	job.done = promise;
+	job.resolveDone = resolve;
 }
 
 export default function subagentMini(pi: ModuleEventsSurface &
@@ -464,6 +463,10 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	ModuleActionsSurface &
 	ModuleSessionSurface): void {
 	const jobs = new Map<string, Job>();
+	const pendingDependencies = (ids: string[]) => ids.filter((id) => {
+		const dependency = jobs.get(id);
+		return dependency !== undefined && isPending(dependency.status);
+	});
 	let counter = 0;
 	let uiRef: ModuleUIContext | undefined;
 	let widgetTimer: NodeJS.Timeout | undefined;
@@ -520,14 +523,18 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	const ensureWidgetTimer = (): void => {
 		if (widgetTimer) return;
 		widgetTimer = setInterval(() => {
-			if (![...jobs.values()].some((j) => isPending(j.status))) {
+			const snapshot = [...jobs.values()];
+			if (!snapshot.some((j) => isPending(j.status))) {
 				clearInterval(widgetTimer);
 				widgetTimer = undefined;
 				refreshWidget(); // clears it (undefined lines)
 				return;
 			}
-			if (scheduler) expireWaitingDependencies(scheduler.baseCwd, scheduler.ctx);
-			refreshWidget();
+			if (scheduler && snapshot.some(dependencyWaitExpired)) {
+				releaseDependents(scheduler.baseCwd, scheduler.ctx);
+			} else {
+				refreshWidget();
+			}
 		}, 1000);
 		widgetTimer.unref?.();
 	};
@@ -605,16 +612,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		return `${text}\n\n${label} (${where}):\n${worktree.report}`;
 	};
 
-	/** Run `git` in the job's directory. Returns stdout; throws with stderr on failure. */
-	const git = (cwd: string, args: string[]): string => {
-		const result = spawnSync("git", args, { cwd, encoding: "utf8" });
-		if (result.error) throw result.error;
-		if (result.status !== 0) {
-			throw new Error(`git ${args.join(" ")} failed: ${(result.stderr || result.stdout || "").trim()}`);
-		}
-		return (result.stdout ?? "").trim();
-	};
-
 	/**
 	 * Give the job its own working tree. The path is derived here, never copied from
 	 * a brief: a model that has to invent a directory invents a conflicting one.
@@ -670,11 +667,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	const launch = (job: Job, prompt: string, baseCwd: string, ctx: ModuleContext): void => {
 		// A retry replaces the previous attempt's process and its timeout.
 		job.cancelTimeout?.();
-		const attempt = job.attempts + 1;
-		job.attempts = attempt;
-		job.currentJobId = attempt === 1 ? job.id : `${job.id}/attempt-${attempt}`;
+		job.attempts++;
 		job.status = "running";
-		if (attempt === 1) job.startedAt = Date.now();
+		if (job.attempts === 1) job.startedAt = Date.now();
 
 		let lastAssistant:
 			| { text: string; usage?: { input: number; output: number }; stopReason?: string; errorMessage?: string }
@@ -726,9 +721,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			}
 			job.status = status;
 			job.errorMessage = errorMessage;
-			job.truncated = job.finalOutput.length > MAX_REPORT_CHARS;
 			job.lastReport = job.finalOutput || errorMessage || "";
-			job.lastReportSet = true;
 			if (job.worktree) removeWorktree(job, job.cwd ?? baseCwd, status === "completed");
 			notify(job, scopeOf(job.task));
 			// Persist the full report: a restart or /compact otherwise forgets which
@@ -736,7 +729,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			record(job, scopeOf(job.task));
 			job.resolveDone();
 			releaseDependents(job.cwd ?? baseCwd, ctx);
-			refreshWidget();
 		};
 
 		// A deadline requests termination. Only close can release the attempt for retry.
@@ -905,36 +897,25 @@ export default function subagentMini(pi: ModuleEventsSurface &
 
 	};
 
-	/**
-	 * Jobs whose dependencies have all settled; a failed dependency blocks its dependents.
-	 *
-	 * A job already marked `blocked` is skipped: it is a settled outcome, and treating
-	 * it as work-in-progress again is what makes the loop below not terminate once a
-	 * dependency is settled-but-failed (its `pendingDependencies` is empty, so nothing
-	 * else would stop it from being re-blocked and re-notified on every pass).
-	 */
+	const blockJob = (job: Job, reason: string) => {
+		job.status = "blocked";
+		job.errorMessage = reason;
+		job.durationMs = Date.now() - job.startedAt;
+		notify(job, scopeOf(job.task));
+		job.resolveDone();
+	};
+
+	// Revisit earlier entries when a later dependency becomes blocked during replay.
 	const releaseDependents = (baseCwd: string, ctx: ModuleContext): void => {
 		let changed = true;
 		while (changed) {
 			changed = false;
 			for (const job of jobs.values()) {
 				if (job.status !== "queued") continue;
-				job.pendingDependencies = job.pendingDependencies.filter((id) => {
-					const dependency = jobs.get(id);
-					return dependency !== undefined && isPending(dependency.status);
-				});
+				job.pendingDependencies = pendingDependencies(job.pendingDependencies);
 				if (job.pendingDependencies.length > 0) {
-					// Waiting is bounded by a timeout, not by a status: a dependency that is
-					// still pending has produced nothing to wait for a conclusion on.
-					const waited = job.dependsOnTimeoutSec;
-					if (waited === undefined) continue;
-					job.waitingSince ??= Date.now();
-					if (Date.now() - job.waitingSince < waited * 1000) continue;
-					job.status = "blocked";
-					job.errorMessage = `dependency ${job.pendingDependencies.join(", ")} did not settle in ${waited}s`;
-					job.durationMs = Date.now() - job.startedAt;
-					notify(job, scopeOf(job.task));
-					job.resolveDone();
+					if (!dependencyWaitExpired(job)) continue;
+					blockJob(job, `dependency ${job.pendingDependencies.join(", ")} did not settle in ${job.dependsOnTimeoutSec}s`);
 					changed = true;
 					continue;
 				}
@@ -943,41 +924,14 @@ export default function subagentMini(pi: ModuleEventsSurface &
 					return !dependency || DEPENDENCY_STATUSES.has(dependency.status);
 				});
 				if (failed !== undefined) {
-					job.status = "blocked";
-					job.errorMessage = `dependency ${failed} ${jobs.get(failed)?.status ?? "missing"}`;
-					job.durationMs = Date.now() - job.startedAt;
-					// `notify` archives it; a second `record` would duplicate the entry.
-					notify(job, scopeOf(job.task));
-					job.resolveDone();
+					blockJob(job, `dependency ${failed} ${jobs.get(failed)?.status ?? "missing"}`);
 				} else {
-					// The edges are resolved here, so this is the one place where a
-					// dependent's brief can be assembled from reports instead of prose.
 					launch(job, dependentBrief(job, jobs), baseCwd, ctx);
 				}
 				changed = true;
 			}
 		}
 		refreshWidget();
-	};
-
-	/**
-	 * Enforce `dependsOnTimeoutSec` for jobs still waiting.
-	 *
-	 * `releaseDependents` only runs when something settles, so a dependency that
-	 * never settles would leave its dependents waiting with nobody to notice the
-	 * deadline. This is the same check driven by the widget tick instead.
-	 */
-	const expireWaitingDependencies = (baseCwd: string, ctx: ModuleContext): void => {
-		let expired = false;
-		for (const job of jobs.values()) {
-			if (job.status !== "queued" || job.pendingDependencies.length === 0) continue;
-			const waited = job.dependsOnTimeoutSec;
-			if (waited === undefined) continue;
-			job.waitingSince ??= Date.now();
-			if (Date.now() - job.waitingSince < waited * 1000) continue;
-			expired = true;
-		}
-		if (expired) releaseDependents(baseCwd, ctx);
 	};
 
 	const spawnJob = (
@@ -1006,10 +960,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		// Pin the base directory now: the job may start after the parent session has
 		// moved on, and its cwd is where it was spawned from, not where we are then.
 		const cwd = params.cwd || baseCwd;
-		let resolveDone: () => void = () => undefined;
-		const done = new Promise<void>((resolve) => {
-			resolveDone = resolve;
-		});
+		const { promise: done, resolve: resolveDone } = Promise.withResolvers<void>();
 		const job: Job = {
 			id,
 			task: `Task: ${params.task.replace(/^(?:Task:\s*)+/i, "")}`,
@@ -1023,13 +974,11 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			dependsOn: params.dependsOn ?? [],
 			pendingDependencies: [],
 			dependsOnTimeoutSec: params.dependsOnTimeoutSec,
-			currentJobId: id,
 			attempts: 0,
 			attemptLog: [],
 			isContinue: false,
 			status: "queued",
 			finalOutput: "",
-			truncated: false,
 			startedAt: Date.now(),
 			cwd,
 			cli: params.cli,
@@ -1046,13 +995,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				return { ok: false, error: `isolated: could not create a worktree: ${(error as Error).message}` };
 			}
 		}
-		job.pendingDependencies = job.dependsOn.filter((dependencyId) => {
-			const dependency = jobs.get(dependencyId);
-			return dependency !== undefined && isPending(dependency.status);
-		});
+		job.pendingDependencies = pendingDependencies(job.dependsOn);
 		if (job.pendingDependencies.length > 0) job.waitingSince = Date.now();
 		releaseDependents(cwd, ctx);
-		refreshWidget();
 		ensureWidgetTimer();
 		return { ok: true, job };
 	};
@@ -1092,7 +1037,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				dependsOn: data.dependsOn ?? [],
 				pendingDependencies: [],
 				dependsOnTimeoutSec: data.dependsOnTimeoutSec,
-				currentJobId: data.id,
 				// A restored job at least ran once; the archive decides how it ended.
 				attempts: data.attemptLog?.length ?? 1,
 				attemptLog: data.attemptLog ?? [],
@@ -1101,11 +1045,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				worktree: data.worktree,
 				isContinue: false,
 				lastReport: data.report,
-				lastReportSet: true,
 				status: data.status,
 				finalOutput: data.report,
 				usage: data.usage,
-				truncated: data.report.length > MAX_REPORT_CHARS,
 				startedAt: data.startedAt,
 				durationMs: data.durationMs,
 				done: Promise.resolve(),
@@ -1115,10 +1057,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		if (restored === 0) return;
 		// Only the archive knows who was still waiting: recompute it against the table.
 		for (const job of jobs.values()) {
-			job.pendingDependencies = job.dependsOn.filter((id) => {
-				const dependency = jobs.get(id);
-				return dependency !== undefined && isPending(dependency.status);
-			});
+			job.pendingDependencies = pendingDependencies(job.dependsOn);
 			if (job.pendingDependencies.length > 0) job.waitingSince = Date.now();
 		}
 		refreshWidget();
@@ -1152,7 +1091,6 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		if (runnable.length === 0) return;
 		for (const job of runnable) resetForRun(job);
 		releaseDependents(baseCwd, ctx);
-		refreshWidget();
 		ensureWidgetTimer();
 	};
 
@@ -1167,46 +1105,26 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		resumeRestored(ctx.cwd, ctx);
 	});
 
+	const terminateJob = (job: Job, reason: string, fallbackSignal: NodeJS.Signals, cleanupCwd?: string): void => {
+		// Mark the job first so a late close cannot replace the recorded outcome.
+		job.cancelTimeout?.();
+		job.status = "killed";
+		job.errorMessage = reason;
+		job.attemptLog = [...job.attemptLog, { attempt: job.attempts, status: job.status, error: reason }];
+		job.durationMs = Date.now() - job.startedAt;
+		if (cleanupCwd !== undefined && job.worktree) removeWorktree(job, cleanupCwd, false);
+		record(job, scopeOf(job.task));
+		const pid = job.proc?.pid;
+		if (pid !== undefined) killProcessTree(pid);
+		else job.proc?.kill(fallbackSignal);
+		job.resolveDone();
+	};
+
 	pi.on("session_shutdown", async () => {
 		clearInterval(widgetTimer);
 		widgetTimer = undefined;
 		for (const job of jobs.values()) {
-			if (!isPending(job.status)) continue;
-			job.cancelTimeout?.();
-			const pid = job.proc?.pid;
-			if (pid !== undefined) killProcessTree(pid);
-			else job.proc?.kill("SIGKILL");
-			job.attemptLog = [...job.attemptLog, { attempt: job.attempts, status: "killed", error: "parent session shut down" }];
-			job.status = "killed";
-			job.errorMessage = "parent session shut down";
-			job.durationMs = Date.now() - job.startedAt;
-			job.resolveDone();
-			// The next session restores this job from its archive entry and reads the
-			// edges from there; without this write the graph would come back as nodes
-			// with no edges, which is the whole point of recording them.
-			try {
-				pi.appendEntry(ARCHIVE_TYPE, { version: ARCHIVE_VERSION, ...archive(job, scopeOf(job.task)) });
-			} catch {
-				// best-effort, as everywhere else in the archive path
-			}
-		}
-		// A dependent of a job killed by the shutdown is settled-but-unsucceeded: without
-		// this pass it stays `queued` with an empty pending list and nobody to wake it.
-		for (const job of jobs.values()) {
-			if (job.status !== "queued") continue;
-			const killed = job.dependsOn
-				.map((id) => jobs.get(id))
-				.find((dependency) => dependency !== undefined && DEPENDENCY_STATUSES.has(dependency.status));
-			if (!killed) continue;
-			job.status = "blocked";
-			job.errorMessage = `dependency ${killed.id} ${killed.status}`;
-			job.durationMs = Date.now() - job.startedAt;
-			job.resolveDone();
-			try {
-				pi.appendEntry(ARCHIVE_TYPE, { version: ARCHIVE_VERSION, ...archive(job, scopeOf(job.task)) });
-			} catch {
-				// same best-effort archive as above
-			}
+			if (isPending(job.status)) terminateJob(job, "parent session shut down", "SIGKILL");
 		}
 		for (const job of jobs.values()) {
 			if (job.worktree) removeWorktree(job, job.cwd || process.cwd(), false);
@@ -1502,7 +1420,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				if (continueConflict) return textResult(continueConflict);
 				// Same session id, same cwd: the child's transcript is what makes this a
 				// continuation instead of a new agent re-reading a hand-written summary.
-				const previous = job.lastReportSet && job.lastReport?.trim()
+				const previous = job.lastReport?.trim()
 					? `Context from the previous round (verbatim report):\n${job.lastReport.slice(-MAX_ARCHIVE_CHARS)}\n\n`
 					: "";
 				job.task = `Task: ${params.task.replace(/^(?:Task:\s*)+/i, "")}`;
@@ -1533,21 +1451,8 @@ export default function subagentMini(pi: ModuleEventsSurface &
 
 			// kill
 			if (!isPending(job.status)) return textResult(`subagent ${job.id} already ${job.status}; nothing to kill`);
-			// Mark the job dead before signalling: killing the tree makes the child exit,
-			// and its `close` handler must not rewrite the status to "failed".
-			job.cancelTimeout?.();
-			job.attemptLog = [...job.attemptLog, { attempt: job.attempts, status: "killed", error: "killed by the main agent" }];
-			job.status = "killed";
-			job.errorMessage = "killed by the main agent";
-			job.durationMs = Date.now() - job.startedAt;
-			if (job.worktree) removeWorktree(job, ctx.cwd, false);
-			record(job, scopeOf(job.task));
-			const pid = job.proc?.pid;
-			if (pid !== undefined) killProcessTree(pid);
-			else job.proc?.kill("SIGTERM");
-			job.resolveDone();
+			terminateJob(job, "killed by the main agent", "SIGTERM", ctx.cwd);
 			releaseDependents(ctx.cwd, ctx);
-			refreshWidget();
 			return textResult(`subagent ${job.id} killed`);
 		},
 	});

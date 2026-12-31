@@ -1,9 +1,8 @@
-import { EventEmitter } from "node:events";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ModuleApi, ToolDefinition } from "../src/core/modules/types.ts";
 import subagentMini from "../src/modules/pi-subagent-mini/src/index.ts";
+import { FakeChildProcess } from "./fake-child-process.ts";
 
 const spawn = vi.hoisted(() => vi.fn());
 const spawnSync = vi.hoisted(() => vi.fn());
@@ -32,12 +31,9 @@ type Entry = {
 };
 
 async function setup(entries: Entry[] = []) {
-	const processes: ReturnType<typeof fakeProcess>[] = [];
-	function fakeProcess() {
-		return Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
-	}
+	const processes: FakeChildProcess[] = [];
 	spawn.mockImplementation(() => {
-		const proc = fakeProcess();
+		const proc = new FakeChildProcess();
 		processes.push(proc);
 		return proc;
 	});
@@ -89,6 +85,18 @@ async function setup(entries: Entry[] = []) {
 	}
 	return { run, processes, archive, finish, shutdown: () => hooks.get("session_shutdown")?.({}, ctx) };
 }
+
+it("expires a queued dependency once and stops only live work on shutdown", async () => {
+	vi.useFakeTimers();
+	const { run, processes, archive, shutdown } = await setup();
+	await run("spawn");
+	await run("spawn", { dependsOn: ["sa-1"], dependsOnTimeoutSec: 1 });
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(await run("wait")).toContain("dependency sa-1 did not settle in 1s");
+	await shutdown();
+	expect(archive.map((entry) => entry.status)).toEqual(["blocked", "killed"]);
+	expect(processes[0].kill).toHaveBeenCalledWith("SIGKILL");
+});
 
 it("propagates blocked dependencies without consuming slots or rewriting them on shutdown", async () => {
 	const { run, finish, archive, shutdown } = await setup();
@@ -259,9 +267,10 @@ it("blocks on already failed dependencies and preserves the reason on resume", a
 });
 
 it("archives the first manual kill and restores the last valid state", async () => {
-	const { run, archive } = await setup();
+	const { run, archive, processes } = await setup();
 	await run("spawn");
 	await run("kill");
+	expect(processes[0].kill).toHaveBeenCalledWith("SIGTERM");
 	expect(archive).toMatchObject([{ id: "sa-1", status: "killed" }]);
 	const restored = await setup([{ ...archive[0], status: "running", report: "old" }, ...archive]);
 	expect(await restored.run("status")).toContain("sa-1: killed");

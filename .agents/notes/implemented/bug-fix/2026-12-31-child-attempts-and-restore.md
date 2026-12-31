@@ -30,6 +30,9 @@ Only queued work gets a new wait promise. A blocked job retains its report.
 Only queued and running jobs consume slots or need shutdown signals. A blocked
 dependency blocks its dependents. Restore validates dependency lists and working
 directories, skips malformed records and blocks jobs missing a prerequisite.
+Manual termination and shutdown record the outcome before signalling so a late
+close cannot overwrite it. Only manual termination wakes dependent jobs. Shutdown
+stops all pending jobs before cleaning up worktrees.
 Spawn and continue normalize the task prefix once. A CLI result with
 `is_error: true` fails even when the process exits successfully.
 
