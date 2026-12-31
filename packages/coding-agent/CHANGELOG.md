@@ -36,6 +36,8 @@
 - Apply completed dependency reports and failures to new jobs, archive manual kills and restore the latest job outcome.
 - Reject failed RPC commands and interrupted startup, settle pending requests on stop and keep delivering events after a listener throws.
 - Share MCP connections, report discovery and disconnection accurately, handle broken input pipes, time out stalled HTTP requests and stop cyclic tool pagination.
+- Keep uncommitted subagent work, merge only the checked commit and report Git failures without leaving callers waiting.
+- Release blocked subagent slots, propagate dependency failures, restore working directories, reject malformed dependency lists and honor CLI error results. Send each task prefix once.
 
 ## [20261226]
 

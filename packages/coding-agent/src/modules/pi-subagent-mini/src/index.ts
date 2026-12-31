@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { Type } from "typebox";
 import type { ModuleApi, ModuleContext, ModuleUIContext, SessionStartEvent, ToolLoadout, ModuleEventsSurface, ModuleToolsSurface, ModuleActionsSurface, ModuleSessionSurface } from "../../../core/modules/types.ts";
@@ -210,6 +210,9 @@ function parseArchivedJob(raw: unknown): (RestoredJob & { version: number }) | u
 	if (typeof status !== "string" || !JOB_STATUSES.has(status)) return undefined;
 	if (typeof task !== "string" || typeof report !== "string") return undefined;
 	if (typeof scope !== "string" || typeof startedAt !== "number") return undefined;
+	if (raw.cwd !== undefined && (typeof raw.cwd !== "string" || !raw.cwd || raw.cwd.includes("\0"))) return undefined;
+	if (raw.dependsOn !== undefined && (!Array.isArray(raw.dependsOn) ||
+		!raw.dependsOn.every((dependency) => typeof dependency === "string" && dependency.length > 0))) return undefined;
 	return {
 		...(raw as unknown as RestoredJob),
 		id,
@@ -435,7 +438,7 @@ function rootOf(id: string): string {
 }
 
 function isPending(status: Job["status"]): boolean {
-	return status === "queued" || status === "blocked" || status === "running";
+	return status === "queued" || status === "running";
 }
 
 /**
@@ -596,10 +599,9 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		const worktree = job.worktree;
 		// The gate runs before the merge, so it is settled by the time `merged` is set.
 		if (!worktree?.report || worktree.merged === undefined) return text;
-		// Only an unmerged tree still exists on disk; naming its path otherwise points at
-		// a directory that is already gone.
+		// A merged tree can still be present if Git refused cleanup.
 		const where = worktree.kept ? `${worktree.branch} at ${worktree.path}` : worktree.branch;
-		const label = worktree.kept ? "worktree not merged" : worktree.merged ? "worktree merged" : "worktree";
+		const label = worktree.merged ? "worktree merged" : worktree.kept ? "worktree not merged" : "worktree";
 		return `${text}\n\n${label} (${where}):\n${worktree.report}`;
 	};
 
@@ -628,8 +630,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	/**
 	 * Remove a finished job's worktree. `merged` keeps its commits by merging the
 	 * branch; a failed or abandoned job drops the branch instead, so a half-finished
-	 * tree never lands in the main checkout. The tree itself is always removed — it is
-	 * scratch space, not an archive.
+	 * tree never lands in the main checkout. Git refuses to remove uncommitted work.
 	 *
 	 * `merged` is only a request: `mergeWorktree` runs the self-check first, and a
 	 * refusal keeps the tree instead of discarding the work it holds.
@@ -643,23 +644,16 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			// Neither merged nor dropped: the parent decides, and the tree stays until it does.
 			if (worktree.kept) return;
 		}
-		let top: string;
+		let removed = false;
 		try {
-			top = git(baseCwd, ["rev-parse", "--show-toplevel"]);
-		} catch {
-			// The tree is a convenience; a failed cleanup must not fail the job.
-			rmSync(worktree.path, { recursive: true, force: true });
-			return;
-		}
-		try {
-			git(top, ["worktree", "remove", "--force", worktree.path]);
-			git(top, ["worktree", "prune"]);
-			// After the tree is gone, not before: git will not delete a branch that a
-			// worktree still has checked out. `-D` because a merged branch is not an
-			// ancestor of HEAD in the no-op case, and `-d` would refuse it there.
-			git(top, ["branch", "-D", worktree.branch]);
-		} catch {
-			rmSync(worktree.path, { recursive: true, force: true });
+			const top = git(baseCwd, ["rev-parse", "--show-toplevel"]);
+			git(top, ["worktree", "remove", worktree.path]);
+			removed = true;
+			git(top, ["branch", merged ? "-d" : "-D", worktree.branch]);
+		} catch (error) {
+			worktree.kept = !removed;
+			const reason = error instanceof Error ? error.message : String(error);
+			worktree.report = [worktree.report, `cleanup failed: ${reason}`].filter(Boolean).join("\n");
 		}
 	};
 
@@ -735,7 +729,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 			job.truncated = job.finalOutput.length > MAX_REPORT_CHARS;
 			job.lastReport = job.finalOutput || errorMessage || "";
 			job.lastReportSet = true;
-			if (job.worktree) removeWorktree(job, baseCwd, status === "completed");
+			if (job.worktree) removeWorktree(job, job.cwd ?? baseCwd, status === "completed");
 			notify(job, scopeOf(job.task));
 			// Persist the full report: a restart or /compact otherwise forgets which
 			// subagents ran, and the notification carries the clipped text only.
@@ -944,12 +938,13 @@ export default function subagentMini(pi: ModuleEventsSurface &
 					changed = true;
 					continue;
 				}
-				const failed = job.dependsOn
-					.map((id) => jobs.get(id))
-					.find((dependency) => dependency && DEPENDENCY_STATUSES.has(dependency.status));
-				if (failed) {
+				const failed = job.dependsOn.find((id) => {
+					const dependency = jobs.get(id);
+					return !dependency || DEPENDENCY_STATUSES.has(dependency.status);
+				});
+				if (failed !== undefined) {
 					job.status = "blocked";
-					job.errorMessage = `dependency ${failed.id} ${failed.status}`;
+					job.errorMessage = `dependency ${failed} ${jobs.get(failed)?.status ?? "missing"}`;
 					job.durationMs = Date.now() - job.startedAt;
 					// `notify` archives it; a second `record` would duplicate the entry.
 					notify(job, scopeOf(job.task));
@@ -1017,7 +1012,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		});
 		const job: Job = {
 			id,
-			task: `Task: ${params.task}`,
+			task: `Task: ${params.task.replace(/^(?:Task:\s*)+/i, "")}`,
 			description: params.description,
 			tools,
 			model: params.model,
@@ -1088,6 +1083,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				id: data.id,
 				task: data.task,
 				description: data.scope,
+				cwd: data.cwd,
 				tools: data.tools ?? DEFAULT_TOOLS,
 				model: data.model,
 				modules: [],
@@ -1133,8 +1129,8 @@ export default function subagentMini(pi: ModuleEventsSurface &
 	 *
 	 * The parent process died, so a job archived as `running` loses its `done`
 	 * promise and nothing will ever settle it: it becomes `interrupted`, which counts
-	 * as settled-but-not-succeeded for its dependents. A job archived as `queued` or
-	 * `blocked` never got that far, so it can run now with its brief intact. Nothing
+	 * as settled-but-not-succeeded for its dependents. A job archived as `queued`
+	 * can run once its dependencies settle. Nothing
 	 * here touches a settled job, so a restore never re-runs work that already ran.
 	 */
 	const resumeRestored = (baseCwd: string, ctx: ModuleContext): void => {
@@ -1405,7 +1401,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				if (spawnConflict) return textResult(spawnConflict);
 				const spawned = spawnJob(
 					{
-						task: `Task: ${params.task}`,
+						task: params.task,
 						description: params.description,
 						tools,
 						model: inheritedModel(),
@@ -1509,7 +1505,7 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				const previous = job.lastReportSet && job.lastReport?.trim()
 					? `Context from the previous round (verbatim report):\n${job.lastReport.slice(-MAX_ARCHIVE_CHARS)}\n\n`
 					: "";
-				job.task = `Task: ${params.task}`;
+				job.task = `Task: ${params.task.replace(/^(?:Task:\s*)+/i, "")}`;
 				job.description = params.description;
 				job.tools = tools;
 				job.model = params.model || job.model;

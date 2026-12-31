@@ -161,6 +161,7 @@ export function collectCliOutput(
 				resolve({ text: "", usage, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
 				return;
 			}
+			let resultError: string | undefined;
 			if (cli === "agy" || cli === "devin" || cli === "atomcode") {
 				// These print the answer as raw text, terminal control sequences included:
 				// devin writes a bracketed-paste reset even in `-p` mode.
@@ -216,7 +217,12 @@ export function collectCliOutput(
 							message?: { content?: Array<{ type?: string; text?: string }> };
 							usage?: { input_tokens?: number; output_tokens?: number };
 						};
-						if (event.type === "result" && typeof event.result === "string") finalText = event.result;
+						if (event.type === "result") {
+							if (typeof event.result === "string") finalText = event.result;
+							if (event.is_error === true) {
+								resultError = (typeof event.result === "string" && event.result.trim()) || event.subtype || "CLI reported an error";
+							}
+						}
 						if (event.type === "agent_message" && typeof (event as { message?: string }).message === "string") {
 							finalText = (event as { message: string }).message;
 						}
@@ -239,7 +245,7 @@ export function collectCliOutput(
 				}
 			}
 			const text = (finalText || assistantText).trim();
-			const error = code !== 0 ? (stderr.trim() || `exit ${code}`) : undefined;
+			const error = resultError ?? (code !== 0 ? (stderr.trim() || `exit ${code}`) : undefined);
 			resolve({ text, usage, error: error ?? (text ? undefined : "no answer from CLI") });
 		};
 

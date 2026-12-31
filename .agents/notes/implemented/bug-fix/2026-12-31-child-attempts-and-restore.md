@@ -27,6 +27,11 @@ violation fails teardown even when a cleanup handler catches both signal errors.
 All newly scheduled jobs pass through dependency resolution. A manual kill appends
 its outcome even on the first attempt. Replay uses the latest valid entry per job.
 Only queued work gets a new wait promise. A blocked job retains its report.
+Only queued and running jobs consume slots or need shutdown signals. A blocked
+dependency blocks its dependents. Restore validates dependency lists and working
+directories, skips malformed records and blocks jobs missing a prerequisite.
+Spawn and continue normalize the task prefix once. A CLI result with
+`is_error: true` fails even when the process exits successfully.
 
 ## Alternatives considered
 

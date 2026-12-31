@@ -90,38 +90,50 @@ export function mergeWorktree(worktree: Worktree, baseCwd: string): Worktree {
 	const refuse = (reason: string): Worktree => {
 		worktree.merged = false;
 		worktree.kept = true;
-		worktree.report = `${reason}\nThe branch ${worktree.branch} is unchanged; inspect it, or drop it with \`git branch -D ${worktree.branch}\`.`;
+		worktree.report = `${reason}\nInspect ${worktree.branch} at ${worktree.path}.`;
 		return worktree;
 	};
 	let top: string;
+	let commit: string;
+	let files: string[];
+	const checkCheckout = (cwd: string, label: string) => {
+		const dirty = git(cwd, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]);
+		if (dirty) {
+			throw new Error(`${label} has uncommitted changes:\n${dirty.split("\n").slice(0, DIRTY_LIST_LINES).join("\n")}`);
+		}
+	};
+	const verifyChild = () => {
+		checkCheckout(worktree.path, "the job's worktree");
+		if (git(worktree.path, ["symbolic-ref", "HEAD"]) !== `refs/heads/${worktree.branch}` ||
+			git(worktree.path, ["rev-parse", "HEAD"]) !== commit) {
+			throw new Error("the job's worktree no longer matches the branch selected for merge");
+		}
+	};
+	let check: ReturnType<typeof runCheck>;
 	try {
 		top = git(baseCwd, ["rev-parse", "--show-toplevel"]);
-	} catch {
-		return refuse(`${baseCwd} is not a git checkout, so the branch has nowhere to land.`);
-	}
-	const files = changedFiles(top, worktree.branch);
-	if (files.length === 0) {
-		// Merging nothing would print "Already up to date" and still leave a ref to drop.
-		worktree.merged = true;
-		worktree.report = "no commits of its own; nothing to merge";
-		return worktree;
-	}
-	let dirty: string;
-	try {
-		dirty = git(top, ["status", "--porcelain"]);
+		commit = git(top, ["rev-parse", "--verify", `refs/heads/${worktree.branch}`]);
+		verifyChild();
+		if (!git(top, ["rev-list", "-1", `HEAD..${commit}`])) {
+			worktree.merged = true;
+			worktree.report = "no commits of its own; nothing to merge";
+			return worktree;
+		}
+		checkCheckout(top, "the main checkout");
+		const base = git(top, ["rev-parse", "HEAD"]);
+		files = changedFiles(top, commit);
+		check = runCheck(worktree.path);
+		if (check.status === "failed") {
+			return refuse(`the repository's check command failed on the job's worktree:\n${check.output}`);
+		}
+		verifyChild();
+		checkCheckout(top, "the main checkout");
+		if (git(top, ["rev-parse", "HEAD"]) !== base) return refuse("the main checkout changed during the check");
 	} catch (error) {
 		return refuse(error instanceof Error ? error.message : String(error));
 	}
-	if (dirty) {
-		const head = dirty.split("\n").slice(0, DIRTY_LIST_LINES).join("\n");
-		return refuse(`the main checkout has uncommitted changes, so a merge would mix them in:\n${head}`);
-	}
-	const check = runCheck(worktree.path);
-	if (check.status === "failed") {
-		return refuse(`the repository's check command failed on the job's worktree:\n${check.output}`);
-	}
 	try {
-		git(top, ["merge", "--no-edit", worktree.branch]);
+		git(top, ["merge", "--no-edit", commit]);
 	} catch (error) {
 		// A conflict leaves the checkout in `.git/MERGE_HEAD` with conflict markers in the
 		// files, which every later git command would read as "a merge is in progress".

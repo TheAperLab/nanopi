@@ -28,13 +28,15 @@ instead, so a half-finished tree never lands in the main checkout」——失败
 
 ## Decision
 
-合并之前先过三道闸，实现在 `packages/coding-agent/src/modules/pi-subagent-mini/src/worktree.ts`
+合并之前的检查实现在 `packages/coding-agent/src/modules/pi-subagent-mini/src/worktree.ts`
 的 `mergeWorktree`：
 
 - `git status --porcelain` 在主 checkout 上必须为空。否则 `merge` 会把父 agent 未提交
   的改动混进子代理的提交里，冲突时还没人知道自己踩了两份改动。
-- `pnpm run check` 必须在主 checkout 上通过。目录里没有 `package.json` 时是 `skipped`
-  而不是 `failed`：非 JS 仓库没有这道闸可跑，硬造一个会让 `isolated` 在仓库外不可用。
+- 子工作树即使没有新提交也必须干净。检查前后都核对分支、提交和工作树状态，
+  防止格式化工具改写源码后，检查通过的内容与合入的提交不同。
+- 在子工作树运行 `pnpm run check`，没有 `package.json` 时跳过。检查后重新确认
+  主工作树依然干净、提交没有前进，再按检查过的提交 ID 合并。
 - 改动文件清单（`git diff --name-status HEAD <branch>`）进报告，父 agent 读到的是
   「合了什么」，而不是「合了」。
 
@@ -47,18 +49,15 @@ the repository's check command failed on this tree:
 ...
 ```
 
-分支自身没有提交时直接丢弃，报告写 `no commits of its own; nothing to merge`——
-`merge` 在那个场景只会打一行 "Already up to date"，分支还得另删。
-
-删分支挪到删树之后，且统一用 `-D`：git 拒绝删除仍被某棵 worktree checkout 的分支，
-而"没有提交可合"的分支也不是 HEAD 的祖先，`-d` 在那里会拒。
+用 `git rev-list -1 HEAD..<commit>` 判断是否有独立提交。Git 查询异常会进入报告，
+等待者仍然能收到结果。清理时让 Git 拒绝删除有未提交改动的工作树。移除成功后，
+已合并的分支用 `-d` 清理，主动放弃的任务仍用 `-D`。
 
 ## Alternatives considered
 
-**合并前在子代理树里跑 check，而不是主 checkout。** 最强理由是子代理的树就是它
-自己改的那份，检查离改动最近。否决：子代理的树从 `HEAD` 开始，主 checkout 可能
-已经前进（别的会话、别的合并），在旧树上过检不代表落进新 HEAD 后过检。闸要装在
-落点那一侧。
+在主工作树执行检查能验证父任务当前的代码，但合并前那里缺少子任务的提交，
+无法验证即将合入的内容。子工作树的检查也有边界，主分支已经分叉时，
+它不能验证最终合并结果。
 
 **校验失败就丢弃分支，只把原因报告给父 agent。** 最强理由是"不合并"已经达到了
 安全目标，留着分支只是垃圾回收的负担。否决：这正是当前缺陷的镜像——父 agent 拿到
@@ -86,6 +85,9 @@ the repository's check command failed on this tree:
   到无法使用。
 
 ## Testing
+
+`packages/coding-agent/test/subagent-lifecycle.test.ts` 模拟 Git 查询失败、未提交文件、
+检查写回、分支移动和清理失败，同时检查等待者能收到报告。
 
 `packages/coding-agent/test/suite/regressions/subagent-session-and-worktree.test.ts`
 新增 `subagent worktree merge self-check` 一组：干净树 + 过检的分支合入并给出
