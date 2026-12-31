@@ -61,7 +61,7 @@
 		"hosted-git-info": "10.1.1",
 		"ignore": "7.0.17",
 		"jiti": "2.7.0",
-		"minimatch": "11.0.10",
+		"minimatch": "11.0.25",
 		"proper-lockfile": "4.1.2",
 		"semver": "7.8.6",
 		"typebox": "1.4.7",
