@@ -21,6 +21,7 @@ linkWorkspacePackages: true
 autoInstallPeers: true
 
 overrides:
+  ws: 8.23.4
   # CVE-2023-54404: @anthropic-ai/sandbox-runtime 声明 zod ^3.25.0，
   # pnpm 解析出的 3.25.76 会被大型数组耗尽内存。全局钉到已修复的 4.6.7，
   # 与 packages/ai 的 peer 声明保持一致。
@@ -40,21 +41,12 @@ overrides:
 # 单位是分钟，不是天：pnpm 的惯例是分钟（默认 1440 = 1 天），写 2 只等于 2 分钟，
 # 比默认还松。见 .agents/notes/implemented/process/2026-11-06-minimum-release-age-is-minutes.md。
 #
-# 这台 lockfile 是按旧值装的，把阈值抬到 2160 会有条目落进冷却窗，pnpm 的
-# lockfile 校验（trustLockfile: false 时每装一次都跑）会直接 ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION。
-# 下面这些是「已经在 main 上跑了一段时间、只是还没满 36 小时」的版本，按版本号
-# 拉清单放行，不回退阈值。它们是显式豁免，不是政策的一部分：下次同包升级不受影响，
-# 老条目过期后由 minimumReleaseAgeExcludePrune 在写 lock 时自动清掉。
-#
 # ignoreMissingTime: 少数包（如 @biomejs/cli-android-arm64@2.6.3）的 manifest
 # 没带 version 级发布时间字段，pnpm 会按"版本不在 manifest 里"拒绝安装。
 # 这类包仍受 integrity、签名、tarball URL 绑定校验，所以放行仍然安全。
 minimumReleaseAge: 1440
 minimumReleaseAgeExcludePrune: true
 minimumReleaseAgeIgnoreMissingTime: true
-minimumReleaseAgeExclude:
-  - '@isaacs/nonrecursive-glob-match@1.1.0'
-
 allowBuilds:
   '@google/genai': true
   # vsce 的签名二进制只在 vsce sign/publish 时用到，package 不依赖它；postinstall
