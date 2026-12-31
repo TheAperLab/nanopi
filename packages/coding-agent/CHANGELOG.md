@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Remove Devin from local model providers. Use `nanopi auth login --provider devin --cloud` for Devin Cloud.
+
 ### Fixed
 
 - Count the `bash` tool's timeout and the shell's reported run time from `spawn()` returning, so slow setup after `spawn()` cannot make a shell that ran `sleep 0.2` report "after 0 seconds" (upstream `12bc72fe5`, [#11613](https://github.com/earendil-works/pi/issues/11613))

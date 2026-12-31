@@ -2,6 +2,8 @@
 
 Status: implemented
 
+登录入口见 [Devin Cloud 专用登录](../simplification/2026-12-31-devin-cloud-only.md)。
+
 当前的命令和会话切换见 [Devin Cloud 命令](2026-12-20-devin-cloud-slash-commands.md)。
 
 Ref: SekaiMoeAOSPDev/nanopi#1143

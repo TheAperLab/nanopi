@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- Remove Devin from local model providers. Use `nanopi auth login --provider devin --cloud` for Devin Cloud.
+
 ### Fixed
 
 - Preserve tool argument parse errors when encoding and replaying assistant message frames.

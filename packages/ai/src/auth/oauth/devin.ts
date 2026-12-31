@@ -8,7 +8,7 @@ import { generatePKCE } from "./pkce.ts";
 // Same authorize and exchange endpoints as WindsurfAPI's local Devin sign-in.
 const AUTHORIZE_URL = "https://app.devin.ai/auth/cli/continue";
 const TOKEN_URL = "https://api.devin.ai/auth/cli/token";
-const SIGN_IN = "Sign in again with `nanopi auth login --provider devin`.";
+const SIGN_IN = "Sign in again with `nanopi auth login --provider devin --cloud`.";
 
 async function exchange(code: string, verifier: string, signal: AbortSignal): Promise<OAuthCredential> {
 	if (signal.aborted) throw new Error("Login cancelled");

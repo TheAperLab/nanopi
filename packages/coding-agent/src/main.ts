@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { type ImageContent, modelsAreEqual } from "@nanopi/pi-ai";
+import { devinProvider } from "@nanopi/pi-ai/providers/devin";
 import { setCapabilityOverrides } from "@nanopi/pi-tui";
 import chalk from "chalk";
 import { isBuildComponentEnabled } from "./build-components.ts";
@@ -249,10 +250,11 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 					);
 				}
 				const { provider } = validateAuthCommandArgs(parsed, command.kind);
-				if (provider !== "openai") throw new AuthCommandError("Cloud sign-in requires --provider openai.");
+				if (provider !== "openai" && provider !== "devin")
+					throw new AuthCommandError("Cloud sign-in requires --provider openai or devin.");
 				if (parsed.offline || isTruthyEnvFlag(process.env.NANOPI_OFFLINE))
 					throw new AuthCommandError("Cloud sign-in requires network access.");
-				parsed.provider = "openai-codex";
+				parsed.provider = provider === "openai" ? "openai-codex" : provider;
 			}
 			// Sign-in waits for a human: no timeout, and the credential store is the one
 			// the TUI writes, so the session started afterwards already sees the login.
@@ -261,6 +263,7 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 				credentials: AuthStorage.create(),
 				allowModelNetwork: false,
 			});
+			if (command.cloud && parsed.provider === "devin") modelRuntime.registerNativeProvider(devinProvider());
 			const { name } = await runAuthLogin(parsed, modelRuntime, {
 				signal,
 				openBrowser: !command.noBrowser,

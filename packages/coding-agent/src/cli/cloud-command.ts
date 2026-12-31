@@ -58,7 +58,7 @@ Usage: ${APP_NAME} cloud --provider github-copilot [--repo owner/name | --no-rep
   --help, -h              Show this help
 
 OpenAI sign-in: ${APP_NAME} auth login --provider openai --cloud
-Devin sign-in: ${APP_NAME} auth login --provider devin`);
+Devin sign-in: ${APP_NAME} auth login --provider devin --cloud`);
 }
 
 type RunLocalCloudSession = (host: RemoteHost, resume: string | undefined) => Promise<void>;

@@ -51,6 +51,7 @@ export function printAuthCommandHelp(): void {
 	console.log(`Usage:
   nanopi auth login --provider <provider> [--no-browser]
   nanopi auth login --provider openai --cloud [--no-browser]
+  nanopi auth login --provider devin --cloud [--no-browser]
   nanopi auth print-api-key [--provider <provider>] [--model <model>]
   nanopi auth print-bearer-token [--provider <provider>] [--model <model>] [--min-expiry <duration>]
   nanopi auth check [--provider <provider>] [--model <model>] [--json] [--credentials] [--no-refresh]

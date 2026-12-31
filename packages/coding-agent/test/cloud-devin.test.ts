@@ -61,6 +61,7 @@ function credential(plan: string) {
 function useSavedSignIn(plan: string): void {
 	vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory({ devin: credential(plan) }));
 	vi.spyOn(ModelRuntime, "create").mockResolvedValue({
+		registerNativeProvider: vi.fn(),
 		getAuth: async () => ({ auth: { apiKey: token }, source: "OAuth" }),
 		refresh: async () => undefined,
 	} as unknown as ModelRuntime);
@@ -75,6 +76,12 @@ afterEach(() => {
 });
 
 describe("connectDevinCloud", () => {
+	it("keeps a saved Devin login out of the local provider registry", async () => {
+		const credentials = AuthStorage.inMemory({ devin: credential("pro") });
+		const runtime = await ModelRuntime.create({ credentials, allowModelNetwork: false });
+		expect(runtime.getProvider("devin")).toBeUndefined();
+		expect(await runtime.listCredentials()).toContainEqual({ providerId: "devin", type: "oauth" });
+	});
 	it("requires the devin OAuth login before opening a socket", async () => {
 		vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory());
 		const socket = vi.fn();

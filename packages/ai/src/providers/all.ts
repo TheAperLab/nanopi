@@ -11,7 +11,6 @@ import { cloudflareAIGatewayProvider } from "./cloudflare-ai-gateway.ts";
 import { cloudflareWorkersAIProvider } from "./cloudflare-workers-ai.ts";
 import modelDataManifest from "./data/.manifest.json" with { type: "json" };
 import { deepseekProvider } from "./deepseek.ts";
-import { devinProvider } from "./devin.ts";
 import { fireworksProvider } from "./fireworks.ts";
 import { googleProvider } from "./google.ts";
 import { googleVertexProvider } from "./google-vertex.ts";
@@ -93,7 +92,7 @@ export function getBuiltinClassifierModel<
 }
 
 export function getBuiltinProviders(): BuiltinProvider[] {
-	return Object.keys(MODELS) as BuiltinProvider[];
+	return Object.keys(MODELS).filter((id) => id !== "devin") as BuiltinProvider[];
 }
 
 /** Generation timestamp shared by all built-in provider catalogs. */
@@ -144,7 +143,6 @@ export function builtinProviders(): Provider[] {
 		cerebrasProvider(),
 		cloudflareAIGatewayProvider(),
 		cloudflareWorkersAIProvider(),
-		devinProvider(),
 		deepseekProvider(),
 		fireworksProvider(),
 		googleProvider(),

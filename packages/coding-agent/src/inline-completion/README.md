@@ -44,7 +44,6 @@ model provider, so the account the user picked for chat completes first.
 | `auto` (default) | GitHub Copilot first, then every OAuth sign-in that has an adapter of its own, the session's provider first |
 | `github-copilot` | Copilot's fill-in-the-middle engine only |
 | `openai` or `openai/<modelId>` | sign in with ChatGPT and generate insertion text through OpenAI Responses |
-| `devin` or `devin/<modelId>` | sign in with Devin and generate insertion text through Devin Connect |
 | `<provider>/<modelId>` | that model through its provider adapter, or `POST {baseUrl}/completions` |
 | `""` | disabled |
 
@@ -55,10 +54,9 @@ keystroke; API-key providers are left out of `auto` too. The per-provider
 evidence and the rejected chat-turn fallback are in
 [the inline completion note](../../../../.agents/notes/implemented/feature/2026-12-15-inline-completion.md).
 
-For OpenAI or Devin, sign in from the extension's model settings or run
-`nanopi auth login --provider openai` or `nanopi auth login --provider devin`.
-Select the provider in the editor or set `completion.model` to `openai` or
-`devin` in `.nanopi/settings.json`. The short names prefer a lightweight model
+For OpenAI, run `nanopi auth login --provider openai` and select `openai`
+in `.nanopi/settings.json`. Devin Cloud sign-in does not enable local editor
+completion. The short name prefers a lightweight model
 available to the signed-in account. Append `/modelId` in NanoPi settings to
 select an available model. A qualified name with `completion.baseUrl` selects
 a custom FIM endpoint. Chat

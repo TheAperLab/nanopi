@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import type { Credential } from "@nanopi/pi-ai";
+import { devinProvider } from "@nanopi/pi-ai/providers/devin";
 import { APP_NAME, VERSION } from "../config.ts";
 import { AuthStorage } from "../core/auth-storage.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
@@ -15,7 +16,7 @@ const PROTOCOL_VERSION = 2;
 const CONNECT_TIMEOUT_MS = 25_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 
-const loginRequired = `Devin Cloud requires an ACP-authorized sign-in. Run ${APP_NAME} auth login --provider devin.`;
+const loginRequired = `Devin Cloud requires an ACP-authorized sign-in. Run ${APP_NAME} auth login --provider devin --cloud.`;
 
 export class DevinCloudError extends CloudError {}
 
@@ -72,6 +73,7 @@ export async function connectDevinCloud(signal: AbortSignal): Promise<DevinCloud
 	let stored = await credentials.read("devin", { signal });
 	if (stored?.type !== "oauth") throw new DevinCloudError(loginRequired);
 	const runtime = await ModelRuntime.create({ credentials, refreshOnCreate: false, allowModelNetwork: false, signal });
+	runtime.registerNativeProvider(devinProvider());
 	// Refresh the plan shown in /session. Devin authorizes each session over ACP.
 	await runtime.refresh({ providers: ["devin"], allowNetwork: true, signal });
 	stored = await credentials.read("devin", { signal });

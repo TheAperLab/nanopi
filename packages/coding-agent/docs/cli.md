@@ -113,10 +113,10 @@ GitHub requires an eligible Copilot account and a supported OAuth App or GitHub 
 
 ## Devin cloud chat
 
-NanoPi connects directly to the [Devin ACP WebSocket API](https://docs.devin.ai/api-reference/acp) with the personal OAuth sign-in from `nanopi auth login --provider devin`. Devin must accept the sign-in during the ACP handshake before NanoPi can open a session.
+NanoPi connects directly to the [Devin ACP WebSocket API](https://docs.devin.ai/api-reference/acp) with the personal OAuth sign-in from `nanopi auth login --provider devin --cloud`. Devin must accept the sign-in during the ACP handshake before NanoPi can open a session.
 
 ```sh
-nanopi auth login --provider devin
+nanopi auth login --provider devin --cloud
 nanopi cloud --provider devin
 nanopi cloud --provider devin --org <org-id>
 nanopi cloud --provider devin --resume <session-id>
