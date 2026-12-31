@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import type { Credential } from "@nanopi/pi-ai";
 import { devinProvider } from "@nanopi/pi-ai/providers/devin";
+import { loginCloud, savedCloudToken } from "../cli/auth-login.ts";
 import { APP_NAME, VERSION } from "../config.ts";
 import { AuthStorage } from "../core/auth-storage.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
@@ -15,8 +16,6 @@ const ACP_URL = "wss://api.devin.ai/acp/live";
 const PROTOCOL_VERSION = 2;
 const CONNECT_TIMEOUT_MS = 25_000;
 const REQUEST_TIMEOUT_MS = 120_000;
-
-const loginRequired = `Devin Cloud requires an ACP-authorized sign-in. Run ${APP_NAME} auth login --provider devin --cloud.`;
 
 export class DevinCloudError extends CloudError {}
 
@@ -70,17 +69,20 @@ function planOf(credential: Credential | undefined): string {
 export async function connectDevinCloud(signal: AbortSignal): Promise<DevinCloud> {
 	signal.throwIfAborted();
 	const credentials = AuthStorage.create();
-	let stored = await credentials.read("devin", { signal });
-	if (stored?.type !== "oauth") throw new DevinCloudError(loginRequired);
+	const stored = await credentials.read("devin", { signal });
 	const runtime = await ModelRuntime.create({ credentials, refreshOnCreate: false, allowModelNetwork: false, signal });
 	runtime.registerNativeProvider(devinProvider());
+	const token =
+		stored?.type === "oauth" && stored.expires > Date.now()
+			? await savedCloudToken(runtime, "devin", signal)
+			: undefined;
+	if (!token) {
+		const credential = await loginCloud(runtime, "devin", signal);
+		return new DevinCloud(credential.access, planOf(credential));
+	}
 	// Refresh the plan shown in /session. Devin authorizes each session over ACP.
 	await runtime.refresh({ providers: ["devin"], allowNetwork: true, signal });
-	stored = await credentials.read("devin", { signal });
-	const auth = await runtime.getAuth("devin", { signal });
-	const token = auth?.auth.apiKey?.trim();
-	if (!token) throw new DevinCloudError(loginRequired);
-	return new DevinCloud(token, planOf(stored));
+	return new DevinCloud(token, planOf(await credentials.read("devin", { signal })));
 }
 
 function toolText(content: unknown): string {

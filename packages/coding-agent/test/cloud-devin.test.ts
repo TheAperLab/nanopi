@@ -82,12 +82,22 @@ describe("connectDevinCloud", () => {
 		expect(runtime.getProvider("devin")).toBeUndefined();
 		expect(await runtime.listCredentials()).toContainEqual({ providerId: "devin", type: "oauth" });
 	});
-	it("requires the devin OAuth login before opening a socket", async () => {
-		vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory());
-		const socket = vi.fn();
-		vi.stubGlobal("WebSocket", socket);
-		await expect(connectDevinCloud(signal)).rejects.toThrow("ACP-authorized sign-in");
-		expect(socket).not.toHaveBeenCalled();
+	it.each([false, true])("prints a Devin login URL and continues when expired=%s", async (expired) => {
+		const credentials = AuthStorage.inMemory(expired ? { devin: { ...credential("old"), expires: 1 } } : {});
+		vi.spyOn(AuthStorage, "create").mockReturnValue(credentials);
+		const output = vi.spyOn(console, "log").mockImplementation(() => {});
+		const login = vi
+			.spyOn(ModelRuntime.prototype, "login")
+			.mockImplementation(async (provider, type, interaction) => {
+				expect([provider, type]).toEqual(["devin", "oauth"]);
+				interaction.notify({ type: "auth_url", url: "https://app.devin.ai/login" });
+				return credential("pro");
+			});
+		const client = await connectDevinCloud(signal);
+		expect(login).toHaveBeenCalledOnce();
+		expect(output).toHaveBeenCalledWith(expect.stringContaining("https://app.devin.ai/login"));
+		expect(client.plan).toBe("pro");
+		client.close();
 	});
 
 	it.each([

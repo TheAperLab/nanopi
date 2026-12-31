@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { connectOpenAICloud, OpenAICloud } from "../src/cloud/openai.ts";
 import { OpenAICloudTransport } from "../src/cloud/openai-grpc.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { ModelRuntime } from "../src/core/model-runtime.ts";
 
 const threadId = "thread-123";
 const turnId = "turn-123";
@@ -15,12 +16,39 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-it("requires a nanopi subscription login without contacting OpenAI", async () => {
-	vi.spyOn(AuthStorage, "create").mockReturnValue(AuthStorage.inMemory());
-	const fetch = vi.fn();
+it.each([false, true])("prints a browser link and continues after OpenAI sign-in (rejected=%s)", async (rejected) => {
+	const claim = Buffer.from(
+		JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "cloud" } }),
+	).toString("base64url");
+	const credential = {
+		type: "oauth" as const,
+		access: `e30.${claim}.test`,
+		refresh: "refresh",
+		expires: Date.now() + 3600000,
+	};
+	vi.spyOn(AuthStorage, "create").mockReturnValue(
+		AuthStorage.inMemory(rejected ? { "openai-codex": credential } : {}),
+	);
+	const output = vi.spyOn(console, "log").mockImplementation(() => {});
+	const login = vi.spyOn(ModelRuntime.prototype, "login").mockImplementation(async (provider, type, interaction) => {
+		expect([provider, type]).toEqual(["openai-codex", "oauth"]);
+		expect(
+			await interaction.prompt({
+				type: "select",
+				message: "method",
+				options: [{ id: "browser", label: "Browser" }],
+			}),
+		).toBe("browser");
+		interaction.notify({ type: "auth_url", url: "https://auth.openai.com/login" });
+		return credential;
+	});
+	const fetch = vi.fn().mockResolvedValue(Response.json({ plan_type: "plus" }));
+	if (rejected) fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
 	vi.stubGlobal("fetch", fetch);
-	await expect(connectOpenAICloud(signal)).rejects.toThrow("not login");
-	expect(fetch).not.toHaveBeenCalled();
+	(await connectOpenAICloud(signal)).close();
+	expect(login).toHaveBeenCalledOnce();
+	expect(output).toHaveBeenCalledWith(expect.stringContaining("https://auth.openai.com/login"));
+	expect(fetch).toHaveBeenCalledTimes(rejected ? 2 : 1);
 });
 
 it.each(["free", "go", "plus"])("checks the %s plan using the saved OAuth account", async (plan) => {

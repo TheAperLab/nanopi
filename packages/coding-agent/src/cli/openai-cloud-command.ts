@@ -20,10 +20,10 @@ import { InteractiveThemeController } from "../modes/interactive/theme/theme-con
 import { createInteractiveTui } from "../modes/interactive/tui-renderer.ts";
 
 export async function runOpenAICloud(options: { env?: string; resume?: string }, signal: AbortSignal): Promise<void> {
+	if (!process.stdin.isTTY || !process.stdout.isTTY)
+		throw new OpenAICloudError("Cloud chat requires an interactive terminal.");
 	const client = await connectOpenAICloud(signal);
 	try {
-		if (!process.stdin.isTTY || !process.stdout.isTTY)
-			throw new OpenAICloudError("Cloud chat requires an interactive terminal.");
 		process.stderr.write("Connecting to OpenAI Cloud…\n");
 		const cwd = process.cwd();
 		const repo = options.env || options.resume ? undefined : await detectGitHubRepository(cwd, signal);

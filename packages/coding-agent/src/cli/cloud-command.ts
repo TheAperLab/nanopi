@@ -36,6 +36,7 @@ import { createInteractiveTui } from "../modes/interactive/tui-renderer.ts";
 import { showUsageDialog } from "../modules/builtin-commands/usage-dialog.ts";
 import { workingRowRenderer } from "../modules/pi-ui/src/working.ts";
 import { copyToClipboard } from "../utils/clipboard.ts";
+import { AuthCommandError } from "./auth-command.ts";
 import { runDevinCloud } from "./devin-cloud-command.ts";
 import { runOpenAICloud } from "./openai-cloud-command.ts";
 
@@ -333,7 +334,12 @@ async function openCloud(
 			report(active.status());
 		} catch (error) {
 			if (!modelSignal.aborted)
-				report(error instanceof CloudError ? error.message : "Could not load GitHub models.", "error");
+				report(
+					error instanceof CloudError || error instanceof AuthCommandError
+						? error.message
+						: "Could not load GitHub models.",
+					"error",
+				);
 		} finally {
 			if (modelLoad === load) modelLoad = undefined;
 		}

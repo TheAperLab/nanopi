@@ -5,13 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubCloud } from "../src/cloud/github.ts";
 import { authenticateCloud, readNetrcToken } from "../src/cloud/github-auth.ts";
 
-const mocks = vi.hoisted(() => ({ gh: vi.fn(), stored: vi.fn(), device: vi.fn(), question: vi.fn() }));
+const mocks = vi.hoisted(() => ({ gh: vi.fn(), stored: vi.fn(), device: vi.fn() }));
 vi.mock("node:child_process", () => ({
 	execFile: Object.assign(vi.fn(), { [Symbol.for("nodejs.util.promisify.custom")]: mocks.gh }),
 }));
 vi.mock("../src/core/auth-storage.ts", () => ({ readStoredCredential: mocks.stored }));
 vi.mock("@nanopi/pi-ai/utils/github-device-login", () => ({ loginGitHubDevice: mocks.device }));
-vi.mock("node:readline/promises", () => ({ createInterface: () => ({ question: mocks.question, close: vi.fn() }) }));
 
 const fakeGh = "gho_fake_cli_secret";
 const fakeStored = "ghu_fake_provider_secret";
@@ -34,7 +33,6 @@ describe("GitHub cloud credentials", () => {
 		vi.stubEnv("NETRC", "/invalid-netrc-path-for-test");
 		mocks.gh.mockResolvedValue({ stdout: `${fakeGh}\n` });
 		mocks.stored.mockReturnValue({ type: "oauth", refresh: fakeStored });
-		mocks.question.mockResolvedValue("n");
 	});
 
 	afterEach(() => {
@@ -116,22 +114,30 @@ describe("GitHub cloud credentials", () => {
 		expect(calls).toEqual([fakeGh, fakeStored, fakeEnv]);
 	});
 
-	it("offers GitHub device sign-in before using environment credentials", async () => {
+	it("prints the GitHub device URL and code when no credentials are available", async () => {
 		mocks.gh.mockRejectedValue(new Error("No gh login"));
 		mocks.stored.mockReturnValue(undefined);
-		mocks.question.mockResolvedValue("");
-		mocks.device.mockResolvedValue(fakeStored);
+		vi.stubEnv("GH_TOKEN", undefined);
+		mocks.device.mockImplementation(async (_signal: AbortSignal, onCode: (code: string) => void) => {
+			onCode("ABCD-1234");
+			return fakeStored;
+		});
+		const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
 		const fetch = vi
 			.fn()
 			.mockResolvedValueOnce(Response.json({ login: "owner" }))
 			.mockResolvedValueOnce(Response.json(task, { status: 201 }));
 		vi.stubGlobal("fetch", fetch);
-		const streams = [process.stdin, process.stderr];
+		const streams = [process.stdin, process.stdout];
 		const originals = streams.map((stream) => Object.getOwnPropertyDescriptor(stream, "isTTY"));
 		try {
 			for (const stream of streams) Object.defineProperty(stream, "isTTY", { value: true, configurable: true });
 			await authenticateCloud({}, signal);
+			expect(output).toHaveBeenCalledWith(
+				expect.stringContaining("https://github.com/login/device and enter ABCD-1234"),
+			);
 		} finally {
+			output.mockRestore();
 			for (const [index, stream] of streams.entries()) {
 				const original = originals[index];
 				if (original) Object.defineProperty(stream, "isTTY", original);

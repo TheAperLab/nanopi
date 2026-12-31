@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getOpenAICodexAccountId } from "@nanopi/pi-ai/utils/openai-codex-account-id";
 import { bytesField, decodeProto, messageField, uintField } from "@nanopi/pi-ai/utils/protobuf";
+import { loginCloud, savedCloudToken } from "../cli/auth-login.ts";
 import { APP_NAME } from "../config.ts";
 import { AuthStorage } from "../core/auth-storage.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
@@ -42,20 +43,31 @@ export function openAICloudError(error: unknown): string {
 
 export async function connectOpenAICloud(signal: AbortSignal): Promise<OpenAICloud> {
 	const credentials = AuthStorage.create();
-	if ((await credentials.read("openai-codex", { signal }))?.type !== "oauth") {
-		throw new OpenAICloudError(loginRequired);
-	}
 	const runtime = await ModelRuntime.create({ credentials, refreshOnCreate: false, allowModelNetwork: false, signal });
-	const auth = await runtime.getAuth("openai-codex", { signal });
-	const token = auth?.source === "OAuth" ? auth.auth.apiKey : undefined;
-	const account = token && getOpenAICodexAccountId(token);
-	if (!token || !account) throw new OpenAICloudError(loginRequired);
+	const stored = await credentials.read("openai-codex", { signal });
+	const token = stored?.type === "oauth" ? await savedCloudToken(runtime, "openai-codex", signal) : undefined;
+	if (token) {
+		const client = await checkSubscription(token, signal);
+		if (client) return client;
+	}
+	const credential = await loginCloud(runtime, "openai-codex", signal);
+	const client = await checkSubscription(credential.access, signal);
+	if (!client) throw new OpenAICloudError(loginRequired);
+	return client;
+}
+
+async function checkSubscription(token: string, signal: AbortSignal): Promise<OpenAICloud | undefined> {
+	const account = getOpenAICodexAccountId(token);
+	if (!account) return undefined;
 	const response = await fetch("https://chatgpt.com/backend-api/wham/usage", {
 		headers: { Authorization: `Bearer ${token}`, "ChatGPT-Account-Id": account, Accept: "application/json" },
 		redirect: "error",
 		signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
 	});
-	if (response.status === 401) throw new OpenAICloudError(loginRequired);
+	if (response.status === 401) {
+		await response.body?.cancel();
+		return undefined;
+	}
 	if (response.status === 403) throw new OpenAICloudError(planRequired);
 	if (!response.ok) throw new OpenAICloudError("Could not check the ChatGPT subscription. Try again.");
 	const usage = (await response.json()) as { plan_type?: unknown } | null;

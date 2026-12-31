@@ -89,12 +89,13 @@ Copilot tool calls appear in the transcript as they run. Use the configured tool
 Credentials are tried in this order:
 
 1. The saved GitHub.com login from `gh auth token`
-2. An existing GitHub.com device credential saved by an earlier nanopi version, or a new GitHub device sign-in
+2. An existing GitHub.com device credential saved by an earlier nanopi version
 3. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then a GitHub entry in `.netrc` (`_netrc` on Windows, or the file selected by `NETRC`)
+4. Interactive device sign-in. Open the printed GitHub link and enter the displayed code. The device token stays in memory for this invocation.
 
 ## OpenAI cloud chat
 
-Sign in to OpenAI Cloud through nanopi, then open a cloud session in the nanopi terminal UI.
+Run `nanopi cloud --provider openai` directly. If sign-in is needed, open the printed link in a browser that can reach the local callback port. The session continues after authorization. You can also sign in separately with `auth login`.
 
 ```sh
 nanopi auth login --provider openai --cloud
@@ -113,7 +114,7 @@ GitHub requires an eligible Copilot account and a supported OAuth App or GitHub 
 
 ## Devin cloud chat
 
-NanoPi connects directly to the [Devin ACP WebSocket API](https://docs.devin.ai/api-reference/acp) with the personal OAuth sign-in from `nanopi auth login --provider devin --cloud`. Devin must accept the sign-in during the ACP handshake before NanoPi can open a session.
+NanoPi connects directly to the [Devin ACP WebSocket API](https://docs.devin.ai/api-reference/acp) using your personal OAuth account. Without a saved sign-in, the command prints a browser link and waits for the local callback. You can also sign in separately with `nanopi auth login --provider devin --cloud`. Devin must accept the sign-in during the ACP handshake before NanoPi can open a session.
 
 ```sh
 nanopi auth login --provider devin --cloud

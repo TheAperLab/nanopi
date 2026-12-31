@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline/promises";
 import { promisify } from "node:util";
 import { loginGitHubDevice } from "@nanopi/pi-ai/utils/github-device-login";
 import { expandTildePath } from "../config.ts";
@@ -41,28 +40,16 @@ async function ghToken(signal: AbortSignal): Promise<string | undefined> {
 }
 
 async function deviceToken(signal: AbortSignal): Promise<string | undefined> {
-	if (!process.stdin.isTTY || !process.stderr.isTTY) return undefined;
-	const prompt = createInterface({ input: process.stdin, output: process.stderr });
-	let answer: string;
-	try {
-		answer = await prompt.question("Sign in to GitHub with a device code? [Y/n] ", { signal });
-	} catch {
-		signal.throwIfAborted();
-		return undefined;
-	} finally {
-		prompt.close();
-	}
-	if (!/^(?:y(?:es)?)?$/iu.test(answer.trim())) return undefined;
+	if (!process.stdin.isTTY || !process.stdout.isTTY) return undefined;
 	try {
 		return token(
 			await loginGitHubDevice(signal, (userCode) => {
-				process.stderr.write(`Open https://github.com/login/device and enter ${userCode}.\n`);
+				process.stdout.write(`Sign in to GitHub at https://github.com/login/device and enter ${userCode}.\n`);
 			}),
 		);
 	} catch {
 		signal.throwIfAborted();
-		process.stderr.write("GitHub device sign-in failed. Checking other configured credentials.\n");
-		return undefined;
+		throw new CloudError("GitHub device sign-in failed.");
 	}
 }
 
@@ -108,10 +95,8 @@ export type GitHubTokenReader = () => Promise<string | undefined> | string | und
 
 /**
  * Ordered token sources for a GitHub.com user credential: the `gh` login, a
- * previously stored Copilot OAuth credential, the device sign-in (only when the
- * caller allows prompts and stdin is a terminal), the documented environment
- * variables, then `.netrc`. Each caller verifies candidates against its own
- * endpoint.
+ * previously stored Copilot OAuth credential, environment variables, then
+ * .netrc. Interactive callers can sign in after all saved candidates fail.
  */
 export function githubTokenReaders(signal: AbortSignal, options: { deviceSignIn?: boolean } = {}): GitHubTokenReader[] {
 	const readers: GitHubTokenReader[] = [
@@ -121,8 +106,8 @@ export function githubTokenReaders(signal: AbortSignal, options: { deviceSignIn?
 			return stored?.type === "oauth" && !stored.enterpriseUrl ? token(stored.refresh) : undefined;
 		},
 	];
-	if (options.deviceSignIn !== false) readers.push(() => deviceToken(signal));
 	readers.push(...tokenNames.map((name) => () => token(process.env[name])), () => netrcToken(signal));
+	if (options.deviceSignIn !== false) readers.push(() => deviceToken(signal));
 	return readers;
 }
 

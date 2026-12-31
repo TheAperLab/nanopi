@@ -6,7 +6,7 @@
  */
 
 import { createInterface } from "node:readline";
-import type { AuthEvent, OAuthAuth, ProviderAuthInteraction } from "@nanopi/pi-ai";
+import { type AuthEvent, ModelsError, type OAuthAuth, type ProviderAuthInteraction } from "@nanopi/pi-ai";
 import chalk from "chalk";
 import { APP_NAME } from "../config.ts";
 import type { ModelRuntime } from "../core/model-runtime.ts";
@@ -85,6 +85,39 @@ function reportEvent(event: AuthEvent, openUrl: boolean): void {
 			console.log(chalk.dim(event.message));
 			return;
 	}
+}
+
+export async function savedCloudToken(runtime: ModelRuntime, provider: "devin" | "openai-codex", signal: AbortSignal) {
+	try {
+		const auth = await runtime.getAuth(provider, { signal });
+		return auth?.source === "OAuth" ? auth.auth.apiKey : undefined;
+	} catch (error) {
+		signal.throwIfAborted();
+		if (error instanceof ModelsError && error.code === "oauth") return undefined;
+		throw error;
+	}
+}
+
+export async function loginCloud(runtime: ModelRuntime, provider: "devin" | "openai-codex", signal: AbortSignal) {
+	signal.throwIfAborted();
+	const name = provider === "devin" ? "Devin" : "OpenAI";
+	console.log(`Sign in to ${name} to continue.`);
+	try {
+		const credential = await runtime.login(provider, "oauth", {
+			signal,
+			notify: (event) => reportEvent(event, false),
+			async prompt(prompt) {
+				if (prompt.type === "select" && prompt.options.some((option) => option.id === "browser")) return "browser";
+				throw new AuthCommandError("Browser login unavailable");
+			},
+		});
+		if (credential.type === "oauth") return credential;
+	} catch {
+		signal.throwIfAborted();
+	}
+	throw new AuthCommandError(
+		`${name} Cloud sign-in failed. Run ${APP_NAME} cloud --provider ${provider === "devin" ? "devin" : "openai"} to retry.`,
+	);
 }
 
 export async function runAuthLogin(
