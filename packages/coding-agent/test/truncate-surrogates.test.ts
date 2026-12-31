@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { sliceHead, sliceTail, truncateLine } from "../src/core/tools/truncate.ts";
+import { sliceHead, sliceTail, truncateHead, truncateLine, truncateTail } from "../src/core/tools/truncate.ts";
+
+it("reports the byte limit when only the final newline exceeds it", () => {
+	for (const truncate of [truncateHead, truncateTail]) {
+		expect(truncate("abc\n", { maxBytes: 3 })).toMatchObject({ content: "abc", truncatedBy: "bytes" });
+		expect(truncate("abc\ndef", { maxLines: 1 }).truncatedBy).toBe("lines");
+	}
+});
 
 const EMOJI = "\u{1F600}"; // two UTF-16 code units: \uD83D\uDE00
 

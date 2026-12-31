@@ -8,6 +8,13 @@ import { visibleWidth } from "../src/utils.ts";
 const chalk = new Chalk({ level: 3 });
 
 describe("TruncatedText component", () => {
+	it("shrinks margins on narrow screens", () => {
+		const text = new TruncatedText("abc", 2);
+		for (const width of [0, 1, 2, 3, 4, 5]) {
+			assert.strictEqual(visibleWidth(text.render(width)[0]), width);
+		}
+	});
+
 	it("pads output lines to exactly match width", () => {
 		const text = new TruncatedText("Hello world", 1, 0);
 		const lines = text.render(50);

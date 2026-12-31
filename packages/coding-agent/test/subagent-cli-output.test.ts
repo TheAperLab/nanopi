@@ -22,6 +22,13 @@ function child(script: string) {
 }
 
 describe("collectCliOutput close arguments", () => {
+	test("decodes a UTF-8 character across stdout chunks", async () => {
+		const proc = child(
+			"process.stdout.write(Buffer.from('你好').subarray(0, 1)); setTimeout(() => process.stdout.write(Buffer.from('你好').subarray(1)), 30)",
+		);
+		expect((await collectCliOutput(proc, "devin", 10_000)).text).toBe("你好");
+	});
+
 	test("a clean exit carries the answer and no error", async () => {
 		const outcome = await collectCliOutput(child(`console.log(${JSON.stringify(RESULT_LINE)})`), "claude", 10_000);
 		expect(outcome.text).toBe("hi");

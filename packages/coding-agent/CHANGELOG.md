@@ -27,6 +27,10 @@
 - Accept delayed LSP diagnostics for unchanged text and match Windows file URIs to open documents.
 - Report that output pipes remained open when a shell has already exited and the tool times out.
 - Accept `cloud --provider remote-host` for SSH workspaces, resolve relative paths from the login directory and close cancelled connections before starting a session.
+- Serialize file creation through directory symlinks even when parent directories are missing.
+- Drain MCP server diagnostics, release request cancellation listeners and reject mismatched HTTP replies.
+- Preserve UTF-8 characters split across MCP and subagent output chunks.
+- Report the byte limit when truncation removes only a trailing newline.
 
 ## [20261226]
 

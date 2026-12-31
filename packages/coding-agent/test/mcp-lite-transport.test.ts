@@ -1,7 +1,40 @@
+import { getEventListeners } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { McpClient } from "../src/modules/mcp-lite/src/client.ts";
 
 describe("MCP Lite responses", () => {
+	it("rejects a foreign HTTP response ID", async () => {
+		vi.stubGlobal("fetch", async () => Response.json({ id: -1, result: {} }));
+		const client = new McpClient("test", { transport: "http", url: "https://mcp.example.test" });
+		await expect(client.connect()).rejects.toThrow("ID does not match");
+		expect(client.connected).toBe(false);
+	});
+
+	it("drains stderr, decodes split UTF-8 and releases completed request listeners", async () => {
+		const script = [
+			'require("node:readline").createInterface({ input: process.stdin }).on("line", line => {',
+			"const { id, method } = JSON.parse(line); if (!id) return;",
+			'if (method === "initialize") return process.stderr.write("x".repeat(4 * 1024 * 1024), () => console.log(JSON.stringify({ id, result: {} })));',
+			'const bytes = Buffer.from(JSON.stringify({ id, result: { content: [{ type: "text", text: "你好" }] } }) + "\\n");',
+			'const cut = bytes.indexOf("你") + 1;',
+			"process.stdout.write(bytes.subarray(0, cut));",
+			"setTimeout(() => process.stdout.write(bytes.subarray(cut)), 20);",
+			"});",
+		].join("\n");
+		const client = new McpClient("test", { transport: "stdio", command: process.execPath, args: ["-e", script] });
+		const { signal } = new AbortController();
+		try {
+			await client.connect();
+			for (let i = 0; i < 3; i++) {
+				const reply = await client.callTool("fixture", {}, signal);
+				expect(reply.content[0].text).toBe("你好");
+				expect(getEventListeners(signal, "abort")).toHaveLength(0);
+			}
+		} finally {
+			await client.close();
+		}
+	});
+
 	afterEach(() => {
 		vi.unstubAllGlobals();
 	});

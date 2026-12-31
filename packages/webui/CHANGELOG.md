@@ -10,6 +10,7 @@
 - Preserve CRLF line endings when editing a CRLF file in the browser.
 - Offer in-place save when a Linux host without Python 3 cannot save atomically.
 - Bring pending approvals and questions to the top of the chat dock in short panels.
+- Read uncompressed PDF text, preserve DOCX line breaks and keep complete Unicode characters when clipping attachments.
 
 ## [20261226]
 

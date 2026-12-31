@@ -74,6 +74,26 @@ describe("withFileMutationQueue", () => {
 		expect(order.indexOf("b:start")).toBeLessThan(order.indexOf("a:end"));
 	});
 
+	it("serializes creation below aliased directories even with missing parents", async () => {
+		const dir = await createTempDir();
+		const alias = join(dir, "alias");
+		await symlink(dir, alias, "dir");
+		const started = createDeferred();
+		const release = createDeferred();
+		const first = withFileMutationQueue(join(dir, "new", "file"), async () => {
+			started.resolve();
+			await release.promise;
+		});
+		await started.promise;
+		const second = withFileMutationQueue(join(alias, "new", "file"), async () => {});
+		try {
+			expect(await resolvesWithin(second, 25)).toBe(false);
+		} finally {
+			release.resolve();
+			await Promise.all([first, second]);
+		}
+	});
+
 	it("uses the same queue for symlink aliases", async () => {
 		const dir = await createTempDir();
 		const targetPath = join(dir, "target.txt");

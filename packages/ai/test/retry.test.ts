@@ -355,6 +355,11 @@ describe("provider retry classification", () => {
 });
 
 describe("retryDelayMs", () => {
+	it("preserves fractional base delays before applying the cap", () => {
+		expect(retryDelayMs({ baseDelayMs: 500.5 }, 1)).toBe(500.5);
+		expect(retryDelayMs({ baseDelayMs: 500.5 }, 2)).toBe(1001);
+	});
+
 	it("caps agent retry delay", () => {
 		// Regression for #8826.
 		expect(retryDelayMs({ baseDelayMs: 2000 }, 6)).toBe(60000);

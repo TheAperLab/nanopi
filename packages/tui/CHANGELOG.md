@@ -6,6 +6,7 @@
 
 - Make the global debug shortcut configurable through `tui.debug`.
 - Reuse the editor's wrapped layout for rendering, cursor movement and mouse clicks in long prompts.
+- Shrink horizontal padding so truncated text fits narrow terminals.
 
 ## [20261226]
 

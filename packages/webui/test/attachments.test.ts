@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { DraftAttachments, kindOf, promptWithAttachments, readAttachments } from "@/lib/attachments";
 
@@ -76,6 +77,34 @@ describe("attachment kinds", () => {
 });
 
 describe("readAttachments", () => {
+	it("keeps complete characters at the text limit", async () => {
+		const prefix = "a".repeat(59_999);
+		const file = fakeFile("a.txt", "text/plain", encoder.encode(prefix + "𠀀"));
+		const draft = await readAttachments([file], 0);
+		expect(draft.files[0]).toMatchObject({ text: prefix, truncated: true });
+	});
+
+	it("preserves manual DOCX line breaks", async () => {
+		const docx = zip({
+			"word/document.xml": '<w:p><w:r><w:t>12</w:t><w:br/><w:t>34</w:t><w:br w:type="page"/><w:t>56</w:t></w:r></w:p>',
+		});
+		const draft = await readAttachments([fakeFile("a.docx", "", docx)], 0);
+		expect(draft.files[0]?.text).toBe("12\n34\n56");
+	});
+
+	it("extracts plain and deflated PDF streams in order", async () => {
+		const plain = "BT (hello) Tj ET";
+		const compressed = deflateSync("BT (world) Tj ET");
+		const bytes = Buffer.concat([
+			Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${plain.length} >>\nstream\n${plain}\nendstream\nendobj\n`),
+			Buffer.from(`2 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`),
+			compressed,
+			Buffer.from("\nendstream\nendobj\n%%EOF"),
+		]);
+		const draft = await readAttachments([fakeFile("a.pdf", "application/pdf", bytes)], 0);
+		expect(draft.files[0]?.text).toBe("hello\nworld");
+	});
+
 	it("extracts docx paragraphs", async () => {
 		const docx = zip({
 			"word/document.xml":

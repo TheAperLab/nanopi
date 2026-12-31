@@ -243,11 +243,11 @@ export function collectCliOutput(
 			resolve({ text, usage, error: error ?? (text ? undefined : "no answer from CLI") });
 		};
 
-		proc.stdout?.on("data", (chunk: Buffer) => {
-			stdout += chunk.toString("utf8");
+		proc.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+			stdout += chunk;
 		});
-		proc.stderr?.on("data", (chunk: Buffer) => {
-			stderr = `${stderr}${chunk.toString()}`.slice(-1500);
+		proc.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+			stderr = `${stderr}${chunk}`.slice(-1500);
 		});
 		proc.on("error", (error: Error) => {
 			if (settled) return;

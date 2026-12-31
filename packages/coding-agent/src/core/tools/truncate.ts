@@ -137,7 +137,7 @@ export function truncateHead(content: string, options: TruncationOptions = {}): 
 	// Collect complete lines that fit
 	const outputLinesArr: string[] = [];
 	let outputBytesCount = 0;
-	let truncatedBy: "lines" | "bytes" = "lines";
+	let truncatedBy: "lines" | "bytes" = totalLines > maxLines ? "lines" : "bytes";
 
 	for (let i = 0; i < lines.length && i < maxLines; i++) {
 		const line = lines[i];
@@ -204,7 +204,7 @@ export function truncateTail(content: string, options: TruncationOptions = {}): 
 	// Work backwards from the end
 	const outputLinesArr: string[] = [];
 	let outputBytesCount = 0;
-	let truncatedBy: "lines" | "bytes" = "lines";
+	let truncatedBy: "lines" | "bytes" = totalLines > maxLines ? "lines" : "bytes";
 	let lastLinePartial = false;
 
 	for (let i = lines.length - 1; i >= 0 && outputLinesArr.length < maxLines; i--) {

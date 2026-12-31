@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 
 const pathQueues = new Map<string, Promise<void>>();
 const identityQueues = new Map<string, Promise<void>>();
@@ -21,13 +21,17 @@ function isMissingPathError(error: unknown): boolean {
 
 async function getMutationQueueKey(filePath: string): Promise<string> {
 	const resolvedPath = resolve(filePath);
-	try {
-		return await realpath(resolvedPath);
-	} catch (error) {
-		if (isMissingPathError(error)) {
-			return resolvedPath;
+	// A new file has no inode yet. Resolve directory aliases before reserving its name.
+	let ancestor = resolvedPath;
+	for (;;) {
+		try {
+			const canonical = await realpath(ancestor);
+			return resolve(canonical, relative(ancestor, resolvedPath));
+		} catch (error) {
+			const parent = dirname(ancestor);
+			if (!isMissingPathError(error) || parent === ancestor) throw error;
+			ancestor = parent;
 		}
-		throw error;
 	}
 }
 

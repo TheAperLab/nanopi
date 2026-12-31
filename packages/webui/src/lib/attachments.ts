@@ -186,7 +186,8 @@ export async function readAttachments(files: File[], existingImages: number): Pr
 				draft.problems.push(`${file.name}: ${t("这个文件里没有可读的文本")}`);
 				continue;
 			}
-			const clipped = text.length > MAX_ATTACHMENT_CHARS ? text.slice(0, MAX_ATTACHMENT_CHARS) : text;
+			const splitPair = text.length > MAX_ATTACHMENT_CHARS && /[\uD800-\uDBFF]/.test(text[MAX_ATTACHMENT_CHARS - 1]);
+			const clipped = text.slice(0, splitPair ? MAX_ATTACHMENT_CHARS - 1 : MAX_ATTACHMENT_CHARS);
 			draft.files.push({ name: file.name, kind, text: clipped, truncated: clipped.length < text.length });
 		} catch (cause) {
 			draft.problems.push(`${file.name}: ${cause instanceof Error ? cause.message : t("读不了这个文件")}`);
@@ -237,9 +238,9 @@ async function docxText(bytes: Uint8Array): Promise<string> {
 	const paragraphs: string[] = [];
 	for (const para of text.split("</w:p>")) {
 		let line = "";
-		for (const match of para.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<\/w:br\s*\/>|<w:tab\s*\/>/g)) {
+		for (const match of para.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/>|<w:tab\s*\/>/g)) {
 			if (match[0].startsWith("<w:tab")) line += "\t";
-			else if (match[0].startsWith("</w:br")) line += "\n";
+			else if (match[0].startsWith("<w:br")) line += "\n";
 			else line += decodeXml(match[1]);
 		}
 		if (line.trim()) paragraphs.push(line);
@@ -326,17 +327,21 @@ async function xlsxText(bytes: Uint8Array): Promise<string> {
 }
 
 /**
- * PDF: text operators only. Content streams are inflated one by one, `Tj` and
- * `TJ` operands decoded, and a line break dropped wherever the text moves down
+ * PDF: text operators only. Read plain or deflated content streams, decode `Tj` and
+ * `TJ` operands and insert a line break wherever the text moves down
  * a line. Scanned pages have no `Tj` at all, so the caller reports them empty.
  */
 async function pdfText(bytes: Uint8Array): Promise<string> {
 	const latin = LATIN1_DECODER.decode(bytes);
 	const pieces: string[] = [];
-	for (const match of latin.matchAll(/stream\r?\n?/g)) {
+	const streams = /\bstream\r?\n/g;
+	for (let match = streams.exec(latin); match; match = streams.exec(latin)) {
 		const start = match.index + match[0].length;
 		const end = latin.indexOf("endstream", start);
-		if (end < 0) continue;
+		if (end < 0) break;
+		streams.lastIndex = end + "endstream".length;
+		const dictionary = latin.slice(Math.max(0, latin.lastIndexOf("obj", match.index)), match.index);
+		if (/\/Subtype\s*\/Image\b/.test(dictionary)) continue;
 		// The EOL before `endstream` belongs to the keyword, not to the stream: a
 		// zlib decoder given that dangling byte reports trailing junk and returns
 		// nothing, which reads as a scanned PDF.
@@ -344,9 +349,12 @@ async function pdfText(bytes: Uint8Array): Promise<string> {
 		if (latin.charCodeAt(stop - 1) === 0x0a) stop -= 1;
 		if (latin.charCodeAt(stop - 1) === 0x0d) stop -= 1;
 		const chunk = bytes.subarray(start, stop);
-		const inflated = await inflate(chunk, "deflate");
-		const body = inflated ? LATIN1_DECODER.decode(inflated) : undefined;
-		if (body) pieces.push(body);
+		if (/\/Filter\b/.test(dictionary)) {
+			const inflated = await inflate(chunk, "deflate");
+			if (inflated) pieces.push(LATIN1_DECODER.decode(inflated));
+		} else {
+			pieces.push(latin.slice(start, stop));
+		}
 	}
 	const lines: string[] = [];
 	for (const content of pieces) {

@@ -191,19 +191,20 @@ abstract class McpTransport {
 	): Promise<unknown> {
 		const id = nextRequestId++;
 		const frame = { jsonrpc: "2.0", id, ...payload };
-		return new Promise((resolve, reject) => {
+		const abort = () => {
+			const pending = this.pending.get(id);
+			if (!pending) return;
+			this.pending.delete(id);
+			clearTimeout(pending.timer);
+			pending.reject(new Error("MCP request was cancelled"));
+			onCancel?.(id);
+		};
+		return new Promise<unknown>((resolve, reject) => {
 			const timer = setTimeout(() => {
 				this.pending.delete(id);
 				reject(new Error(`MCP request ${String(id)} timed out`));
 			}, REQUEST_TIMEOUT_MS);
 			this.pending.set(id, { resolve, reject, timer });
-			const abort = () => {
-				if (!this.pending.has(id)) return;
-				this.pending.delete(id);
-				clearTimeout(timer);
-				onCancel?.(id);
-				reject(new Error("MCP request was cancelled"));
-			};
 			if (signal) {
 				if (signal.aborted) {
 					abort();
@@ -218,7 +219,7 @@ abstract class McpTransport {
 				this.pending.delete(id);
 				reject(error instanceof Error ? error : new Error(String(error)));
 			}
-		});
+		}).finally(() => signal?.removeEventListener("abort", abort));
 	}
 
 	abstract rpc(
@@ -268,8 +269,10 @@ class StdioTransport extends McpTransport {
 			// Keep the group listed until the pipes close: a helper may hold them after the server exits.
 			proc.once("close", () => liveProcessGroups.delete(pid));
 		}
-		proc.stdout?.on("data", (chunk: Buffer) => {
-			this.buffer += chunk.toString("utf8");
+		// A server can block on diagnostics before it writes its reply.
+		proc.stderr?.resume();
+		proc.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+			this.buffer += chunk;
 			let newline: number;
 			while ((newline = this.buffer.indexOf("\n")) >= 0) {
 				const line = this.buffer.slice(0, newline);
@@ -374,7 +377,10 @@ class HttpTransport extends McpTransport {
 		}
 		const contentType = response.headers.get("content-type") ?? "";
 		if (contentType.includes("text/event-stream")) return readSseReply(response, id);
-		return parseHttpReply(await response.text());
+		const reply = parseHttpReply(await response.text());
+		if (normalizeRequestId(reply.id) !== id) throw new Error("MCP HTTP response ID does not match request");
+		if (!("result" in reply || "error" in reply)) throw new Error("MCP HTTP response missing result or error");
+		return reply;
 	}
 
 	async rpc(

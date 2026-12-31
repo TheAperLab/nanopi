@@ -862,8 +862,8 @@ export default function subagentMini(pi: ModuleEventsSurface &
 		};
 
 		let buffer = "";
-		proc.stdout?.on("data", (chunk: Buffer) => {
-			buffer += chunk.toString("utf8");
+		proc.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+			buffer += chunk;
 			let nl: number;
 			while ((nl = buffer.indexOf("\n")) >= 0) {
 				const line = buffer.slice(0, nl).trim();
@@ -902,8 +902,8 @@ export default function subagentMini(pi: ModuleEventsSurface &
 				}
 			}
 		});
-		proc.stderr?.on("data", (chunk: Buffer) => {
-			stderrTail = `${stderrTail}${chunk.toString()}`.slice(-1500);
+		proc.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+			stderrTail = `${stderrTail}${chunk}`.slice(-1500);
 		});
 		proc.on("error", (error: Error) => finish("failed", `spawn failed: ${error.message}`));
 		// `close` (not `exit`) so the stdout pipe is drained before the report is read.

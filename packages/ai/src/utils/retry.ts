@@ -227,7 +227,7 @@ export function retryDelayMs(
 	retryAfterMs?: number,
 ): number {
 	const delay = policy.baseDelayMs * 2 ** Math.max(0, attempt - 1);
-	const safeDelay = Number.isSafeInteger(delay) ? delay : Number.MAX_SAFE_INTEGER;
+	const safeDelay = Number.isFinite(delay) ? delay : Number.MAX_SAFE_INTEGER;
 	const hintedDelay =
 		retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : 0;
 	return Math.min(Math.max(safeDelay, hintedDelay), policy.maxAgentDelayMs ?? DEFAULT_MAX_AGENT_RETRY_DELAY_MS);
