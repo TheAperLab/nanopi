@@ -1,4 +1,5 @@
 import type { DevinModelQuota, Model, Provider } from "@nanopi/pi-ai";
+import { devinProvider as createDevinProvider } from "@nanopi/pi-ai/providers/devin";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listModels } from "../src/cli/list-models.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
@@ -66,7 +67,9 @@ it("uses a cached Devin OAuth context window for explicit and direct model selec
 			},
 		},
 	});
-	const runtime = await ModelRuntime.create({ credentials, modelsPath: null });
+	const runtime = await ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
+	runtime.registerNativeProvider(createDevinProvider());
+	await runtime.refresh({ allowNetwork: false, providers: ["devin"] });
 	await runtime.refresh({ allowNetwork: false, providers: ["anthropic"] });
 
 	const model = runtime.getModel("devin", "swe-2-flash");

@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Credential } from "@nanopi/pi-ai";
+import { devinProvider } from "@nanopi/pi-ai/providers/devin";
 import { bytesField, decodeProto, uintField } from "@nanopi/pi-ai/utils/protobuf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
@@ -140,7 +141,7 @@ async function waitForWebui(launch: () => Promise<void>): Promise<void> {
 	base = `http://127.0.0.1:${port}`;
 }
 
-async function startWebui(offline = false): Promise<void> {
+async function startWebui(offline = false) {
 	const sessionManager = SessionManager.create(cwd, join(agentDir, "sessions"));
 	// `completion.model` lives in settings.json, so the test reads it from disk
 	// the way the CLI does.
@@ -161,6 +162,7 @@ async function startWebui(offline = false): Promise<void> {
 	});
 	await waitForWebui(() => runWebuiMode(runtime, { port: 0, host: "127.0.0.1" }));
 	if (!offline) delete process.env.NANOPI_OFFLINE;
+	return services.modelRuntime;
 }
 
 async function api(path: string, body: unknown): Promise<{ status: number; body: any }> {
@@ -358,7 +360,9 @@ describe("webui /completions", () => {
 		await writeAgentConfig("devin/swe-1.6", {
 			devin: { type: "oauth", access, refresh: "", expires: Number.MAX_SAFE_INTEGER },
 		});
-		await startWebui();
+		const runtime = await startWebui();
+		runtime.registerNativeProvider(devinProvider());
+		await runtime.refresh({ allowNetwork: false, providers: ["devin"] });
 		const provider = vi.fn<typeof fetch>(async (input, init) => {
 			expect(String(input)).toBe("https://server.codeium.com/exa.api_server_pb.ApiServerService/GetChatMessage");
 			expect(new Headers(init?.headers).get("authorization")).toBe(`Basic ${access}-${access}`);
