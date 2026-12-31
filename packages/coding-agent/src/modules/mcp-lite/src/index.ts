@@ -70,9 +70,11 @@ function parametersSchema(tool: McpToolDefinition): Record<string, unknown> {
 
 interface ServerState {
 	client: McpClient;
-	status: "connected" | "failed";
+	readonly status: "connecting" | "connected" | "failed";
+	ready: boolean;
 	toolCount: number;
-	error?: string;
+	failure?: string;
+	readonly error?: string;
 	tools: McpToolDefinition[];
 	source?: string;
 }
@@ -111,10 +113,7 @@ function serverListing(states: Map<string, ServerState>, config: McpConfig | und
 	const lines: string[] = [];
 	const bySource = new Map<string, string[]>();
 	for (const [name, state] of states) {
-		const detail =
-			state.status === "connected"
-				? `${state.toolCount} tools`
-				: `failed: ${state.error ?? "unknown error"}`;
+		const detail = state.status === "failed" ? state.error : `${state.toolCount} tools`;
 		lines.push(`${name}: ${state.status} (${detail})`);
 		if (state.source) bySource.set(state.source, [...(bySource.get(state.source) ?? []), name]);
 	}
@@ -148,10 +147,10 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 			for (const tool of tools) {
 				registerMcpTool(pi, state.client, name, tool);
 			}
+			state.ready = true;
 			revealToCurrentModel(session);
 		} catch (error) {
-			state.status = "failed";
-			state.error = error instanceof Error ? error.message : String(error);
+			state.failure = error instanceof Error ? error.message : String(error);
 			await state.client.close();
 		}
 	};
@@ -197,7 +196,14 @@ export default function mcpLiteExtension(pi: ModuleEventsSurface &
 				}
 				const state: ServerState = {
 					client: new McpClient(name, serverConfig, target ? remote : undefined),
-					status: "connected",
+					ready: false,
+					get error() {
+						return this.failure ?? this.client.disconnectError?.message;
+					},
+					get status() {
+						if (this.error !== undefined) return "failed";
+						return this.ready ? "connected" : "connecting";
+					},
 					toolCount: 0,
 					tools: [],
 					source: config.origins.get(name),

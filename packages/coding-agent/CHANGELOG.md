@@ -34,6 +34,8 @@
 - Reject invalid child process IDs before signalling a process tree.
 - Settle external CLI jobs and wait for child closure before retrying a timeout.
 - Apply completed dependency reports and failures to new jobs, archive manual kills and restore the latest job outcome.
+- Reject failed RPC commands and interrupted startup, settle pending requests on stop and keep delivering events after a listener throws.
+- Share MCP connections, report discovery and disconnection accurately, handle broken input pipes, time out stalled HTTP requests and stop cyclic tool pagination.
 
 ## [20261226]
 

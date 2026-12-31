@@ -79,6 +79,7 @@ export class RpcClient {
 		}
 
 		this.exitError = null;
+		this.stderr = "";
 
 		const cliPath = this.options.cliPath ?? "dist/cli.js";
 		const args = ["--output", "rpc"];
@@ -136,10 +137,10 @@ export class RpcClient {
 		// Wait a moment for process to initialize
 		await new Promise((resolve) => setTimeout(resolve, 100));
 
-		if (this.process.exitCode !== null) {
-			const error = this.exitError ?? this.createProcessExitError(this.process.exitCode, this.process.signalCode);
-			this.exitError = error;
-			throw error;
+		if (this.process !== childProcess) throw new Error("Client stopped during startup");
+		if (this.exitError) throw this.exitError;
+		if (childProcess.exitCode !== null || childProcess.signalCode !== null) {
+			throw this.createProcessExitError(childProcess.exitCode, childProcess.signalCode);
 		}
 	}
 
@@ -147,27 +148,27 @@ export class RpcClient {
 	 * Stop the RPC agent process.
 	 */
 	async stop(): Promise<void> {
-		if (!this.process) return;
+		const child = this.process;
+		if (!child) return;
 
+		this.exitError ??= new Error("RPC client stopped");
+		this.rejectPendingRequests(this.exitError);
 		this.stopReadingStdout?.();
 		this.stopReadingStdout = null;
-		this.process.kill("SIGTERM");
-
-		// Wait for process to exit
-		await new Promise<void>((resolve) => {
-			const timeout = setTimeout(() => {
-				this.process?.kill("SIGKILL");
-				resolve();
-			}, 1000);
-
-			this.process?.on("exit", () => {
-				clearTimeout(timeout);
-				resolve();
+		if (child.exitCode === null && child.signalCode === null) {
+			await new Promise<void>((resolve) => {
+				const timeout = setTimeout(() => {
+					child.kill("SIGKILL");
+					resolve();
+				}, 1000);
+				child.once("exit", () => {
+					clearTimeout(timeout);
+					resolve();
+				});
+				child.kill("SIGTERM");
 			});
-		});
-
-		this.process = null;
-		this.pendingRequests.clear();
+		}
+		if (this.process === child) this.process = null;
 	}
 
 	/**
@@ -577,14 +578,19 @@ export class RpcClient {
 			if (data.type === "response" && data.id && this.pendingRequests.has(data.id)) {
 				const pending = this.pendingRequests.get(data.id)!;
 				this.pendingRequests.delete(data.id);
-				pending.resolve(data as RpcResponse);
+				if (data.success === false) pending.reject(new Error(data.error));
+				else pending.resolve(data as RpcResponse);
 				return;
 			}
 
 			// Otherwise it's an event. Iterate a snapshot so listeners that unsubscribe during dispatch
 			// do not cause later listeners to miss this event.
 			for (const listener of [...this.eventListeners]) {
-				listener(data as JsonAgentSessionEvent);
+				try {
+					listener(data as JsonAgentSessionEvent);
+				} catch {
+					// Other subscribers still need the event to settle their waits.
+				}
 			}
 		} catch {
 			// Ignore non-JSON lines

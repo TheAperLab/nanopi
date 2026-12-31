@@ -238,10 +238,13 @@ class StdioTransport extends McpTransport {
 	readonly config: StdioServerConfig;
 	private readonly remoteHost?: RemoteHost;
 
-	constructor(config: StdioServerConfig, remoteHost?: RemoteHost) {
+	private readonly onDisconnect: (error: Error) => void;
+
+	constructor(config: StdioServerConfig, remoteHost: RemoteHost | undefined, onDisconnect: (error: Error) => void) {
 		super();
 		this.config = config;
 		this.remoteHost = remoteHost;
+		this.onDisconnect = onDisconnect;
 	}
 
 	private ensureProcess(): ChildProcessWithoutNullStreams {
@@ -280,12 +283,15 @@ class StdioTransport extends McpTransport {
 				if (line.trim()) this.handleLine(line);
 			}
 		});
-		proc.on("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
+		const disconnect = (error: Error) => {
+			if (this.closed) return;
+			this.failAll(error);
+			this.onDisconnect(error);
+		};
+		proc.stdin?.on("error", disconnect);
+		proc.on("error", disconnect);
 		proc.on("exit", () => {
-			// A server that exited on its own can leave a wrapper's helper behind; signal the group before forgetting it.
-			if (!this.closed && !this.remoteHost && USE_PROCESS_GROUPS) killProcessTree(proc, "SIGTERM");
-			this.closed = true;
-			this.failAll(new Error("MCP server process exited"));
+			disconnect(new Error("MCP server process exited"));
 		});
 		return proc;
 	}
@@ -350,7 +356,18 @@ class HttpTransport extends McpTransport {
 	}
 
 	private async exchange(payload: Record<string, unknown>, signal?: AbortSignal): Promise<McpReply | undefined> {
-		const requestSignal = signal ? AbortSignal.any([this.lifetime.signal, signal]) : this.lifetime.signal;
+		const deadline = new AbortController();
+		const signals = [this.lifetime.signal, deadline.signal];
+		if (signal) signals.push(signal);
+		const timer = setTimeout(() => deadline.abort(new Error("MCP HTTP request timed out")), REQUEST_TIMEOUT_MS);
+		try {
+			return await this.post(payload, AbortSignal.any(signals));
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	private async post(payload: Record<string, unknown>, requestSignal: AbortSignal): Promise<McpReply | undefined> {
 		requestSignal.throwIfAborted();
 		const headers: Record<string, string> = {
 			"content-type": "application/json",
@@ -369,7 +386,10 @@ class HttpTransport extends McpTransport {
 			: await fetch(this.config.url, options);
 		const sessionHeader = response.headers.get("mcp-session-id");
 		if (sessionHeader) this.sessionId = sessionHeader;
-		if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
+		if (!response.ok) {
+			void response.body?.cancel().catch(() => {});
+			throw new Error(`MCP HTTP ${response.status}`);
+		}
 		const id = normalizeRequestId(payload.id);
 		if (id === undefined) {
 			void response.body?.cancel().catch(() => {});
@@ -411,6 +431,8 @@ export class McpClient {
 	private transport: McpTransport | undefined;
 	private closed = false;
 	private initialized = false;
+	private connection?: Promise<void>;
+	private failure?: Error;
 	private closing: Promise<void> | undefined;
 	readonly serverInfo: { name?: string; version?: string } = {};
 
@@ -428,14 +450,25 @@ export class McpClient {
 		return this.initialized;
 	}
 
+	get disconnectError(): Error | undefined {
+		return this.failure;
+	}
+
 	get isRemote(): boolean {
 		return this.remoteHost !== undefined;
 	}
 
 	async connect(): Promise<void> {
 		if (this.closed) throw new Error("MCP client closed");
+		await (this.connection ??= this.initialize());
+	}
+
+	private async initialize(): Promise<void> {
 		const transport = this.config.transport === "stdio"
-			? new StdioTransport(this.config, this.remoteHost)
+			? new StdioTransport(this.config, this.remoteHost, (error) => {
+				this.failure = error;
+				void this.close().catch(() => {});
+			})
 			: new HttpTransport(this.config, await this.remoteHost?.openHttpTransport(this.config.url));
 		if (this.closed) {
 			await transport.close();
@@ -465,6 +498,7 @@ export class McpClient {
 		const transport = this.transport;
 		if (!this.initialized || !transport) return [];
 		const tools: McpToolDefinition[] = [];
+		const seen = new Set<string>();
 		let cursor: string | undefined;
 		do {
 			const result = (await transport.rpc("tools/list", cursor ? { cursor } : {})) as {
@@ -473,6 +507,10 @@ export class McpClient {
 			};
 			tools.push(...(result?.tools ?? []));
 			cursor = result?.nextCursor;
+			if (cursor) {
+				if (seen.has(cursor)) throw new Error("MCP tools/list repeated a pagination cursor");
+				seen.add(cursor);
+			}
 		} while (cursor);
 		return tools;
 	}
