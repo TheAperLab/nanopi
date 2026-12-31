@@ -20,6 +20,10 @@ termination and schedules escalation. The close event controls retry. Process tr
 termination accepts integer child IDs above one within the signed PID range. Tests
 replace both process creation and signalling.
 
+The coding-agent Vitest setup also intercepts process.kill before test imports.
+It rejects reserved targets 1, 0 and -1 and invalid signed PID values. The first
+violation fails teardown even when a cleanup handler catches both signal errors.
+
 All newly scheduled jobs pass through dependency resolution. A manual kill appends
 its outcome even on the first attempt. Replay uses the latest valid entry per job.
 Only queued work gets a new wait promise. A blocked job retains its report.
@@ -30,10 +34,15 @@ Retrying after a fixed delay bounds latency but cannot establish that the child 
 Reusing the first archive entry avoids duplicate notifications only when the first state
 is final. An interrupted job can otherwise report the same interruption on every restart.
 
+Blocking every negative PID would prevent integration tests from cleaning up
+detached child groups. Relying on individual mocks leaves missed signal calls live.
+
 ## Consequences
 
 An attempt may exceed its deadline while waiting for closure. Tests use fake timers and
 in-memory processes so a timeout never needs a real signal target.
+The test guard covers calls through the worker's process.kill. It cannot establish
+ownership of a valid PID or intercept shell commands or separate Node processes.
 
 ## Testing
 

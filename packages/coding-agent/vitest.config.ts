@@ -27,6 +27,7 @@ export default mergeConfig(
 		test: {
 			globals: true,
 			environment: "node",
+			setupFiles: ["./test/setup-process-signals.ts"],
 			testTimeout: 30000,
 			// Tests run offline by default; opt in with allowNetwork() from test/test-network-env.ts.
 			env: { NANOPI_OFFLINE: "1", NANOPI_BUNDLED_EXTRAS: "0" },
