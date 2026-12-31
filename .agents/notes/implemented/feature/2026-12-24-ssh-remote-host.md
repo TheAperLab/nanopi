@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`nanopi cloud --provider local --host user@host [--cwd directory] [--password]` 进入现有交互会话。系统 OpenSSH 读取本机 SSH 配置，默认先尝试公钥，再按服务端支持的方式提示交互验证或密码。`--password` 跳过密钥，由 OpenSSH 直接提示认证。恢复命令保留此开关。登录在交互界面启动前完成。工具复用同一个 SSH 连接，连接丢失时工具报告错误，用户重新连接后可用该工作区的会话 ID 恢复会话。
+[SSH 启动与目录解析](../bug-fix/2026-12-31-remote-host-startup.md)支持 `remote-host` 和 `local` 两个名称。`nanopi cloud --provider local --host user@host [--cwd directory] [--password]` 进入现有交互会话。系统 OpenSSH 读取本机 SSH 配置，默认先尝试公钥，再按服务端支持的方式提示交互验证或密码。`--password` 跳过密钥，由 OpenSSH 直接提示认证。恢复命令保留此开关。登录在交互界面启动前完成。工具复用同一个 SSH 连接，连接丢失时工具报告错误，用户重新连接后可用该工作区的会话 ID 恢复会话。
 
 `read` 经 SSH 读取原始字节。`write` 和 `edit` 使用 SCP 上传本机私有目录中的暂存文件。`edit` 在本机计算变更，再把文件上传到目标目录中的私有暂存目录。发布时锁住父目录，校验旧内容版本并原子替换文件。会话按已验证的 SSH 目标、登录账号及远端工作目录存放。工作区的 `bash`、`!`、搜索和语言服务器走 SSH。MCP 条目按配置在本机运行或使用明确授权的 SSH 主机。图片使用本机生成服务，指定输出路径时上传到远端。[SSH 工作区边界与编辑快照](../bug-fix/2026-12-24-ssh-workspace-review.md)
 

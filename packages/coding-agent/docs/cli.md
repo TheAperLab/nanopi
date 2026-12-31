@@ -12,6 +12,7 @@ nanopi mcp <add|remove|list> [options]
 nanopi cloud --provider github-copilot [--repo owner/name | --no-repo | --resume task-id]
 nanopi cloud --provider openai [--env environment-id | --resume session-id]
 nanopi cloud --provider devin [--org org-id | --resume session-id]
+nanopi cloud --provider remote-host --host user@host [--cwd directory] [--password] [--resume session-id]
 ```
 
 <a id="modes"></a>
@@ -92,6 +93,10 @@ Credentials are tried in this order:
 2. An existing GitHub.com device credential saved by an earlier nanopi version
 3. `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, then a GitHub entry in `.netrc` (`_netrc` on Windows, or the file selected by `NETRC`)
 4. Interactive device sign-in. Open the printed GitHub link and enter the displayed code. The device token stays in memory for this invocation.
+
+## SSH workspace
+
+Run `nanopi cloud --provider remote-host --host user@host --cwd project` to work in the remote login directory's `project` subdirectory. The `local` provider name opens the same SSH workspace. OpenSSH handles authentication. Use `--password` to skip public keys. Tools run on the remote host while model access, approvals and session history stay local. Use `--resume` with a session ID from the same workspace.
 
 ## OpenAI cloud chat
 

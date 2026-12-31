@@ -66,7 +66,9 @@ it("requires an explicit cloud provider before authenticating", async () => {
 	const error = vi.spyOn(console, "error").mockImplementation(() => {});
 	try {
 		await runCloudCommand([], false);
-		expect(error).toHaveBeenCalledWith("--provider is required. Choose github-copilot, openai, devin, or local.");
+		expect(error).toHaveBeenCalledWith(
+			"--provider is required. Choose github-copilot, openai, devin, remote-host, or local.",
+		);
 		expect(process.exitCode).toBe(1);
 		expect(mocks.authenticate).not.toHaveBeenCalled();
 	} finally {
@@ -83,7 +85,11 @@ it("dispatches the devin provider with --org and --resume options", async () => 
 	expect(mocks.runDevin).toHaveBeenLastCalledWith({ resume: "devin-abc", org: undefined }, expect.any(AbortSignal));
 });
 
-it.each([undefined, true])("connects and closes the SSH target with passwordOnly=%s", async (passwordOnly) => {
+it.each([
+	["local", undefined],
+	["remote-host", undefined],
+	["remote-host", true],
+] as const)("connects and closes %s with passwordOnly=%s", async (provider, passwordOnly) => {
 	const close = vi.fn();
 	const target = { destination: "dev@host:/workspace", close } as unknown as RemoteHost;
 	const connect = vi.spyOn(RemoteHost, "connect").mockResolvedValue(target);
@@ -95,7 +101,7 @@ it.each([undefined, true])("connects and closes the SSH target with passwordOnly
 	const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	const previousExitCode = process.exitCode;
-	const args = ["--provider", "local", "--host", "dev@host", "--cwd", "/workspace", "--resume", "session-123"];
+	const args = ["--provider", provider, "--host", "dev@host", "--cwd", "/workspace", "--resume", "session-123"];
 	if (passwordOnly) args.push("--password");
 	try {
 		await runCloudCommand(args, false, undefined, runLocal);
@@ -105,8 +111,16 @@ it.each([undefined, true])("connects and closes the SSH target with passwordOnly
 		);
 		expect(runLocal).toHaveBeenCalledWith(target, "session-123");
 		expect(close).toHaveBeenCalledTimes(1);
+		const controller = new AbortController();
+		connect.mockImplementationOnce(async () => {
+			controller.abort();
+			return target;
+		});
+		await runCloudCommand(args, false, controller.signal, runLocal);
+		expect(runLocal).toHaveBeenCalledOnce();
+		expect(close).toHaveBeenCalledTimes(2);
 		connect.mockRejectedValueOnce(new Error("Could not open an SSH connection to dev@host."));
-		await runCloudCommand(["--provider=local", "--host=dev@host"], false, undefined, runLocal);
+		await runCloudCommand([`--provider=${provider}`, "--host=dev@host"], false, undefined, runLocal);
 		expect(errors).toHaveBeenCalledWith("Could not open an SSH connection to dev@host.");
 		expect(process.exitCode).toBe(1);
 	} finally {
@@ -121,13 +135,33 @@ it.each([undefined, true])("connects and closes the SSH target with passwordOnly
 	}
 });
 
+it.each([
+	[[], "--provider remote-host requires --host user@host."],
+	[["--host=dev@host", "--cwd="], "--cwd requires a remote directory."],
+	[["--host=dev@host", "--repo=owner/repo"], "Use --host and --cwd to select an SSH workspace."],
+	[["--host=dev@host", "--resume=../session"], "--resume requires a session ID."],
+] as const)("rejects invalid remote-host options %j", async (args, message) => {
+	const previous = process.exitCode;
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	const connect = vi.spyOn(RemoteHost, "connect").mockRejectedValue(new Error("unexpected connection"));
+	try {
+		await runCloudCommand(["--provider=remote-host", ...args], false);
+		expect(error).toHaveBeenCalledWith(message);
+		expect(connect).not.toHaveBeenCalled();
+	} finally {
+		process.exitCode = previous;
+		error.mockRestore();
+		connect.mockRestore();
+	}
+});
+
 it("rejects --password for hosted providers", async () => {
 	const previousExitCode = process.exitCode;
 	const error = vi.spyOn(console, "error").mockImplementation(() => {});
 	mocks.runDevin.mockClear();
 	try {
 		await runCloudCommand(["--provider=devin", "--password"], false);
-		expect(error).toHaveBeenCalledWith("--password requires --provider local.");
+		expect(error).toHaveBeenCalledWith("--password requires --provider remote-host or local.");
 		expect(process.exitCode).toBe(1);
 		expect(mocks.runDevin).not.toHaveBeenCalled();
 	} finally {

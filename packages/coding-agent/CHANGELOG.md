@@ -26,6 +26,7 @@
 - Keep model availability filtered by account during scoped catalog refreshes, including cancelled refreshes.
 - Accept delayed LSP diagnostics for unchanged text and match Windows file URIs to open documents.
 - Report that output pipes remained open when a shell has already exited and the tool times out.
+- Accept `cloud --provider remote-host` for SSH workspaces, resolve relative paths from the login directory and close cancelled connections before starting a session.
 
 ## [20261226]
 

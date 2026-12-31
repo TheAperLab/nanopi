@@ -30,6 +30,7 @@ if [ "$master" = yes ]; then
 	printf '%s\n' "debug1: Authenticating to fixture:22 as 'developer'" 'debug1: Server host key: ssh-ed25519 SHA256:fixture' > "$log"
 	exit 0
 fi
+if [ -n "$FIXTURE_LOGIN_DIR" ]; then cd "$FIXTURE_LOGIN_DIR" || exit 1; fi
 exec /bin/sh -c "$argument"
 `;
 
@@ -91,6 +92,20 @@ describe.skipIf(process.platform !== "linux")("RemoteHost command channels", () 
 			expect(Buffer.concat(stdout).toString()).toBe("fixture|argument|protocol input\n");
 		} finally {
 			await host!.stopProcess(child);
+		}
+	});
+
+	it("resolves relative workspaces from the login directory even with CDPATH", async () => {
+		const other = join(directory, "other");
+		await mkdir(join(other, "project"), { recursive: true });
+		vi.stubEnv("FIXTURE_LOGIN_DIR", directory);
+		vi.stubEnv("CDPATH", other);
+		const relative = await RemoteHost.connect({ host: "fixture", cwd: "project" }, AbortSignal.timeout(5000));
+		try {
+			expect(relative.cwd).toBe(host!.cwd);
+			expect(relative.workspaceId).toBe(host!.workspaceId);
+		} finally {
+			relative.close();
 		}
 	});
 

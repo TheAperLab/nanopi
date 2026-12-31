@@ -367,18 +367,17 @@ export class RemoteHost {
 				![home, loginDirectory].every((path) => path && posix.isAbsolute(path) && !/[\x00-\x1f\x7f]/.test(path))
 			)
 				throw new Error("SSH did not report valid remote home and login directories.");
-			const requestedDirectory =
-				options.cwd === "~"
-					? quoteRemoteArgument(home)
-					: options.cwd?.startsWith("~/")
-						? quoteRemoteArgument(posix.join(home, options.cwd.slice(2)))
-						: options.cwd === undefined
-							? undefined
-							: quoteRemoteArgument(options.cwd);
-			const cwd =
-				requestedDirectory === undefined
-					? loginDirectory
-					: removeCommandNewline(await pending.run(`cd -- ${requestedDirectory} && pwd -P`, { signal }));
+			let cwd = loginDirectory;
+			if (options.cwd !== undefined) {
+				// Anchor relative paths before cd so CDPATH and the special "-" operand cannot redirect the workspace.
+				let requested = options.cwd;
+				if (requested === "~") requested = home;
+				else if (requested.startsWith("~/")) requested = home + requested.slice(1);
+				else if (!posix.isAbsolute(requested)) requested = `${loginDirectory}/${requested}`;
+				cwd = removeCommandNewline(
+					await pending.run(`cd -P -- ${quoteRemoteArgument(requested)} && pwd -P`, { signal }),
+				);
+			}
 			if (!posix.isAbsolute(cwd) || /[\x00-\x1f\x7f]/.test(cwd))
 				throw new Error("SSH did not report a valid remote working directory.");
 			const connected = new RemoteHost(options.host, directory, home, cwd, passwordOnly, { peer, hostKey, user });
